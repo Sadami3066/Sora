@@ -21,8 +21,14 @@ on:
         description: Optional custom release notes path (defaults to release-notes/<tag>.md)
         required: false
         type: string
+      reuse_run_id:
+        description: Optional completed release.yml run ID to reuse release-* artifacts and publish directly
+        required: false
+        type: string
+        default: ""
 
 permissions:
+  actions: read
   contents: write
   packages: write
 
@@ -77,6 +83,7 @@ jobs:
   android:
     name: Build Android APK
     needs: [meta]
+    if: ${{ inputs.reuse_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -146,6 +153,7 @@ jobs:
   desktop:
     name: Build Desktop & Host (${{ matrix.target_platform }})
     needs: [meta]
+    if: ${{ inputs.reuse_run_id == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -247,6 +255,7 @@ jobs:
   relay:
     name: Build Relay Package & GHCR Image
     needs: [meta]
+    if: ${{ inputs.reuse_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -308,6 +317,7 @@ jobs:
   publish:
     name: Publish Unified GitHub Release
     needs: [meta, android, desktop, relay]
+    if: ${{ !failure() && !cancelled() && needs.meta.result == 'success' && (inputs.reuse_run_id != '' || (needs.android.result == 'success' && needs.desktop.result == 'success' && needs.relay.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -317,6 +327,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
+          run-id: ${{ inputs.reuse_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
 
