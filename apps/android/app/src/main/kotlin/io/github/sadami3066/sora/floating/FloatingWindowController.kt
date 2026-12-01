@@ -81,6 +81,7 @@ class FloatingWindowController(
     private val virtualScreenProvider: () -> VirtualScreenController?,
     private val onOpenApp: () -> Unit,
     private val processDetail: () -> ProcessDetail = { ProcessDetail.DETAILED },
+    private val captureGate: FloatingWindowCaptureGate? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -176,6 +177,20 @@ class FloatingWindowController(
         scope.launch { virtualScreenState.collect { requestRender() } }
         scope.launch { VirtualScreenRuntime.toolStarted.collect { onScreenToolStarted() } }
         scope.launch { renderTrigger.collect { render() } }
+        captureGate?.let { gate ->
+            scope.launch {
+                gate.hiddenForCapture.collect { hidden ->
+                    applyCaptureVisibility(hidden)
+                }
+            }
+        }
+    }
+
+    private fun applyCaptureVisibility(hidden: Boolean) {
+        val visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        bubbleView?.visibility = visibility
+        surfaceView?.visibility = visibility
+        dismissScrimView?.visibility = visibility
     }
 
     fun stop() {
@@ -456,6 +471,9 @@ class FloatingWindowController(
         surfaceHost = host
         surfaceView = view
         surfaceParams = params
+        if (captureGate?.hiddenForCapture?.value == true) {
+            view.visibility = View.INVISIBLE
+        }
         host.resume()
     }
 
@@ -567,6 +585,9 @@ class FloatingWindowController(
             gravity = Gravity.TOP or Gravity.LEFT
         }
         if (runCatching { windowManager.addView(scrim, params) }.isSuccess) {
+            if (captureGate?.hiddenForCapture?.value == true) {
+                scrim.visibility = View.INVISIBLE
+            }
             dismissScrimView = scrim
         }
     }
@@ -625,6 +646,9 @@ class FloatingWindowController(
         bubbleHost = host
         bubbleView = view
         bubbleParams = params
+        if (captureGate?.hiddenForCapture?.value == true) {
+            view.visibility = View.INVISIBLE
+        }
         host.resume()
         refreshContentFrame()
         return true

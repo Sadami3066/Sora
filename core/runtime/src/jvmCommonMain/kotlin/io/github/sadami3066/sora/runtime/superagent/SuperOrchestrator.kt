@@ -5,7 +5,6 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.NewTimer
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RuntimeEvent
@@ -24,7 +23,6 @@ import io.github.sadami3066.sora.runtime.Timer
 import io.github.sadami3066.sora.runtime.TimerPatch
 import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.TimerTrigger
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.runtime.validationError
 import io.github.sadami3066.sora.runtime.WorkerArtifactRef
@@ -101,6 +99,9 @@ class SuperOrchestrator(
 
     private val workerGateway = object : WorkerOrchestrationGateway {
         override fun selfDeviceId(): String = currentSelfDeviceId()
+
+        override fun isDeviceOnline(deviceId: String): Boolean =
+            deviceId == currentSelfDeviceId() || _blueprints.value.any { it.deviceId == deviceId && it.online }
 
         override suspend fun listWorkers(botQuery: String?): List<WorkerRunRecord> =
             gatewayListWorkers(botQuery)
@@ -183,12 +184,6 @@ class SuperOrchestrator(
         .map { list -> list.mapNotNull { it.pendingQuestion } }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> = combine(
-        localWorkerPool.pendingWorkerToolApprovals,
-        remoteWorkerGateway?.pendingToolApprovals ?: MutableStateFlow(emptyList()),
-    ) { local, remote -> local + remote }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
-
     private val _workerProgress = MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = PROGRESS_BUFFER)
     override val workerProgress: SharedFlow<WorkerProgressEvent> = _workerProgress.asSharedFlow()
 
@@ -221,6 +216,10 @@ class SuperOrchestrator(
                     taskStore.ensure()
                     taskStore.migrateCanonicalIdentity(currentSelfDeviceId())
                     localWorkerPool.initialize()
+                    registerTimerHandler()
+                    startCollectors()
+                    rebuildBlueprints()
+                    reconcileUndeliveredMilestonesNow()
                     try {
                         remoteWorkerGateway?.reattachOnlineWorkers()
                     } catch (cancelled: CancellationException) {
@@ -228,11 +227,7 @@ class SuperOrchestrator(
                     } catch (error: Exception) {
                         logWarn("SuperOrchestrator", "Failed to reattach remote workers on start", error)
                     }
-                    registerTimerHandler()
-                    startCollectors()
-                    rebuildBlueprints()
                     started.set(true)
-                    reconcileUndeliveredMilestones()
                 }
             }
         }
@@ -344,21 +339,6 @@ class SuperOrchestrator(
         threadEngine.appendContextNote(
             "User dismissed approval request for worker $workerId (${record.botName}).",
         )
-    }
-
-    override suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
-        ensureStarted()
-        val record = taskStore.currentWorker(workerId) ?: throw WorkerNotFoundException(workerId)
-        return if (record.isRemoteToHost()) {
-            requireRemoteGateway().resolveToolApproval(record, approvalId, decision, note)
-        } else {
-            localWorkerPool.resolveToolApproval(approvalId, decision, note)
-        }
     }
 
     override suspend fun stopWorker(workerId: String) {
@@ -1286,6 +1266,12 @@ class SuperOrchestrator(
         ensureStarted()
         val record = taskStore.currentWorker(workerId) ?: throw WorkerNotFoundException(workerId)
         if (record.isRemoteToHost()) {
+            val blueprint = blueprintForRecord(record)
+            if (!blueprint.online || record.linkOffline) {
+                throw IllegalStateException(
+                    "Remote device '${record.deviceName.ifBlank { record.deviceId }}' is currently offline.",
+                )
+            }
             requireRemoteGateway().steerWorker(record, message)
             return taskStore.currentWorker(workerId) ?: record
         }
@@ -1424,7 +1410,7 @@ class SuperOrchestrator(
             avatar = record.botAvatar,
             deviceId = record.deviceId,
             deviceName = record.deviceName,
-            online = true,
+            online = !record.isRemoteToHost(),
             supportsSuperWorker = true,
             enabledInSuper = taskStore.isBotEnabled(canonicalRef, currentSelfDeviceId()),
         )
@@ -1483,7 +1469,7 @@ class SuperOrchestrator(
             avatar = record.botAvatar,
             deviceId = record.deviceId,
             deviceName = record.deviceName,
-            online = true,
+            online = !record.isRemoteToHost(),
             supportsSuperWorker = true,
             enabledInSuper = taskStore.isBotEnabled(record.botRef, currentSelfDeviceId()),
         )
@@ -1561,6 +1547,7 @@ class SuperOrchestrator(
         if (milestone is WorkerMilestone.Aborted) return
         val windowMs = effectiveCoalesceWindowMs()
         milestoneMutex.withLock {
+            pendingMilestones.removeAll { it.workerId == milestone.workerId }
             pendingMilestones += milestone
             if (coalesceJob?.isActive == true) return
             coalesceJob = scope.launch {
@@ -1600,35 +1587,33 @@ class SuperOrchestrator(
         }
     }
 
-    private fun reconcileUndeliveredMilestones() {
+    private suspend fun reconcileUndeliveredMilestonesNow() {
         if (!hostActive.get()) return
-        scope.launch {
-            val undelivered = runCatching {
-                taskStore.listUndeliveredMilestones(currentSelfDeviceId())
-            }.getOrDefault(emptyList())
-            for (item in undelivered) {
-                if (!hostActive.get()) break
-                val worker = item.worker
-                val milestone: WorkerMilestone = when (worker.lastOutcome) {
-                    WorkerOutcome.FAILED -> WorkerMilestone.Failed(
-                        workerId = worker.workerId,
-                        botRef = worker.botRef,
-                        botName = worker.botName,
-                        error = worker.lastError.orEmpty().ifBlank { "Failed." },
-                        timestamp = worker.updatedAt,
-                    )
-                    else -> WorkerMilestone.Completed(
-                        workerId = worker.workerId,
-                        botRef = worker.botRef,
-                        botName = worker.botName,
-                        summary = item.summary,
-                        artifacts = worker.artifacts,
-                        cards = worker.cards,
-                        timestamp = worker.updatedAt,
-                    )
-                }
-                enqueueMilestone(milestone)
+        val undelivered = runCatching {
+            taskStore.listUndeliveredMilestones(currentSelfDeviceId())
+        }.getOrDefault(emptyList())
+        for (item in undelivered) {
+            if (!hostActive.get()) break
+            val worker = item.worker
+            val milestone: WorkerMilestone = when (worker.lastOutcome) {
+                WorkerOutcome.FAILED -> WorkerMilestone.Failed(
+                    workerId = worker.workerId,
+                    botRef = worker.botRef,
+                    botName = worker.botName,
+                    error = worker.lastError.orEmpty().ifBlank { "Failed." },
+                    timestamp = worker.updatedAt,
+                )
+                else -> WorkerMilestone.Completed(
+                    workerId = worker.workerId,
+                    botRef = worker.botRef,
+                    botName = worker.botName,
+                    summary = item.summary,
+                    artifacts = worker.artifacts,
+                    cards = worker.cards,
+                    timestamp = worker.updatedAt,
+                )
             }
+            enqueueMilestone(milestone)
         }
     }
 

@@ -15,11 +15,13 @@ private val Context.overlayEntryDataStore by preferencesDataStore(name = "overla
 enum class OverlayEntryMode {
     VOICE,
     CAMERA,
+    SCREEN_CONTEXT,
     NONE,
 }
 
 internal fun parseOverlayEntryMode(value: String?): OverlayEntryMode = when (value) {
     "camera" -> OverlayEntryMode.CAMERA
+    "screen_context" -> OverlayEntryMode.SCREEN_CONTEXT
     "none" -> OverlayEntryMode.NONE
     else -> OverlayEntryMode.VOICE
 }
@@ -27,6 +29,7 @@ internal fun parseOverlayEntryMode(value: String?): OverlayEntryMode = when (val
 internal fun OverlayEntryMode.storageValue(): String = when (this) {
     OverlayEntryMode.VOICE -> "voice"
     OverlayEntryMode.CAMERA -> "camera"
+    OverlayEntryMode.SCREEN_CONTEXT -> "screen_context"
     OverlayEntryMode.NONE -> "none"
 }
 

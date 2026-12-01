@@ -802,6 +802,8 @@ class RelayLive(
                     server.onPeerOffline(frame.deviceId)
                     superServer?.onPeerOffline(frame.deviceId)
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(frame.deviceId))
+                } else if (frame.reconnected) {
+                    _streamClosures.tryEmit(RemoteStreamClosed.PeerReconnected(frame.deviceId))
                 }
                 devicesMutex.withLock {
                     val existing = _devices.value

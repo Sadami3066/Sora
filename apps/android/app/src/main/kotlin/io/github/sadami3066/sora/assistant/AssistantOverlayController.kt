@@ -98,6 +98,7 @@ class AssistantOverlayController(
     },
 ) {
     private val importer = AttachmentImporter(attachmentStore, scope, ioDispatcher)
+    private val pendingAttachmentLoaders = mutableListOf<suspend (File) -> AttachmentImport>()
     private val queuedPreparations = mutableMapOf<String, MutableSet<Job>>()
     private val mutableState = MutableStateFlow(AssistantOverlayState())
     val state: StateFlow<AssistantOverlayState> = mutableState.asStateFlow()
@@ -115,14 +116,17 @@ class AssistantOverlayController(
                 if (target != null && runCatching { store.open(target) }.isFailure) null else target
             }
             if (sessionId == null) {
+                synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.clear() }
                 mutableState.value = AssistantOverlayState(error = AssistantOverlayError.StartFailed)
                 startJob = null
                 return@launch
             }
             store.pin(sessionId)
+            val hasPendingAttachments = synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.isNotEmpty() }
             mutableState.value = AssistantOverlayState(
                 conversation = store.peek(sessionId) ?: ConversationState(),
                 sessionId = sessionId,
+                importingAttachment = hasPendingAttachments,
             )
             observeConversation(sessionId)
             loadMeta(sessionId)
@@ -148,10 +152,32 @@ class AssistantOverlayController(
     }
 
     fun attach(uri: Uri) {
+        attachWithLoader { root -> attachmentStore.import(uri, root) }
+    }
+
+    internal fun attachWithLoader(load: suspend (File) -> AttachmentImport) {
         val current = mutableState.value
-        val sessionId = current.sessionId ?: return
+        val sessionId = current.sessionId
+        if (sessionId == null) {
+            synchronized(pendingAttachmentLoaders) {
+                pendingAttachmentLoaders += load
+            }
+            mutableState.update { it.copy(importingAttachment = true, error = null) }
+            return
+        }
         val root = resolveAttachmentRoot(current.conversationCwd, homeDir)
-        importAttachment(sessionId, root) { attachmentStore.import(uri, root) }
+        importAttachment(sessionId, root) { load(root) }
+    }
+
+    private fun drainPendingAttachments(sessionId: String, root: File) {
+        val queued = synchronized(pendingAttachmentLoaders) {
+            if (pendingAttachmentLoaders.isEmpty()) emptyList()
+            else pendingAttachmentLoaders.toList().also { pendingAttachmentLoaders.clear() }
+        }
+        if (queued.isEmpty()) return
+        queued.forEach { load ->
+            importAttachment(sessionId, root) { load(root) }
+        }
     }
 
     fun removeAttachment(id: String) {
@@ -367,6 +393,7 @@ class AssistantOverlayController(
         startJob = null
         stateJob?.cancel()
         stateJob = null
+        synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.clear() }
         mutableState.value.sessionId?.let(store::unpin)
         mutableState.value = AssistantOverlayState()
     }
@@ -417,6 +444,7 @@ class AssistantOverlayController(
                     )
                 }
             }
+            drainPendingAttachments(sessionId, resolveAttachmentRoot(cwd, homeDir))
         }
     }
 

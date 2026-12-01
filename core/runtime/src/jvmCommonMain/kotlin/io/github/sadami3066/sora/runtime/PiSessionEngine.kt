@@ -268,7 +268,7 @@ class PiSessionEngine(
                 toolContext?.pluginDeferredTools
                     ?.invoke(binding)
                     ?.takeIf { it.isNotEmpty() }
-                    ?.let(::buildDeferredToolsSection)
+                    ?.let { list -> buildDeferredToolsSection(list, pluginsEnabled = toolContext.supportsPlugins) }
                     ?.let { mapOf("deferred_tools" to it) }
                     .orEmpty()
             } else {

@@ -1,8 +1,10 @@
 <resources>
     <string name="settings_chat">聊天设置</string>
     <string name="usage_habits_entry_mode">进入浮层时的行为</string>
+    <string name="usage_habits_entry_mode_subtitle">选“界面感知”会在打开浮层时自动截取当前屏幕</string>
     <string name="usage_habits_mode_voice">语音模式</string>
     <string name="usage_habits_mode_camera">拍照模式</string>
+    <string name="usage_habits_mode_screen_context">界面感知</string>
     <string name="usage_habits_mode_none">无</string>
     <string name="settings_group_ai">AI 与协作</string>
     <string name="settings_group_system">系统与能力</string>

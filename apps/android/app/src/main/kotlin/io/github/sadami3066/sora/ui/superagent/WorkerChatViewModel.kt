@@ -10,13 +10,11 @@ import io.github.sadami3066.sora.data.NormalizedImage
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.ModelOption
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import io.github.sadami3066.sora.runtime.WorkerSessionSnapshot
 import io.github.sadami3066.sora.runtime.WorkerStatus
@@ -46,7 +44,6 @@ internal data class WorkerChatUiState(
     val draft: SuperComposerDraftState = SuperComposerDraftState(),
     val attachmentRoot: File = File("/"),
     val isRemoteOnline: Boolean = true,
-    val pendingToolApproval: PendingToolApproval? = null,
     val models: List<ModelOption> = emptyList(),
     val thinkingLevels: List<ThinkingLevel> = listOf(ThinkingLevel.OFF),
     val error: String? = null,
@@ -82,17 +79,15 @@ internal class WorkerChatViewModel(
         combine(
             superRuntime.workers,
             superRuntime.blueprints,
-            superRuntime.pendingWorkerToolApprovals,
-        ) { workers, blueprints, toolApprovals ->
-            Triple(workers, blueprints, toolApprovals)
+        ) { workers, blueprints ->
+            workers to blueprints
         },
         superRuntime.observeWorkerSession(workerId),
         draftState,
         expandedStepIds,
         actionFlags,
-    ) { (workers, blueprints, toolApprovals), session, draft, expanded, flags ->
+    ) { (workers, blueprints), session, draft, expanded, flags ->
         val worker = workers.firstOrNull { it.workerId == workerId }
-        val pendingToolApproval = toolApprovals.firstOrNull { it.workerId == workerId }
         val selfDeviceId = superRuntime.selfDeviceId
         val isRemoteWorker = worker != null && !worker.isOnDevice(selfDeviceId)
         val isRemoteOnline = if (isRemoteWorker && blueprints.isNotEmpty()) {
@@ -126,7 +121,6 @@ internal class WorkerChatViewModel(
             draft = draft,
             attachmentRoot = root,
             isRemoteOnline = isRemoteOnline,
-            pendingToolApproval = pendingToolApproval,
             models = models,
             thinkingLevels = thinkingLevels,
             error = draft.localError ?: session.error,
@@ -360,16 +354,6 @@ internal class WorkerChatViewModel(
     fun answerQuestion(requestId: String, answers: List<QuestionAnswer>) {
         launchAction(strings.requestFailed) {
             superRuntime.answerWorkerQuestion(workerId, requestId, answers)
-        }
-    }
-
-    fun resolveToolApproval(
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String? = null,
-    ) {
-        launchAction(strings.requestFailed) {
-            superRuntime.resolveWorkerToolApproval(workerId, approvalId, decision, note)
         }
     }
 

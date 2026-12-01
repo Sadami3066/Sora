@@ -562,26 +562,13 @@ export class MockHostClient extends HostClient {
   }
 
   override async listApprovals(): Promise<HostPendingToolApprovalDto[]> {
-    const approvals: HostPendingToolApprovalDto[] = [];
-    for (const w of this.data.superState.workers) {
-      if (w.pendingApproval) approvals.push(clone(w.pendingApproval));
-    }
-    return approvals;
+    return [];
   }
 
   override async resolveApproval(
-    approvalId: string,
+    _approvalId: string,
     _decision: ToolApprovalDecision,
   ): Promise<HostHealthDto> {
-    for (const w of this.data.superState.workers) {
-      if (w.pendingApproval?.id === approvalId) {
-        w.pendingApproval = null;
-        w.status = "done";
-        w.lastSummary = "已获得授权并完成传输。";
-        const detail = this.data.workerDetails[w.workerId];
-        if (detail) detail.worker = clone(w);
-      }
-    }
     this.emit({ type: "approvals_changed" });
     this.emit({ type: "super_state_changed" });
     return okHealth();

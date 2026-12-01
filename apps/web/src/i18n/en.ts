@@ -454,6 +454,7 @@ export const en: Record<I18nKey, string> = {
   "super.hostCurrent": "Active host",
   "super.hostSwitching": "Switching Super host…",
   "super.hostOfflineBanner": "Super host \"{name}\" is offline. Viewing cached history.",
+  "super.workerOfflineBanner": "Target device is currently offline. Waiting to reconnect…",
   "super.hostOfflinePlaceholder": "Super host is offline — messaging is paused",
   "super.hostRetry": "Retry",
   "super.hostSwitchAction": "Switch host",
@@ -649,6 +650,7 @@ export const en: Record<I18nKey, string> = {
 
   "enum.worker.queued": "Queued",
   "enum.worker.running": "Running",
+  "enum.worker.reconnecting": "Reconnecting…",
   "enum.worker.waiting": "Needs confirmation",
   "enum.worker.stalled": "No recent progress",
   "enum.worker.idle": "Completed",

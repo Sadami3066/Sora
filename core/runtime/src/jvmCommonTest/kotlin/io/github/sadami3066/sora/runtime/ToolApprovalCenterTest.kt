@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,7 +102,6 @@ class ToolApprovalCenterTest {
         val job = async {
             center.requestApproval(
                 sessionId = "s3",
-                workerId = "wrk-1",
                 toolCallId = "tc1",
                 toolName = "write",
                 riskLevel = ToolRiskLevel.OUTSIDE_WORKSPACE,
@@ -113,9 +111,8 @@ class ToolApprovalCenterTest {
                 signal = signal,
             )
         }
-        val pending = withTimeout(2_000) { center.pending.first { it.isNotEmpty() } }.single()
+        withTimeout(2_000) { center.pending.first { it.isNotEmpty() } }.single()
         started.complete(Unit)
-        assertFalse(pending.workerId.isNullOrBlank())
         signal.abort("user stopped")
         assertEquals(ToolApprovalOutcome.Cancelled, withTimeout(2_000) { job.await() })
         assertTrue(center.pending.value.isEmpty())

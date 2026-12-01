@@ -1019,6 +1019,33 @@ class AssistantOverlayControllerTest {
         controller.reset()
     }
 
+    @Test
+    fun attachBeforeSessionReadyQueuesAndImportsOnceStartCompletes() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            histories = mapOf("session-1" to emptyList())
+            sessions = listOf(session("session-1"))
+        }
+        val expectedRef = ref(id = "screen-1", name = "screen.png")
+        val controller = controller(
+            runtime = runtime,
+            active = "session-1",
+            scope = CoroutineScope(SupervisorJob() + dispatcher),
+        )
+
+        // Attach before sessionId is populated
+        controller.attachWithLoader { AttachmentImport.Imported(expectedRef) }
+        assertNull(controller.state.value.sessionId)
+        assertTrue(controller.state.value.importingAttachment)
+
+        controller.start()
+        runCurrent()
+
+        assertEquals("session-1", controller.state.value.sessionId)
+        assertEquals(listOf(expectedRef), controller.state.value.attachments)
+        assertFalse(controller.state.value.importingAttachment)
+        controller.reset()
+    }
+
     private class FakeAttachmentStore : AttachmentStore {
         val deletedPaths = mutableListOf<String>()
 

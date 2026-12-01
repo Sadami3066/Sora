@@ -6,7 +6,6 @@ import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionOption
@@ -23,8 +22,6 @@ import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalReason
-import io.github.sadami3066.sora.runtime.ToolRiskLevel
 import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.runtime.WorkerArtifactRef
 import io.github.sadami3066.sora.runtime.WorkerCardRef
@@ -135,6 +132,7 @@ object SuperWireCodec {
         put("cards", buildJsonArray { record.cards.forEach { add(encodeCardRef(it)) } })
         record.pendingQuestion?.let { put("pendingQuestion", encodePendingQuestion(it)) }
         put("remoteLastSeq", record.remoteLastSeq)
+        if (record.linkOffline) put("linkOffline", true)
     }
 
     fun decodeWorkerRecord(obj: JsonObject): WorkerRunRecord? {
@@ -169,6 +167,7 @@ object SuperWireCodec {
             cards = (obj["cards"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::decodeCardRef) }.orEmpty(),
             pendingQuestion = (obj["pendingQuestion"] as? JsonObject)?.let(::decodePendingQuestion),
             remoteLastSeq = obj.long("remoteLastSeq") ?: 0L,
+            linkOffline = obj.bool("linkOffline") ?: false,
         )
     }
 
@@ -341,48 +340,6 @@ object SuperWireCodec {
         workerCompactionOverrideEnabled = obj.bool("workerCompactionOverrideEnabled"),
         workerCompactionTriggerPercent = obj.int("workerCompactionTriggerPercent"),
     )
-
-    fun encodePendingToolApproval(approval: PendingToolApproval): JsonObject = buildJsonObject {
-        put("id", approval.id)
-        put("sessionId", approval.sessionId)
-        approval.workerId?.let { put("workerId", it) }
-        put("toolCallId", approval.toolCallId)
-        put("toolName", approval.toolName)
-        put("riskLevel", approval.riskLevel.wire)
-        put("reason", approval.reason.wire)
-        approval.command?.let { put("command", it) }
-        approval.path?.let { put("path", it) }
-        approval.workspaceRoot?.let { put("workspaceRoot", it) }
-        put("detail", approval.detail)
-        put("createdAt", approval.createdAt)
-    }
-
-    fun decodePendingToolApproval(obj: JsonObject): PendingToolApproval? {
-        val id = obj.str("id") ?: return null
-        val sessionId = obj.str("sessionId") ?: return null
-        val toolCallId = obj.str("toolCallId") ?: return null
-        val toolName = obj.str("toolName") ?: return null
-        val riskWire = obj.str("riskLevel") ?: ToolRiskLevel.STANDARD.wire
-        val riskLevel = ToolRiskLevel.entries.firstOrNull { it.wire.equals(riskWire, ignoreCase = true) }
-            ?: ToolRiskLevel.STANDARD
-        val reasonWire = obj.str("reason") ?: ToolApprovalReason.COMMAND_EXECUTION.wire
-        val reason = ToolApprovalReason.entries.firstOrNull { it.wire.equals(reasonWire, ignoreCase = true) }
-            ?: ToolApprovalReason.COMMAND_EXECUTION
-        return PendingToolApproval(
-            id = id,
-            sessionId = sessionId,
-            workerId = obj.str("workerId"),
-            toolCallId = toolCallId,
-            toolName = toolName,
-            riskLevel = riskLevel,
-            reason = reason,
-            command = obj.str("command"),
-            path = obj.str("path"),
-            workspaceRoot = obj.str("workspaceRoot"),
-            detail = obj.str("detail").orEmpty(),
-            createdAt = obj.long("createdAt") ?: 0L,
-        )
-    }
 
     fun encodeTimerItem(item: SuperTimerItem): JsonObject = buildJsonObject {
         put("id", item.id)

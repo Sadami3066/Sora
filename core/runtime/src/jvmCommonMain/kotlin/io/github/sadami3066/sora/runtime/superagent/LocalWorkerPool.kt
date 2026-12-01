@@ -8,7 +8,6 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionCenter
@@ -18,7 +17,6 @@ import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.SuperRuntimeSettings
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalCenter
 import io.github.sadami3066.sora.runtime.ToolResultDetails
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.WorkerArtifactRef
@@ -161,14 +159,10 @@ class LocalWorkerPool(
     private val inspectExtrasProvider: suspend (workerId: String, sdkSessionId: String?) -> WorkerInspectExtras = { _, _ ->
         WorkerInspectExtras()
     },
-    private val toolApprovalCenter: ToolApprovalCenter = ToolApprovalCenter(),
     private val deviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
 ) {
     val approvalCenter = QuestionCenter()
     val workers: StateFlow<List<WorkerRunRecord>> = taskStore.workers
-    val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> = toolApprovalCenter.pending
-        .map { list -> list.filter { !it.workerId.isNullOrBlank() || sessionToWorker.containsKey(it.sessionId) } }
-        .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
 
     private val _progressEvents = MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = PROGRESS_BUFFER)
     val progressEvents: SharedFlow<WorkerProgressEvent> = _progressEvents.asSharedFlow()
@@ -187,7 +181,6 @@ class LocalWorkerPool(
     private val sessionFlows = ConcurrentHashMap<String, MutableStateFlow<WorkerSessionSnapshot>>()
     private val pendingQueue = ArrayDeque<QueuedExecution>()
     private var previousQuestions = emptyMap<String, PendingQuestion>()
-    private var previousToolApprovals = emptyMap<String, PendingToolApproval>()
 
     private data class QueuedExecution(
         val workerId: String,
@@ -201,13 +194,6 @@ class LocalWorkerPool(
     private data class PendingWorkerFollowUp(
         val message: String,
         val silentPolling: Boolean,
-    )
-
-    private data class ResolvedApproval(
-        val workerId: String,
-        val botId: String,
-        val updatedRecord: WorkerRunRecord,
-        val queuedFollowUps: List<PendingWorkerFollowUp>,
     )
 
     private class WorkerSlotRuntime(
@@ -247,12 +233,6 @@ class LocalWorkerPool(
         val nextUiId: AtomicLong = AtomicLong(100_000L),
     )
 
-    fun resolveToolApproval(
-        approvalId: String,
-        decision: io.github.sadami3066.sora.runtime.ToolApprovalDecision,
-        note: String? = null,
-    ): Boolean = toolApprovalCenter.resolve(approvalId, decision, note)
-
     suspend fun initialize() = withContext(ioDispatcher) {
         if (initialized.get()) return@withContext
         initMutex.withLock {
@@ -264,11 +244,6 @@ class LocalWorkerPool(
             scope.launch {
                 approvalCenter.pending.collect { pending ->
                     onApprovalPendingChanged(pending)
-                }
-            }
-            scope.launch {
-                toolApprovalCenter.pending.collect { pending ->
-                    onToolApprovalPendingChanged(pending)
                 }
             }
             initialized.set(true)
@@ -762,7 +737,6 @@ class LocalWorkerPool(
 
         val sessionIdToClean = handleToAbort?.sessionId
         questionToCancel?.let { approvalCenter.cancel(it.requestId) }
-        toolApprovalCenter.cancelForWorker(workerId)
         handleToAbort?.abort()
         turnJobToCancel?.cancel()
         if (!sessionIdToClean.isNullOrBlank()) {
@@ -817,11 +791,8 @@ class LocalWorkerPool(
         }
 
         slot.handle?.sessionId?.let { sid ->
-            toolApprovalCenter.cancelForSession(sid)
-            toolApprovalCenter.clearSessionGrants(sid)
             onWorkerSessionCleanup(sid)
         }
-        toolApprovalCenter.cancelForWorker(workerId)
         try {
             onWorkerDeleted(workerId)
         } catch (cancelled: CancellationException) {
@@ -1882,7 +1853,6 @@ class LocalWorkerPool(
     }
 
     private suspend fun finalizeTurnSuccess(slot: WorkerSlotRuntime, handle: SessionHandle) {
-        toolApprovalCenter.cancelForWorker(slot.workerId)
         val nowMs = clock()
         val finalText = handle.lastAssistantText()
             ?.takeIf { it.isNotBlank() }
@@ -1983,7 +1953,6 @@ class LocalWorkerPool(
     }
 
     private suspend fun finalizeTurnFailure(slot: WorkerSlotRuntime, errorMessage: String) {
-        toolApprovalCenter.cancelForWorker(slot.workerId)
         val nowMs = clock()
         val activeHandle = poolMutex.withLock { slot.handle }
         val committed = activeHandle?.let { readHistorySafely(it, slot.workerId) }
@@ -2378,9 +2347,7 @@ class LocalWorkerPool(
                 slot.questionEscalationJob?.cancel()
                 slot.questionEscalationJob = null
                 slot.questionEscalatedToSuper = false
-                val nextStatus = if (hasActiveToolApprovalLocked(slot)) {
-                    WorkerStatus.WAITING_INPUT
-                } else if (slot.turnJob?.isActive == true && !slot.abortedByUser) {
+                val nextStatus = if (slot.turnJob?.isActive == true && !slot.abortedByUser) {
                     WorkerStatus.RUNNING
                 } else {
                     slot.record.status
@@ -2469,91 +2436,6 @@ class LocalWorkerPool(
                         put("questions", encodeQuestions(pq))
                     },
                     terminal = false,
-                )
-            }
-        }
-    }
-
-    private fun hasActiveToolApprovalLocked(
-        slot: WorkerSlotRuntime,
-        current: List<PendingToolApproval> = toolApprovalCenter.pending.value,
-    ): Boolean {
-        val sid = slot.handle?.sessionId
-        return current.any { it.workerId == slot.workerId || (sid != null && it.sessionId == sid) }
-    }
-
-    private suspend fun onToolApprovalPendingChanged(current: List<PendingToolApproval>) {
-        val byId = current.associateBy { it.id }
-        val resolvedEntries = previousToolApprovals.filterKeys { it !in byId }
-        val added = byId.filterKeys { it !in previousToolApprovals }
-        previousToolApprovals = byId
-
-        for ((_, prev) in resolvedEntries) {
-            val mappedWorkerId = prev.workerId ?: sessionToWorker[prev.sessionId] ?: continue
-            val resolved = poolMutex.withLock {
-                val slot = slots[mappedWorkerId] ?: return@withLock null
-                if (slot.activeQuestion != null || hasActiveToolApprovalLocked(slot, current)) {
-                    return@withLock null
-                }
-                val nowMs = clock()
-                val nextStatus = if (slot.turnJob?.isActive == true && !slot.abortedByUser) {
-                    WorkerStatus.RUNNING
-                } else {
-                    slot.record.status
-                }
-                val updated = slot.record.copy(
-                    status = nextStatus,
-                    updatedAt = nowMs,
-                    lastProgressAt = nowMs,
-                )
-                slot.record = updated
-                writeMetaFile(updated)
-                val queuedFollowUps = if (nextStatus != WorkerStatus.WAITING_INPUT && slot.pendingFollowUps.isNotEmpty()) {
-                    slot.pendingFollowUps.toList().also { slot.pendingFollowUps.clear() }
-                } else {
-                    emptyList()
-                }
-                ResolvedApproval(slot.workerId, slot.botId, updated, queuedFollowUps)
-            }
-            if (resolved != null) {
-                taskStore.upsertWorker(resolved.updatedRecord)
-                if (resolved.updatedRecord.status == WorkerStatus.RUNNING) {
-                    resetStallWatchdog(resolved.workerId)
-                }
-                _progressEvents.tryEmit(
-                    WorkerProgressEvent.StatusChanged(
-                        resolved.workerId,
-                        resolved.updatedRecord.status,
-                        resolved.updatedRecord.activeStepText,
-                    ),
-                )
-                dispatchPendingFollowUps(resolved.workerId, resolved.queuedFollowUps)
-            }
-        }
-
-        for ((_, approval) in added) {
-            val mappedWorkerId = approval.workerId ?: sessionToWorker[approval.sessionId] ?: continue
-            val (botId, updatedRecord) = poolMutex.withLock {
-                val slot = slots[mappedWorkerId] ?: return@withLock null to null
-                val nowMs = clock()
-                slot.watchdogJob?.cancel()
-                slot.watchdogJob = null
-                slot.questionEscalationJob?.cancel()
-                slot.questionEscalationJob = null
-                slot.questionEscalatedToSuper = false
-                val updated = slot.record.copy(
-                    status = WorkerStatus.WAITING_INPUT,
-                    updatedAt = nowMs,
-                    lastProgressAt = nowMs,
-                )
-                slot.record = updated
-                writeMetaFile(updated)
-                slot.botId to updated
-            }
-            if (botId != null && updatedRecord != null) {
-                taskStore.upsertWorker(updatedRecord)
-                _progressEvents.tryEmit(
-                    WorkerProgressEvent.StatusChanged(mappedWorkerId, WorkerStatus.WAITING_INPUT, updatedRecord.activeStepText),
                 )
             }
         }
@@ -3008,6 +2890,13 @@ class LocalWorkerPool(
             error = error,
         )
     }
+
+    private data class ResolvedApproval(
+        val workerId: String,
+        val botId: String,
+        val updatedRecord: WorkerRunRecord,
+        val queuedFollowUps: List<PendingWorkerFollowUp>,
+    )
 
     companion object {
         const val LOCAL_CALLER = "local"

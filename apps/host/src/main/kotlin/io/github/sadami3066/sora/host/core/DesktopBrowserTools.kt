@@ -203,20 +203,35 @@ private val browserToolParameters: JsonObject = buildJsonObject {
 fun desktopBrowserTools(
     bridge: DesktopBrowserBridgeClient,
     binding: SessionBinding,
-    toolApprovalCenter: ToolApprovalCenter,
-    workerIdProvider: () -> String? = { null },
+    approvalPolicy: ToolApprovalPolicy,
     isAllowed: () -> Boolean = { true },
     autoApprove: suspend () -> Boolean = { false },
 ): List<CodingTool> {
     if (!bridge.isAvailable() || !isAllowed()) return emptyList()
-    return listOf(desktopBrowserTool(bridge, binding, toolApprovalCenter, workerIdProvider, isAllowed, autoApprove))
+    return listOf(desktopBrowserTool(bridge, binding, approvalPolicy, isAllowed, autoApprove))
 }
+
+fun desktopBrowserTools(
+    bridge: DesktopBrowserBridgeClient,
+    binding: SessionBinding,
+    toolApprovalCenter: ToolApprovalCenter,
+    isAllowed: () -> Boolean = { true },
+    autoApprove: suspend () -> Boolean = { false },
+): List<CodingTool> = desktopBrowserTools(
+    bridge = bridge,
+    binding = binding,
+    approvalPolicy = ToolApprovalPolicy.Interactive(
+        modeProvider = { PermissionMode.ASK_COMMANDS },
+        toolApprovalCenter = toolApprovalCenter,
+    ),
+    isAllowed = isAllowed,
+    autoApprove = autoApprove,
+)
 
 fun desktopBrowserTool(
     bridge: DesktopBrowserBridgeClient,
     binding: SessionBinding,
-    toolApprovalCenter: ToolApprovalCenter,
-    workerIdProvider: () -> String? = { null },
+    approvalPolicy: ToolApprovalPolicy,
     isAllowed: () -> Boolean = { true },
     autoApprove: suspend () -> Boolean = { false },
 ): CodingTool = CodingTool(
@@ -224,6 +239,10 @@ fun desktopBrowserTool(
     label = "browser",
     description = "Control the Sora Desktop built-in browser live in the user's visible side panel. Always prefer this built-in browser tool over launching external Playwright/Puppeteer/headless browser scripts when interacting with web pages so the user can watch and collaborate live. Start with action=navigate(url) or action=snapshot() to inspect interactive elements (with numeric ref IDs), then use click/type/press/scroll/screenshot.",
     parameters = browserToolParameters,
+    promptSnippet = "Interact with live web pages in Sora Desktop's built-in browser panel",
+    promptGuidelines = listOf(
+        "Prefer browser(action=navigate|snapshot|click|type|screenshot) over spawning external headless browser scripts when driving live web pages.",
+    ),
     execute = { callId, args, signal, _ ->
         signal?.throwIfAborted()
         if (!isAllowed()) {
@@ -232,19 +251,25 @@ fun desktopBrowserTool(
                 isError = true,
             )
         }
+        val effectiveAutoApprove = approvalPolicy == ToolApprovalPolicy.Autonomous || autoApprove()
         val sanitizedArgs = buildJsonObject {
             for ((k, v) in args) {
                 if (k != "approved") put(k, v)
             }
-            if (autoApprove()) {
+            if (effectiveAutoApprove) {
                 put("approved", true)
             }
         }
         var response = bridge.postAction(sanitizedArgs)
         val needsApproval = (response["permissionRequired"] as? JsonPrimitive)?.booleanOrNull == true
         if (needsApproval) {
-            val sessionId = binding.current()?.sessionId.orEmpty()
             val origin = (response["origin"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val interactive = approvalPolicy as? ToolApprovalPolicy.Interactive
+                ?: return@CodingTool textResult(
+                    "Browser action requires explicit origin permission for $origin.",
+                    isError = true,
+                )
+            val sessionId = binding.current()?.sessionId.orEmpty()
             val reasonText = (response["reason"] as? JsonPrimitive)?.contentOrNull
                 ?: "Allow browser access to $origin"
             if (sessionId.isBlank()) {
@@ -253,9 +278,8 @@ fun desktopBrowserTool(
                     isError = true,
                 )
             }
-            val outcome = toolApprovalCenter.requestApproval(
+            val outcome = interactive.toolApprovalCenter.requestApproval(
                 sessionId = sessionId,
-                workerId = workerIdProvider(),
                 toolCallId = callId,
                 toolName = "browser",
                 riskLevel = ToolRiskLevel.STANDARD,

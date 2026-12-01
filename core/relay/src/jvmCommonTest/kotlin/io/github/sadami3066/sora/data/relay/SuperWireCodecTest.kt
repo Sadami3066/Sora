@@ -4,7 +4,6 @@ import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.ModelConfig
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.SuperHostSnapshotData
 import io.github.sadami3066.sora.runtime.SuperRouterExport
 import io.github.sadami3066.sora.runtime.SuperRuntime
@@ -15,8 +14,6 @@ import io.github.sadami3066.sora.runtime.SuperTimerExport
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalReason
-import io.github.sadami3066.sora.runtime.ToolRiskLevel
 import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.runtime.superagent.SuperThreadEngine
@@ -65,7 +62,8 @@ class SuperWireCodecTest {
                     deviceId = "dev-pc",
                     deviceName = "Workstation",
                     title = "Build project",
-                    status = WorkerStatus.IDLE,
+                    status = WorkerStatus.RUNNING,
+                    linkOffline = true,
                 ),
             ),
             timers = listOf(
@@ -91,6 +89,7 @@ class SuperWireCodecTest {
         assertEquals(original.canonicalWhitelist, decoded.canonicalWhitelist)
         assertEquals(1, decoded.canonicalWorkers.size)
         assertEquals("wrk-1", decoded.canonicalWorkers.first().workerId)
+        assertTrue(decoded.canonicalWorkers.first().linkOffline)
         assertEquals(1, decoded.timers.size)
         assertEquals("Morning Brief", decoded.timers.first().name)
     }
@@ -189,7 +188,7 @@ class SuperWireCodecTest {
     }
 
     @Test
-    fun settingsPatchPendingApprovalAndTimersRoundTrip() {
+    fun settingsPatchAndTimersRoundTrip() {
         val patch = SuperSettingsPatch(
             maxConcurrentWorkers = 6,
             questionTimeoutMs = 90 * 60_000L,
@@ -198,23 +197,6 @@ class SuperWireCodecTest {
         )
         val decodedPatch = SuperWireCodec.decodeSettingsPatch(SuperWireCodec.encodeSettingsPatch(patch))
         assertEquals(patch, decodedPatch)
-
-        val approval = PendingToolApproval(
-            id = "appr-1",
-            sessionId = "worker:wrk-1",
-            workerId = "wrk-1",
-            toolCallId = "tc-9",
-            toolName = "bash",
-            riskLevel = ToolRiskLevel.DESTRUCTIVE,
-            reason = ToolApprovalReason.COMMAND_EXECUTION,
-            command = "rm -rf /tmp/demo",
-            detail = "Run shell command",
-            createdAt = 1_700_000_000_000L,
-        )
-        val decodedApproval = SuperWireCodec.decodePendingToolApproval(
-            SuperWireCodec.encodePendingToolApproval(approval),
-        )
-        assertEquals(approval, decodedApproval)
 
         val timer = SuperTimerItem(
             id = "tmr-1",

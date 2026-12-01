@@ -12,7 +12,6 @@ import io.github.sadami3066.sora.data.relay.SuperWireCodec
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperCallerContext
@@ -28,7 +27,6 @@ import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerCardRef
 import io.github.sadami3066.sora.runtime.WorkerInspectResult
 import io.github.sadami3066.sora.runtime.WorkerProgressEvent
@@ -148,12 +146,6 @@ class UnifiedSuperRuntime(
     override val pendingWorkerQuestions: StateFlow<List<PendingQuestion>> = useRemoteFlow
         .flatMapLatest { remote ->
             if (remote) remoteClient.pendingWorkerQuestions else localOrchestrator.pendingWorkerQuestions
-        }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    override val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> = useRemoteFlow
-        .flatMapLatest { remote ->
-            if (remote) remoteClient.pendingWorkerToolApprovals else localOrchestrator.pendingWorkerToolApprovals
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -290,16 +282,6 @@ class UnifiedSuperRuntime(
     override suspend fun dismissWorkerQuestion(workerId: String, requestId: String) {
         ensureWritable()
         delegate().dismissWorkerQuestion(workerId, requestId)
-    }
-
-    override suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
-        ensureWritable()
-        return delegate().resolveWorkerToolApproval(workerId, approvalId, decision, note)
     }
 
     override suspend fun stopWorker(workerId: String) {

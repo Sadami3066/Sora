@@ -37,6 +37,8 @@ sealed interface RemoteStreamClosed {
 
     data class PeerOffline(val deviceId: String) : RemoteStreamClosed
 
+    data class PeerReconnected(val deviceId: String) : RemoteStreamClosed
+
     data class RouteRejected(val routeId: String, val code: String, val message: String) : RemoteStreamClosed
 }
 

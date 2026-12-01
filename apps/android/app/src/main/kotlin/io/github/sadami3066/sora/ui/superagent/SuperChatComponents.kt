@@ -53,10 +53,8 @@ import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.SoraColors
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SessionUsage
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.ui.common.BotAvatar
@@ -200,9 +198,13 @@ internal fun ActiveWorkersStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             workers.forEach { worker ->
-                val stepOrStatus = worker.activeStepText
-                    ?.takeIf { it.isNotBlank() }
-                    ?: workerStatusLabel(worker.status)
+                val stepOrStatus = if (worker.linkOffline) {
+                    workerStatusLabel(worker.status, linkOffline = true)
+                } else {
+                    worker.activeStepText
+                        ?.takeIf { it.isNotBlank() }
+                        ?: workerStatusLabel(worker.status)
+                }
                 val label = buildString {
                     append(
                         worker.title.takeIf { it.isNotBlank() && it != worker.workerId }
@@ -237,7 +239,7 @@ internal fun ActiveWorkersStrip(
                             avatar = worker.botAvatar,
                             size = 22.dp,
                         )
-                        if (worker.status == WorkerStatus.RUNNING) {
+                        if (worker.status == WorkerStatus.RUNNING && !worker.linkOffline) {
                             DdSpinner(
                                 color = colors.accent,
                                 size = 11.dp,
@@ -248,7 +250,7 @@ internal fun ActiveWorkersStrip(
                                 Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(workerStatusColor(worker.status, colors)),
+                                    .background(workerStatusColor(worker.status, colors, linkOffline = worker.linkOffline)),
                             )
                         }
                         Text(
@@ -350,114 +352,34 @@ internal fun WorkerApprovalBanner(
 }
 
 @Composable
-internal fun WorkerToolApprovalBanner(
-    worker: WorkerRunRecord?,
-    approval: PendingToolApproval,
-    selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
-    onOpenWorkerMonitor: ((String) -> Unit)? = null,
-    onResolve: (ToolApprovalDecision) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = soraColors()
-    val botLabel = buildString {
-        append(worker?.botName?.ifBlank { approval.workerId ?: "Worker" } ?: (approval.workerId ?: "Worker"))
-        if (worker != null && !worker.isOnDevice(selfDeviceId) && worker.deviceName.isNotBlank()) {
-            append(" · ")
-            append(worker.deviceName)
+internal fun workerStatusLabel(status: WorkerStatus, linkOffline: Boolean = false): String =
+    if (linkOffline) {
+        stringResource(R.string.super_worker_status_reconnecting)
+    } else {
+        stringResource(
+            when (status) {
+                WorkerStatus.QUEUED -> R.string.super_worker_status_queued
+                WorkerStatus.RUNNING -> R.string.super_worker_status_running
+                WorkerStatus.WAITING_INPUT -> R.string.super_worker_status_waiting
+                WorkerStatus.STALLED -> R.string.super_worker_status_stalled
+                WorkerStatus.IDLE -> R.string.super_worker_status_idle
+                WorkerStatus.FAILED -> R.string.super_worker_status_failed
+            },
+        )
+    }
+
+internal fun workerStatusColor(status: WorkerStatus, colors: SoraColors, linkOffline: Boolean = false): Color =
+    if (linkOffline) {
+        colors.warning
+    } else {
+        when (status) {
+            WorkerStatus.QUEUED,
+            WorkerStatus.RUNNING,
+            WorkerStatus.WAITING_INPUT,
+            -> colors.accent
+
+            WorkerStatus.STALLED -> colors.warning
+            WorkerStatus.FAILED -> colors.danger
+            WorkerStatus.IDLE -> colors.success
         }
     }
-    val detailText = approval.detail.ifBlank { approval.command ?: approval.path ?: "" }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 780.dp)
-            .clip(DdShapes.Card)
-            .background(colors.raised)
-            .border(1.dp, colors.hairline.copy(alpha = DdAlpha.Secondary), DdShapes.Card)
-            .padding(DdSpacing.Md)
-            .testTag("super_worker_tool_approval_${approval.id}"),
-        verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
-        ) {
-            if (worker != null) {
-                BotAvatar(
-                    name = worker.botName,
-                    avatar = worker.botAvatar,
-                    size = 24.dp,
-                )
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.super_worker_tool_approval_title, botLabel, approval.toolName),
-                    style = DdType.label,
-                    color = colors.ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (detailText.isNotBlank()) {
-                    Text(
-                        text = detailText,
-                        style = DdType.bodySmall,
-                        color = colors.inkSecondary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (onOpenWorkerMonitor != null && approval.workerId != null) {
-                DdTextAction(
-                    text = stringResource(R.string.super_chat_worker_approval_open),
-                    onClick = { onOpenWorkerMonitor(approval.workerId!!) },
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(DdSpacing.Md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DdTextAction(
-                text = stringResource(R.string.super_tool_approve_once),
-                onClick = { onResolve(ToolApprovalDecision.ALLOW_ONCE) },
-                color = colors.accent,
-            )
-            DdTextAction(
-                text = stringResource(R.string.super_tool_approve_session),
-                onClick = { onResolve(ToolApprovalDecision.ALLOW_SESSION) },
-                color = colors.ink,
-            )
-            DdTextAction(
-                text = stringResource(R.string.super_tool_deny),
-                onClick = { onResolve(ToolApprovalDecision.DENY) },
-                color = colors.danger,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun workerStatusLabel(status: WorkerStatus): String = stringResource(
-    when (status) {
-        WorkerStatus.QUEUED -> R.string.super_worker_status_queued
-        WorkerStatus.RUNNING -> R.string.super_worker_status_running
-        WorkerStatus.WAITING_INPUT -> R.string.super_worker_status_waiting
-        WorkerStatus.STALLED -> R.string.super_worker_status_stalled
-        WorkerStatus.IDLE -> R.string.super_worker_status_idle
-        WorkerStatus.FAILED -> R.string.super_worker_status_failed
-    },
-)
-
-internal fun workerStatusColor(status: WorkerStatus, colors: SoraColors): Color = when (status) {
-    WorkerStatus.QUEUED,
-    WorkerStatus.RUNNING,
-    WorkerStatus.WAITING_INPUT,
-    -> colors.accent
-
-    WorkerStatus.STALLED -> colors.warning
-    WorkerStatus.FAILED -> colors.danger
-    WorkerStatus.IDLE -> colors.success
-}

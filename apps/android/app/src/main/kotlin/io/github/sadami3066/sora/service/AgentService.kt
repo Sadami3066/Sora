@@ -447,6 +447,7 @@ class AgentService : Service() {
             virtualScreenProvider = { VirtualScreenRuntime.engine() },
             onOpenApp = { AppVisibility.bringToFront(this) },
             processDetail = { processDetailRef.get() },
+            captureGate = graph.floatingWindowCaptureGate,
         )
         floatingWindow = controller
         controller.start()

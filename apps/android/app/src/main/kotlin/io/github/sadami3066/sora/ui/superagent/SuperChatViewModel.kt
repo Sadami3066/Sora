@@ -21,7 +21,6 @@ import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
@@ -33,7 +32,6 @@ import io.github.sadami3066.sora.runtime.SuperSwitchHostResult
 import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.ToolResultPayload
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.WorkerCardRef
@@ -82,7 +80,6 @@ internal data class SuperChatUiState(
     val workers: List<WorkerRunRecord> = emptyList(),
     val activeWorkers: List<WorkerRunRecord> = emptyList(),
     val pendingWorkerApprovals: List<Pair<WorkerRunRecord, PendingQuestion>> = emptyList(),
-    val pendingWorkerToolApprovals: List<Pair<WorkerRunRecord?, PendingToolApproval>> = emptyList(),
     val enabledTeamCount: Int = 0,
     val presentedCards: Map<String, PresentedCardRef> = emptyMap(),
     val draft: SuperComposerDraftState = SuperComposerDraftState(),
@@ -135,9 +132,8 @@ internal class SuperChatViewModel(
             modelRefreshTick,
             superRuntime.hostStatus,
             remoteCatalog,
-            superRuntime.pendingWorkerToolApprovals,
-        ) { expanded, tick, hostStatus, catalog, toolApprovals ->
-            UiExtras(expanded, tick, hostStatus, catalog, toolApprovals)
+        ) { expanded, tick, hostStatus, catalog ->
+            UiExtras(expanded, tick, hostStatus, catalog)
         },
     ) { thread, workers, blueprints, draft, extras ->
         buildUiState(
@@ -148,7 +144,6 @@ internal class SuperChatViewModel(
             expanded = extras.expanded,
             hostStatus = extras.hostStatus,
             remoteCatalog = extras.remoteCatalog,
-            toolApprovals = extras.toolApprovals,
         )
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, SuperChatUiState())
 
@@ -157,7 +152,6 @@ internal class SuperChatViewModel(
         val tick: Long,
         val hostStatus: SuperHostStatus,
         val remoteCatalog: SuperModelCatalog?,
-        val toolApprovals: List<PendingToolApproval>,
     )
 
     fun updateStrings(next: ConversationStrings) {
@@ -445,17 +439,6 @@ internal class SuperChatViewModel(
         }
     }
 
-    fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String? = null,
-    ) {
-        launchAction(strings.requestFailed) {
-            superRuntime.resolveWorkerToolApproval(workerId, approvalId, decision, note)
-        }
-    }
-
     fun archiveAndReset() {
         draftState.update {
             it.copy(
@@ -496,7 +479,6 @@ internal class SuperChatViewModel(
         expanded: Set<Long>,
         hostStatus: SuperHostStatus,
         remoteCatalog: SuperModelCatalog?,
-        toolApprovals: List<PendingToolApproval>,
     ): SuperChatUiState {
         val displayMessages = applyExpandedStepOverrides(thread.messages, expanded)
         val mergedCards = mergePresentedCards(
@@ -507,10 +489,6 @@ internal class SuperChatViewModel(
         val activeWorkers = workers.filter { it.status.isActive }.sortedByDescending { it.updatedAt }
         val approvals = workers.mapNotNull { worker ->
             worker.pendingQuestion?.let { question -> worker to question }
-        }
-        val workersById = workers.associateBy { it.workerId }
-        val mappedToolApprovals = toolApprovals.map { approval ->
-            approval.workerId?.let { workersById[it] } to approval
         }
         val models = if (thread.providerId.isNotBlank()) {
             remoteCatalog?.modelsByProvider?.get(thread.providerId) ?: providers.models(thread.providerId)
@@ -527,7 +505,6 @@ internal class SuperChatViewModel(
             workers = workers,
             activeWorkers = activeWorkers,
             pendingWorkerApprovals = approvals,
-            pendingWorkerToolApprovals = mappedToolApprovals,
             enabledTeamCount = blueprints.count { it.enabledInSuper },
             presentedCards = mergedCards,
             draft = draft,

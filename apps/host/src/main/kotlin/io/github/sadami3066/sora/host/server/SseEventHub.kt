@@ -213,9 +213,8 @@ internal class SseEventHub(
             combine(
                 controller.toolApprovalCenter.pending,
                 controller.toolApprovalCenter.interrupted,
-                controller.superApprovalsFlow,
-            ) { local, interrupted, remote ->
-                (local + interrupted + remote).distinctBy { it.id }
+            ) { local, interrupted ->
+                (local + interrupted).distinctBy { it.id }
             }.drop(1).collect { list ->
                 publish(
                     "approvals_changed",

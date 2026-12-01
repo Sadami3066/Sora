@@ -257,7 +257,6 @@ data class AnswerQuestionRequest(
 data class PendingToolApprovalDto(
     val id: String,
     val sessionId: String,
-    val workerId: String? = null,
     val toolCallId: String,
     val toolName: String,
     val riskLevel: String,
@@ -645,8 +644,8 @@ data class WorkerDto(
     val deviceName: String? = null,
     val isRemote: Boolean = false,
     val isLocalDevice: Boolean = true,
+    val linkOffline: Boolean = false,
     val pendingQuestion: PendingQuestionDto? = null,
-    val pendingApproval: PendingToolApprovalDto? = null,
     val steps: List<WorkerStepDto> = emptyList(),
 )
 
@@ -1215,7 +1214,6 @@ internal fun AssistantMessage.toDto(): MessageDto = MessageDto(
 )
 
 internal fun WorkerRunRecord.toDto(
-    pendingApproval: PendingToolApproval? = null,
     selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
 ): WorkerDto {
     val local = isOnDevice(selfDeviceId)
@@ -1236,8 +1234,8 @@ internal fun WorkerRunRecord.toDto(
         deviceName = deviceName.takeIf { it.isNotBlank() },
         isRemote = !local,
         isLocalDevice = local,
+        linkOffline = linkOffline,
         pendingQuestion = pendingQuestion?.toDto(),
-        pendingApproval = pendingApproval?.toDto(),
         steps = steps.map { s ->
             WorkerStepDto(
                 label = s.toolName,
@@ -1253,7 +1251,6 @@ internal fun WorkerRunRecord.toDto(
 internal fun PendingToolApproval.toDto(): PendingToolApprovalDto = PendingToolApprovalDto(
     id = id,
     sessionId = sessionId,
-    workerId = workerId,
     toolCallId = toolCallId,
     toolName = toolName,
     riskLevel = riskLevel.wire,

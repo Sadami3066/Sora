@@ -59,9 +59,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         controller.superOrchestrator.ensureStarted()
         val state = controller.superOrchestrator.threadState.value
         val workers = controller.superOrchestrator.workers.value
-        val approvalsByWorker = controller.superOrchestrator.pendingWorkerToolApprovals.value
-            .mapNotNull { approval -> approval.workerId?.let { it to approval } }
-            .toMap()
         val triggerPct = controller.settingsStore.current().compactionTriggerPercent
         call.respond(
             SuperStateResponse(
@@ -78,7 +75,7 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 error = state.error,
                 pendingQuestion = state.pendingQuestion?.toDto(),
                 messages = state.messages.map { it.toDto() },
-                workers = workers.map { it.toDto(approvalsByWorker[it.workerId], controller.currentSelfDeviceId()) },
+                workers = workers.map { it.toDto(controller.currentSelfDeviceId()) },
                 hostStatus = controller.superOrchestrator.hostStatus.value.toDto(),
             ),
         )
@@ -633,16 +630,12 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                             val workerFlow = controller.superOrchestrator.workers.map { list ->
                                 list.firstOrNull { it.workerId == workerId }
                             }
-                            val workerApprovalFlow = controller.superOrchestrator.pendingWorkerToolApprovals.map { list ->
-                                list.firstOrNull { it.workerId == workerId }
-                            }
                             combine(
                                 controller.superOrchestrator.observeWorkerSession(workerId),
                                 workerFlow,
-                                workerApprovalFlow,
-                            ) { snapshot, currentWorker, pendingApproval ->
-                                Triple(snapshot, currentWorker, pendingApproval)
-                            }.collect { (snapshot, currentWorker, pendingApproval) ->
+                            ) { snapshot, currentWorker ->
+                                snapshot to currentWorker
+                            }.collect { (snapshot, currentWorker) ->
                                 if (currentWorker == null) {
                                     outbound.trySend("event: worker_deleted\ndata: {}\n\n")
                                     heartbeatJob.cancel()
@@ -654,7 +647,7 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                                     else it.compactionTriggerPercent
                                 }
                                 val dto = WorkerDetailDto(
-                                    worker = currentWorker.toDto(pendingApproval, controller.currentSelfDeviceId()),
+                                    worker = currentWorker.toDto(controller.currentSelfDeviceId()),
                                     messages = snapshot.messages.map { it.toDto() },
                                     streaming = snapshot.streaming,
                                     activeToolText = snapshot.activeToolText,
@@ -709,10 +702,9 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
             if (it.superMode.workerCompactionOverrideEnabled) it.superMode.workerCompactionTriggerPercent
             else it.compactionTriggerPercent
         }
-        val pendingApproval = controller.superOrchestrator.pendingWorkerToolApprovals.value.firstOrNull { it.workerId == workerId }
         call.respond(
             WorkerDetailDto(
-                worker = worker.toDto(pendingApproval, controller.currentSelfDeviceId()),
+                worker = worker.toDto(controller.currentSelfDeviceId()),
                 messages = snapshot.messages.map { it.toDto() },
                 streaming = snapshot.streaming,
                 activeToolText = snapshot.activeToolText,

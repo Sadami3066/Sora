@@ -692,7 +692,7 @@ class MemoryAgentService(
         private const val TAG = "MemoryAgentService"
         private const val DEFAULT_AWAIT_HIGH_PRIORITY_MS = 1_500L
         private const val DEFAULT_MIN_INITIAL_MESSAGES = 4
-        private const val DEFAULT_MIN_INCREMENTAL_MESSAGES = 2
+        private const val DEFAULT_MIN_INCREMENTAL_MESSAGES = 4
         private const val MAX_JOB_ATTEMPTS = 5
         private const val MAX_CONSECUTIVE_FAILURES = 3
         private const val MIN_RETRY_WAKE_DELAY_MS = 1_000L

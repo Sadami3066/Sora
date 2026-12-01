@@ -246,7 +246,7 @@ export function ChatWorkspace({
   const foreignPendingSessionId = useMemo(
     () =>
       pendingQuestions.find((q) => q.sessionId !== activeSessionId)?.sessionId ??
-      pendingApprovals.find((a) => !a.workerId && a.sessionId !== activeSessionId)?.sessionId ??
+      pendingApprovals.find((a) => a.sessionId !== activeSessionId)?.sessionId ??
       null,
     [activeSessionId, pendingApprovals, pendingQuestions],
   );

@@ -194,7 +194,13 @@ export function createRealtimeHub(
     }
   }
 
-  function broadcastPresence(deviceId: string, online: boolean, bots?: BotInfo[], capabilities?: string[]): void {
+  function broadcastPresence(
+    deviceId: string,
+    online: boolean,
+    bots?: BotInfo[],
+    capabilities?: string[],
+    reconnected?: boolean,
+  ): void {
     const device = store.listDevices().find((entry) => entry.id === deviceId)
     const frame: PresenceFrame = {
       type: 'presence',
@@ -203,6 +209,7 @@ export function createRealtimeHub(
       lastSeen: device?.lastSeen ?? now(),
     }
     if (device?.name) frame.name = device.name
+    if (reconnected) frame.reconnected = true
     if (bots) frame.bots = bots
     if (capabilities) frame.capabilities = capabilities
     for (const connection of connections.values()) {
@@ -238,6 +245,7 @@ export function createRealtimeHub(
     connection.lastActivityAt = seenAt
     connection.state = 'active'
     const previous = connections.get(connection.deviceId)
+    const replacedPrevious = Boolean(previous && previous !== connection)
     connections.set(connection.deviceId, connection)
     if (previous && previous !== connection) {
       previous.state = 'closed'
@@ -274,7 +282,7 @@ export function createRealtimeHub(
       }
     }
     if (shouldBroadcast) {
-      broadcastPresence(connection.deviceId, true, frame.bots, frame.capabilities)
+      broadcastPresence(connection.deviceId, true, frame.bots, frame.capabilities, replacedPrevious)
     }
   }
 

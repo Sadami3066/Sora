@@ -35,6 +35,7 @@ import kotlinx.serialization.json.putJsonObject
 
 interface WorkerOrchestrationGateway {
     fun selfDeviceId(): String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+    fun isDeviceOnline(deviceId: String): Boolean = true
     suspend fun listWorkers(botQuery: String? = null): List<WorkerRunRecord> = emptyList()
     suspend fun startWorker(
         botQuery: String,
@@ -228,7 +229,7 @@ fun workerOrchestrationTool(gateway: WorkerOrchestrationGateway): CodingTool = C
                 WORKER_ACTION_LIST -> {
                     val bot = args.optionalString("bot")
                     val workers = gateway.listWorkers(bot)
-                    textResult(encodeListResult(workers, gateway.selfDeviceId()).toString())
+                    textResult(encodeListResult(workers, gateway.selfDeviceId(), gateway::isDeviceOnline).toString())
                 }
 
                 WORKER_ACTION_START -> {
@@ -388,11 +389,16 @@ private suspend fun workerToolResult(block: suspend () -> AgentToolResult): Agen
     textResult(error.message ?: "Worker orchestration failed", isError = true)
 }
 
-private fun encodeListResult(workers: List<WorkerRunRecord>, selfDeviceId: String): JsonObject = buildJsonObject {
+private fun encodeListResult(
+    workers: List<WorkerRunRecord>,
+    selfDeviceId: String,
+    isDeviceOnline: (String) -> Boolean = { true },
+): JsonObject = buildJsonObject {
     put("action", WORKER_ACTION_LIST)
     put("count", workers.size)
     putJsonArray("workers") {
         workers.forEach { record ->
+            val online = isDeviceOnline(record.deviceId) && !record.linkOffline
             add(
                 buildJsonObject {
                     put("workerId", record.workerId)
@@ -403,6 +409,8 @@ private fun encodeListResult(workers: List<WorkerRunRecord>, selfDeviceId: Strin
                     put("device_id", record.deviceId)
                     put("device", record.deviceName)
                     put("remote", !record.isOnDevice(selfDeviceId))
+                    put("deviceOnline", online)
+                    put("reconnecting", record.linkOffline)
                     put("name", record.title)
                     put("title", record.title)
                     put("status", record.status.name.lowercase(Locale.ROOT))

@@ -33,6 +33,7 @@ import io.github.sadami3066.sora.data.VoicePreferences
 import io.github.sadami3066.sora.data.update.AndroidUpdateInstaller
 import io.github.sadami3066.sora.data.update.DataStoreUpdateStore
 import io.github.sadami3066.sora.data.update.UpdateManager
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.graph.DataGraph
 import io.github.sadami3066.sora.graph.DataGraphDeps
 import io.github.sadami3066.sora.graph.PlatformGraph
@@ -172,6 +173,9 @@ class AppGraph(context: Context) : AppDependencies {
     override val skillCatalog: SkillCatalog get() = dataGraph.skillCatalog
     override val questionCenter: QuestionCenter get() = dataGraph.questionCenter
     override val goalService: GoalService get() = dataGraph.goalService
+    override val floatingWindowCaptureGate: FloatingWindowCaptureGate get() = platformGraph.floatingWindowCaptureGate
+    override val mainScreenCaptureService: io.github.sadami3066.sora.screen.MainScreenCaptureService
+        get() = platformGraph.mainScreenCaptureService
     override val relayController: io.github.sadami3066.sora.data.relay.RelayController get() = dataGraph.relayController
 
     private val remoteBots = MutableStateFlow<List<io.github.sadami3066.sora.data.relay.RemoteBot>>(emptyList())

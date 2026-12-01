@@ -67,9 +67,10 @@ internal fun deferredTools(
     context: AppToolContext,
     binding: SessionBinding,
     session: () -> AgentSession? = { null },
+    pluginsEnabled: Boolean = context.supportsPlugins,
 ): List<CodingTool> = listOf(
-    deferredSearchTool(context, binding, session),
-    deferredExecuteTool(context, binding, session),
+    deferredSearchTool(context, binding, session, pluginsEnabled),
+    deferredExecuteTool(context, binding, session, pluginsEnabled),
 )
 
 private const val DEFERRED_SEARCH_LIMIT = 20
@@ -77,13 +78,17 @@ private const val DEFAULT_DEFERRED_SEARCH_LIMIT = 8
 private const val DEFERRED_DESCRIPTION_LIMIT = 240
 private const val MAX_DEFERRED_SEARCH_OUTPUT_CHARS = 12_000
 
-internal fun buildDeferredToolsSection(deferred: List<DeferredTool>): String? {
+internal fun buildDeferredToolsSection(
+    deferred: List<DeferredTool>,
+    pluginsEnabled: Boolean = true,
+): String? {
     if (deferred.isEmpty()) return null
     val grouped = deferred
         .groupBy { it.source.removePrefix("plugin:").ifBlank { it.source } }
         .toSortedMap()
     val body = buildString {
-        appendLine("Additional plugin tools are available on demand. Use tool_search to inspect parameters and tool_execute to run one:")
+        val kindLabel = if (pluginsEnabled) "plugin and MCP tools" else "MCP tools"
+        appendLine("Additional $kindLabel are available on demand. Use tool_search to inspect parameters and tool_execute to run one:")
         grouped.forEach { (source, tools) ->
             val names = tools.map { it.name }.distinct().sorted().joinToString(", ")
             appendLine("- $source: $names")
@@ -96,9 +101,14 @@ private fun deferredSearchTool(
     context: AppToolContext,
     binding: SessionBinding,
     session: () -> AgentSession?,
+    pluginsEnabled: Boolean = true,
 ): CodingTool = CodingTool(
     name = "tool_search",
-    description = "Search deferred tools from MCP servers and plugins. Returns tool names and parameters; call tool_execute to run one.",
+    description = if (pluginsEnabled) {
+        "Search deferred tools from MCP servers and plugins. Returns tool names and parameters; call tool_execute to run one."
+    } else {
+        "Search deferred tools from MCP servers. Returns tool names and parameters; call tool_execute to run one."
+    },
     parameters = buildJsonObject {
         put("type", "object")
         put(
@@ -123,7 +133,11 @@ private fun deferredSearchTool(
         put("required", JsonArray(listOf(JsonPrimitive("query"))))
     },
     label = "Search tools",
-    promptSnippet = "Use tool_search to discover deferred MCP or plugin tools, then tool_execute to call one.",
+    promptSnippet = if (pluginsEnabled) {
+        "Use tool_search to discover deferred MCP or plugin tools, then tool_execute to call one."
+    } else {
+        "Use tool_search to discover deferred MCP tools, then tool_execute to call one."
+    },
     promptGuidelines = listOf(
         "Deferred tools are not callable directly; search first, then execute by name.",
         "Do not guess deferred tool names without calling tool_search first.",
@@ -205,9 +219,14 @@ private fun deferredExecuteTool(
     context: AppToolContext,
     binding: SessionBinding,
     session: () -> AgentSession?,
+    pluginsEnabled: Boolean = true,
 ): CodingTool = CodingTool(
     name = "tool_execute",
-    description = "Execute one deferred MCP or plugin tool found with tool_search.",
+    description = if (pluginsEnabled) {
+        "Execute one deferred MCP or plugin tool found with tool_search."
+    } else {
+        "Execute one deferred MCP tool found with tool_search."
+    },
     parameters = buildJsonObject {
         put("type", "object")
         put(

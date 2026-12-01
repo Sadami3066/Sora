@@ -546,27 +546,6 @@ internal fun SuperChatScreen(
                                 onDismiss = viewModel::dismissError,
                             )
                         }
-                        ui.pendingWorkerToolApprovals.firstOrNull()?.let { (worker, approval) ->
-                            val targetWorkerId = approval.workerId ?: worker?.workerId
-                            if (targetWorkerId != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    WorkerToolApprovalBanner(
-                                        worker = worker,
-                                        approval = approval,
-                                        selfDeviceId = ui.hostStatus.selfDeviceId,
-                                        onOpenWorkerMonitor = onOpenWorkerMonitor,
-                                        onResolve = { decision ->
-                                            viewModel.resolveWorkerToolApproval(targetWorkerId, approval.id, decision)
-                                        },
-                                    )
-                                }
-                            }
-                        }
                         ui.pendingWorkerApprovals.firstOrNull()?.let { (worker, question) ->
                             Box(
                                 modifier = Modifier

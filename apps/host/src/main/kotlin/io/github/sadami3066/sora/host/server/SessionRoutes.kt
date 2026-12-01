@@ -816,13 +816,8 @@ internal fun Route.installSessionRoutes(
     // ── Tool Approvals ───────────────────────────────────────────────────────
     get("/v1/approvals") {
         val sessionFilter = call.request.queryParameters["sessionId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val workerFilter = call.request.queryParameters["workerId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val merged = (controller.toolApprovalCenter.pending.value +
-            controller.superOrchestrator.pendingWorkerToolApprovals.value)
-            .distinctBy { it.id }
-        val list = merged.filter { item ->
-            (sessionFilter == null || item.sessionId == sessionFilter) &&
-                (workerFilter == null || item.workerId == workerFilter)
+        val list = controller.toolApprovalCenter.pending.value.filter { item ->
+            sessionFilter == null || item.sessionId == sessionFilter
         }
         call.respond(list.map { it.toDto() })
     }
@@ -843,46 +838,31 @@ internal fun Route.installSessionRoutes(
         val resolved = if (resolvedLocally) {
             true
         } else {
-            val workerId = controller.superOrchestrator.pendingWorkerToolApprovals.value
-                .firstOrNull { it.id == approvalId }
-                ?.workerId
-            if (workerId != null) {
-                try {
-                    controller.superOrchestrator.resolveWorkerToolApproval(workerId, approvalId, decision, req.note)
-                } catch (err: io.github.sadami3066.sora.remote.RemoteSuperCallException) {
-                    call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-                    return@post
-                } catch (err: io.github.sadami3066.sora.runtime.WorkerNotFoundException) {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-                    return@post
-                }
-            } else {
-                val interrupted = controller.toolApprovalCenter.resolveInterrupted(approvalId, decision)
-                if (interrupted != null) {
-                    if (decision != ToolApprovalDecision.DENY) {
-                        val sid = interrupted.sessionId
-                        controller.scope.launch {
-                            if (ensureSessionOpen(controller, sid) && sid !in controller.runtimeHost.busySessionIds.value) {
-                                runCatching {
-                                    val resumed = controller.runtimeHost.resumeInterruptedRun(sid)
-                                    if (!resumed) {
-                                        controller.runtimeHost.send(
-                                            sid,
-                                            "Approval was granted for `${interrupted.toolName}`. Please check the current workspace state and continue.",
-                                        )
-                                    }
-                                }.onFailure { err ->
-                                    if (err !is CancellationException) {
-                                        controller.emitSessionError(sid, err.message ?: "Failed to resume after approval")
-                                    }
+            val interrupted = controller.toolApprovalCenter.resolveInterrupted(approvalId, decision)
+            if (interrupted != null) {
+                if (decision != ToolApprovalDecision.DENY) {
+                    val sid = interrupted.sessionId
+                    controller.scope.launch {
+                        if (ensureSessionOpen(controller, sid) && sid !in controller.runtimeHost.busySessionIds.value) {
+                            runCatching {
+                                val resumed = controller.runtimeHost.resumeInterruptedRun(sid)
+                                if (!resumed) {
+                                    controller.runtimeHost.send(
+                                        sid,
+                                        "Approval was granted for `${interrupted.toolName}`. Please check the current workspace state and continue.",
+                                    )
+                                }
+                            }.onFailure { err ->
+                                if (err !is CancellationException) {
+                                    controller.emitSessionError(sid, err.message ?: "Failed to resume after approval")
                                 }
                             }
                         }
                     }
-                    true
-                } else {
-                    false
                 }
+                true
+            } else {
+                false
             }
         }
         if (!resolved) {

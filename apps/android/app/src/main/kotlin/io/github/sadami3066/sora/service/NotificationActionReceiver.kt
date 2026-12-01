@@ -7,7 +7,6 @@ import androidx.core.app.RemoteInput
 import io.github.sadami3066.sora.SoraApplication
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +23,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 when (action) {
                     ACTION_STOP_SESSION -> handleStopSession(context, graph, intent)
-                    ACTION_RESOLVE_APPROVAL -> handleResolveApproval(context, graph, intent)
                     ACTION_REPLY_QUESTION -> handleReplyQuestion(context, graph, intent)
                 }
             } catch (cancelled: CancellationException) {
@@ -55,24 +53,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
             else -> graph.host.stop(sessionId)
         }
         graph.notificationCenter.clearSessionNotifications(sessionId)
-    }
-
-    private suspend fun handleResolveApproval(
-        context: Context,
-        graph: io.github.sadami3066.sora.AppGraph,
-        intent: Intent,
-    ) {
-        val workerId = intent.getStringExtra(EXTRA_WORKER_ID)?.trim().orEmpty()
-        val approvalId = intent.getStringExtra(EXTRA_APPROVAL_ID)?.trim().orEmpty()
-        val decisionRaw = intent.getStringExtra(EXTRA_APPROVAL_DECISION)?.trim().orEmpty()
-        if (workerId.isEmpty() || approvalId.isEmpty()) return
-        val decision = when (decisionRaw) {
-            DECISION_ALLOW_ONCE -> ToolApprovalDecision.ALLOW_ONCE
-            DECISION_DENY -> ToolApprovalDecision.DENY
-            else -> return
-        }
-        graph.superRuntime.resolveWorkerToolApproval(workerId, approvalId, decision)
-        graph.notificationCenter.clearApprovalNotification(approvalId)
     }
 
     private suspend fun handleReplyQuestion(
@@ -107,17 +87,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_STOP_SESSION = "io.github.sadami3066.sora.action.NOTIFICATION_STOP_SESSION"
-        const val ACTION_RESOLVE_APPROVAL = "io.github.sadami3066.sora.action.NOTIFICATION_RESOLVE_APPROVAL"
         const val ACTION_REPLY_QUESTION = "io.github.sadami3066.sora.action.NOTIFICATION_REPLY_QUESTION"
 
-        const val EXTRA_WORKER_ID = "io.github.sadami3066.sora.extra.WORKER_ID"
-        const val EXTRA_APPROVAL_ID = "io.github.sadami3066.sora.extra.APPROVAL_ID"
-        const val EXTRA_APPROVAL_DECISION = "io.github.sadami3066.sora.extra.APPROVAL_DECISION"
         const val EXTRA_REQUEST_ID = "io.github.sadami3066.sora.extra.REQUEST_ID"
         const val EXTRA_QUESTION_ID = "io.github.sadami3066.sora.extra.QUESTION_ID"
 
-        const val DECISION_ALLOW_ONCE = "allow_once"
-        const val DECISION_DENY = "deny"
         const val KEY_REPLY_TEXT = "sora_question_reply_text"
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

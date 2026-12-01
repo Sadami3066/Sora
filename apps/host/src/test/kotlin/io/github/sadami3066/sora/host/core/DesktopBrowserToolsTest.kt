@@ -137,6 +137,8 @@ class DesktopBrowserToolsTest {
 
             // 1b. Auto-approve mode (workspace_auto / full_auto) executes freely without prompting
             val autoTool = desktopBrowserTools(bridge, binding, approvalCenter, autoApprove = { true }).single()
+            assertFalse(autoTool.promptSnippet.isNullOrBlank())
+            assertFalse(autoTool.promptGuidelines.isNullOrEmpty())
             val autoResult = autoTool.execute(
                 "call-auto",
                 buildJsonObject {
@@ -148,6 +150,25 @@ class DesktopBrowserToolsTest {
             )
             assertFalse(autoResult.isError == true)
             assertEquals(3, navigateCalls.get())
+
+            // 1c. Autonomous Orch policy auto-approves without touching ToolApprovalCenter
+            val autonomousTool = desktopBrowserTools(
+                bridge = bridge,
+                binding = binding,
+                approvalPolicy = ToolApprovalPolicy.Autonomous,
+            ).single()
+            val autonomousResult = autonomousTool.execute(
+                "call-autonomous",
+                buildJsonObject {
+                    put("action", "navigate")
+                    put("url", "https://example.com")
+                },
+                null,
+                null,
+            )
+            assertFalse(autonomousResult.isError == true)
+            assertTrue(approvalCenter.pending.value.isEmpty())
+            assertEquals(4, navigateCalls.get())
 
             // 2. Screenshot returns both text metadata and ImageContent
             val shotResult = tool.execute(

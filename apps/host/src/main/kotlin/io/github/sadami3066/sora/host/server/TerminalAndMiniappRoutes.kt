@@ -135,16 +135,6 @@ internal fun Route.installTerminalAndMiniappRoutes(
                         controller.toolApprovalCenter.cancelForSession(s.id)
                     }
             }
-            if (controller.isLocalWorkerPoolInitialized) {
-                runCatching {
-                    controller.localWorkerPool.list(bot.id).forEach { w ->
-                        controller.toolApprovalCenter.cancelForWorker(w.workerId)
-                        controller.toolApprovalCenter.clearSessionGrants(
-                            io.github.sadami3066.sora.runtime.SuperRuntime.workerSessionId(w.workerId),
-                        )
-                    }
-                }
-            }
         }
         controller.notifyBotsChanged("permission:${bot.id}:${mode.wire}")
         call.respond(HealthResponse(ok = true))

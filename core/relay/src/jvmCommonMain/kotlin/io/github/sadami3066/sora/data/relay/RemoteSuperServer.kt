@@ -4,7 +4,6 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.SuperCallerContext
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerNotFoundException
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.superagent.SuperOrchestrator
@@ -167,7 +166,6 @@ class RemoteSuperServer(
                 "super.worker.set_model" -> handleWorkerSetModel(frame)
                 "super.worker.set_thinking" -> handleWorkerSetThinking(frame)
                 "super.worker.question" -> handleWorkerQuestion(frame)
-                "super.worker.tool_approval" -> handleWorkerToolApproval(frame)
                 else -> reject(frame, "bad_request", "unknown method ${frame.method}")
             }
         } catch (cancelled: CancellationException) {
@@ -489,21 +487,6 @@ class RemoteSuperServer(
         respondOk(frame.id, buildJsonObject { put("ok", true) })
     }
 
-    private suspend fun handleWorkerToolApproval(frame: RelayServerFrame.Route) {
-        val workerId = frame.params.str("workerId") ?: throw IllegalArgumentException("workerId is required")
-        val approvalId = frame.params.str("approvalId") ?: throw IllegalArgumentException("approvalId is required")
-        val rawDecision = frame.params.str("decision") ?: throw IllegalArgumentException("decision is required")
-        val decision = ToolApprovalDecision.parseWireOrNull(rawDecision)
-            ?: throw IllegalArgumentException("invalid decision: $rawDecision")
-        val note = frame.params.str("note")
-        val resolved = orchestrator.resolveWorkerToolApproval(workerId, approvalId, decision, note)
-        if (!resolved) {
-            reject(frame, "not_found", "Pending tool approval not found: $approvalId")
-            return
-        }
-        respondOk(frame.id, buildJsonObject { put("ok", true) })
-    }
-
     private suspend fun handleTimersList(frame: RelayServerFrame.Route) {
         val timers = orchestrator.listSuperTimers()
         respondOk(
@@ -597,22 +580,6 @@ class RemoteSuperServer(
                     )
                 }
             }
-            launch {
-                orchestrator.pendingWorkerToolApprovals.drop(1).collect { approvals ->
-                    if (!isActiveHost() || mainSubscribers.isEmpty()) return@collect
-                    broadcastMain(
-                        buildSuperEvent(
-                            "worker_tool_approvals",
-                            buildJsonObject {
-                                put(
-                                    "approvals",
-                                    buildJsonArray { approvals.forEach { add(SuperWireCodec.encodePendingToolApproval(it)) } },
-                                )
-                            },
-                        ),
-                    )
-                }
-            }
         }
     }
 
@@ -652,12 +619,6 @@ class RemoteSuperServer(
         put("threadState", SuperWireCodec.encodeThreadState(orchestrator.threadState.value))
         put("workers", buildJsonArray { orchestrator.workers.value.forEach { add(SuperWireCodec.encodeWorkerRecord(it)) } })
         put("blueprints", buildJsonArray { orchestrator.blueprints.value.forEach { add(SuperWireCodec.encodeBlueprint(it)) } })
-        put(
-            "workerToolApprovals",
-            buildJsonArray {
-                orchestrator.pendingWorkerToolApprovals.value.forEach { add(SuperWireCodec.encodePendingToolApproval(it)) }
-            },
-        )
     }
 
     private fun buildSuperEvent(kind: String, payload: JsonObject): JsonObject = buildJsonObject {

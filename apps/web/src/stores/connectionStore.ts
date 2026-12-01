@@ -352,6 +352,7 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
       }
     });
     void useSuperStore.getState().refreshTeam(client);
+    void useSuperStore.getState().refreshState(client);
     void settingsStore.refreshRelay(client);
     return;
   }

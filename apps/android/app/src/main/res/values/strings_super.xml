@@ -14,6 +14,7 @@
     <string name="super_worker_status_waiting">等待确认</string>
     <string name="super_worker_status_stalled">暂无进展</string>
     <string name="super_worker_status_idle">已完成</string>
+    <string name="super_worker_status_reconnecting">等待重连</string>
     <string name="super_worker_status_failed">失败</string>
     <string name="super_chat_menu_team">团队</string>
     <string name="super_chat_menu_archive">归档并重置</string>
@@ -91,6 +92,7 @@
     <string name="super_worker_monitor_missing">该记录已移除</string>
     <string name="super_worker_empty_chat">暂无对话记录，可以直接发送消息参与协作</string>
     <string name="super_worker_remote_offline">远程设备已离线，恢复在线后可继续发送</string>
+    <string name="super_worker_link_offline_notice">对方设备暂时离线，恢复连接后会自动继续</string>
     <string name="super_worker_delete_title">移除这条记录</string>
     <string name="super_worker_delete_body">将清除「%1$s」的任务记录与本地临时文件，该操作无法撤销。</string>
     <string name="super_worker_delete_confirm">移除</string>
@@ -156,8 +158,4 @@
     <string name="super_host_offline_takeover_body">原主设备当前离线。切换后将从最近同步的记录在「%1$s」上继续对话，是否继续？</string>
     <string name="super_host_confirm_switch">设为主设备</string>
     <string name="super_host_model_fallback">原模型（%1$s）未在此设备配置，已自动切换为当前设备默认模型。</string>
-    <string name="super_worker_tool_approval_title">%1$s 请求执行操作：%2$s</string>
-    <string name="super_tool_approve_once">允许一次</string>
-    <string name="super_tool_approve_session">本任务允许</string>
-    <string name="super_tool_deny">拒绝</string>
 </resources>

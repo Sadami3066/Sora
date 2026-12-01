@@ -174,7 +174,7 @@ private fun failureCategory(category: VirtualScreenFailureCategory?): String = w
 }
 
 private fun failureHint(category: String): String = when (category) {
-    "privilege" -> "Ask the user to enable wireless debugging (ADB) or root in permission settings, then retry"
+    "privilege" -> "Ask the user to enable wireless debugging (ADB) or root in App Settings → System access, then retry"
     "start" -> "Retry start now"
     else -> "Automatic reconnect did not recover; call virtual_screen(action=start), then screen_launch and observe again"
 }

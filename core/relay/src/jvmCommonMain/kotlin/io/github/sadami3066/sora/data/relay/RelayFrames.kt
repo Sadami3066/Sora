@@ -143,6 +143,7 @@ sealed interface RelayServerFrame {
         val bots: List<RelayBot>?,
         val capabilities: List<String>? = null,
         val name: String? = null,
+        val reconnected: Boolean = false,
     ) : RelayServerFrame
 
     data class Route(
@@ -366,6 +367,7 @@ object RelayFrames {
                 bots = json["bots"]?.let(::parseBots),
                 capabilities = json["capabilities"]?.let(::parseStrings),
                 name = json.string("name")?.trim()?.takeIf { it.isNotEmpty() },
+                reconnected = json["reconnected"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
 
             "route" -> RelayServerFrame.Route(

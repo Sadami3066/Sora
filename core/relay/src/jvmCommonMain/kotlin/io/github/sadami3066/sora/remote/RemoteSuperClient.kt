@@ -11,7 +11,6 @@ import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeEvent
@@ -25,7 +24,6 @@ import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerCardRef
 import io.github.sadami3066.sora.runtime.WorkerInspectResult
 import io.github.sadami3066.sora.runtime.WorkerProgressEvent
@@ -94,10 +92,6 @@ class RemoteSuperClient(
         .map { list -> list.mapNotNull { it.pendingQuestion } }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private val _pendingWorkerToolApprovals = MutableStateFlow<List<PendingToolApproval>>(emptyList())
-    override val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> =
-        _pendingWorkerToolApprovals.asStateFlow()
-
     private val _workerProgress = MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = 128)
     override val workerProgress: SharedFlow<WorkerProgressEvent> = _workerProgress.asSharedFlow()
 
@@ -145,6 +139,15 @@ class RemoteSuperClient(
                             mainSubscribeRouteId = null
                             workerRouteIds.clear()
                             routeToWorkerId.clear()
+                        }
+                    }
+                    is RemoteStreamClosed.PeerReconnected -> {
+                        if (closed.deviceId == activeHostDeviceId) {
+                            mainSubscribeRouteId = null
+                            workerRouteIds.clear()
+                            routeToWorkerId.clear()
+                            val epoch = activeEpoch
+                            scope.launch { runCatching { connect(closed.deviceId, epoch) } }
                         }
                     }
                     is RemoteStreamClosed.RouteRejected -> {
@@ -206,7 +209,6 @@ class RemoteSuperClient(
     fun clearHostBinding() {
         activeHostDeviceId = null
         activeEpoch = 0L
-        _pendingWorkerToolApprovals.value = emptyList()
         disconnectLiveOnly()
     }
 
@@ -528,24 +530,6 @@ class RemoteSuperClient(
         return SuperWireCodec.decodeSettings(obj)
     }
 
-    override suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
-        callHost(
-            "super.worker.tool_approval",
-            buildJsonObject {
-                put("workerId", workerId)
-                put("approvalId", approvalId)
-                put("decision", decision.wire)
-                note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
-            },
-        )
-        return true
-    }
-
     override suspend fun listSuperTimers(): List<SuperTimerItem> {
         val res = callHost("super.timers.list", buildJsonObject {}) ?: return emptyList()
         return (res["timers"] as? JsonArray)
@@ -782,12 +766,6 @@ class RemoteSuperClient(
                     _blueprints.value = list
                     scheduleDiskCachePersist()
                 }
-                "worker_tool_approvals" -> {
-                    val list = (payload["approvals"] as? JsonArray)
-                        ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval) }
-                        .orEmpty()
-                    _pendingWorkerToolApprovals.value = list
-                }
                 "host_demoted" -> {
                     mainSubscribeRouteId = null
                     onHostConflict()
@@ -824,11 +802,6 @@ class RemoteSuperClient(
         }
         (result["blueprints"] as? JsonArray)?.let { arr ->
             _blueprints.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
-        }
-        (result["workerToolApprovals"] as? JsonArray)?.let { arr ->
-            _pendingWorkerToolApprovals.value = arr.mapNotNull {
-                (it as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval)
-            }
         }
         _lastSyncedAt.value = System.currentTimeMillis()
         scheduleDiskCachePersist()

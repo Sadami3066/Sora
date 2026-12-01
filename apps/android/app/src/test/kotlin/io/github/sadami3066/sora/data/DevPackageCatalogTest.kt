@@ -70,6 +70,15 @@ class DevPackageCatalogTest {
             ),
         )
         assertEquals(4, apkDev.downloads.size)
+        val sdk = apkDev.downloads.first { it.id == "android-sdk" }
+        assertEquals(
+            "https://github.com/Sadami3066/Sora-Market/releases/download/toolchains-20261201/android-sdk-aarch64-linux-musl.tar.xz",
+            sdk.url,
+        )
+        assertEquals(
+            "11639af20443660678e1bd26bf67ac08ee706552bb40d39ed4c6f1f9f994fa87",
+            sdk.sha256,
+        )
         apkDev.downloads.forEach { download ->
             assertTrue("download ${download.id} url", download.url.startsWith("https://"))
             assertEquals(64, download.sha256.length)
@@ -78,6 +87,8 @@ class DevPackageCatalogTest {
             assertTrue(command.contains("-fsSL"))
             assertTrue(command.contains("--retry-all-errors"))
             assertTrue(command.contains(download.markerPath))
+            assertTrue(command.contains("rm -f /tmp/sora-downloads/${download.fileName}.part; exit 1"))
+            assertTrue(command.indexOf("sha256sum -c - >/dev/null 2>&1") < command.indexOf("-C -"))
             assertTrue(download.installedCheckExpr().contains(download.markerPath))
         }
     }

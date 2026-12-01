@@ -778,8 +778,8 @@ export interface HostWorkerDto {
   deviceId?: string | null;
   deviceName?: string | null;
   isRemote: boolean;
+  linkOffline?: boolean;
   pendingQuestion?: HostPendingQuestionDto | null;
-  pendingApproval?: HostPendingToolApprovalDto | null;
   steps: HostWorkerStepDto[];
 }
 

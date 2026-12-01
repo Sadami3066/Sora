@@ -72,6 +72,7 @@ import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.screen.ScreenCaptureResult
 import io.github.sadami3066.sora.ui.common.chat.AttachmentPreviewDialog
 import io.github.sadami3066.sora.ui.common.rememberComposerVoice
 import io.github.sadami3066.sora.voice.SpeechError
@@ -84,10 +85,12 @@ import kotlinx.coroutines.flow.first
 
 private const val OVERLAY_EXIT_DURATION_MS = 175
 private const val OVERLAY_PANEL_EXIT_MS = 160
+private const val CAPTURE_HIDE_SETTLE_MS = 32L
 
 internal data class AssistantOverlayConfig(
     val autoSpeak: Boolean = false,
     val entryMode: OverlayEntryMode = OverlayEntryMode.NONE,
+    val entryGeneration: Int = 1,
     val processDetail: ProcessDetail = ProcessDetail.DETAILED,
     val chatFontScale: Float = 1f,
     val language: AppLanguage = AppLanguage.CHINESE,
@@ -106,6 +109,8 @@ internal data class AssistantOverlayActions(
     val onOpenPreview: (AttachmentRef) -> Unit,
     val onPickAttachment: () -> Unit,
     val onOpenCamera: () -> Unit,
+    val onCaptureScreen: suspend () -> ScreenCaptureResult = { ScreenCaptureResult.PermissionRequired },
+    val onAttachUri: (Uri) -> Unit = {},
     val onRemoveAttachment: (String) -> Unit,
     val onOpenFile: (String) -> Unit,
     val onShareFile: (String) -> Unit,
@@ -165,7 +170,15 @@ internal fun AssistantOverlayScreen(
     var switcherLevel by remember { mutableStateOf<OverlaySwitcherLevel>(OverlaySwitcherLevel.Workspaces) }
     var voiceSendRequested by remember { mutableStateOf(false) }
     var focusRequest by remember { mutableStateOf(0) }
-    var entryTriggered by rememberSaveable { mutableStateOf(false) }
+    var handledEntryGeneration by rememberSaveable { mutableIntStateOf(0) }
+    var captureInProgress by remember(config.entryGeneration, config.entryMode) {
+        mutableStateOf(
+            config.entryMode == OverlayEntryMode.SCREEN_CONTEXT &&
+                handledEntryGeneration < config.entryGeneration,
+        )
+    }
+    var captureError by remember { mutableStateOf<ScreenCaptureResult?>(null) }
+    var retryCaptureToken by remember { mutableIntStateOf(0) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val messages = state.conversation.messages
     val glowSignal = remember(state, pendingQuestions) { overlayRunSignal(state, pendingQuestions) }
@@ -261,6 +274,18 @@ internal fun AssistantOverlayScreen(
         )
     }
 
+    val openAccessibilitySettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
+    LaunchedEffect(state.attachments.isNotEmpty()) {
+        if (state.attachments.isNotEmpty()) {
+            captureError = null
+        }
+    }
+
     BackHandler {
         if (switcherOpen) switcherOpen = false else dismiss()
     }
@@ -299,8 +324,13 @@ internal fun AssistantOverlayScreen(
             panelLaidOut = false
         }
 
-        LaunchedEffect(laidOut) {
-            if (entered || !laidOut) return@LaunchedEffect
+        val revealed = laidOut && !captureInProgress
+        LaunchedEffect(revealed) {
+            if (!revealed) {
+                entered = false
+                slideStarted = false
+                return@LaunchedEffect
+            }
             entered = true
         }
         LaunchedEffect(entered, panelTarget, panelLaidOut) {
@@ -340,13 +370,43 @@ internal fun AssistantOverlayScreen(
             },
             label = "overlay-composer",
         )
-        LaunchedEffect(entered, config.entryMode) {
-            if (!entered || entryTriggered) return@LaunchedEffect
-            entryTriggered = true
-            when (config.entryMode) {
-                OverlayEntryMode.VOICE -> voice.start()
-                OverlayEntryMode.CAMERA -> actions.onOpenCamera()
-                OverlayEntryMode.NONE -> Unit
+        LaunchedEffect(laidOut, config.entryGeneration, config.entryMode) {
+            if (!laidOut || handledEntryGeneration >= config.entryGeneration) return@LaunchedEffect
+            if (config.entryMode == OverlayEntryMode.SCREEN_CONTEXT) {
+                val wasAlreadyEntered = entered
+                captureError = null
+                captureInProgress = true
+                if (wasAlreadyEntered) {
+                    delay(CAPTURE_HIDE_SETTLE_MS)
+                }
+                val result = actions.onCaptureScreen()
+                handledEntryGeneration = config.entryGeneration
+                captureInProgress = false
+                when (result) {
+                    is ScreenCaptureResult.Captured -> actions.onAttachUri(result.uri)
+                    else -> captureError = result
+                }
+            } else {
+                handledEntryGeneration = config.entryGeneration
+                captureInProgress = false
+                when (config.entryMode) {
+                    OverlayEntryMode.VOICE -> voice.start()
+                    OverlayEntryMode.CAMERA -> actions.onOpenCamera()
+                    OverlayEntryMode.NONE -> Unit
+                    OverlayEntryMode.SCREEN_CONTEXT -> Unit
+                }
+            }
+        }
+        LaunchedEffect(retryCaptureToken) {
+            if (retryCaptureToken == 0) return@LaunchedEffect
+            captureError = null
+            captureInProgress = true
+            delay(CAPTURE_HIDE_SETTLE_MS)
+            val result = actions.onCaptureScreen()
+            captureInProgress = false
+            when (result) {
+                is ScreenCaptureResult.Captured -> actions.onAttachUri(result.uri)
+                else -> captureError = result
             }
         }
         val panelProgress by animateFloatAsState(
@@ -431,7 +491,8 @@ internal fun AssistantOverlayScreen(
                 )
             }
         }
-        val entryPending = !entryTriggered && config.entryMode != OverlayEntryMode.NONE
+        val entryPending = handledEntryGeneration < config.entryGeneration &&
+            config.entryMode != OverlayEntryMode.NONE
         if (entered && !entryPending) {
             Column(
                 Modifier
@@ -456,6 +517,13 @@ internal fun AssistantOverlayScreen(
                         showSettings = failure == SpeechError.INSUFFICIENT_PERMISSIONS,
                         onRetry = voice.start,
                         onOpenSettings = openPermissionSettings,
+                    )
+                }
+                captureError?.let { error ->
+                    OverlayCaptureError(
+                        error = error,
+                        onRetry = { retryCaptureToken += 1 },
+                        onOpenSettings = openAccessibilitySettings,
                     )
                 }
                 state.error?.let { error ->
@@ -574,6 +642,49 @@ private fun OverlaySendError(
                 onOpenSettings = {},
             )
         }
+    }
+}
+
+@Composable
+private fun OverlayCaptureError(
+    error: ScreenCaptureResult,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = soraColors()
+    val shape = RoundedCornerShape(18.dp)
+    val message = stringResource(
+        when (error) {
+            ScreenCaptureResult.PermissionRequired -> R.string.assistant_overlay_error_capture_permission
+            ScreenCaptureResult.SecureScreen -> R.string.assistant_overlay_error_capture_secure
+            ScreenCaptureResult.RateLimited -> R.string.assistant_overlay_error_capture_rate_limited
+            else -> R.string.assistant_overlay_error_capture_failed
+        },
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .shadow(10.dp, shape, clip = false, ambientColor = colors.ink, spotColor = colors.ink)
+            .clip(shape)
+            .background(colors.surface.copy(alpha = 0.96f))
+            .border(1.dp, colors.hairline.copy(alpha = 0.7f), shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = message,
+            modifier = Modifier.testTag("assistant_overlay_capture_error"),
+            style = DdType.bodySmall,
+            color = colors.danger,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        RowActions(
+            retryText = stringResource(R.string.assistant_overlay_retry),
+            onRetry = onRetry,
+            showSettings = error == ScreenCaptureResult.PermissionRequired,
+            onOpenSettings = onOpenSettings,
+        )
     }
 }
 

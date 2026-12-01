@@ -29,7 +29,6 @@ enum class ToolApprovalDecision(val wire: String) {
 data class PendingToolApproval(
     val id: String,
     val sessionId: String,
-    val workerId: String? = null,
     val toolCallId: String,
     val toolName: String,
     val riskLevel: ToolRiskLevel,

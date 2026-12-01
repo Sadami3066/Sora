@@ -336,6 +336,7 @@ data class WorkerRunRecord(
     val cards: List<WorkerCardRef> = emptyList(),
     val pendingQuestion: PendingQuestion? = null,
     val remoteLastSeq: Long = 0L,
+    val linkOffline: Boolean = false,
 ) {
     fun isOnDevice(targetDeviceId: String): Boolean = deviceId == targetDeviceId
 }
@@ -489,8 +490,6 @@ interface SuperRuntime {
     val workers: StateFlow<List<WorkerRunRecord>>
     val blueprints: StateFlow<List<BotBlueprint>>
     val pendingWorkerQuestions: StateFlow<List<PendingQuestion>>
-    val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>>
-        get() = DEFAULT_EMPTY_TOOL_APPROVALS
     val workerProgress: SharedFlow<WorkerProgressEvent>
     val superThreadEvents: SharedFlow<RuntimeEvent>
     val hostStatus: StateFlow<SuperHostStatus>
@@ -519,12 +518,6 @@ interface SuperRuntime {
     suspend fun cancelSuperQuestion(requestId: String)
     suspend fun answerWorkerQuestion(workerId: String, requestId: String, answers: List<QuestionAnswer>)
     suspend fun dismissWorkerQuestion(workerId: String, requestId: String)
-    suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String? = null,
-    ): Boolean = false
     suspend fun stopWorker(workerId: String)
     suspend fun deleteWorker(workerId: String)
     suspend fun compactWorker(workerId: String)
@@ -562,8 +555,6 @@ interface SuperRuntime {
     companion object {
         private val DEFAULT_LOCAL_HOST_STATUS: StateFlow<SuperHostStatus> =
             MutableStateFlow(SuperHostStatus())
-        private val DEFAULT_EMPTY_TOOL_APPROVALS: StateFlow<List<PendingToolApproval>> =
-            MutableStateFlow(emptyList())
 
         const val MAX_WORKERS_PER_BOT = 5
         const val DEFAULT_LOCAL_DEVICE_ID = "local"

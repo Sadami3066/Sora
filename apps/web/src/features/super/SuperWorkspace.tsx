@@ -135,10 +135,8 @@ export function SuperWorkspace({
       workers.find(
         (w) =>
           w.status === "waiting_input" ||
-          w.status === "waiting_approval" ||
           w.status === "waiting" ||
-          Boolean(w.pendingQuestion) ||
-          Boolean(w.pendingApproval),
+          Boolean(w.pendingQuestion),
       ) ?? null,
     [workers],
   );

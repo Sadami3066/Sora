@@ -51,7 +51,6 @@ class ToolApprovalCenter(
 
     suspend fun requestApproval(
         sessionId: String,
-        workerId: String? = null,
         toolCallId: String,
         toolName: String,
         riskLevel: ToolRiskLevel,
@@ -75,7 +74,6 @@ class ToolApprovalCenter(
         val entry = PendingToolApproval(
             id = approvalId,
             sessionId = sessionId,
-            workerId = workerId,
             toolCallId = toolCallId,
             toolName = toolName,
             riskLevel = riskLevel,
@@ -167,13 +165,6 @@ class ToolApprovalCenter(
     fun cancelForSession(sessionId: String) {
         val ids = synchronized(lock) {
             waiters.values.filter { it.approval.sessionId == sessionId }.map { it.approval.id }
-        }
-        ids.forEach(::cancel)
-    }
-
-    fun cancelForWorker(workerId: String) {
-        val ids = synchronized(lock) {
-            waiters.values.filter { it.approval.workerId == workerId }.map { it.approval.id }
         }
         ids.forEach(::cancel)
     }
@@ -303,7 +294,6 @@ class ToolApprovalCenter(
 private fun PendingToolApproval.toJsonObject(): JsonObject = buildJsonObject {
     put("id", id)
     put("sessionId", sessionId)
-    workerId?.let { put("workerId", it) }
     put("toolCallId", toolCallId)
     put("toolName", toolName)
     put("riskLevel", riskLevel.wire)
@@ -325,7 +315,6 @@ private fun pendingApprovalFromJson(json: JsonObject): PendingToolApproval {
     return PendingToolApproval(
         id = (json["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: error("missing id"),
         sessionId = (json["sessionId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: error("missing sessionId"),
-        workerId = (json["workerId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
         toolCallId = (json["toolCallId"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
         toolName = (json["toolName"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: error("missing toolName"),
         riskLevel = risk,

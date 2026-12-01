@@ -583,7 +583,12 @@ describe('realtime hub', () => {
     expect(closeInfo).toEqual({ code: 1000, reason: 'replaced by new connection' })
 
     const presence = await nextOf(desktopClient, 'presence')
-    expect(presence).toMatchObject({ deviceId: phone.deviceId, online: true, bots: [{ id: 'pi', name: 'PI v2' }] })
+    expect(presence).toMatchObject({
+      deviceId: phone.deviceId,
+      online: true,
+      reconnected: true,
+      bots: [{ id: 'pi', name: 'PI v2' }],
+    })
     expect(harness.hub.isOnline(phone.deviceId)).toBe(true)
 
     await new Promise((resolve) => setTimeout(resolve, 60))

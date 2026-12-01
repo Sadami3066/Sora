@@ -263,12 +263,12 @@ fun memoryTools(
             CodingTool(
                 name = "memory_dispatch",
                 label = "Dispatch memory update",
-                description = "Delegate remembering, updating, correcting, or forgetting personal facts cleanly to the dedicated memory agent.",
+                description = "Request an immediate personal-memory update when the user explicitly asks to remember, correct, or forget something, or shares a lasting personal change that should take effect right away.",
                 parameters = dispatchParameters,
-                promptSnippet = "Send durable personal facts, updates, or forgetting requests to the memory agent",
+                promptSnippet = "Save explicit remember/forget requests or immediate lasting personal updates",
                 promptGuidelines = listOf(
-                    "Invoke memory_dispatch asynchronously whenever the user shares lasting personal preferences, relationship changes, commitments, corrections, or asks to forget something.",
-                    "Provide full unambiguous detail including relative dates resolved against current time and situational qualifiers.",
+                    "Background memory curation reviews conversations automatically, so reserve memory_dispatch for moments that need immediate action: explicit user requests to remember, update, or forget something, or a clear, lasting shift in identity, relationships, preferences, or ongoing commitments.",
+                    "Focus on facts about the user that will still matter weeks from now, with relative dates resolved against current time and clear situational context.",
                 ),
             ) { _, args, signal, _ ->
                 signal?.throwIfAborted()

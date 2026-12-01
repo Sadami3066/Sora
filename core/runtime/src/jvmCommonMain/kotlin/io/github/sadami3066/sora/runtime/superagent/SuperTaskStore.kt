@@ -259,7 +259,6 @@ class SuperTaskStore(
                     val seq = stmt.getLong(1)
                     val summary = stmt.getTextOrNull(2).orEmpty()
                     val worker = workersById[workerId] ?: continue
-                    if (!worker.isOnDevice(selfDeviceId)) continue
                     if (worker.lastTurnSilent) continue
                     out += UndeliveredMilestone(
                         worker = worker,

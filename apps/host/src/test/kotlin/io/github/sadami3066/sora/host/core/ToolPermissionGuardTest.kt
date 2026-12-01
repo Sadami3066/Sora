@@ -165,6 +165,17 @@ class ToolPermissionGuardTest {
             assertFalse(allowedJob.isError == true)
             assertEquals(1, writeCount)
             assertEquals(3, jobCount)
+
+            // Autonomous policy (used by Orch mode) bypasses tool interception completely
+            assertNull(ToolPermissionGuard.createInterceptor(ToolApprovalPolicy.Autonomous, workspace))
+            val interactiveInterceptor = ToolPermissionGuard.createInterceptor(
+                ToolApprovalPolicy.Interactive(
+                    modeProvider = { PermissionMode.READ_ONLY },
+                    toolApprovalCenter = ToolApprovalCenter(),
+                ),
+                workspace,
+            )
+            assertTrue(interactiveInterceptor != null)
         } finally {
             workspace.deleteRecursively()
         }

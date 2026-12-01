@@ -18,7 +18,6 @@ import { AskQuestionCard } from "../chat/AskQuestionCard";
 import { Composer } from "../chat/Composer";
 import { ContextMeter } from "../chat/ContextMeter";
 import { useChatScroll } from "../chat/scrollPolicy";
-import { ToolApprovalCard } from "../chat/ToolApprovalCard";
 import { TurnItem } from "../chat/TurnItem";
 import { UsageSheet } from "../chat/UsageSheet";
 import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
@@ -112,22 +111,23 @@ export function WorkerWorkspace({
         resolvedAvatar: null as string | null,
       };
     }
-    const bot =
-      bots.find((b) => b.id === worker.botId) ??
-      (worker.deviceId
-        ? bots.find((b) => b.id === `remote:${worker.deviceId}:${worker.botId}`)
-        : undefined) ??
-      bots.find(
-        (b) => b.remoteBotId === worker.botId && (!worker.deviceId || b.deviceId === worker.deviceId),
-      );
-    const tm =
-      superTeam.find((m) => m.botId === worker.botId) ??
-      superTeam.find(
-        (m) =>
-          worker.deviceId &&
-          m.deviceId === worker.deviceId &&
-          (m.botId === worker.botId || m.name === worker.botName),
-      );
+    const bot = worker.isRemote
+      ? (worker.deviceId
+          ? bots.find((b) => b.id === `remote:${worker.deviceId}:${worker.botId}`)
+          : undefined) ??
+        bots.find(
+          (b) => b.remoteBotId === worker.botId && (!worker.deviceId || b.deviceId === worker.deviceId),
+        )
+      : bots.find((b) => !b.isRemote && b.id === worker.botId) ??
+        bots.find((b) => b.id === worker.botId);
+    const tm = worker.isRemote
+      ? superTeam.find(
+          (m) =>
+            (worker.deviceId ? m.deviceId === worker.deviceId : m.isRemote) &&
+            (m.botId === worker.botId || m.name === worker.botName),
+        )
+      : superTeam.find((m) => !m.isRemote && m.botId === worker.botId) ??
+        superTeam.find((m) => m.botId === worker.botId);
     return {
       matchedBot: bot,
       teamMatch: tm,
@@ -138,7 +138,8 @@ export function WorkerWorkspace({
   const hostStatus = useSuperStore((s) => s.state?.hostStatus ?? s.hostInfo?.status ?? null);
   const hostReadOnly =
     hostStatus?.mode === "remote_offline" || hostStatus?.mode === "handover_switching";
-  const workerOnline = !worker?.isRemote || (teamMatch?.online ?? matchedBot?.online ?? true);
+  const workerReconnecting = Boolean(worker?.linkOffline);
+  const workerOnline = !worker?.isRemote || (!workerReconnecting && (teamMatch?.online ?? matchedBot?.online ?? false));
   const workerControlsDisabled = hostReadOnly || !workerOnline;
   const effectiveProviders = superModels.length > 0 ? superModels : providers;
 
@@ -166,7 +167,7 @@ export function WorkerWorkspace({
 
   const { scrollRef, contentRef, showJumpToBottom, snapToBottom } = useChatScroll(
     selectedWorkerId || "",
-    `${turns.length}:${detail?.worker.pendingQuestion?.requestId ?? ""}:${detail?.worker.pendingApproval?.id ?? ""}:${detail?.messages[detail.messages.length - 1]?.text.length ?? 0}`,
+    `${turns.length}:${detail?.worker.pendingQuestion?.requestId ?? ""}:${detail?.messages[detail.messages.length - 1]?.text.length ?? 0}`,
     { isStreaming: Boolean(detail?.streaming) },
   );
 
@@ -259,23 +260,33 @@ export function WorkerWorkspace({
                 className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
                 style={{
                   color:
-                    worker.status === "failed"
-                      ? "var(--pi-danger)"
-                      : worker.status === "running" || worker.status === "working"
-                        ? "var(--pi-accent)"
-                        : "var(--pi-ink-tertiary)",
+                    workerReconnecting || !workerOnline
+                      ? "var(--pi-warning)"
+                      : worker.status === "failed"
+                        ? "var(--pi-danger)"
+                        : worker.status === "running" || worker.status === "working"
+                          ? "var(--pi-accent)"
+                          : "var(--pi-ink-tertiary)",
                 }}
               >
                 <StatusDot
                   tone={
-                    worker.status === "failed"
-                      ? "danger"
-                      : worker.status === "running" || worker.status === "working"
-                        ? "accent"
-                        : "neutral"
+                    workerReconnecting || !workerOnline
+                      ? "warning"
+                      : worker.status === "failed"
+                        ? "danger"
+                        : worker.status === "running" || worker.status === "working"
+                          ? "accent"
+                          : "neutral"
                   }
                 />
-                <span>{formatWorkerStatus(worker.status, t)}</span>
+                <span>
+                  {workerReconnecting || (!workerOnline && (worker.status === "running" || worker.status === "working" || worker.status === "queued" || worker.status === "waiting_input"))
+                    ? t("enum.worker.reconnecting")
+                    : !workerOnline
+                      ? t("nav.offline")
+                      : formatWorkerStatus(worker.status, t)}
+                </span>
               </span>
               {worker.isRemote && worker.deviceName && (
                 <span className="text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
@@ -337,6 +348,12 @@ export function WorkerWorkspace({
         </div>
       </header>
 
+      {(workerReconnecting || (!workerOnline && worker)) && (
+        <div className="px-4 pt-2">
+          <NoticeBar tone="warning" message={t("super.workerOfflineBanner")} />
+        </div>
+      )}
+
       {error && (
         <div className="px-4 pt-2">
           <NoticeBar tone="danger" message={error} />
@@ -376,16 +393,6 @@ export function WorkerWorkspace({
                     <PiActivityIcon size={16} dark={dark} />
                     <span>{detail.activeToolText || t("activity.thinking")}</span>
                   </div>
-                )}
-
-                {detail.worker.pendingApproval && client && selectedWorkerId && (
-                  <ToolApprovalCard
-                    key={detail.worker.pendingApproval.id}
-                    approval={detail.worker.pendingApproval}
-                    onResolve={async (approvalId, decision) => {
-                      await client.resolveApproval(approvalId, decision);
-                    }}
-                  />
                 )}
 
                 {detail.worker.pendingQuestion && client && selectedWorkerId && (

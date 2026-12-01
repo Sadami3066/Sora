@@ -33,6 +33,16 @@ enum class PermissionMode(val wire: String) {
     }
 }
 
+sealed interface ToolApprovalPolicy {
+    data class Interactive(
+        val modeProvider: () -> PermissionMode,
+        val toolApprovalCenter: ToolApprovalCenter,
+        val canPromptInteractively: (String) -> Boolean = { true },
+    ) : ToolApprovalPolicy
+
+    data object Autonomous : ToolApprovalPolicy
+}
+
 /**
  * Unified 4-tier tool permission enforcement across all local sessions & workers:
  * - `read_only`: denies mutating file tools and shell/job execution tools.
@@ -94,13 +104,29 @@ object ToolPermissionGuard {
         return !resolvedReal.startsWith(rootReal)
     }
 
+    fun createInterceptor(
+        policy: ToolApprovalPolicy,
+        workspaceRoot: File,
+    ): ((CodingTool, SessionBinding) -> CodingTool)? = when (policy) {
+        is ToolApprovalPolicy.Interactive -> { tool, binding ->
+            wrapTool(
+                tool = tool,
+                binding = binding,
+                workspaceRoot = workspaceRoot,
+                modeProvider = policy.modeProvider,
+                toolApprovalCenter = policy.toolApprovalCenter,
+                canPromptInteractively = policy.canPromptInteractively,
+            )
+        }
+        ToolApprovalPolicy.Autonomous -> null
+    }
+
     fun wrapTool(
         tool: CodingTool,
         binding: SessionBinding,
         workspaceRoot: File,
         modeProvider: () -> PermissionMode,
         toolApprovalCenter: ToolApprovalCenter,
-        workerIdProvider: () -> String? = { null },
         canPromptInteractively: (String) -> Boolean = { true },
     ): CodingTool {
         val isMcpTool = tool.name.startsWith("mcp__")
@@ -123,7 +149,6 @@ object ToolPermissionGuard {
                     mode = effectiveMode,
                     workspaceRoot = workspaceRoot,
                     sessionId = sessionId,
-                    workerId = workerIdProvider(),
                     callId = callId,
                     signal = signal,
                     toolApprovalCenter = toolApprovalCenter,
@@ -143,7 +168,6 @@ object ToolPermissionGuard {
         mode: PermissionMode,
         workspaceRoot: File,
         sessionId: String,
-        workerId: String?,
         callId: String,
         signal: RunSignal?,
         toolApprovalCenter: ToolApprovalCenter,
@@ -212,7 +236,6 @@ object ToolPermissionGuard {
         }
         val outcome = toolApprovalCenter.requestApproval(
             sessionId = sessionId,
-            workerId = workerId,
             toolCallId = callId,
             toolName = toolName,
             riskLevel = riskLevel,

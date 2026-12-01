@@ -20,6 +20,7 @@ import io.github.sadami3066.sora.data.WebSearchSettingsStore
 import io.github.sadami3066.sora.data.relay.RelayController
 import io.github.sadami3066.sora.data.relay.RelayLive
 import io.github.sadami3066.sora.data.update.UpdateManager
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.market.MarketRepository
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
 import io.github.sadami3066.sora.host.AndroidHostAccessController
@@ -42,6 +43,7 @@ import io.github.sadami3066.sora.runtime.MiniappStore
 import io.github.sadami3066.sora.runtime.memory.MemoryAgentService
 import io.github.sadami3066.sora.runtime.memory.MemoryPreferencesStore
 import io.github.sadami3066.sora.runtime.memory.MemoryStore
+import io.github.sadami3066.sora.screen.MainScreenCaptureService
 import io.github.sadami3066.sora.service.ProcessRuntime
 import io.github.sadami3066.sora.shell.LinuxEnvironment
 import io.github.sadami3066.sora.shell.RootfsBootstrap
@@ -132,6 +134,10 @@ interface FeatureDependencies {
     val questionCenter: QuestionCenter
 
     val goalService: GoalService
+
+    val floatingWindowCaptureGate: FloatingWindowCaptureGate
+
+    val mainScreenCaptureService: MainScreenCaptureService
 
     val jobRegistry: JobRegistry
 

@@ -10,6 +10,7 @@
     <files-path name="updates" path="updates/" />
     <files-path name="agent" path="agent/" />
     <cache-path name="camera" path="camera/" />
+    <cache-path name="screen_context" path="screen_context/" />
     <cache-path name="share_incoming" path="share-incoming/" />
     <cache-path name="handoff" path="handoff/" />
     <cache-path name="remote_files" path="remote-files/" />

@@ -6,7 +6,6 @@ import io.github.sadami3066.sora.data.relay.RemoteCallCodes
 import io.github.sadami3066.sora.data.relay.RemoteCallError
 import io.github.sadami3066.sora.data.relay.RemoteCallOutcome
 import io.github.sadami3066.sora.data.relay.RouteImagePart
-import io.github.sadami3066.sora.data.relay.SuperWireCodec
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
@@ -17,14 +16,12 @@ import io.github.sadami3066.sora.runtime.JobStatus
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.SuperRuntimeSettings
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.ToolResultDetails
 import io.github.sadami3066.sora.runtime.ToolResultPayload
 import io.github.sadami3066.sora.runtime.ToolTrace
@@ -89,6 +86,7 @@ class RemoteWorkerClient(
     private val settingsProvider: (() -> SuperRuntimeSettings)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val disconnectGraceMs: Long = DEFAULT_DISCONNECT_GRACE_MS,
 ) : RemoteWorkerGateway {
     private val _progressEvents = MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = PROGRESS_BUFFER)
     override val progressEvents: SharedFlow<WorkerProgressEvent> = _progressEvents.asSharedFlow()
@@ -96,16 +94,13 @@ class RemoteWorkerClient(
     private val _milestones = MutableSharedFlow<WorkerMilestone>(extraBufferCapacity = MILESTONE_BUFFER)
     override val milestones: SharedFlow<WorkerMilestone> = _milestones.asSharedFlow()
 
-    private val _pendingToolApprovals = MutableStateFlow<List<PendingToolApproval>>(emptyList())
-    override val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = _pendingToolApprovals.asStateFlow()
-
-    private val toolApprovalsLock = Any()
-    private val toolApprovalsByWorker = ConcurrentHashMap<String, PendingToolApproval>()
     private val fileClient = RemoteFileClient(transport)
 
     private val timerLock = Any()
     private val routeToWorker = ConcurrentHashMap<String, ActiveRemoteStream>()
     private val workerWatchdogs = ConcurrentHashMap<String, Job>()
+    private val disconnectGraceJobs = ConcurrentHashMap<String, Job>()
+    private val emittedSettlementTurns = ConcurrentHashMap<String, Int>()
     private val questionEscalationJobs = ConcurrentHashMap<String, Job>()
     private val questionEscalatedToSuper = ConcurrentHashMap<String, Boolean>()
     private val questionAskedLocalAtMs = ConcurrentHashMap<String, Long>()
@@ -165,27 +160,66 @@ class RemoteWorkerClient(
             }
         }
         scope.launch {
+            taskStore.ensure()
             transport.streamClosures.collect { closed ->
                 when (closed) {
-                    RemoteStreamClosed.TransportDisconnected -> routeToWorker.clear()
+                    RemoteStreamClosed.TransportDisconnected -> {
+                        val allRemoteDeviceIds = taskStore.workers.value
+                            .mapNotNull { remoteDeviceIdOf(it.deviceId) }
+                            .toSet()
+                        routeToWorker.clear()
+                        if (allRemoteDeviceIds.isNotEmpty()) {
+                            handleDevicesDisconnected(
+                                deviceIds = allRemoteDeviceIds,
+                                reason = "Relay connection lost; waiting to reconnect.",
+                            )
+                        }
+                    }
+
                     is RemoteStreamClosed.PeerOffline -> {
                         routeToWorker.entries.removeIf { it.value.deviceId == closed.deviceId }
+                        handleDevicesDisconnected(
+                            deviceIds = setOf(closed.deviceId),
+                            reason = "Remote device went offline; waiting to reconnect.",
+                        )
                     }
+
+                    is RemoteStreamClosed.PeerReconnected -> {
+                        handlePeerReconnected(closed.deviceId)
+                    }
+
                     is RemoteStreamClosed.RouteRejected -> {
-                        routeToWorker.remove(closed.routeId)
+                        val removed = routeToWorker.remove(closed.routeId)
+                        if (removed != null && closed.code in DISCONNECT_ROUTE_ERROR_CODES) {
+                            handleWorkersDisconnected(
+                                workerIds = setOf(removed.workerId),
+                                reason = closed.message.ifBlank { "Remote connection interrupted; waiting to reconnect." },
+                            )
+                        }
                     }
                 }
             }
         }
         scope.launch {
             taskStore.ensure()
-            var previousOnline = emptySet<String>()
+            var previousOnline: Set<String>? = null
             transport.onlineDevices.collect { online ->
-                val newlyOnline = online - previousOnline
-                val goneOffline = previousOnline - online
+                val prev = previousOnline
                 previousOnline = online
+                if (prev == null) {
+                    if (online.isNotEmpty()) {
+                        reattachActiveWorkersForDevices(online)
+                    }
+                    return@collect
+                }
+                val goneOffline = prev - online
+                val newlyOnline = online - prev
                 if (goneOffline.isNotEmpty()) {
                     routeToWorker.entries.removeIf { it.value.deviceId in goneOffline }
+                    handleDevicesDisconnected(
+                        deviceIds = goneOffline,
+                        reason = "Remote device went offline; waiting to reconnect.",
+                    )
                 }
                 if (newlyOnline.isNotEmpty()) {
                     reattachActiveWorkersForDevices(newlyOnline)
@@ -196,7 +230,19 @@ class RemoteWorkerClient(
 
     override suspend fun reattachOnlineWorkers() {
         taskStore.ensure()
+        val selfId = currentSelfDeviceId()
         val online = transport.onlineDevices.value
+        val activeRemote = taskStore.workers.value.filter { !it.isOnDevice(selfId) && it.status.isActive }
+        val offlineDevices = activeRemote
+            .mapNotNull { remoteDeviceIdOf(it.deviceId) }
+            .filter { it !in online }
+            .toSet()
+        if (offlineDevices.isNotEmpty()) {
+            handleDevicesDisconnected(
+                deviceIds = offlineDevices,
+                reason = "Remote device is offline; waiting to reconnect.",
+            )
+        }
         if (online.isNotEmpty()) {
             reattachActiveWorkersForDevices(online)
         }
@@ -308,6 +354,8 @@ class RemoteWorkerClient(
             put("clientRequestId", UUID.randomUUID().toString())
         }
         var boundRouteId: String? = null
+        clearDisconnectGrace(workerId)
+        emittedSettlementTurns.remove(workerId)
         workerNotifySuper[workerId] = true
         workerSilentPolling.remove(workerId)
         turnProducedArtifactOrCard.remove(workerId)
@@ -424,6 +472,8 @@ class RemoteWorkerClient(
             }
         }
         var boundRouteId: String? = null
+        clearDisconnectGrace(worker.workerId)
+        emittedSettlementTurns.remove(worker.workerId)
         val previousNotify = workerNotifySuper[worker.workerId]
         val previousSilent = workerSilentPolling[worker.workerId]
         val snapshotBeforeTurn = captureSessionState(worker.workerId)
@@ -557,7 +607,13 @@ class RemoteWorkerClient(
             put("botId", worker.botId)
             put("workerId", worker.workerId)
         }
-        requireOk(transport.callWithOutcome(deviceId, "worker.abort", params), worker.workerId)
+        val outcome = transport.callWithOutcome(deviceId, "worker.abort", params)
+        val offlineOrMissing = outcome is RemoteCallOutcome.Failed &&
+            outcome.error.code in OFFLINE_OR_MISSING_CODES
+        if (outcome is RemoteCallOutcome.Failed && !offlineOrMissing) {
+            throw mapRemoteFailure(outcome.error, worker.workerId)
+        }
+        clearDisconnectGrace(worker.workerId)
         cancelWatchdog(worker.workerId)
         cancelQuestionTimeout(worker.workerId)
         questionEscalatedToSuper.remove(worker.workerId)
@@ -567,14 +623,19 @@ class RemoteWorkerClient(
         retryingWorkers.remove(worker.workerId)
         workerSilentPolling.remove(worker.workerId)
         turnProducedArtifactOrCard.remove(worker.workerId)
+        routeToWorker.entries.removeIf { it.value.workerId == worker.workerId }
         val nowMs = clock()
+        val offlineNote = if (offlineOrMissing) "Stopped locally while remote device was offline." else null
+        finalizeSessionRun(worker.workerId, aborted = true, errorMessage = null, nowMs = nowMs)
         taskStore.updateWorker(worker.workerId) { current ->
             current.copy(
                 status = WorkerStatus.IDLE,
                 lastOutcome = WorkerOutcome.ABORTED,
                 lastTurnSilent = false,
+                lastError = offlineNote,
                 activeStepText = null,
                 pendingQuestion = null,
+                linkOffline = false,
                 updatedAt = nowMs,
             )
         }
@@ -704,39 +765,6 @@ class RemoteWorkerClient(
         _progressEvents.tryEmit(WorkerProgressEvent.ApprovalResolved(worker.workerId, requestId))
     }
 
-    override suspend fun resolveToolApproval(
-        worker: WorkerRunRecord,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
-        val deviceId = remoteDeviceIdOf(worker.deviceId) ?: return false
-        val params = buildJsonObject {
-            put("botId", worker.botId)
-            put("workerId", worker.workerId)
-            put("approvalId", approvalId)
-            put("decision", decision.wire)
-            note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
-        }
-        return when (val outcome = transport.callWithOutcome(deviceId, "worker.tool_approval", params)) {
-            is RemoteCallOutcome.Ok -> {
-                val resolved = (outcome.result?.get("ok") as? JsonPrimitive)?.booleanOrNull ?: true
-                if (resolved) {
-                    updateWorkerToolApproval(worker.workerId, null)
-                }
-                resolved
-            }
-            is RemoteCallOutcome.Failed -> {
-                if (outcome.error.code == "not_found") {
-                    updateWorkerToolApproval(worker.workerId, null)
-                    false
-                } else {
-                    throw IllegalStateException(outcome.error.message)
-                }
-            }
-        }
-    }
-
     override suspend fun stageWorkerInputFile(
         deviceId: String,
         botId: String,
@@ -812,10 +840,6 @@ class RemoteWorkerClient(
             modelId = modelId,
             thinkingLevel = thinkingLevel,
         )
-        updateWorkerToolApproval(
-            worker.workerId,
-            (workerJson?.get("pendingToolApproval") as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval),
-        )
         return WorkerInspectResult(
             record = merged,
             recentSteps = merged.steps.takeLast(tail),
@@ -835,10 +859,12 @@ class RemoteWorkerClient(
                 put("workerId", worker.workerId)
             }
             val outcome = transport.callWithOutcome(deviceId, "worker.delete", params)
-            if (outcome is RemoteCallOutcome.Failed && outcome.error.code != "not_found") {
+            if (outcome is RemoteCallOutcome.Failed && outcome.error.code !in OFFLINE_OR_MISSING_CODES) {
                 throw mapRemoteFailure(outcome.error, worker.workerId)
             }
         }
+        clearDisconnectGrace(worker.workerId)
+        emittedSettlementTurns.remove(worker.workerId)
         cancelWatchdog(worker.workerId)
         cancelQuestionTimeout(worker.workerId)
         questionEscalatedToSuper.remove(worker.workerId)
@@ -852,7 +878,6 @@ class RemoteWorkerClient(
         routeToWorker.entries.removeIf { it.value.workerId == worker.workerId }
         workerNotifySuper.remove(worker.workerId)
         reattachInFlight.remove(worker.workerId)
-        updateWorkerToolApproval(worker.workerId, null)
         synchronized(sessionStateLock) {
             sessionBuffers.remove(worker.workerId)
             sessionFlows.remove(worker.workerId)
@@ -915,6 +940,137 @@ class RemoteWorkerClient(
         }
     }
 
+    private suspend fun handleDevicesDisconnected(deviceIds: Set<String>, reason: String) {
+        if (deviceIds.isEmpty()) return
+        val affectedIds = taskStore.workers.value
+            .filter { worker ->
+                val remoteId = remoteDeviceIdOf(worker.deviceId) ?: return@filter false
+                remoteId in deviceIds && worker.status.isActive
+            }
+            .map { it.workerId }
+            .toSet()
+        handleWorkersDisconnected(affectedIds, reason)
+    }
+
+    private suspend fun handleWorkersDisconnected(workerIds: Set<String>, reason: String) {
+        if (workerIds.isEmpty()) return
+        val nowMs = clock()
+        for (workerId in workerIds) {
+            val current = taskStore.currentWorker(workerId) ?: continue
+            if (!current.status.isActive) continue
+            cancelWatchdog(workerId)
+            activeRemoteToolCallIds.remove(workerId)
+            compactingWorkers.remove(workerId)
+            retryingWorkers.remove(workerId)
+            pauseSessionForDisconnect(workerId)
+            val updated = taskStore.updateWorker(workerId) { rec ->
+                if (!rec.status.isActive) rec
+                else rec.copy(linkOffline = true, activeStepText = null, updatedAt = nowMs)
+            }
+            if (updated != null && updated.status.isActive) {
+                _progressEvents.tryEmit(
+                    WorkerProgressEvent.StatusChanged(workerId, updated.status, updated.activeStepText),
+                )
+                scheduleDisconnectGrace(workerId, reason)
+            }
+        }
+    }
+
+    private suspend fun handlePeerReconnected(deviceId: String) {
+        if (deviceId.isBlank()) return
+        routeToWorker.entries.removeIf { it.value.deviceId == deviceId }
+        val activeIds = taskStore.workers.value
+            .filter { remoteDeviceIdOf(it.deviceId) == deviceId && it.status.isActive }
+            .map { it.workerId }
+        activeIds.forEach { wid ->
+            clearDisconnectGrace(wid)
+            activeRemoteToolCallIds.remove(wid)
+            compactingWorkers.remove(wid)
+            retryingWorkers.remove(wid)
+        }
+        reattachActiveWorkersForDevices(setOf(deviceId))
+    }
+
+    private fun scheduleDisconnectGrace(workerId: String, reason: String) {
+        synchronized(timerLock) {
+            if (disconnectGraceJobs[workerId]?.isActive == true) return
+            var selfJob: Job? = null
+            selfJob = scope.launch {
+                try {
+                    if (disconnectGraceMs > 0L) delay(disconnectGraceMs)
+                    val current = taskStore.currentWorker(workerId) ?: return@launch
+                    if (!current.status.isActive || !current.linkOffline) return@launch
+                    if (routeToWorker.values.any { it.workerId == workerId }) return@launch
+                    synchronized(timerLock) {
+                        if (disconnectGraceJobs[workerId] === selfJob) {
+                            disconnectGraceJobs.remove(workerId)
+                        }
+                    }
+                    failWorkerAfterDisconnect(workerId, reason = reason)
+                } finally {
+                    synchronized(timerLock) {
+                        if (disconnectGraceJobs[workerId] === selfJob) {
+                            disconnectGraceJobs.remove(workerId)
+                        }
+                    }
+                }
+            }
+            disconnectGraceJobs[workerId] = selfJob
+        }
+    }
+
+    private fun clearDisconnectGrace(workerId: String) {
+        synchronized(timerLock) {
+            disconnectGraceJobs.remove(workerId)?.cancel()
+        }
+    }
+
+    private suspend fun failWorkerAfterDisconnect(workerId: String, reason: String) {
+        clearDisconnectGrace(workerId)
+        cancelWatchdog(workerId)
+        cancelQuestionTimeout(workerId)
+        questionEscalatedToSuper.remove(workerId)
+        questionAskedLocalAtMs.remove(workerId)
+        activeRemoteToolCallIds.remove(workerId)
+        compactingWorkers.remove(workerId)
+        retryingWorkers.remove(workerId)
+        workerSilentPolling.remove(workerId)
+        turnProducedArtifactOrCard.remove(workerId)
+        routeToWorker.entries.removeIf { it.value.workerId == workerId }
+        val nowMs = clock()
+        val failMessage = reason.take(MAX_SUMMARY_CHARS)
+        finalizeSessionRun(workerId, aborted = false, errorMessage = failMessage, nowMs = nowMs)
+        val updated = taskStore.updateWorker(workerId) { current ->
+            if (!current.status.isActive) {
+                current.copy(linkOffline = false)
+            } else {
+                current.copy(
+                    status = WorkerStatus.FAILED,
+                    lastOutcome = WorkerOutcome.FAILED,
+                    lastTurnSilent = false,
+                    lastError = failMessage,
+                    activeStepText = null,
+                    pendingQuestion = null,
+                    linkOffline = false,
+                    updatedAt = nowMs,
+                    lastProgressAt = nowMs,
+                )
+            }
+        }
+        if (updated != null && updated.status == WorkerStatus.FAILED) {
+            _progressEvents.tryEmit(WorkerProgressEvent.StatusChanged(workerId, WorkerStatus.FAILED, null))
+            recordAndEmitSettlementMilestone(updated)
+        }
+    }
+
+    private fun pauseSessionForDisconnect(workerId: String) {
+        updateSessionBuffer(workerId) { buf ->
+            buf.streaming = false
+            buf.activeToolText = null
+            buf.streamingAssistant = buf.streamingAssistant?.copy(streaming = false)
+        }
+    }
+
     private suspend fun reattachActiveWorkersForDevices(deviceIds: Set<String>) {
         val activeRemote = taskStore.workers.value.filter { worker ->
             val dId = remoteDeviceIdOf(worker.deviceId) ?: return@filter false
@@ -922,8 +1078,12 @@ class RemoteWorkerClient(
         }
         for (worker in activeRemote) {
             if (!reattachInFlight.add(worker.workerId)) continue
+            var scheduleRetry = false
             try {
                 val deviceId = remoteDeviceIdOf(worker.deviceId) ?: continue
+                activeRemoteToolCallIds.remove(worker.workerId)
+                compactingWorkers.remove(worker.workerId)
+                retryingWorkers.remove(worker.workerId)
                 val params = buildJsonObject {
                     put("botId", worker.botId)
                     put("workerId", worker.workerId)
@@ -950,6 +1110,7 @@ class RemoteWorkerClient(
                 }
                 when (outcome) {
                     is RemoteCallOutcome.Ok -> {
+                        clearDisconnectGrace(worker.workerId)
                         val evictedBefore = (outcome.result?.get("evictedBefore") as? JsonPrimitive)?.booleanOrNull == true
                         val remoteSeq = (outcome.result?.get("seq") as? JsonPrimitive)?.longOrNull ?: worker.remoteLastSeq
                         val remoteHostEpoch = (outcome.result?.get("hostEpoch") as? JsonPrimitive)?.longOrNull
@@ -969,6 +1130,7 @@ class RemoteWorkerClient(
                                 lastError = summary.lastError,
                                 pendingQuestion = summary.pendingQuestion
                                     ?: worker.pendingQuestion.takeIf { summary.status == WorkerStatus.WAITING_INPUT },
+                                linkOffline = false,
                                 updatedAt = summary.updatedAt,
                                 remoteLastSeq = if (seqReset) {
                                     maxOf(remoteSeq, streamSeq)
@@ -979,7 +1141,7 @@ class RemoteWorkerClient(
                             taskStore.upsertWorker(merged)
                             if (evictedBefore || seqReset || !merged.status.isActive) {
                                 merged = try {
-                                    inspectWorker(merged, tail = 50).record
+                                    inspectWorker(merged, tail = 50).record.copy(linkOffline = false)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
@@ -993,12 +1155,18 @@ class RemoteWorkerClient(
                                 questionAskedLocalAtMs.remove(merged.workerId)
                                 localLastProgressAtMs.putIfAbsent(merged.workerId, clock())
                                 restartWatchdog(merged.workerId)
+                                _progressEvents.tryEmit(
+                                    WorkerProgressEvent.StatusChanged(merged.workerId, merged.status, merged.activeStepText),
+                                )
                             } else if (merged.status == WorkerStatus.WAITING_INPUT) {
                                 cancelWatchdog(merged.workerId)
                                 merged.pendingQuestion?.let { pq ->
                                     val askedAt = questionAskedLocalAtMs.computeIfAbsent(merged.workerId) { clock() }
                                     scheduleQuestionTimeout(merged.workerId, pq, askedAt)
                                 }
+                                _progressEvents.tryEmit(
+                                    WorkerProgressEvent.StatusChanged(merged.workerId, merged.status, merged.activeStepText),
+                                )
                             } else if (!merged.status.isActive) {
                                 cancelWatchdog(merged.workerId)
                                 cancelQuestionTimeout(merged.workerId)
@@ -1009,28 +1177,57 @@ class RemoteWorkerClient(
                                 retryingWorkers.remove(merged.workerId)
                                 emitSettlementMilestoneIfNeeded(merged)
                             }
+                        } else if (worker.linkOffline) {
+                            taskStore.updateWorker(worker.workerId) { it.copy(linkOffline = false, updatedAt = clock()) }
                         }
                     }
 
                     is RemoteCallOutcome.Failed -> {
                         boundRouteId?.let { routeToWorker.remove(it) }
+                        if (outcome.error.code in TERMINAL_RESUME_FAILURE_CODES) {
+                            val terminalMessage = outcome.error.message.ifBlank {
+                                "Remote worker became unavailable (${outcome.error.code})."
+                            }
+                            failWorkerAfterDisconnect(worker.workerId, reason = terminalMessage)
+                        } else {
+                            handleWorkersDisconnected(
+                                workerIds = setOf(worker.workerId),
+                                reason = outcome.error.message.ifBlank {
+                                    "Remote worker did not recover after reconnect."
+                                },
+                            )
+                            if (deviceId in transport.onlineDevices.value && disconnectGraceMs > 0L) {
+                                scheduleRetry = true
+                            }
+                        }
                     }
                 }
             } finally {
                 reattachInFlight.remove(worker.workerId)
             }
+            if (scheduleRetry) {
+                val targetDeviceId = remoteDeviceIdOf(worker.deviceId)
+                if (targetDeviceId != null) {
+                    scope.launch {
+                        delay(minOf(REATTACH_RETRY_DELAY_MS, (disconnectGraceMs / 2L).coerceAtLeast(50L)))
+                        val latest = taskStore.currentWorker(worker.workerId) ?: return@launch
+                        if (latest.status.isActive &&
+                            targetDeviceId in transport.onlineDevices.value &&
+                            routeToWorker.values.none { it.workerId == worker.workerId }
+                        ) {
+                            reattachActiveWorkersForDevices(setOf(targetDeviceId))
+                        }
+                    }
+                }
+            }
         }
     }
 
     private suspend fun handleRemoteEvent(stream: ActiveRemoteStream, seq: Long, eventJson: JsonObject) {
-        if (eventJson.str("type") == "worker_tool_approval") {
-            val approval = (eventJson["approval"] as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval)
-            updateWorkerToolApproval(stream.workerId, approval)
-            return
-        }
         if (seq > 0L && seq <= stream.lastSeq) return
         stream.lastSeq = seq
         val nowMs = clock()
+        clearDisconnectGrace(stream.workerId)
         if (eventJson.str("type") == "plugin_custom_message") {
             val worker = taskStore.currentWorker(stream.workerId) ?: return
             val customType = eventJson.str("customType") ?: return
@@ -1285,6 +1482,7 @@ class RemoteWorkerClient(
                         lastError = null,
                         activeStepText = null,
                         pendingQuestion = null,
+                        linkOffline = false,
                         updatedAt = nowMs,
                         lastProgressAt = nowMs,
                         remoteLastSeq = maxOf(current.remoteLastSeq, seq),
@@ -1302,17 +1500,7 @@ class RemoteWorkerClient(
                             ),
                         )
                     } else {
-                        _milestones.tryEmit(
-                            WorkerMilestone.Completed(
-                                workerId = updated.workerId,
-                                botRef = updated.botRef,
-                                botName = updated.botName,
-                                summary = summaryText.ifBlank { "Completed." },
-                                artifacts = updated.artifacts,
-                                cards = updated.cards,
-                                timestamp = nowMs,
-                            ),
-                        )
+                        recordAndEmitSettlementMilestone(updated)
                     }
                 }
             }
@@ -1336,6 +1524,7 @@ class RemoteWorkerClient(
                         lastError = decoded.message.take(MAX_SUMMARY_CHARS),
                         activeStepText = null,
                         pendingQuestion = null,
+                        linkOffline = false,
                         updatedAt = nowMs,
                         lastProgressAt = nowMs,
                         remoteLastSeq = maxOf(current.remoteLastSeq, seq),
@@ -1343,17 +1532,7 @@ class RemoteWorkerClient(
                 }
                 _progressEvents.tryEmit(WorkerProgressEvent.StatusChanged(stream.workerId, WorkerStatus.FAILED, null))
                 if (updated != null && workerNotifySuper[updated.workerId] != false) {
-                    _milestones.tryEmit(
-                        WorkerMilestone.Failed(
-                            workerId = updated.workerId,
-                            botRef = updated.botRef,
-                            botName = updated.botName,
-                            error = decoded.message,
-                            artifacts = updated.artifacts,
-                            cards = updated.cards,
-                            timestamp = nowMs,
-                        ),
-                    )
+                    recordAndEmitSettlementMilestone(updated)
                 }
             }
 
@@ -1381,6 +1560,7 @@ class RemoteWorkerClient(
                 } else {
                     current.status
                 },
+                linkOffline = false,
                 lastProgressAt = nowMs,
                 remoteLastSeq = maxOf(current.remoteLastSeq, seq),
             )
@@ -1393,7 +1573,7 @@ class RemoteWorkerClient(
         }
     }
 
-    private fun emitSettlementMilestoneIfNeeded(worker: WorkerRunRecord) {
+    private suspend fun emitSettlementMilestoneIfNeeded(worker: WorkerRunRecord) {
         if (worker.lastTurnSilent || workerNotifySuper[worker.workerId] == false) return
         when {
             worker.status == WorkerStatus.IDLE && worker.lastOutcome == WorkerOutcome.ABORTED -> _milestones.tryEmit(
@@ -1405,32 +1585,46 @@ class RemoteWorkerClient(
                 ),
             )
 
-            worker.status == WorkerStatus.IDLE -> _milestones.tryEmit(
-                WorkerMilestone.Completed(
-                    workerId = worker.workerId,
-                    botRef = worker.botRef,
-                    botName = worker.botName,
-                    summary = worker.lastSummary ?: "Completed.",
-                    artifacts = worker.artifacts,
-                    cards = worker.cards,
-                    timestamp = clock(),
-                ),
-            )
-
-            worker.status == WorkerStatus.FAILED -> _milestones.tryEmit(
-                WorkerMilestone.Failed(
-                    workerId = worker.workerId,
-                    botRef = worker.botRef,
-                    botName = worker.botName,
-                    error = worker.lastError ?: "Worker failed",
-                    artifacts = worker.artifacts,
-                    cards = worker.cards,
-                    timestamp = clock(),
-                ),
-            )
+            worker.status == WorkerStatus.IDLE || worker.status == WorkerStatus.FAILED ->
+                recordAndEmitSettlementMilestone(worker)
 
             else -> Unit
         }
+    }
+
+    private suspend fun recordAndEmitSettlementMilestone(worker: WorkerRunRecord) {
+        val prevTurn = emittedSettlementTurns.put(worker.workerId, worker.turnCount)
+        if (prevTurn == worker.turnCount) return
+        val nowMs = clock()
+        val milestone: WorkerMilestone
+        val summaryForStore: String
+        if (worker.status == WorkerStatus.FAILED) {
+            val err = worker.lastError.orEmpty().ifBlank { "Worker failed" }
+            summaryForStore = err
+            milestone = WorkerMilestone.Failed(
+                workerId = worker.workerId,
+                botRef = worker.botRef,
+                botName = worker.botName,
+                error = err,
+                artifacts = worker.artifacts,
+                cards = worker.cards,
+                timestamp = nowMs,
+            )
+        } else {
+            val summary = worker.lastSummary.orEmpty().ifBlank { "Completed." }
+            summaryForStore = summary
+            milestone = WorkerMilestone.Completed(
+                workerId = worker.workerId,
+                botRef = worker.botRef,
+                botName = worker.botName,
+                summary = summary,
+                artifacts = worker.artifacts,
+                cards = worker.cards,
+                timestamp = nowMs,
+            )
+        }
+        runCatching { taskStore.recordMilestone(worker.workerId, summaryForStore) }
+        _milestones.tryEmit(milestone)
     }
 
     private fun touchWatchdogProgress(workerId: String, nowMs: Long) {
@@ -1639,17 +1833,6 @@ class RemoteWorkerClient(
         )
     }
 
-    private fun updateWorkerToolApproval(workerId: String, approval: PendingToolApproval?) {
-        synchronized(toolApprovalsLock) {
-            if (approval == null) {
-                toolApprovalsByWorker.remove(workerId)
-            } else {
-                toolApprovalsByWorker[workerId] = approval
-            }
-            _pendingToolApprovals.value = toolApprovalsByWorker.values.sortedBy { it.createdAt }
-        }
-    }
-
     private fun parseSummary(
         json: JsonObject?,
         deviceId: String,
@@ -1658,10 +1841,6 @@ class RemoteWorkerClient(
     ): WorkerRunRecord? {
         if (json == null) return null
         val workerId = json.str("workerId") ?: return null
-        updateWorkerToolApproval(
-            workerId,
-            (json["pendingToolApproval"] as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval),
-        )
         val botId = json.str("botId") ?: return null
         val botName = json.str("botName") ?: botId
         val pq = (json["pendingQuestion"] as? JsonObject)?.let { pqJson ->
@@ -2287,6 +2466,8 @@ class RemoteWorkerClient(
 
     private companion object {
         private const val DEFAULT_STALL_TIMEOUT_MS = 10 * 60_000L
+        private const val DEFAULT_DISCONNECT_GRACE_MS = 45_000L
+        private const val REATTACH_RETRY_DELAY_MS = 2_000L
         private const val ACTIVE_WAIT_POLL_MS = 10_000L
         private const val MAX_STORED_STEPS = 200
         private const val MAX_STEP_PREVIEW = 1_200
@@ -2295,6 +2476,21 @@ class RemoteWorkerClient(
         private const val MILESTONE_BUFFER = 128
         private const val CARD_DESCRIPTOR_KEY = "sora.card"
         private val STAGEABLE_ARTIFACT_TYPES = setOf("file", "image", "video", "html")
+        private val DISCONNECT_ROUTE_ERROR_CODES = setOf(
+            RemoteCallCodes.DISCONNECTED,
+            RemoteCallCodes.NOT_CONNECTED,
+            "device_offline",
+        )
+        private val OFFLINE_OR_MISSING_CODES = DISCONNECT_ROUTE_ERROR_CODES + setOf(
+            RemoteCallCodes.TIMEOUT,
+            "not_found",
+        )
+        private val TERMINAL_RESUME_FAILURE_CODES = setOf(
+            "not_found",
+            "bot_not_found",
+            "permission_denied",
+            "bad_request",
+        )
         private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

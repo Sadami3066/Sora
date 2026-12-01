@@ -452,6 +452,7 @@ export const zhCN = {
   "super.hostCurrent": "当前主设备",
   "super.hostSwitching": "正在切换主设备…",
   "super.hostOfflineBanner": "主设备「{name}」当前离线，正在浏览最近记录",
+  "super.workerOfflineBanner": "对方设备当前离线，正在等待重连…",
   "super.hostOfflinePlaceholder": "主设备当前离线，暂时无法发送消息",
   "super.hostRetry": "重试",
   "super.hostSwitchAction": "更换主设备",
@@ -647,6 +648,7 @@ export const zhCN = {
 
   "enum.worker.queued": "排队中",
   "enum.worker.running": "运行中",
+  "enum.worker.reconnecting": "正在重连…",
   "enum.worker.waiting": "等待确认",
   "enum.worker.stalled": "暂无进展",
   "enum.worker.idle": "已完成",

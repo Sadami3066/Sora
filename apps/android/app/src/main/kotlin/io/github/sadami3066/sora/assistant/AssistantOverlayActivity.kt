@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,6 +33,7 @@ import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.screen.ScreenCaptureResult
 import io.github.sadami3066.sora.service.AgentService
 import io.github.sadami3066.sora.theme.HostTheme
 import io.github.sadami3066.sora.service.AppVisibility
@@ -59,6 +61,8 @@ class AssistantOverlayActivity : ComponentActivity() {
     }
     private var controller: AssistantOverlayController? = null
     private var requestedSessionId by mutableStateOf<String?>(null)
+    private var entryGeneration by mutableIntStateOf(1)
+    private var skipEntryBehavior by mutableStateOf(false)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LanguagePreferences.wrap(newBase))
@@ -69,8 +73,10 @@ class AssistantOverlayActivity : ComponentActivity() {
         disableWindowTransitions()
         enableEdgeToEdge()
         AgentService.start(this)
+        val initialIntentSessionId = intent.requestedSessionId()
         requestedSessionId = savedInstanceState?.getString(STATE_SESSION_ID)
-            ?: intent.requestedSessionId()
+            ?: initialIntentSessionId
+        skipEntryBehavior = savedInstanceState == null && initialIntentSessionId != null
         requestedSessionId?.let { graph.activeSessionId.value = it }
         val language = LanguagePreferences(this).read()
         setContent {
@@ -83,7 +89,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                 initialValue = false,
             )
             val overlayEntryMode by graph.overlayEntryPreferences.mode.collectAsStateWithLifecycle(
-                initialValue = OverlayEntryMode.VOICE,
+                initialValue = null,
             )
             val prefs = uiPreferences
             val isSuperOverlay = prefs?.appMode == AppMode.SUPER &&
@@ -172,6 +178,12 @@ class AssistantOverlayActivity : ComponentActivity() {
                     } ?: SuperRuntime.SUPER_THREAD_SESSION_ID
                     val overlayError = when {
                         !thread.ready && thread.error != null -> AssistantOverlayError.StartFailed
+                        superUiState.draft.localError == chatUiStrings.maxAttachments ->
+                            AssistantOverlayError.AttachmentLimit
+                        superUiState.draft.localError == chatUiStrings.attachmentTooLarge ->
+                            AssistantOverlayError.AttachmentTooLarge
+                        superUiState.draft.localError == chatUiStrings.attachmentFailed ->
+                            AssistantOverlayError.AttachmentFailed
                         superUiState.error != null -> AssistantOverlayError.SendFailed
                         else -> null
                     }
@@ -293,7 +305,8 @@ class AssistantOverlayActivity : ComponentActivity() {
             }
 
             HostTheme(controller = graph.themeController) {
-                if (prefs != null) {
+                val resolvedEntryMode = overlayEntryMode
+                if (prefs != null && resolvedEntryMode != null) {
                     ProvidePluginManager(graph.pluginManager) {
                         ProvideHostFiles(graph.hostFiles) {
                     AssistantOverlayScreen(
@@ -303,7 +316,8 @@ class AssistantOverlayActivity : ComponentActivity() {
                         draftStore = draftStore,
                         config = AssistantOverlayConfig(
                             autoSpeak = autoSpeak,
-                            entryMode = overlayEntryMode,
+                            entryMode = if (skipEntryBehavior) OverlayEntryMode.NONE else resolvedEntryMode,
+                            entryGeneration = entryGeneration,
                             processDetail = prefs.processDetail,
                             chatFontScale = prefs.chatFontScale,
                             language = language,
@@ -351,6 +365,10 @@ class AssistantOverlayActivity : ComponentActivity() {
                         },
                         onPickAttachment = { attachSheetOpen = true },
                         onOpenCamera = { cameraSheetOpen = true },
+                        onCaptureScreen = { graph.mainScreenCaptureService.capture() },
+                        onAttachUri = { uri ->
+                            if (isSuperOverlay) superChatViewModel.attach(uri) else controller.attach(uri)
+                        },
                         onRemoveAttachment = { id ->
                             if (isSuperOverlay) superChatViewModel.removeAttachment(id) else controller.removeAttachment(id)
                         },
@@ -423,8 +441,11 @@ class AssistantOverlayActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val sessionId = intent.requestedSessionId() ?: return
+        val sessionId = intent.requestedSessionId()
+        skipEntryBehavior = sessionId != null
+        entryGeneration += 1
         requestedSessionId = sessionId
+        if (sessionId == null) return
         graph.activeSessionId.value = sessionId
         val isSuperTarget = sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ||
             sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)

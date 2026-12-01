@@ -32,11 +32,6 @@
     <string name="notification_question_action">去回答</string>
     <string name="notification_question_reply_action">直接回复</string>
     <string name="notification_question_reply_hint">输入回答…</string>
-    <string name="notification_channel_approvals">授权确认</string>
-    <string name="notification_channel_approvals_desc">后台任务需要你的授权确认时提醒</string>
-    <string name="notification_approval_title">%1$s · 需要授权</string>
-    <string name="notification_approval_allow">允许本次</string>
-    <string name="notification_approval_deny">拒绝</string>
     <string name="notification_group_summary_title">Sora 有 %1$d 条待查看通知</string>
     <string name="notification_wake_fallback_title">有待继续的定时任务</string>
     <string name="notification_wake_fallback_text">系统限制了后台自动启动，点击打开 Sora 立即恢复。</string>

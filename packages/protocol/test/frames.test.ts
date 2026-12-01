@@ -1102,8 +1102,6 @@ describe('protocol validation', () => {
     expect(decodeFrameLine('server', encodeFrame(changed).trimEnd())).toEqual(changed)
 
     for (const method of [
-      'worker.tool_approval',
-      'super.worker.tool_approval',
       'super.timers.list',
       'super.timers.save',
       'super.timers.delete',

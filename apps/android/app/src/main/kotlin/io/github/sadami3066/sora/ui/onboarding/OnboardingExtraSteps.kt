@@ -586,13 +586,57 @@ internal fun OverlayPreferencesSection(
                 style = DdType.bodySmall,
                 color = colors.inkSecondary,
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.usage_habits_entry_mode_subtitle),
+                style = DdType.bodySmall,
+                color = colors.inkTertiary,
+            )
             Spacer(Modifier.height(DdSpacing.Sm))
-            DdSegmentedControl(
-                options = OverlayEntryMode.entries,
-                selected = overlayEntryMode,
-                onSelect = onOverlayEntryModeChange,
-            ) { mode ->
-                overlayEntryModeLabel(mode)
+            Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm)) {
+                OverlayEntryMode.entries.chunked(2).forEach { rowModes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
+                    ) {
+                        rowModes.forEach { mode ->
+                            val isSelected = mode == overlayEntryMode
+                            val pillShape = RoundedCornerShape(10.dp)
+                            DdPressable(
+                                onClick = { if (!isSelected) onOverlayEntryModeChange(mode) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { selected = isSelected }
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.accent else colors.hairline,
+                                        shape = pillShape,
+                                    )
+                                    .testTag("onboarding_entry_mode_${mode.name.lowercase()}"),
+                                shape = pillShape,
+                                background = if (isSelected) colors.accent.copy(alpha = 0.12f) else colors.surface,
+                                contentDescription = overlayEntryModeLabel(mode),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = DdSpacing.Sm, vertical = DdSpacing.Xs),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = overlayEntryModeLabel(mode),
+                                        style = DdType.bodySmall,
+                                        color = if (isSelected) colors.accent else colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

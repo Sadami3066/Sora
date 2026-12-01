@@ -59,10 +59,8 @@ function isWorkerActiveStatus(status: string): boolean {
 function isWorkerWaiting(w: HostWorkerDto): boolean {
   return (
     w.status === "waiting_input" ||
-    w.status === "waiting_approval" ||
     w.status === "waiting" ||
-    Boolean(w.pendingQuestion) ||
-    Boolean(w.pendingApproval)
+    Boolean(w.pendingQuestion)
   );
 }
 
@@ -528,13 +526,13 @@ export function Sidebar({
                         {(active || w.status === "failed") && (
                           <span
                             className={`absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full ${
-                              active && !waiting ? "animate-pulse" : ""
+                              active && !waiting && !w.linkOffline ? "animate-pulse" : ""
                             }`}
                             style={{
                               background:
                                 w.status === "failed"
                                   ? "var(--pi-danger)"
-                                  : waiting
+                                  : waiting || w.linkOffline
                                     ? "var(--pi-warning)"
                                     : "var(--pi-accent)",
                             }}
@@ -1152,7 +1150,7 @@ export function Sidebar({
         >
           <span className="flex w-3.5 shrink-0 items-center justify-center">
             {active ? (
-              waiting ? (
+              waiting || w.linkOffline ? (
                 <span
                   className="h-1.5 w-1.5 rounded-full"
                   style={{ background: "var(--pi-warning)" }}

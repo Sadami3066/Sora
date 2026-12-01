@@ -34,6 +34,7 @@ import io.github.sadami3066.sora.host.platform.HostPlatform
 import io.github.sadami3066.sora.runtime.WorkerOutcome
 import io.github.sadami3066.sora.runtime.WorkerProgressEvent
 import io.github.sadami3066.sora.runtime.WorkerStatus
+import io.github.sadami3066.sora.runtime.isActive
 import io.github.sadami3066.sora.host.platform.HostSecretEnv
 import io.github.sadami3066.sora.host.platform.PathLayout
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
@@ -396,9 +397,6 @@ class SoraController(
     private val _botsChangedBridge = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val botsChangedFlow: SharedFlow<String> = _botsChangedBridge.asSharedFlow()
 
-    private val _superApprovalsBridge = MutableStateFlow<List<io.github.sadami3066.sora.runtime.PendingToolApproval>>(emptyList())
-    val superApprovalsFlow: StateFlow<List<io.github.sadami3066.sora.runtime.PendingToolApproval>> = _superApprovalsBridge.asStateFlow()
-
     @Volatile
     var activeSseSubscriberCheck: () -> Boolean = { true }
 
@@ -631,6 +629,7 @@ class SoraController(
             isBaseToolEnabled = { binding, toolName ->
                 resolvePolicyForCwdSync(binding.current()?.cwd).first.isBaseToolEnabled(toolName)
             },
+            supportsPlugins = false,
         )
     }
 
@@ -686,6 +685,7 @@ class SoraController(
                     toolContext = toolContext,
                     supportsChatDelivery = true,
                     memory = memoryStore,
+                    promptAppDataDir = paths.homeDir,
                     memoryScope = {
                         val latestScope = resolvePolicyForCwdSync(spec.cwd.absolutePath).first.effectiveMemoryScope()
                         if (latestScope == MemoryAccessScope.OFF) MemoryAccessScope.OFF else MemoryAccessScope.WORK_ONLY
@@ -695,16 +695,10 @@ class SoraController(
                     captureMemoryOnClose = false,
                     enableReadOnlyQueryTools = true,
                     extraSkillDirs = externalSkillDirs,
-                    toolInterceptor = { tool, binding ->
-                        ToolPermissionGuard.wrapTool(
-                            tool = tool,
-                            binding = binding,
-                            workspaceRoot = workerWorkspaceDir,
-                            modeProvider = { permissionModeForBot(spec.botId) },
-                            toolApprovalCenter = toolApprovalCenter,
-                            workerIdProvider = { workerId },
-                        )
-                    },
+                    toolInterceptor = ToolPermissionGuard.createInterceptor(
+                        policy = ToolApprovalPolicy.Autonomous,
+                        workspaceRoot = workerWorkspaceDir,
+                    ),
                 )
                 engine.create(file = sessionFile.absolutePath, config = spec.defaultModel)
             },
@@ -735,7 +729,6 @@ class SoraController(
             scope = scope,
             deviceNameProvider = { settingsStore.current().deviceName },
             deviceIdProvider = ::currentSelfDeviceId,
-            toolApprovalCenter = toolApprovalCenter,
         )
     }
     val localWorkerPool: LocalWorkerPool by localWorkerPoolLazy
@@ -837,6 +830,7 @@ class SoraController(
                         memoryAgent = memoryAgentService,
                         hostPlatformLabel = "${platform.profile.osName} Host",
                         platformProfile = DESKTOP_SUPER_PLATFORM_PROFILE,
+                        promptAppDataDir = paths.homeDir,
                     ),
                     memoryStore = memoryStore,
                     memoryAgent = memoryAgentService,
@@ -941,11 +935,6 @@ class SoraController(
                         lastQid = nextQid
                         _superQuestionChangedBridge.emit(nextQid ?: "cleared")
                     }
-                }
-            }
-            scope.launch {
-                orch.pendingWorkerToolApprovals.collect { list ->
-                    _superApprovalsBridge.value = list
                 }
             }
         }
@@ -1222,6 +1211,18 @@ class SoraController(
         }
         relayLive.start()
         relayMemorySync.start()
+        scope.launch {
+            runCatching {
+                superTaskStore.ensure()
+                val selfId = currentSelfDeviceId()
+                val hasActiveRemoteOrUndelivered =
+                    superTaskStore.workers.value.any { !it.isOnDevice(selfId) && it.status.isActive } ||
+                        superTaskStore.listUndeliveredMilestones(selfId).isNotEmpty()
+                if (hasActiveRemoteOrUndelivered) {
+                    superOrchestrator.ensureStarted()
+                }
+            }
+        }
         consolidationTickerJob = scope.launch {
             while (isActive) {
                 val hours = memoryPreferencesStore.read().coldConsolidationHours.coerceIn(0, 168)
@@ -1365,7 +1366,7 @@ class SoraController(
     private fun currentPersonalization(): Personalization {
         val s = settingsStore.current()
         return Personalization(
-            nickname = s.userNickname.ifBlank { s.deviceName },
+            nickname = s.userNickname,
             instruction = s.customSystemInstruction,
         )
     }
@@ -1427,13 +1428,21 @@ class SoraController(
             compactionSettingsProvider = {
                 CompactionSettings(enabled = true, triggerRatio = settingsStore.current().compactionTriggerPercent / 100.0)
             },
+            promptAppDataDir = paths.homeDir,
             promptResourceCwd = cwd.absolutePath.toPath(),
+            environmentLinesOverride = {
+                val base = hostEnvironmentProvider.current().promptLines
+                val accessLine = when (permissionModeForBot(botIdForPermission)) {
+                    PermissionMode.READ_ONLY -> "Tool access: read-only mode (file edits and shell commands are disabled)."
+                    PermissionMode.ASK_COMMANDS -> "Tool access: shell commands and writes outside the workspace ask for user approval."
+                    PermissionMode.WORKSPACE_AUTO -> "Tool access: workspace auto-approve (destructive commands and writes outside the workspace ask for approval)."
+                    PermissionMode.FULL_AUTO -> null
+                }
+                if (accessLine != null) base + accessLine else base
+            },
             extraSkillDirs = externalSkillDirs,
-            toolInterceptor = { tool, binding ->
-                ToolPermissionGuard.wrapTool(
-                    tool = tool,
-                    binding = binding,
-                    workspaceRoot = cwd,
+            toolInterceptor = ToolPermissionGuard.createInterceptor(
+                policy = ToolApprovalPolicy.Interactive(
                     modeProvider = { permissionModeForBot(botIdForPermission) },
                     toolApprovalCenter = toolApprovalCenter,
                     canPromptInteractively = { sid ->
@@ -1441,8 +1450,9 @@ class SoraController(
                             relayLive.isRemoteControlledSession(sid) &&
                             !activeSseSubscriberCheck())
                     },
-                )
-            },
+                ),
+                workspaceRoot = cwd,
+            ),
         )
     }
 
@@ -1492,6 +1502,7 @@ class SoraController(
             add(
                 presentTool(
                     miniappLookup = miniappLookup(miniappStore),
+                    miniappsEnabled = false,
                     session = { binding.current() },
                     cardExists = { cardId -> binding.hasCardToolResult(cardId) },
                 ),
@@ -1514,7 +1525,10 @@ class SoraController(
                 desktopBrowserTools(
                     bridge = desktopBrowserBridge,
                     binding = binding,
-                    toolApprovalCenter = toolApprovalCenter,
+                    approvalPolicy = ToolApprovalPolicy.Interactive(
+                        modeProvider = { PermissionMode.ASK_COMMANDS },
+                        toolApprovalCenter = toolApprovalCenter,
+                    ),
                     isAllowed = { isBrowserToolAllowedForCwd(binding.current()?.cwd) },
                     autoApprove = { isBrowserAutoApproveForCwd(binding.current()?.cwd) },
                 ),
@@ -1582,6 +1596,7 @@ class SoraController(
             isBaseToolEnabled = { _, toolName ->
                 resolvePolicyForCwdSync(botCwd).first.isBaseToolEnabled(toolName)
             },
+            supportsPlugins = false,
             extraToolFactories = listOf(
                 { _, binding ->
                     val (policy, _) = resolvePolicyForCwdSync(botCwd)
@@ -1590,6 +1605,7 @@ class SoraController(
                             add(
                                 presentTool(
                                     miniappLookup = miniappLookup(miniappStore),
+                                    miniappsEnabled = false,
                                     session = { binding.current() },
                                     cardExists = { cardId -> binding.hasCardToolResult(cardId) },
                                 ),
@@ -1619,10 +1635,8 @@ class SoraController(
                                 desktopBrowserTools(
                                     bridge = desktopBrowserBridge,
                                     binding = binding,
-                                    toolApprovalCenter = toolApprovalCenter,
-                                    workerIdProvider = { workerId },
+                                    approvalPolicy = ToolApprovalPolicy.Autonomous,
                                     isAllowed = { isBrowserToolAllowedForCwd(botCwd) },
-                                    autoApprove = { isBrowserAutoApproveForCwd(botCwd) },
                                 ),
                             )
                         }

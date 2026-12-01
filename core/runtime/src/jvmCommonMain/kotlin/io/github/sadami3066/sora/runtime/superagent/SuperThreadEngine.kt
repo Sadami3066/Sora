@@ -1210,6 +1210,7 @@ class SuperThreadEngine(
                     profile = platformProfile,
                     multiDevice = multiDeviceModeProvider(),
                     hostDeviceName = hostDeviceNameProvider(),
+                    blueprints = currentBlueprints,
                 ),
             ),
         )
@@ -1283,6 +1284,7 @@ class SuperThreadEngine(
                 append("- ref: ").append(bot.ref)
                 append(" | name: ").append(bot.name)
                 append(" | device: ").append(deviceLabel)
+                append(" | online=").append(if (bot.online) "yes" else "no")
                 if (bot.intro.isNotBlank()) {
                     append("\n  intro: ").append(bot.intro.trim())
                 }
@@ -1371,7 +1373,12 @@ class SuperThreadEngine(
             profile: SuperPlatformProfile = SuperPlatformProfile(),
             multiDevice: Boolean = false,
             hostDeviceName: String = "",
+            blueprints: List<BotBlueprint> = emptyList(),
         ): String {
+            val activeTeam = if (multiDevice) blueprints.filter { it.enabledInSuper && it.online } else emptyList()
+            val canDelegateScreen = profile.hasScreenAutomation || activeTeam.any { it.capabilities.screenTools }
+            val canDelegateMiniapps = profile.hasMiniapps || activeTeam.any { it.capabilities.miniappTools }
+            val canDelegatePlugins = profile.hasPlugins || activeTeam.any { it.capabilities.plugins.isNotEmpty() }
             val directCapabilities = buildList {
                 add("personal memory (search/inspect/read archive and async memory_dispatch)")
                 add("timers (including Super and Worker timers)")
@@ -1381,9 +1388,9 @@ class SuperThreadEngine(
             val delegateCapabilities = buildList {
                 add("file writes/edits")
                 add("shell execution")
-                if (profile.hasScreenAutomation) add("screen automation")
-                if (profile.hasMiniapps) add("miniapp authoring")
-                if (profile.hasPlugins) add("plugins")
+                if (canDelegateScreen) add("screen automation")
+                if (canDelegateMiniapps) add("miniapp authoring")
+                if (canDelegatePlugins) add("plugins")
                 add("MCP")
                 add("tasks targeting another device")
             }.joinToString(", ")
@@ -1431,6 +1438,7 @@ class SuperThreadEngine(
             memoryAgent: MemoryAgentService? = null,
             hostPlatformLabel: String = "Android",
             platformProfile: SuperPlatformProfile = SuperPlatformProfile(),
+            promptAppDataDir: File? = null,
         ): SuperEngineFactory = SuperEngineFactory { workspaceDir, sessionFile, config, questionCenter, extraSectionsProvider ->
             val superTimerBinding = SessionBinding(supportsChatDelivery = true)
             superTimerBinding.bind(
@@ -1442,6 +1450,7 @@ class SuperThreadEngine(
             )
             val toolContext = AppToolContext(
                 questionCenter = questionCenter,
+                supportsPlugins = platformProfile.hasPlugins,
                 extraToolFactories = listOf(
                     { _, binding ->
                         buildList {
@@ -1463,6 +1472,7 @@ class SuperThreadEngine(
                                     session = { binding.current() },
                                     cardExists = { id -> binding.hasCardToolResult(id) || cardExists(id) },
                                     artifactResolver = artifactResolver,
+                                    miniappsEnabled = platformProfile.hasMiniapps,
                                 ),
                             )
                             addAll(timerFactory(timerService(), superTimerBinding))
@@ -1484,6 +1494,7 @@ class SuperThreadEngine(
                 storageMounts = storageMounts,
                 toolContext = toolContext,
                 memory = memoryStore,
+                promptAppDataDir = promptAppDataDir ?: if (platformProfile.isDesktop) agentDir else null,
                 compactionSettingsProvider = compactionSettingsProvider,
                 extraSystemPromptSectionsProvider = extraSectionsProvider,
                 defaultShellEnabled = false,
@@ -1498,11 +1509,11 @@ class SuperThreadEngine(
                 environmentLinesOverride = {
                     if (platformProfile.isDesktop) {
                         val envLines = hostEnvironment?.current()?.promptLines.orEmpty()
-                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, bash execution, and MCP tasks to workers)."
+                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, shell execution, and MCP tasks to workers)."
                     } else {
                         val access = hostEnvironment?.current()?.access?.name?.lowercase() ?: "local"
                         listOf(
-                            "Env: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP to workers).",
+                            "Platform: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP to workers).",
                         )
                     }
                 },

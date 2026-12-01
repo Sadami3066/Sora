@@ -3,9 +3,6 @@ package io.github.sadami3066.sora.service
 import io.github.sadami3066.sora.runtime.InterruptedQuestion
 import io.github.sadami3066.sora.runtime.InterruptedRun
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
-import io.github.sadami3066.sora.runtime.ToolApprovalReason
-import io.github.sadami3066.sora.runtime.ToolRiskLevel
 import io.github.sadami3066.sora.runtime.TurnSource
 import io.github.sadami3066.sora.runtime.UserQuestion
 import org.junit.Assert.assertEquals
@@ -87,34 +84,8 @@ class QuestionNotificationTest {
         val key = "session-same-id"
         val resultId = notificationResultId(key)
         val questionId = notificationQuestionId(key)
-        val approvalId = notificationApprovalId(key)
         assertNotEquals(resultId, questionId)
-        assertNotEquals(resultId, approvalId)
-        assertNotEquals(questionId, approvalId)
         assertTrue(resultId in 0x100000..0x17FFFF)
         assertTrue(questionId in 0x200000..0x27FFFF)
-        assertTrue(approvalId in 0x300000..0x37FFFF)
-    }
-
-    @Test
-    fun approvalNotificationBodyPrefersCommandThenPathThenDetailAndTruncates() {
-        val withCmd = PendingToolApproval(
-            id = "ap-1",
-            sessionId = "s1",
-            workerId = "w1",
-            toolCallId = "tc-1",
-            toolName = "bash",
-            riskLevel = ToolRiskLevel.DESTRUCTIVE,
-            reason = ToolApprovalReason.DESTRUCTIVE_COMMAND,
-            command = "rm -rf build/",
-            detail = "remove build",
-            createdAt = 1L,
-        )
-        assertEquals("bash · rm -rf build/", approvalNotificationBody(withCmd))
-
-        val longApproval = withCmd.copy(command = "x".repeat(300))
-        val truncated = approvalNotificationBody(longApproval)
-        assertTrue(truncated.endsWith("…"))
-        assertEquals(161, truncated.length)
     }
 }

@@ -4,7 +4,6 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerConflictException
 import io.github.sadami3066.sora.runtime.WorkerNotFoundException
 import io.github.sadami3066.sora.runtime.WorkerPoolFullException
@@ -70,35 +69,6 @@ internal class RemoteWorkerServer(
                 onWorkerWireEvent(event)
             }
         }
-        scope.launch {
-            var prevByWorker: Map<String, String> = emptyMap()
-            pool.pendingWorkerToolApprovals.collect { pending ->
-                val byWorker = pending.groupBy { it.workerId.orEmpty() }
-                    .filterKeys { it.isNotBlank() }
-                    .mapValues { it.value.first() }
-                val affectedIds = (prevByWorker.keys + byWorker.keys).toSet()
-                for (workerId in affectedIds) {
-                    val approval = byWorker[workerId]
-                    val prevId = prevByWorker[workerId]
-                    val nextId = approval?.id
-                    if (prevId == nextId) continue
-                    val subs = synchronized(streamLock) {
-                        routesByWorker[workerId]?.values?.toList().orEmpty()
-                    }
-                    if (subs.isNotEmpty()) {
-                        val payload = buildJsonObject {
-                            put("type", "worker_tool_approval")
-                            put("workerId", workerId)
-                            approval?.let { put("approval", SuperWireCodec.encodePendingToolApproval(it)) }
-                        }
-                        subs.forEach { sub ->
-                            send(RelayFrames.routeEvent(sub.routeId, 0L, payload))
-                        }
-                    }
-                }
-                prevByWorker = byWorker.mapValues { it.value.id }
-            }
-        }
     }
 
     fun reset() {
@@ -149,7 +119,6 @@ internal class RemoteWorkerServer(
                 "worker.steer" -> handleSteer(frame)
                 "worker.abort" -> handleAbort(frame)
                 "worker.approval" -> handleApproval(frame)
-                "worker.tool_approval" -> handleToolApproval(frame)
                 "worker.inspect" -> handleInspect(frame)
                 "worker.delete" -> handleDelete(frame)
                 "worker.compact" -> handleCompact(frame)
@@ -581,28 +550,6 @@ internal class RemoteWorkerServer(
         )
     }
 
-    private suspend fun handleToolApproval(frame: RelayServerFrame.Route) {
-        val approvalId = frame.params.optionalString("approvalId") ?: run {
-            reject(frame, "bad_request", "approvalId is required")
-            return
-        }
-        val decisionRaw = frame.params.optionalString("decision") ?: run {
-            reject(frame, "bad_request", "decision is required")
-            return
-        }
-        val decision = ToolApprovalDecision.parseWireOrNull(decisionRaw) ?: run {
-            reject(frame, "bad_request", "Invalid decision: $decisionRaw")
-            return
-        }
-        val note = frame.params.optionalString("note")
-        val resolved = pool.resolveToolApproval(approvalId, decision, note)
-        if (!resolved) {
-            reject(frame, "not_found", "Pending tool approval not found: $approvalId")
-            return
-        }
-        respondOk(frame.id, buildJsonObject { put("ok", true) })
-    }
-
     private suspend fun handleSetModel(frame: RelayServerFrame.Route) {
         val botId = requireBotAvailable(frame) ?: return
         val workerId = frame.params.optionalString("workerId") ?: run {
@@ -863,9 +810,6 @@ internal class RemoteWorkerServer(
                     put("questions", RelayFrames.questionsArray(pq.questions))
                 },
             )
-        }
-        pool.pendingWorkerToolApprovals.value.firstOrNull { it.workerId == record.workerId }?.let { approval ->
-            put("pendingToolApproval", SuperWireCodec.encodePendingToolApproval(approval))
         }
         usage?.let { put("usage", encodeUsage(it)) }
     }

@@ -1,8 +1,10 @@
 <resources>
     <string name="settings_chat">Chat settings</string>
     <string name="usage_habits_entry_mode">Behavior when opening overlay</string>
+    <string name="usage_habits_entry_mode_subtitle">Screen context automatically captures your current screen on open</string>
     <string name="usage_habits_mode_voice">Voice mode</string>
     <string name="usage_habits_mode_camera">Camera mode</string>
+    <string name="usage_habits_mode_screen_context">Screen context</string>
     <string name="usage_habits_mode_none">None</string>
     <string name="settings_group_ai">AI &amp; collaboration</string>
     <string name="settings_group_system">System &amp; capabilities</string>

@@ -446,25 +446,9 @@ internal fun WorkerMonitorScreen(
                                     onDismiss = viewModel::dismissError,
                                 )
                             }
-                            ui.pendingToolApproval?.let { approval ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    WorkerToolApprovalBanner(
-                                        worker = worker,
-                                        approval = approval,
-                                        selfDeviceId = ui.selfDeviceId,
-                                        onResolve = { decision ->
-                                            viewModel.resolveToolApproval(approval.id, decision)
-                                        },
-                                    )
-                                }
-                            }
                             val isRemoteWorker = !worker.isOnDevice(ui.selfDeviceId)
-                            val inputAllowed = !isRemoteWorker || ui.isRemoteOnline
+                            val isLinkOffline = worker.linkOffline
+                            val inputAllowed = !isLinkOffline && (!isRemoteWorker || ui.isRemoteOnline)
                             ChatComposer(
                                 state = ChatComposerState(
                                     value = ui.draft.input,
@@ -487,10 +471,10 @@ internal fun WorkerMonitorScreen(
                                     inputEnabled = inputAllowed,
                                     modelControlsVisible = !isRemoteWorker,
                                     manageProvidersVisible = !isRemoteWorker,
-                                    blockedReason = if (isRemoteWorker && !ui.isRemoteOnline) {
-                                        stringResource(R.string.super_worker_remote_offline)
-                                    } else {
-                                        null
+                                    blockedReason = when {
+                                        isLinkOffline -> stringResource(R.string.super_worker_link_offline_notice)
+                                        isRemoteWorker && !ui.isRemoteOnline -> stringResource(R.string.super_worker_remote_offline)
+                                        else -> null
                                     },
                                 ),
                                 actions = ChatComposerActions(
@@ -672,7 +656,7 @@ private fun WorkerMonitorTopBar(
                 )
             }
             Spacer(Modifier.width(DdSpacing.Xs))
-            val statusColor = workerStatusColor(worker.status, colors)
+            val statusColor = workerStatusColor(worker.status, colors, linkOffline = worker.linkOffline)
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -681,7 +665,7 @@ private fun WorkerMonitorTopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = workerStatusLabel(worker.status),
+                    text = workerStatusLabel(worker.status, linkOffline = worker.linkOffline),
                     style = DdType.chip,
                     color = statusColor,
                     maxLines = 1,

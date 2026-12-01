@@ -90,7 +90,6 @@ export const ROUTE_METHODS = [
   'worker.delete',
   'worker.compact',
   'worker.set_model',
-  'worker.tool_approval',
   'super.state',
   'super.subscribe',
   'super.prompt',
@@ -124,7 +123,6 @@ export const ROUTE_METHODS = [
   'super.worker.set_model',
   'super.worker.set_thinking',
   'super.worker.question',
-  'super.worker.tool_approval',
 ] as const
 
 export type RouteMethod = (typeof ROUTE_METHODS)[number]
@@ -373,6 +371,7 @@ export interface PresenceFrame {
   name?: string
   online: boolean
   lastSeen: number
+  reconnected?: boolean
   bots?: BotInfo[]
   capabilities?: string[]
 }
@@ -567,6 +566,9 @@ export function parseServerFrame(value: unknown): ServerFrame {
       }
       if (value.name !== undefined) {
         frame.name = requireBoundedString(value, 'name', 128, true)
+      }
+      if (value.reconnected !== undefined) {
+        frame.reconnected = requireBoolean(value, 'reconnected')
       }
       if (bots) frame.bots = bots
       if (capabilities) frame.capabilities = capabilities

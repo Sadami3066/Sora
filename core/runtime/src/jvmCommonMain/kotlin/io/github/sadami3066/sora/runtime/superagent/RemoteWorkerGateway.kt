@@ -3,10 +3,8 @@ package io.github.sadami3066.sora.runtime.superagent
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelConfig
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.WorkerArtifactRef
 import io.github.sadami3066.sora.runtime.WorkerInspectResult
 import io.github.sadami3066.sora.runtime.WorkerMilestone
@@ -14,15 +12,12 @@ import io.github.sadami3066.sora.runtime.WorkerProgressEvent
 import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import io.github.sadami3066.sora.runtime.WorkerSessionSnapshot
 import java.io.File
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 interface RemoteWorkerGateway {
     val progressEvents: SharedFlow<WorkerProgressEvent>
     val milestones: SharedFlow<WorkerMilestone>
-    val pendingToolApprovals: StateFlow<List<PendingToolApproval>>
-        get() = MutableStateFlow(emptyList())
 
     suspend fun reattachOnlineWorkers() {}
     fun observeWorkerSession(workerId: String): StateFlow<WorkerSessionSnapshot>
@@ -81,12 +76,6 @@ interface RemoteWorkerGateway {
         requestId: String,
         bySuper: Boolean = false,
     )
-    suspend fun resolveToolApproval(
-        worker: WorkerRunRecord,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String? = null,
-    ): Boolean = false
     suspend fun stageWorkerInputFile(
         deviceId: String,
         botId: String,
