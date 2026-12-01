@@ -146,7 +146,7 @@ Fields you write into `details` other than `sora.fileRefs` are passed through to
 
 Cards belong to plugin tools only: a `PluginTool` result may carry a card, and the host renders it in the answer area by `sora.card`. Plugins that run a CLI through bash (such as Sun Yat-sen University, Feishu, WeCom) produce no cards and do not parse bash commands; their results stay CLI text that the model reads and answers from, and the host does no card handling for bash results at all.
 
-The tool writes three pieces of data into the result details, and `open fun Cards.deliver(callId, result)` (plugin-api 2.0.x, host 2.0.0+) assembles them into model-visible text and display text:
+The tool writes three pieces of data into the result details, and `open fun Cards.deliver(callId, result)` (`plugin-api` 2.0.x on Sora 0.1.0) assembles them into model-visible text and display text:
 
 | details key | Contents | Who uses it |
 |---|---|---|
@@ -159,7 +159,7 @@ The tool writes three pieces of data into the result details, and `open fun Card
 - For error results (`isError = true`), `Cards.deliver` drops the card and the `present` instruction, keeping only the body, the full return and the usage instructions.
 - The card payload must be complete (including raw dirty strings, IDs, coordinates, image URLs, state, pagination tokens); trimming happens only in the default preview/expand of the rendering layer.
 - Fetch image URLs with `host.images().load(url, maxEdgePx)` (the manifest must declare the `images` capability), which returns `RemoteImage.bitmap`; render it with `DdRemoteImage` from design 1.1.0, and use `DdImageViewer(bitmap)` for full screen. Images only go into host memory and the private cache; do not write them to shared storage or the plugin data directory.
-- `plugin-api 2.0.x` + `design 1.1.0`: plugins using `host.images()` write `minHostVersion: "2.0.0"`.
+- `plugin-api 2.0.x` + `design 1.1.0`: plugins using `host.images()` can set `minHostVersion: "0.1.0"` after testing on that host.
 - `2.0.2` adds one guard in `Cards.deliver`: if the existing result already contains a `present(...)` instruction in a `TextBlock`, the instruction is not appended again.
 
 Tools enter the session with enabled plugins by default; when you need session information, use the live handle from `contributionsFor`:
@@ -744,7 +744,7 @@ if (host.accessibility().enabled) {
 
 ### Migrating to the 2.0.2 SDK (API level 7)
 
-Host 2.0.0+ accepts only `apiLevel = 7`. Rebuild the module against `plugin-api 2.0.2` (which brings `design 1.1.0` through `api()`), use the `io.github.sadami3066.sora.plugin.api` package and `SoraPlugin`, set `apiLevel: 7`, `minHostVersion: "2.0.0"` and `ui.apiLevel: 3`, then sign again with the same publisher key. There is no level 6 compatibility layer.
+Sora 0.1.0 accepts `apiLevel = 7`. Rebuild the module against `plugin-api 2.0.2` (which brings `design 1.1.0` through `api()`), use the `io.github.sadami3066.sora.plugin.api` package and `SoraPlugin`, set `apiLevel: 7` and `ui.apiLevel: 3` if you use plugin UI, and set `minHostVersion` to the lowest Sora app version you verified. Sign again with the same publisher key. There is no level 6 compatibility layer.
 
 `2.0.2` is a binary-compatible patch on the 2.0 line: `Cards.deliver` now also checks `TextBlock` content for an existing `present(...)` instruction, so rich-text plugin results do not append the hint twice. No signature changes; a plugin built against `2.0.1` keeps working and needs no rebuild unless it wants the fixed copy in its own artifact.
 
@@ -809,17 +809,17 @@ Manifest and project:
 
 ## ABI and versions
 
-- Current plugin SDK artifact: `plugin-api 2.0.2` with `design 1.1.0`. The ABI line constants are `PLUGIN_API_LEVEL = 7`, `BASELINE_API_LEVEL = 7`, `MIN_SUPPORTED_API_LEVEL = 7`, `HOST_UI_API_LEVEL = 3`; `PLUGIN_API_VERSION` remains `"2.0.0"` as the 2.0 contract line. At load the host requires `plugin.apiLevel` to be within `MIN_SUPPORTED_API_LEVEL..PLUGIN_API_LEVEL` (currently 7..7); an omitted `apiLevel` is treated as `BASELINE_API_LEVEL` (7). Host 2.0.0+ rejects level 6 and older plugins and asks for a rebuild.
+- Current plugin SDK artifact: `plugin-api 2.0.2` with `design 1.1.0`. The ABI line constants are `PLUGIN_API_LEVEL = 7`, `BASELINE_API_LEVEL = 7`, `MIN_SUPPORTED_API_LEVEL = 7`, `HOST_UI_API_LEVEL = 3`; `PLUGIN_API_VERSION` remains `"2.0.0"` as the 2.0 contract line. At load the host requires `plugin.apiLevel` to be within `MIN_SUPPORTED_API_LEVEL..PLUGIN_API_LEVEL` (currently 7..7); an omitted `apiLevel` is treated as `BASELINE_API_LEVEL` (7). Sora 0.1.0 rejects level 6 and older plugins and asks for a rebuild.
 - Compatibility matrix:
 
 | apiLevel | plugin-api / design | Host | Notes |
 |---|---|---|---|
 | 5 | 0.8.1 / 0.6.1 | ≤1.0.3 | Historical contract, rejected from 1.0.4 |
 | 6 | 1.0.x–1.4.x / 0.6.x–0.11.x | 1.0.4–1.4.3 | Factory construction, event interfaces, prompt override, device/system capabilities, renderers, plugin-side card delivery |
-| 7 | 2.0.x / 1.0.x–1.1.x | 2.0.0+ | Sora package and class names (`io.github.sadami3066.sora`, `SoraPlugin`), plugin ids `io.github.sadami3066.sora.plugin.*`, UI API level 3; 39 capabilities, 36 service accessors |
+| 7 | 2.0.x / 1.0.x–1.1.x | Sora 0.1.0 | Sora package and class names (`io.github.sadami3066.sora`, `SoraPlugin`), plugin ids `io.github.sadami3066.sora.plugin.*`, UI API level 3; 39 capabilities, 36 service accessors |
 
 - **Compatibility contract**: within one `apiLevel` only binary-compatible additions (new optional interfaces, methods with default implementations, value class constants, factory functions, optional manifest fields); deleting, renaming, changing signatures or changing runtime semantics requires a new `apiLevel`. Full rules in `plugin-api/COMPATIBILITY.md`.
-- `minHostVersion` compares only `major.minor.patch` and ignores suffixes (`2.0.0-dev` counts as `2.0.0`), so a development build is not blocked by its own threshold; the host version comes from the app's `BuildConfig.VERSION_NAME` and is currently 2.0.3.
+- `minHostVersion` is the minimum Android app version your plugin supports. It is compared against `BuildConfig.VERSION_NAME` using `major.minor.patch` (`0.1.0-dev` compares as `0.1.0`). A plugin tested against Sora 0.1.0 can declare `"minHostVersion": "0.1.0"`. The Maven artifact versions and `apiLevel` are independent of this requirement.
 - Gate: `apps/android/scripts/api-compat.sh` exports the public ABI of `plugin-api` and `design` and compares it with the `apps/android/plugin-api/compat/level-7.api` and `apps/android/design/compat/design.api` baselines, failing on removals or signature changes; `--update` is only for a level bump or the first baseline. A breaking change requires bumping `apiLevel`, updating the baseline, and writing `plugin-api/CHANGELOG.md` plus the host release notes.
 - Experimental APIs are marked `@PluginExperimentalApi` (`@RequiresOptIn`) and plugins must opt in explicitly; adjustments are allowed while experimental, and graduation only drops the annotation without changing signatures. Current experimental capabilities: `PromptOverridePlugin`, `components()`, `credentials()`, `accessibility()`.
 - `design` is protected by the ABI gate together with `plugin-api`; the current SDK ships `design 1.1.0` through `api()`, so plugin projects normally declare only `plugin-api`.

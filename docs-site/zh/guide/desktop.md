@@ -6,7 +6,7 @@ outline: deep
 
 # 桌面端指南
 
-桌面端由 Electron 外壳、本地 JVM 宿主服务与 React 工作台组成。它和 Android 上是同一个智能体 —— 同样的会话、Bot、记忆与工具 —— 只是拥有更大的画布来展示文件、代码、终端和浏览器。
+桌面端由 Electron 外壳、本地 JVM 宿主服务与 React 工作台组成。桌面工作台把对话、文件、改动、终端与浏览器放在一起。配对之后，你也可以从 Android 端向电脑分派任务。
 
 ## 各层的分工
 
@@ -27,13 +27,13 @@ sora web
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/Sadami3066/Sora/releases?q=desktop-v) 下载对应平台的安装包：
+从 [GitHub Releases](https://github.com/Sadami3066/Sora/releases/latest) 下载对应平台的安装包。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Linux | `AppImage`、`deb`、`rpm`、`tar.gz` |
-| macOS | `dmg`、`zip` |
-| Windows | `nsis` 安装程序、便携版 `.exe` |
+| Linux | `AppImage`、`deb`、`rpm`、`tar.gz`（x86-64） |
+| macOS | `dmg`、`zip`。选择 Apple 芯片（`arm64`）或 Intel（`x64`）对应的文件。 |
+| Windows | `*-setup.exe` 安装程序、`*-portable.exe` 便携版（x64） |
 
 用户数据位于 `~/.sora`，所有 Bot 与会话共享同一数据目录。维护者密钥从 `~/.config/sora/secrets` 读取。
 
@@ -53,7 +53,7 @@ pnpm dev:desktop
 - **Bot** —— 本地助手身份，各自拥有头像、指令、工作区目录、工具策略与记忆范围。
 - **其他设备** —— 通过中继连接进来的 Bot，可直接使用，也可作为 Orch Worker。
 - **对话** —— 按 Bot 分组的会话，支持置顶、归档、复制分支、重命名、导出与删除。
-- **功能** —— 技能、MCP 连接器、定时任务与收件箱。
+- **功能** —— 技能、MCP 连接器与定时任务。
 - **设置** —— 外观、服务商与模型、远程配对、已归档对话、记忆、定时任务、技能、MCP 与诊断。
 
 右侧工作台由若干面板组成：

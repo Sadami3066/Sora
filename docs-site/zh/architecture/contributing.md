@@ -13,7 +13,7 @@ Sora `v0.1.0` 是一个包含多套构建系统的单仓库：Kotlin Multiplatfo
 | 区域 | 要求 |
 |---|---|
 | 共享核心、Android 应用、JVM Host | JDK 21（`JAVA_HOME`）、Android SDK Platform 36 + Build-Tools `36.0.0`（仅 Android 构建）、8 GB 以上内存 |
-| 桌面端、Web、中继、协议 | Node.js 24+ 与 pnpm 12+ |
+| 桌面端、Web、中继、协议 | Node.js 24+，pnpm 版本以根目录 `package.json` 为准 |
 | 文档站 | Node.js 24+（VitePress 由站点自己的 lockfile 安装） |
 | 插件 | JDK 21 与 Android SDK 36；干净检出时模板可脱离主仓库单独构建 |
 | 所有 Gradle 工作 | `bash` 与 `flock`（Linux、macOS 或 WSL2） |
@@ -92,14 +92,12 @@ cd docs-site && pnpm install && pnpm dev
 
 | 组件 | 标签 |
 |---|---|
-| Android 应用 | `vX.Y.Z`（唯一会被提升为 "Latest" 的标签） |
-| 桌面端 | `desktop-vX.Y.Z` |
-| 中继 | `relay-vX.Y.Z` |
+| Android、桌面、独立 Host 和中继 | `vX.Y.Z`，统一发布到 GitHub Release |
 | Plugin API / design | `plugin-api-vX.Y.Z` |
 | 官方插件 | `plugin-<module>-vX.Y.Z` |
 | Kotlin SDK（伴随仓库） | `vX.Y.Z` |
 
-Android 应用内更新器读取 `/releases/latest`，因此非 Android 组件必须以 `--latest=false` 发布。发布说明写在 `release-notes/vX.Y.Z.md`，会被应用原样渲染。
+Android 和桌面端的更新检查读取 `/releases/latest`。统一发布工作流汇总制品和校验和，将正式发布设为 Latest。发布说明写在 `release-notes/vX.Y.Z.md`。
 
 ## 贡献插件
 
@@ -107,7 +105,7 @@ Android 应用内更新器读取 `/releases/latest`，因此非 Android 组件�
 
 1. 复制 [`plugins/template/`](https://github.com/Sadami3066/Sora/tree/main/plugins/template)，并阅读[插件总览](/zh/plugins/overview)与[快速上手](/zh/plugins/quickstart)。
 2. 从 `https://sadami3066.github.io/Sora-Maven` 声明 `io.github.sadami3066.sora:plugin-api:2.0.2`；`api()` 会自动带入匹配的 `design`。
-3. 除非契约变化，保持 `apiLevel` 为 7、`minHostVersion` 为 `0.1.0`。
+3. 面向 Sora 0.1.0 使用 `apiLevel: 7`。`minHostVersion` 填你已验证支持的最低 Sora 版本。
 4. 构建、签名并校验：`assemblePlugin` → `signPlugin` → `verifyPlugin`。私有签名密钥绝不入库。
 5. 通过向 [`Sadami3066/Sora-Market`](https://github.com/Sadami3066/Sora-Market) 提交 PR 发布：在 `entries/plugin/` 下新增清单、附上校验和，可选提供预览图与图标。市场政策与 PR 检查清单同样适用。
 

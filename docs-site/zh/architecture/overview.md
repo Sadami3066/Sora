@@ -6,7 +6,11 @@ outline: deep
 
 # 架构总览
 
-Sora 是一个本地优先的个人 AI Agent，多个终端共用同一套运行时。Android 客户端和桌面端运行同一份 Kotlin Multiplatform Agent 核心，所以会话、审批、Memory v3、定时任务和 Worker 在手机与电脑上的行为一致；自部署中继负责连接不同设备；核心之外的能力都以签名插件的形式分发。
+Android 和桌面宿主共享 Kotlin Multiplatform 运行时，分别提供各自的文件、系统和界面能力。自部署中继负责配对、远程任务路由与记忆同步。Android 支持签名插件，客户端也可通过技能和 MCP 扩展能力。
+
+## 从 Bot 到 Orch
+
+Bot 的会话由选定的助手直接执行，使用该助手的工作区和工具策略。Orch 使用独立的协调会话，负责分派任务、跟进进展、汇总结果。每个 Worker 有自己的执行会话，运行在本机或所属的已配对设备上。这个分工借鉴了 DeepSeek Super-agent 将协调和执行分开的设计，Sora 将它用在个人助手与个人设备协作上。详见 [DeepSeek 原型设计说明](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)。
 
 ```mermaid
 flowchart LR
@@ -107,7 +111,7 @@ flowchart TD
 
 - `core/runtime-api` 只依赖 Kotlin 与序列化库，是各类宿主与插件共用的契约层。
 - `core/runtime` 持有状态并负责执行，不得依赖 Android 或 Ktor；平台相关实现分别放在 `androidMain` 与 `jvmMain`。
-- `core/relay` 是运行时的传输与远程网关层，只有终端界面会建立中继连接。
+- `core/relay` 提供中继客户端和远程网关。Android 应用和 JVM Host 为各自设备建立中继连接。
 - `apps/host` 是一个 JVM 进程：Ktor 服务、CLI、后台任务和桌面浏览器桥。Web UI 不直接访问文件系统或进程，只通过 HTTP/SSE 与 Host 通信。
 - TypeScript 工作区同样有边界：`@sora/protocol` 没有运行时依赖，被 `@sora/relay` 引用；`@sora/web` 与 `@sora/desktop` 只和 JVM Host 通信，不直接连中继。
 

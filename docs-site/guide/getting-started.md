@@ -6,7 +6,7 @@ outline: deep
 
 # Getting Started
 
-Sora is a local-first personal AI agent. The Android app, the desktop workbench, and an optional self-hosted Relay share the same runtime, so a bot you set up on one surface behaves the same on the others.
+Sora is a local-first personal AI agent. Android and desktop share an agent runtime and provide their own device tools. The optional self-hosted Relay connects paired devices.
 
 ## Before you begin
 
@@ -17,7 +17,7 @@ Sora is a local-first personal AI agent. The Android app, the desktop workbench,
 | Model access | An API key or OAuth account for a supported provider, or a custom OpenAI-compatible endpoint. |
 | Optional Relay | A Linux host or container platform with Node.js 24+ if you want devices to pair with each other. |
 
-Sora does not ship with a hosted account system. Your keys, chats, and files live on your own devices; the only network calls are to the model providers you configure and — if you set one up — your own Relay.
+Sora does not require a hosted account. Keys, chats, and workspaces are stored locally by default. Your model provider receives the context needed for inference. Online tools, plugins, and MCP connectors send their requests to the services you connect. Paired devices route tasks and can sync memory through your Relay.
 
 ## Install on Android
 
@@ -45,15 +45,17 @@ To summon the overlay from anywhere:
 
 The overlay includes a composer, voice input, and a switch to pick which bot or chat it should talk to.
 
+Earlier Android builds with a different application ID install separately and keep their original app data. If you installed a test APK with the same application ID and a higher version code, Android will reject an in-place downgrade.
+
 ## Install on Desktop
 
-Download the installer for your platform from [GitHub Releases](https://github.com/Sadami3066/Sora/releases?q=desktop-v):
+Download the installer for your platform from [GitHub Releases](https://github.com/Sadami3066/Sora/releases/latest).
 
 | Platform | Packages |
 | --- | --- |
-| Linux | `AppImage`, `deb`, `rpm`, `tar.gz` |
-| macOS | `dmg`, `zip` |
-| Windows | `nsis` setup, portable executable |
+| Linux | `AppImage`, `deb`, `rpm`, or `tar.gz` (x86-64) |
+| macOS | `dmg` or `zip` for Apple silicon (`arm64`) or Intel (`x64`) |
+| Windows | `*-setup.exe` installer or `*-portable.exe` (x64) |
 
 The desktop app manages its own JVM host sidecar, registers the `sora://` deep link scheme, and stores user data in `~/.sora`.
 
@@ -81,7 +83,7 @@ Sora runs tools inside an execution tier. Start with **Standard** and upgrade on
 
 | Tier | What it enables | Permission |
 | --- | --- | --- |
-| **Standard** | Bundled Alpine Linux workspace, files, calendar, mini apps, plugins | None |
+| **Standard** | Bundled Alpine Linux workspace, files, mini apps, plugins | No ADB or Root required. Grant permissions such as shared storage access as needed. |
 | **Wireless debugging (ADB)** | Screen inspection, tap/scroll/type automation, background virtual display | Pair once in **Settings → System access** |
 | **Root** | System-level Linux snapshot shared with Standard files | Root authorization on the device |
 
@@ -115,7 +117,7 @@ If you run several Sora devices and want them to share bots, memory, and orchest
 
 ## Updates
 
-Android builds check the latest `Sadami3066/Sora` release at most once every 24 hours, download the matching APK, verify its SHA-256 digest, and then install it. Desktop installers are updated by downloading a new release build.
+Android and desktop check for updates through GitHub Releases. See the [Android guide](/guide/android#updates) for APK download and verification. On desktop, download the new installer to update.
 
 ## Next steps
 

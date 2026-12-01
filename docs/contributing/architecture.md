@@ -91,7 +91,7 @@ sequenceDiagram
 - **Process steps vs Answer cards**: tool calls stream execution status/arguments/output inline, while rich structured deliverables from plugins (`present` / cards) render as clean cards in the response surface.
 - **Desktop Browser safety & live take-over**: `DesktopBrowserTools` strips model-supplied `"approved"` bypass flags, enforces per-site policies (`allow` / `ask` / `deny`) and user pause/take-over state (`userPaused`), and automatically allows routine browsing in `WORKSPACE_AUTO` / `FULL_AUTO` permission modes while still blocking `deny` sites.
 - **Orch isolation & Host Handover (`mesh-v2`)**: the coordinator conversation (`super/router/session.jsonl`) and persistent workers use separate session engines (`SuperTaskStore` + `LocalWorkerPool` + `RemoteWorkerGateway`). `UnifiedSuperRuntime` coordinates active Orch host ownership and safe snapshot export/rollback across paired devices.
-- **In-app Android updater contract**: [`UpdatePolicy.kt`](../../apps/android/app/src/main/kotlin/io/github/sadami3066/sora/data/update/UpdatePolicy.kt) polls `/releases/latest` on `Sadami3066/Sora`, selects `Sora-<version>.apk`, verifies SHA-256 checksums, and renders Release Markdown verbatim. Non-Android tags (`desktop-v*`, `relay-v*`, `plugin-api-v*`, `plugin-*`) publish with `--latest=false`.
+- **In-app Android updater contract**: [`UpdatePolicy.kt`](../../apps/android/app/src/main/kotlin/io/github/sadami3066/sora/data/update/UpdatePolicy.kt) polls `/releases/latest` on `Sadami3066/Sora`, prefers `Sora-<version>.apk` and compares its GitHub asset SHA-256 digest when available. When there is no digest, it checks the advertised size if available. It also checks the APK application ID and version code before installation. The unified `vX.Y.Z` release is the latest app release. It includes the Android APK alongside desktop, Host, and Relay packages.
 
 ## Desktop Stack (`apps/desktop` & `apps/web`)
 
@@ -106,8 +106,8 @@ sequenceDiagram
 
 ## Relay & Protocol (`apps/relay`, `packages/protocol`)
 
-- **`@sora/protocol` (`0.2.0`)**: canonical TypeScript definitions, runtime frame validators, `super.*` / `worker.*` / `mesh-v2` methods, Memory v3 schemas, and shared JSON test vectors under `vectors/`.
-- **`@sora/relay` (`0.2.0`)**: Node 24 HTTPS/WSS service with `node:sqlite`. Connection-derived device presence, CA fingerprint pinning (`#fp=...`), max 8 MiB WebSocket frames, 4 MiB route results (`payload_too_large` structured errors), 64 KiB JSON HTTP limit (4 MiB for Memory v3 push), 30 s body timeout. Configured via `SORA_*` environment variables.
+- **`@sora/protocol`**: canonical TypeScript definitions, runtime frame validators, `super.*` / `worker.*` / `mesh-v2` methods, Memory v3 schemas, and shared JSON test vectors under `vectors/`.
+- **`@sora/relay`**: Node 24 HTTPS/WSS service with `node:sqlite`. Connection-derived device presence, CA fingerprint pinning (`#fp=...`), max 8 MiB WebSocket frames, 4 MiB route results (`payload_too_large` structured errors), 64 KiB JSON HTTP limit (4 MiB for Memory v3 push), 30 s body timeout. Configured via `SORA_*` environment variables.
 
 ## External Companion Repositories
 

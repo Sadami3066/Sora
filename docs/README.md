@@ -4,7 +4,7 @@ Docs are organized by role so users, plugin authors, and core contributors each 
 
 ## For Users
 
-- [Getting Started](user/getting-started.md) — Android installation, Desktop & Built-in Browser, Orch multi-device mode, Memory v3, system access tiers, Linux, mini-apps, and FAQ.
+- [Getting Started](https://sadami3066.github.io/Sora/guide/getting-started) · [快速开始](https://sadami3066.github.io/Sora/zh/guide/getting-started) — Android and desktop installation, model setup, and device pairing.
 - [Self-Hosting Relay](user/self-hosting-relay.md) — Deploying `apps/relay` with Docker, Node.js 24, or systemd (`sora-relay.service`), TLS certificates, pairing links, and multi-device sync.
 
 ## For Plugin Authors
@@ -20,5 +20,5 @@ Docs are organized by role so users, plugin authors, and core contributors each 
 
 - [Architecture](contributing/architecture.md) — Monorepo layout, shared KMP core, Android modules, Desktop/Host/Browser stack, Orch multi-device orchestration, Memory v3, Relay/Protocol, plugins, and update contract.
 - [Developer Guide](contributing/development.md) — Toolchains, Gradle locking, `sora.hostOnly` / `sora.localSdk`, E2E scripts, and conventions.
-- [Release Engineering](contributing/release.md) — Versioning, Secrets, and tag-driven CI releases (`v*`, `desktop-v*`, `relay-v*`, `plugin-api-v*`, `plugin-*-v*`, SDK `v*`).
+- [Release Engineering](contributing/release.md) — Unified app releases, signed plugins, and Maven publishing.
 - [Prompt & Context Reference](contributing/context/README.md) — Internal reference map of system prompts, tools, memory, and compaction formatting.

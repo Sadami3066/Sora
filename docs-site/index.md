@@ -1,40 +1,40 @@
 ---
 layout: home
-title: Sora — Local-first personal AI agent
+title: Sora · An open-source, local-first Personal Super Agent
 titleTemplate: false
-description: Sora is a local-first personal AI agent across Android, Desktop, and a self-hosted Relay — with signed plugins, Memory v3, and multi-device Orch orchestration.
+description: Sora brings together Personal Agent, Coding Agent, and Super Agent capabilities on your Android phone, computer, and standalone Host.
 
 hero:
   name: Sora
-  text: One assistant across every device
-  tagline: Local-first personal AI agent across Android, Desktop, and self-hosted Relay.
+  text: An open-source, local-first Personal Super Agent
+  tagline: Run Sora on your Android phone and computer, with dedicated Bots and one place to coordinate work across devices.
   image:
     src: /mascot.webp
     alt: Sora mascot
   actions:
     - theme: brand
+      text: Download Sora
+      link: https://github.com/Sadami3066/Sora/releases/latest
+    - theme: alt
       text: Get Started
       link: /guide/getting-started
-    - theme: alt
-      text: Explore Plugins
-      link: /plugins/overview
 
 features:
-  - title: Local-first and private
-    details: Conversations, API keys, workspaces, and memories stay on your own hardware. Sora only talks to the model endpoints you configure and the Relay you host.
-  - title: Android, Desktop, one runtime
-    details: A native Compose assistant with a system-wide overlay on Android, an Electron workbench with a built-in browser on desktop — sharing the same Kotlin Multiplatform core.
-  - title: Signed plugin platform
-    details: Build Kotlin plugins against plugin-api, sign .ddp bundles with Ed25519, and distribute them through Sora-Market. Install once, use the tools in every bot.
-  - title: Orch orchestration and Memory v3
-    details: Turn any conversation into an orchestrator that dispatches persistent workers across paired devices, while Memory v3 keeps profile, people, and timeline in sync.
-  - title: Self-hosted Relay
-    details: Pair phones and desktops through a lightweight Node.js Relay you deploy with Docker or systemd. TLS is pinned by CA fingerprint — no third-party server in the middle.
-  - title: Open source, end to end
-    details: Apache-2.0 monorepo covering the Android app, desktop shell, shared runtime, Relay, protocol, plugin SDK, and this documentation site.
+  - title: Personal · Knows your context
+    details: Conversations, workspaces, and long-term memory are stored locally by default. Review and edit memories and choose what each Bot can access.
+    link: /guide/memory
+    linkText: Explore local memory
+  - title: Super · Delegate from one conversation
+    details: Orch can answer simple questions or hand work to Workers on this device or paired devices. Add instructions as they work and get progress and results back in the conversation.
+    link: /guide/orchestration
+    linkText: Explore Orch
+  - title: Agent · Works on your devices
+    details: Handle files, code, commands, and webpages on desktop. On Android, use the system assistant, Linux environment, virtual display, and plugins you choose to install.
 ---
 
 ## See Sora in action
+
+Use a dedicated Bot to work in a project or on a file. For work that needs coordination, open Orch. It can delegate to Workers on the same device, or use a self-hosted Relay to reach another online device you have paired.
 
 <div class="sora-showcase-desktop">
   <figure class="sora-shot">
@@ -77,14 +77,19 @@ features:
 - **Building on Sora** — ship a signed plugin to the market: [Plugin development](/plugins/overview).
 - **Reading the internals** — sessions, tool harness, wire protocol: [Architecture](/architecture/overview).
 
+## Project status
+
+Bot and Orch are available today. The roadmap includes project collaboration through **Team**, an **Inbox / Ticket** workflow for incoming work, and **live status integrations**. In the planned wearable scenario, Sora would ask whether you need emergency medical help if the device flags a possible problem, then assist with contacting emergency services after you confirm.
+
 ## Requirements
 
 | Component | Requirement |
 | --- | --- |
 | Android app | Android 10 or newer, `arm64-v8a` for the bundled Linux environment |
-| Desktop app | Windows, macOS, or Linux, 64-bit |
-| Desktop from source | JDK 21, Node.js 24+, pnpm |
-| Relay | Node.js 24+ or Docker, a persistent data directory, TLS for internet-facing use |
+| Desktop app | Windows 10/11 (x64), macOS 12+ (Apple silicon or Intel), or Linux x86-64 |
+| Standalone Host | A release bundle for your OS and architecture, with a bundled JVM |
+| Source development | JDK 21, Node.js 24+, and the pnpm version pinned by the repository. Android and plugin builds also need Android SDK 36. |
+| Optional Relay | Linux x86-64 container image or Node.js 24+, persistent storage, and TLS for internet-facing use |
 | Model access | An API key, OAuth account, or custom OpenAI-compatible endpoint |
 
 ## Install from source
@@ -92,8 +97,8 @@ features:
 ```bash
 # Desktop workbench (Kotlin host sidecar + Electron shell)
 pnpm install
-./gradlew :apps:host:installDist --no-daemon
-pnpm --filter @sora/web build
+pnpm build:web
+./scripts/gradlew-locked -Psora.hostOnly=true :apps:host:installDist --no-daemon
 pnpm dev:desktop
 ```
 

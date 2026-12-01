@@ -26,7 +26,7 @@ Sora asks for more capability only when a task needs it, and always shows which 
 
 | Tier | What it unlocks | What is required |
 | --- | --- | --- |
-| **Standard** | Bundled Linux workspace, files, calendar, mini apps, plugins, web tools | Nothing — this is the default |
+| **Standard** | Bundled Linux workspace, files, mini apps, plugins, web tools | Default tier. Grant permissions such as shared storage access as needed. |
 | **Wireless debugging (ADB)** | Screen inspection, tap / scroll / type, background virtual display automation | One-time wireless debugging pairing |
 | **Root** | A system-level Linux environment in its own snapshot, with root-authorized commands | Root on the device |
 
@@ -44,7 +44,6 @@ After pairing, Sora can inspect the current screen and perform taps, typing, scr
 
 Notes:
 
-- Screen automation pauses automatically on protected payment and password screens.
 - If wireless debugging is disabled or the connection drops, the app reports the exact state and offers reconnect.
 - For a wired-first setup, *Local ADB* connects to `127.0.0.1:5555` after you run `adb tcpip 5555` from a computer once.
 
@@ -97,7 +96,7 @@ Signed `.ddp` plugins extend bots with new tools, UI slots, and integrations. In
 
 ## Updates
 
-The app checks `Sadami3066/Sora` releases for a newer Android build at most once every 24 hours. It downloads `Sora-<version>.apk`, verifies the published SHA-256 digest, shows the release notes, and installs only after the digest matches.
+The app checks GitHub Releases for Android updates. After a successful automatic check, it waits 24 hours before checking automatically again. It compares a downloaded APK with the SHA-256 digest when available, or with the advertised file size if supplied without a digest. Before installation, it requires a matching application ID and a higher version code.
 
 ## Permissions reference
 
@@ -107,7 +106,7 @@ The app checks `Sadami3066/Sora` releases for a newer Android build at most once
 | Display over other apps | Floating window and overlay | For the overlay only |
 | Microphone | Voice input in the overlay and composer | For voice only |
 | Wireless debugging pairing | Screen automation and virtual display | For ADB tier only |
-| All files access | Shared storage and mounted folders | For workspace browsing only |
+| All files access | Accessing shared phone storage and mounting folders from it | For shared storage access |
 | Battery optimization exemption | Reliable Relay presence on Android | For remote device hosting |
 
 ## Troubleshooting

@@ -10,12 +10,12 @@ Orch mode turns a single conversation into a coordinator that plans a multi-step
 
 ## Bot mode and Orch mode
 
-Every conversation has a mode switch at the top:
+Use the **Bot / Orch** switch to open the relevant workspace.
 
 - **Bot** — talk to one assistant with its own tools and workspace.
 - **Orch** — talk to the coordinator. You describe the goal; it decides what to delegate and keeps you informed.
 
-Switching does not throw away history: the conversation is preserved, and you can switch back at any time. A fresh Orch chat starts from a "Hand off multi-step goals" composer and a **Tasks** drawer that is empty until you delegate something.
+Bot and Orch keep their own conversation histories. Open Orch and describe a goal. Delegated work appears in the task list.
 
 ## Set up a team
 
@@ -66,7 +66,7 @@ Orch is hosted by one device at a time — the **Primary Host**. All linked devi
 - If the previous host goes offline, you can **take over from the most recently synced state** and continue on this device.
 - If the previous host's model is not configured on the new device, Sora falls back to that device's default model and says so.
 
-Handover is why Orchestration works across surfaces: the phone can start the team in the morning, and the desktop can become host in the evening without losing workers or their scheduled timers.
+After switching hosts, check task status and timers in Orch on the new host. A remote worker runs on its assigned device.
 
 ## What workers need
 

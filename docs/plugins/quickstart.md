@@ -2,7 +2,7 @@
 
 > Part of the [Plugin Developer Docs](README.md).
 
-Development documentation for external plugin authors: project setup, contracts, packaging and signing, install and update, and every extension surface. Official plugins and the template are in [`plugins/official`](../../plugins/official) and [`plugins/template`](../../plugins/template). Product capabilities: [Getting Started](../user/getting-started.md); builds and modules: [Developer Guide](../contributing/development.md).
+Development documentation for external plugin authors: project setup, contracts, packaging and signing, install and update, and every extension surface. Official plugins and the template are in [`plugins/official`](../../plugins/official) and [`plugins/template`](../../plugins/template). Product capabilities: [Getting Started](https://sadami3066.github.io/Sora/guide/getting-started); builds and modules: [Developer Guide](../contributing/development.md).
 
 Sora plugins are **Kotlin code plugins**: implement `SoraPlugin` from `plugin-api`, package as `.ddp`, and the host loads them inside the app process. Plugins install only from `.ddp`; nothing is compiled into the app.
 
@@ -97,7 +97,7 @@ Troubleshooting paths:
 
 - **Pre-install self-check** (`Signature OK` from `verifyPlugin` only proves the signature matches the digest and **does not mean it can be installed**; check each item before importing):
   - `id` matches the reverse-domain regex (at least two segments, e.g. `com.example.myplugin`);
-  - `version` is `major.minor.patch[suffix]`; `apiLevel` is 7 (≤ the host `PLUGIN_API_LEVEL`); `minHostVersion` is not higher than the host version (write `2.0.0` for the 2.0.x contract line);
+  - `version` is `major.minor.patch[suffix]`; `apiLevel` is 7 for Sora 0.1.0; `minHostVersion` is the lowest Sora app version you have verified (for example, `"0.1.0"`);
   - `permissions`/`components` match actual use and pair with `capabilities` (validated at install);
   - the `entryClass` class name is valid, the class is in one of the root `classes*.dex` files and has a no-arg constructor;
   - `provides` matches the actual contributions (tools/skills/uiSlots/pages), and tool names do not conflict with host reserved names;
@@ -114,7 +114,7 @@ Troubleshooting paths:
 - **Experimental API compile error**: `components()`/`credentials()`/`accessibility()` and `PromptOverridePlugin` need `@OptIn(PluginExperimentalApi::class)`.
 - **Page arguments unavailable**: `pageContext()`/`LocalPluginPageContext` are only valid while a plugin page renders, so read them inside the page content.
 - **Compile errors with old APIs**: `Unresolved reference` on old symbols such as `PluginTool(` / `PluginToolResult.Text` / `PluginEvent.SessionStarted` / `literal(` / `IconRef.Asset` → replace factories and interfaces item by item per "Migrating from API level 5 to level 6".
-- **Older plugin rejected**: host 2.0.0+ accepts only `apiLevel = 7`; rebuild with `plugin-api 2.0.x` / `design 1.1.0`, set `apiLevel: 7` and `minHostVersion: "2.0.0"`, then sign again.
+- **Older plugin rejected**: Sora 0.1.0 accepts `apiLevel = 7`. Rebuild with `plugin-api 2.0.2` / `design 1.1.0`, verify against the target host, set `apiLevel: 7` and the verified `minHostVersion`, then sign again.
 - **Load failure**: `ClassNotFoundException` → wrong `entryClass` or minified away; `NoSuchMethodException` → missing no-arg constructor; `NoClassDefFoundError` → host version mismatch or host dependencies packed into the bundle.
 - **Behavior differs**: `host.logs()` goes to the host log (logcat tag `SoraPlugin/<pluginId>`); exceptions thrown by plugins are isolated by the host and shown in the plugin row error.
 - **Tools/skills unchanged after refresh**: after changing state in a page, call `host.requestContributionsRefresh()`; a busy session is rebuilt only after the current round ends, and the current round does not change midway.
@@ -141,4 +141,4 @@ Troubleshooting paths:
 - Contract source: `apps/android/plugin-api/src/main/kotlin/io/github/sadami3066/sora/plugin/api/`; compatibility contract and changelog: `apps/android/plugin-api/COMPATIBILITY.md`, `apps/android/plugin-api/CHANGELOG.md`; ABI gate: `apps/android/scripts/api-compat.sh`
 - Design system: `apps/android/design/` (design 1.1.0 components and usage, carried to plugins through `plugin-api`)
 - Plugin projects: [`plugins/official/`](../../plugins/official) (official implementations) and [`plugins/template/`](../../plugins/template) (template and starter project)
-- Product capabilities: [Getting Started](../user/getting-started.md); builds and modules: [Developer Guide](../contributing/development.md)
+- Product capabilities: [Getting Started](https://sadami3066.github.io/Sora/guide/getting-started); builds and modules: [Developer Guide](../contributing/development.md)

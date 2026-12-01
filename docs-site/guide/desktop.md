@@ -6,7 +6,7 @@ outline: deep
 
 # Desktop Guide
 
-The desktop app is an Electron shell around a local JVM host daemon and a React workbench. It is the same agent as on Android — same sessions, bots, memory, and tools — with a larger canvas for files, code, terminals, and browsing.
+The desktop app is an Electron shell around a local JVM host daemon and a React workbench. The workbench places chats alongside files, diffs, the terminal, and a browser. Once paired with Android, the desktop can also run tasks delegated from your phone.
 
 ## What runs where
 
@@ -27,13 +27,13 @@ sora web
 
 ## Install
 
-Download the package for your platform from [GitHub Releases](https://github.com/Sadami3066/Sora/releases?q=desktop-v):
+Download the package for your platform from [GitHub Releases](https://github.com/Sadami3066/Sora/releases/latest).
 
 | Platform | Packages |
 | --- | --- |
-| Linux | `AppImage`, `deb`, `rpm`, `tar.gz` |
-| macOS | `dmg`, `zip` |
-| Windows | `nsis` setup, portable `.exe` |
+| Linux | `AppImage`, `deb`, `rpm`, or `tar.gz` (x86-64) |
+| macOS | `dmg` or `zip` for Apple silicon (`arm64`) or Intel (`x64`) |
+| Windows | `*-setup.exe` installer or `*-portable.exe` (x64) |
 
 User data lives in `~/.sora` and is shared by all bots and sessions. Maintainer secrets are read from `~/.config/sora/secrets`.
 
@@ -53,7 +53,7 @@ The left sidebar holds:
 - **Bots** — local assistant identities, each with avatar, instructions, workspace folder, tool policy, and memory scope.
 - **Other Devices** — bots connected through a Relay, usable as remote assistants or Orch workers.
 - **Chats** — sessions grouped by bot, with pin, archive, fork, rename, export, and delete.
-- **Features** — skills, MCP connectors, schedules, and the inbox.
+- **Features** — skills, MCP connectors, and schedules.
 - **Settings** — appearance, providers and models, remote pairing, archived chats, memory, schedules, skills, MCP, and diagnostics.
 
 The right workbench is a set of panels:

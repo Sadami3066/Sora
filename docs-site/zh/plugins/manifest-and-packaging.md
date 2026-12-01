@@ -229,7 +229,7 @@ outline: deep
 | `apiLevel` | 契约级别；宿主只接受 `7` | `7` |
 | `ui.apiLevel` | Compose UI 级别；宿主接受至 `3` | `3` |
 
-宿主版本来自应用的 `BuildConfig.VERSION_NAME`，当前为 `v0.1.0`。`minHostVersion` 高于宿主版本的插件以 `HOST_VERSION_UNSUPPORTED` 拒绝。
+宿主版本来自 Android 应用的 `BuildConfig.VERSION_NAME`。`minHostVersion` 填插件实际支持的最低 Sora 应用版本。针对 Sora 0.1.0 验证通过的插件可填 `"0.1.0"`。应用版本低于该值时以 `HOST_VERSION_UNSUPPORTED` 拒绝。`apiLevel` 描述插件契约，Maven 上的 `plugin-api` 和 `design` 各自使用独立版本。
 
 发布者身份与版本相互独立：同一 `id` 的更新必须由同一把 Ed25519 密钥签名。换了密钥就是换了发布者，已安装用户无法升级到新密钥签名的版本。
 

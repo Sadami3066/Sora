@@ -10,8 +10,8 @@ The manifest always lives at `assets/plugin.json` inside the package and is pars
 |---|---|---|---|
 | `id` | string | Yes | Lowercase reverse domain, at least two segments, regex `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` (e.g. `com.example.myplugin`); the host uses it as the install directory and unique identity |
 | `version` | string | Yes | `major.minor.patch`, optionally with a `-dev`/`+build` suffix; the host records the installed version and decides upgrades |
-| `apiLevel` | int | No (default 7) | Contract level the plugin requires; must be within `MIN_SUPPORTED_API_LEVEL..PLUGIN_API_LEVEL` (currently 7..7), otherwise loading is refused. Omitted means `BASELINE_API_LEVEL` (7); host 2.0.0+ accepts only level 7 |
-| `minHostVersion` | string | No | Minimum host version. The host version comes from `BuildConfig.VERSION_NAME`; comparison looks only at `major.minor.patch` and ignores suffixes. For the current 2.0.x contract line write `"2.0.0"`; plugins that still run on older hosts can keep their previous threshold |
+| `apiLevel` | int | No (default 7) | Contract level the plugin requires; must be within `MIN_SUPPORTED_API_LEVEL..PLUGIN_API_LEVEL` (currently 7..7), otherwise loading is refused. Omitted means `BASELINE_API_LEVEL` (7); Sora 0.1.0 accepts level 7 |
+| `minHostVersion` | string | No | Minimum host version. The host version comes from `BuildConfig.VERSION_NAME`; comparison looks only at `major.minor.patch` and ignores suffixes. Set this to the lowest Sora app version you have verified, for example `"0.1.0"`. The Maven SDK version is independent |
 | `entryClass` | string | Yes | Fully qualified name of the class implementing `SoraPlugin`; it must have a no-arg constructor |
 | `name` | LocalizedText | Yes | Plugin name, with at least `default` |
 | `summary` | LocalizedText | Yes | One-line description, with at least `default` |
@@ -227,7 +227,7 @@ Validation error codes (run by the host at install time, `PluginValidation`):
 | `INVALID_VERSION` | The version is not `major.minor.patch[suffix]` |
 | `INVALID_MIN_HOST_VERSION` | minHostVersion cannot be parsed |
 | `HOST_VERSION_UNSUPPORTED` | The host version is below minHostVersion |
-| `API_LEVEL_UNSUPPORTED` | apiLevel is not within `MIN_SUPPORTED_API_LEVEL..host level` (host 2.0.0+ accepts only level 7) |
+| `API_LEVEL_UNSUPPORTED` | apiLevel is not within `MIN_SUPPORTED_API_LEVEL..host level` (Sora 0.1.0 accepts level 7) |
 | `UI_API_LEVEL_UNSUPPORTED` | `ui.apiLevel` does not match the host `HOST_UI_API_LEVEL` (3) (**warning**: only Compose bindings are disabled, the plugin still loads) |
 | `ENTRY_CLASS_MISSING` / `INVALID_ENTRY_CLASS` | Missing entry class or invalid class name |
 | `MISSING_TEXT` / `INVALID_TEXT` | name/summary lacks `default`, or uses resource text |

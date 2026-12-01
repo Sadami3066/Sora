@@ -13,7 +13,7 @@ Sora `v0.1.0` is one monorepo with several build systems: Gradle for the Kotlin 
 | Area | Requirements |
 |---|---|
 | Shared core, Android app, JVM Host | JDK 21 (`JAVA_HOME`), Android SDK Platform 36 + Build-Tools `36.0.0` (Android builds only), 8 GB+ RAM |
-| Desktop, Web, Relay, Protocol | Node.js 24+ and pnpm 12+ |
+| Desktop, Web, Relay, Protocol | Node.js 24+ and the pnpm version pinned in the root `package.json` |
 | Documentation site | Node.js 24+ (VitePress is installed by the site's own lockfile) |
 | Plugins | JDK 21 and Android SDK 36; a clean checkout can build the template without the rest of the monorepo |
 | All Gradle work | `bash` and `flock` (Linux, macOS, or WSL2) |
@@ -92,14 +92,12 @@ Tags drive GitHub Actions:
 
 | Component | Tag |
 |---|---|
-| Android app | `vX.Y.Z` (this is the only tag promoted to "Latest") |
-| Desktop | `desktop-vX.Y.Z` |
-| Relay | `relay-vX.Y.Z` |
+| Android, desktop, standalone Host, and Relay | `vX.Y.Z`, one GitHub Release |
 | Plugin API / design | `plugin-api-vX.Y.Z` |
 | Official plugins | `plugin-<module>-vX.Y.Z` |
 | Kotlin SDK (companion repo) | `vX.Y.Z` |
 
-The Android app's in-app updater reads `/releases/latest`, so non-Android components must publish with `--latest=false`. Release notes live in `release-notes/vX.Y.Z.md` and are rendered verbatim in the app.
+Android and desktop read `/releases/latest` for update checks. The unified workflow collects artifacts and their checksums and marks the release as Latest. Release notes live in `release-notes/vX.Y.Z.md`.
 
 ## Contributing plugins
 
@@ -107,7 +105,7 @@ Plugins are the most common external contribution and follow a separate path fro
 
 1. Copy [`plugins/template/`](https://github.com/Sadami3066/Sora/tree/main/plugins/template) and read [Plugin Overview](/plugins/overview) and [Quick Start](/plugins/quickstart).
 2. Declare dependencies on `io.github.sadami3066.sora:plugin-api:2.0.2` from `https://sadami3066.github.io/Sora-Maven`; `api()` pulls in the matching `design`.
-3. Keep `apiLevel` at 7 and `minHostVersion` at `0.1.0` unless the contract changes.
+3. Use `apiLevel: 7` for Sora 0.1.0. Set `minHostVersion` to the lowest Sora version you verified.
 4. Build, sign, and verify: `assemblePlugin` → `signPlugin` → `verifyPlugin`. Never commit the private signing key.
 5. Publish by opening a PR against [`Sadami3066/Sora-Market`](https://github.com/Sadami3066/Sora-Market) with a manifest under `entries/plugin/`, checksums, and (optionally) previews and an icon. The market policy and PR checklist apply.
 

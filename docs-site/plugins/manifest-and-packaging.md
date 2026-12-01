@@ -229,7 +229,7 @@ Write only `ui.apiLevel` unless you have a reason to pin the compiler versions. 
 | `apiLevel` | Contract level; the host accepts `7` only | `7` |
 | `ui.apiLevel` | Compose UI level; the host accepts up to `3` | `3` |
 
-Host version comes from the app's `BuildConfig.VERSION_NAME`; the current host is `v0.1.0`. A plugin whose `minHostVersion` is above the host version is rejected with `HOST_VERSION_UNSUPPORTED`.
+The host version comes from the Android app's `BuildConfig.VERSION_NAME`. Set `minHostVersion` to the lowest Sora app version the plugin supports, such as `"0.1.0"` after verifying it on that release. The host rejects higher requirements with `HOST_VERSION_UNSUPPORTED`. The API level describes the plugin contract, and the Maven artifacts `plugin-api` and `design` are versioned independently.
 
 Publisher identity is separate from the version: updates under the same `id` must be signed with the same Ed25519 key. A new key is a new publisher, and installed users cannot upgrade to it.
 

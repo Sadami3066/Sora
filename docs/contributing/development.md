@@ -7,7 +7,7 @@ For contributors modifying the shared KMP core, Host daemon, Web/Desktop workben
 | Area | Requirements |
 |---|---|
 | **Android, Core & Host** | JDK 21 (`JAVA_HOME`), Android SDK Platform 36 & Build-Tools `36.0.0` (only needed when building `:apps:android:*`), ≥ 8 GB RAM, bash + `flock` (Linux, macOS, or WSL2) |
-| **Desktop / Web / Relay / Protocol** | Node.js ≥ 24, `pnpm` 12+ |
+| **Desktop / Web / Relay / Protocol** | Node.js ≥ 24 and the pnpm version pinned in the root `package.json` |
 
 ## Quick Commands
 

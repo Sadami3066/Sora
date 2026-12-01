@@ -4,270 +4,288 @@
 
 # Sora
 
-### Your personal AI, on every device you own.
+### An open-source, local-first Personal Super Agent for your devices
 
-One assistant across Android and Desktop. Local-first by default, orchestrated across devices when you need both, and extensible through signed plugins.
+Run Sora on your Android phone and computer, with dedicated Bots and one place to coordinate work across devices.
 
 English · [简体中文](README.cn.md)
 
 <p>
-  <a href="https://github.com/Sadami3066/Sora/releases/latest"><img src="https://img.shields.io/github/v/release/Sadami3066/Sora?style=for-the-badge&logo=github&label=Download&color=2563EB" alt="Download latest Sora release" /></a>
-  <a href="https://sadami3066.github.io/Sora/"><img src="https://img.shields.io/badge/Docs_%26_Plugin_API-sadami3066.github.io%2FSora-141A24?style=for-the-badge&logo=vitepress&logoColor=white" alt="Sora Documentation & Plugin API" /></a>
+  <a href="https://github.com/Sadami3066/Sora/releases/latest"><img src="https://img.shields.io/github/v/release/Sadami3066/Sora?style=for-the-badge&logo=github&label=Download&color=2563EB" alt="Download the latest Sora release" /></a>
+  <a href="https://sadami3066.github.io/Sora/"><img src="https://img.shields.io/badge/Docs_%26_Plugin_API-sadami3066.github.io%2FSora-141A24?style=for-the-badge&logo=vitepress&logoColor=white" alt="Sora documentation and plugin API" /></a>
 </p>
 
 <p>
   <img src="https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 10+" />
-  <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-444F63?style=flat-square" alt="Windows macOS Linux" />
+  <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-444F63?style=flat-square" alt="Windows, macOS, and Linux" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-2563EB?style=flat-square" alt="Apache-2.0" />
 </p>
 
 <br />
 
-<img src="docs/media/screenshots/desktop-workbench-light.png" width="100%" alt="Sora Desktop Workbench in Cumulus Light" />
-
-<sub>Desktop Workbench in Cumulus Light — calm typography, transparent step timelines, task checklists, and long-running goals.</sub>
+<img src="docs/media/screenshots/desktop-workbench-light.png" width="100%" alt="Sora desktop workbench" />
 
 </div>
 
-<p align="center">
-  <a href="#the-product">Product &amp; Craft</a> ·
-  <a href="#across-your-devices">Desktop &amp; Android</a> ·
-  <a href="#for-engineers-how-sora-is-built">Architecture</a> ·
-  <a href="#download-sora">Download</a> ·
-  <a href="https://sadami3066.github.io/Sora/">Documentation</a> ·
-  <a href="#contributing--community">Contributing</a>
-</p>
+Sora is a cross-device Personal Super Agent for individual use. It includes a native Android client, a desktop workbench for Windows, macOS, and Linux, and a Host daemon for headless servers.
 
----
+Agents already come in many forms. Some handle everyday tasks in cloud desktops. Some connect to your own computer through a messaging app. Others focus on development in the terminal.
 
-## The Product
+Sora brings three ideas together. The **Personal Agent** learns about you over time on the devices you use every day. The **Coding Agent** uses tools to write code, handle files, and tackle office work. The **Super Agent** draws on DeepSeek's separation of coordination and execution to route complex tasks to the right Bot and device.
 
-Most AI tools live inside someone else's browser tab. They can write about your work, yet they cannot touch your files, see your phone, or help inside the window right in front of you. Close the tab, and the context evaporates.
+Chat history, API keys, and long-term memory are stored locally by default. **Sora has no built-in daily-active-user tracking or telemetry reporting.** Where data goes depends on the model and external services you use. A local model can keep inference on your own hardware as well.
 
-**Sora starts from a simpler idea:** your assistant should live on the devices you already carry and work on — quietly, privately, and with real hands when you invite it to help.
+Choose the model provider you want. A single device can start once a model is configured, and offline inference depends on that model. Pair devices through an optional self-hosted Relay to delegate work from phones to computers, computers to phones, or between two phones or two computers.
 
-### Designed to stay out of your way
+> **Project status.** Sora is under active development. Android and desktop already support local agent tools, separate Bot configurations and conversations, editable personal memory, a desktop browser you can take over, Android virtual displays and plugins, and an initial version of Orch for cross-device coordination. Team collaboration and the Inbox and Ticket workflows are planned.
 
-Every surface in Sora is shaped around reading and calm focus rather than visual noise:
+[Personal](#personal--how-sora-gets-to-know-you) · [Super](#super--how-sora-helps-you-manage-your-attention) · [Agent](#agent--how-sora-gets-things-done) · [Installation](#installation) · [Development](#architecture-and-development)
 
-- **Two complete palettes, not an inverted filter.** *Cumulus Light* (`#F2F6FB`) and *Starfield Dark* (`#070B18`) are tuned independently for contrast, borders, muted labels, and code blocks — clear at noon and effortless at midnight.
-- **Hierarchy through space, not boxes.** One focal point per screen, linear iconography, and restrained motion that clarifies state transitions instead of competing for attention.
-- **Honest progress, quiet answers.** While Sora reads files, runs checks, or navigates a page, every step streams inside a collapsible timeline. When it finishes, the answer stands cleanly on its own.
+## Personal · How Sora gets to know you
 
----
+Sora stores conversations, workspace files, and memory locally by default. It can pick out details from your conversations that will be useful again.
 
-## Across Your Devices
+- **Long-term memory you can inspect and edit.** Sora can extract preferences, relationships, commitments, and recent events from conversations and store them on your device. You can view and edit entries or undo supported changes from the activity log.
+- **Plugins for everyday tasks.** Connect your email, university academic system, or knowledge base as needed. Authorized plugins can find train tickets, book hotels, or call a ride. With screen tools configured on Android, Sora can also help with WeChat messages or food orders in the relevant app. You can choose whether to remember information from these tasks.
+- **Live status integrations (planned).** We want you to be able to build a status plugin that reads data from an authorized watch or fitness band. It could prepare a morning briefing when you wake up or find a nearby vending machine after a workout. If the wearable flags a possible problem, Sora would ask whether you need emergency medical help and assist with contacting emergency services after you confirm.
 
-### On your Desktop — a workbench that works beside you
+## Super · How Sora helps you manage your attention
 
-Your conversations sit next to your workspace files, live diffs, integrated terminal, and git worktrees. When a task crosses onto the web, Sora opens its **built-in browser** right beside the chat: watch it click, scroll, and inspect pages in real time, then press **Take over** whenever you want the wheel — for a login, a payment, or a final review — and **Resume** when you are ready.
+In Orch, Sora can answer a simple question directly or act as a Router and delegate complex work to Workers that use the relevant Bot's configuration. You can add instructions while work is running. Progress, results, and questions that need your input come back to the conversation.
+
+The planned Inbox will receive items from email, instant messaging, GitHub Issues, and group chats, then pass items that need follow-up to Orch.
+
+Orch can delegate work on a single device. If you have several devices, a self-hosted Relay can pair your phones, computers, and standalone Hosts so tasks run where they fit best.
+
+### Bidirectional connections through an optional self-hosted Relay
+
+Run a lightweight Relay on your server or local network. Paired Sora devices can delegate tasks to one another when they are online.
+
+- **Computer ↔ computer.** From a laptop, send builds, training jobs, or long-running scripts to a home desktop, GPU workstation, or headless Linux server.
+- **Computer ↔ phone.** While out, send work to your home computer and get its progress, results, and files back on your phone. At your desk, delegate a task to an Android phone that has a virtual display or the relevant mobile plugin configured.
+- **Phone ↔ phone.** Delegate background work to a spare phone or dedicated Android device with the needed permissions, such as a spare phone that already has Root access.
+- **Files and memory.** Browse, read, or transfer files from another device's workspace. Paired devices can also sync memory incrementally. Sora runs on a single device without a Relay.
+
+### Bot, Orch, and the planned Team mode
+
+Sora draws on [DeepSeek Super-agent](https://github.com/deepseek-ai/dsh-superagent-prototype) for the separation of coordination and execution. Bot and Orch are available today. Team is planned for collaboration within a project.
+
+- **Bot (dedicated role, available).** Each Bot has its own configuration, including instructions (`AGENTS.md`), a default model, tool settings, enabled plugins, skills and MCP services, and a memory scope. Set up different Bots for coding, research, office work, or phone automation. Each keeps its own conversations.
+- **Orch (coordinator, initial version available).** Orch has its own coordination conversation. It can answer simple requests or delegate work to independent Workers on this device or an online paired device. You can follow progress, review results and requests for confirmation, or open a task to inspect it and add instructions.
+- **Team (project collaboration, planned).** Different Bots will share a project directory and a division of responsibilities in `TEAM.md`. The plan is to allow direct assignment with `@` or have a lead Bot break down work, coordinate members, and summarize results.
 
 <div align="center">
-  <img src="docs/media/screenshots/desktop-orch-dark.png" width="100%" alt="Sora Orch Multi-Device Orchestration in Starfield Dark" />
-  <br />
-  <sub>Orch Mode in Starfield Dark — coordinate persistent workers across your desktop workstation and paired Android phone from a single thread.</sub>
+<img src="docs/media/screenshots/desktop-orch-dark.png" width="100%" alt="Orch on Sora desktop with local and remote tasks" />
+<br />
+<sub>The desktop Orch interface shows work on this machine and a paired Android phone in the same conversation.</sub>
 </div>
 
-### In your Pocket — native speed, real capabilities
+## Agent · How Sora gets things done
 
-Sora for Android is not a shrunk-down web view. Summon the fluid **Nebula Aura overlay** from anywhere on your phone, keep a real Linux workspace in your pocket when you need it, automate repetitive on-screen chores safely, and expand what Sora can do with one-tap **signed plugins** from Sora Market.
+The desktop workbench is designed for project files, the terminal, and the web. Android gives Sora access to the files and apps you already use on your phone, with the relevant permissions.
+
+### Desktop and CLI (Windows, macOS, and Linux)
+
+- **Workspace, code, and terminal.** Put a chat next to the project file tree, live diffs, Git worktrees, and the built-in PTY terminal. Sora can read and write workspace files, search with tools such as `ls`, `grep`, and `find`, and run commands. Tool policies can require approval for operations such as editing files or running commands.
+- **Built-in browser you can take over.** Watch the browser in the side panel while Sora works. When you need to sign in, scan a code, or confirm a step yourself, select **Take over**. Select **Resume Sora** to hand back control.
+- **Headless Host and `sora` CLI.** Use the interactive REPL, run a single turn with `sora -p`, provide a local web interface with `sora serve` and `sora web`, or integrate through JSON-RPC with `sora --mode rpc`.
+
+### Native Android client
+
+- **System assistant and overlay.** Set Sora as your default system assistant and open the Nebula Aura overlay for voice or text. On phones that support invoking the default assistant with the power button, that shortcut works too.
+- **Lightweight Linux environment.** Android includes an Alpine Linux workspace. Install Python, Node.js, or other command-line tools to organize files, write code, and run scripts on the phone.
+- **System access and virtual displays.** Choose between Standard, Wireless debugging, and Root. With wireless debugging, you can enter the pairing code through the notification. Screen tools become available with the appropriate access. Supported tasks can run on a virtual display while you keep using the foreground app.
+- **Long-running goals and scheduled tasks.** Give a multi-turn task a completion condition or ask a conversation to check something on a schedule and report back. Android background execution depends on system settings. With notifications enabled, supported actions let you handle approvals, answer questions, or stop a task.
+- **Mini apps from a conversation.** Ask Sora to make a small utility and add it to the Android home screen for later use.
+- **Signed plugin market and QR scanning.** Install plugins for maps, Feishu, WeCom, hotels, rail, rides, Xiaomi Cloud, and email from Sora Market. You can also import a signed third-party `.ddp` package. The scanner works for device pairing and supported QR codes.
+
+> **Check where a plugin comes from before installing it.** Plugins run in the Sora process and may act with its permissions. Prefer Sora Market, and install packages from elsewhere only if you trust their source or built them yourself.
 
 <div align="center">
-  <table>
-    <tr>
-      <td align="center" width="33%">
-        <img src="docs/media/screenshots/android-home-light.png" width="100%" alt="Sora Android Home" />
-        <br />
-        <sub><strong>Calm entry</strong><br />Awake and ready — no clutter between you and the task.</sub>
-      </td>
-      <td align="center" width="33%">
-        <img src="docs/media/screenshots/android-market-light.png" width="100%" alt="Sora Plugin Market on Android" />
-        <br />
-        <sub><strong>Signed Sora Market</strong><br />Add travel, mail, maps, or campus tools with one tap.</sub>
-      </td>
-      <td align="center" width="33%">
-        <img src="docs/media/screenshots/android-basetools-light.png" width="100%" alt="Per-Bot Base Tools on Android" />
-        <br />
-        <sub><strong>Clear bot boundaries</strong><br />Decide exactly which tools each bot may use.</sub>
-      </td>
-    </tr>
-  </table>
+<table>
+<tr>
+<td align="center" width="33%">
+<img src="docs/media/screenshots/android-home-light.png" width="100%" alt="Sora Android home screen" />
+<br />
+<sub>Android home screen</sub>
+</td>
+<td align="center" width="33%">
+<img src="docs/media/screenshots/android-market-light.png" width="100%" alt="Sora Market for Android plugins" />
+<br />
+<sub>Signed plugin market</sub>
+</td>
+<td align="center" width="33%">
+<img src="docs/media/screenshots/android-basetools-light.png" width="100%" alt="Bot tool permissions on Android" />
+<br />
+<sub>Bot tool permissions</sub>
+</td>
+</tr>
+</table>
 </div>
 
-### One mind, clear boundaries
+### Shared tools and extensions
 
-- **Orch multi-device orchestration.** Switch any conversation into **Orch** to dispatch persistent workers across your paired desktop and phone. Ask from the couch while your workstation compiles and tests; start at your desk while your phone checks an app.
-- **Goals and background work.** Give Sora a multi-step objective with a clear finish condition, or schedule recurring reminders and background commands that keep moving without blocking your chat.
-- **Per-bot capability controls.** Every bot carries its own persona, instructions, memory scope, and **Base tools** switchboard — a quiet writing partner does not need terminal jobs or screen control.
-- **Memory you can read and undo.** Sora remembers preferences, people, and ongoing context locally on your device, and lets you inspect, edit, or revert any change at any time.
-- **Private by default.** Conversations, API keys, workspaces, and memories stay on your own hardware. Sora connects only to the model providers you configure (40+ built-in providers, OAuth, or any OpenAI-compatible endpoint) and, if you choose to pair devices, a lightweight Relay you host yourself.
+- **Skills and MCP.** Add custom skills and external MCP services, such as Notion, and choose which Bots can use them.
+- **Built-in tools.** Web search, page fetching, file deliverables, task lists, background jobs, timers, and long-running goals with a completion condition.
 
----
+## Roadmap
 
-## For Engineers: How Sora Is Built
+- [ ] **Separate Bot profiles from workspace directories.** Let Bots with different roles use the same project directory.
+- [ ] **Team collaboration.** Use a shared project directory and `TEAM.md`, assign work with `@`, or let a lead Bot coordinate.
+- [ ] **Inbox and Ticket.** Ingest email, instant messages, GitHub issues and pull requests, system notifications, and scheduled triggers. Filter and group incoming items, then turn them into tickets for Orch to handle asynchronously.
+- [ ] **Proactive notifications.** Separate background execution from notifications so results can be saved quietly, included in a scheduled brief, or surfaced immediately according to priority.
 
-If you want to inspect, hack on, self-host, or write plugins for Sora, here is what is actually under the hood and why the boundaries are drawn where they are.
+## Installation
 
-### Four engineering decisions that keep it sane
+Download packages from [GitHub Releases](https://github.com/Sadami3066/Sora/releases/latest). Each release includes `SHA256SUMS.txt`.
 
-1. **One shared runtime — zero mobile/desktop drift.**
-   Both the Android app (`apps/android`) and the Desktop JVM sidecar (`apps/host`) compile the exact same Kotlin Multiplatform runtime (`core/runtime`, `core/relay`, `core/runtime-api`). Session logs, Memory v3, tool policy gating, `goal` / `job` execution loops, timers, and `mesh-v2` wire handling are written once and verified against shared protocol test vectors (`packages/protocol`). Android is not a second-class port, and Desktop is not a TypeScript reimplementation of the agent loop.
-2. **Plain files and SQLite, not an opaque state soup.**
-   Every conversation is an append-only JSONL log on disk (`~/.sora` on desktop, app-private storage on Android). Memory v3 runs on SQLite WAL with FTS5 full-text indexing, four explicit token budgets (living profile, people & relations, timeline & to-dos, deep search), and consolidation leases so multi-device sync stays deterministic. Large tool outputs spill cleanly to disk with line-indexed previews instead of thrashing the context window.
-3. **A strict tool harness with uniform bot policies.**
-   Core file and search tools (`read`, `edit`, `write`, `bash`, `grep`, `find`, `ls`) enforce read-before-edit checks, binary guards, and bounded output truncation. Optional built-in tools (web search/fetch, checklist, `goal`, `job`, timers) plus platform scopes (screen, mini-apps, built-in browser) pass through a single canonical `BotBaseToolPolicy` on both Android and Host — disabling a tool removes it from both the tool registry and the system prompt, and notifies active sessions cleanly.
-4. **Signed plugins and a dumb, verifiable Relay.**
-   Plugins are Kotlin `.ddp` archives compiled against an explicit-API, ABI-checked `plugin-api`, declaring every capability up front and verified with Ed25519 signatures at install time (both the registry index and each `.ddp` package). The optional Relay (`apps/relay`, Node 24 + SQLite) only handles authenticated routing, presence, attachment transfer, and Memory v3 sync over TLS pinned by CA fingerprint. Turn the Relay off, and every local feature keeps working without complaint.
+| Platform | Package | Requirements |
+| --- | --- | --- |
+| Android | Signed universal `.apk` | Android 10+; the bundled Alpine environment needs `arm64-v8a` |
+| Windows | `*-setup.exe` or `*-portable.exe` | Windows 10/11 (x64) |
+| macOS | `.dmg` or `.zip` (`arm64` or `x64`) | macOS 12+ |
+| Linux | `AppImage`, `.deb`, `.rpm`, or `.tar.gz` | Linux x86-64 |
+| Standalone Host CLI | `sora-host-<version>-<platform>.tar.gz` or `.zip` | Bundled JVM |
+| Self-hosted Relay | `ghcr.io/sadami3066/sora-relay:latest` or the Relay archive | Linux x86-64 for the container image; Node.js 24+ for the archive |
 
-### System Architecture
+### First run
+
+1. Download and open Sora for your platform.
+2. Connect a model through the setup guide. Enter an API key, sign in through a supported OAuth provider, or configure a custom endpoint.
+3. Open Bot, share a file or choose a workspace, and give it a concrete task. To run commands on Android, prepare the Linux environment in **Settings → System access**.
+
+If you are moving from an earlier Android app, see [installation and upgrade notes](https://sadami3066.github.io/Sora/guide/getting-started#install-on-android).
+
+### Optional self-hosted Relay
+
+Deploy a Relay if you want to pair devices or sync memory. The Docker command listens over HTTP by default. For an internet-facing deployment, see the [Relay guide](https://sadami3066.github.io/Sora/guide/self-hosting-relay) for TLS setup.
+
+```bash
+# Docker
+docker run -d --name sora-relay \
+  -p 8443:8443 -v sora-relay-data:/data \
+  ghcr.io/sadami3066/sora-relay:latest
+
+# Or run from source with a LAN TLS certificate and a QR pairing link
+pnpm install
+./apps/relay/scripts/dev-relay.sh
+```
+
+## Privacy and security
+
+| Area | What to expect |
+| --- | --- |
+| Local data and external services | Using Sora on one device requires no hosted Sora account. External models receive the context they need for inference. Online tools, plugins, and MCP connectors send requests to their respective services. |
+| Self-hosted Relay | Relay handles pairing, task routing, file transfers, and memory sync. It stores device information and shared memory state. Each device stores its own model credentials and calls its configured models. |
+| Android access and isolation | In Standard or Wireless debugging mode, Alpine runs in the proot user space, which has limited isolation. Root uses system root privileges. Plugins run in the app process. |
+| Steps to handle yourself | Pause a task to handle sign-in, passwords, or payment yourself on the phone or in the desktop browser. Android may block screenshots of protected screens. |
+
+## Architecture and development
+
+### Design choices
+
+- **Shared Kotlin Multiplatform runtime.** Android (`apps/android`) and the desktop JVM Host (`apps/host`) share `core/runtime`, `core/relay`, and `core/runtime-api`, including sessions, Memory v3, tool policies, tasks, and Orch. The shared JSON test vectors in `packages/protocol` keep the wire contract aligned across languages.
+- **JSONL and SQLite on device.** Conversations are stored as JSONL under `~/.sora` on desktop. Memory v3 uses SQLite with WAL, FTS5, a relationship graph, and an activity log with supported undo operations. Fast Pass and Deep Dream maintain memory. With a Relay, devices sync incrementally using last-write-wins merging and a consolidation lease.
+- **One active Orch host per device group (`mesh-v2`).** Relay handles pairing, routing, and shared state. `RemoteWorkerGateway` sends remote work to a Worker on the selected device, where it runs in a separate session. Switching hosts hands over the coordination conversation and settings. Workers execute on their assigned devices.
+- **Plugin verification and Relay pairing.** Kotlin `.ddp` plugins build against the ABI-checked `plugin-api`. Sora verifies plugin packages with Ed25519 and the Market index with ECDSA. Relay pairing supports pinning the CA certificate fingerprint.
+- **Workspace constraint.** Workspace policy and `AGENTS.md` are currently keyed by working directory. A directory can be assigned to one Bot. The Team plan is to separate the Bot identity (`botId`) from the workspace it uses.
+
+### Architecture
 
 ```mermaid
 flowchart LR
     subgraph Mobile["Android · apps/android"]
         AND["Sora Android (Compose)"]
-        OVL["Nebula Aura · Alpine proot · ADB/Root"]
-        PLUG["Ed25519-Signed .ddp Plugins"]
+        OVL["Assistant overlay · Alpine proot · ADB / virtual display"]
+        PLUG["Ed25519-signed .ddp plugins"]
         AND --- OVL
         AND <--> PLUG
     end
 
-    subgraph Desktop["Desktop · Win / macOS / Linux"]
-        EL["Electron Shell (apps/desktop)"]
-        WEB["React 19 Workbench & Browser UI (apps/web)"]
-        HOST["JVM Host Daemon & CLI (apps/host · Ktor)"]
+    subgraph Desktop["Desktop · Windows / macOS / Linux"]
+        EL["Electron shell (apps/desktop)"]
+        WEB["React 19 workbench and browser (apps/web)"]
+        HOST["JVM Host daemon and CLI (apps/host · Ktor)"]
         EL <--> WEB
-        WEB <-->|"HTTP / SSE / sora://"| HOST
+        WEB <-->|"HTTP / SSE"| HOST
     end
 
-    subgraph Core["Shared KMP Runtime"]
+    subgraph Core["Shared KMP runtime"]
         RT["core/runtime · core/relay · core/runtime-api"]
-        DATA["JSONL Logs · SQLite WAL Memory v3 · Tool Harness"]
+        DATA["JSONL sessions · Memory v3 (SQLite/FTS5) · Orch / Workers"]
         RT --- DATA
     end
 
-    subgraph Relay["Optional Self-Hosted Relay"]
+    subgraph Relay["Optional self-hosted Relay"]
         RLY["@sora/relay (Node 24 · SQLite)"]
-        PRT["@sora/protocol (Canonical JSON Vectors)"]
+        PRT["@sora/protocol (wire contract and test vectors)"]
         RLY --- PRT
-    end
-
-    subgraph Eco["Ecosystem"]
-        SDK["Sora-KotlinSDK"]
-        MKT["Sora-Market (Signed Registry)"]
-        MVN["Sora-Maven (SDK · plugin-api · design)"]
     end
 
     AND --> Core
     HOST --> Core
-    AND <-->|"WSS / HTTPS · CA Pinning"| Relay
-    HOST <-->|"WSS / HTTPS · mesh-v2 & Handover"| Relay
-    Core -.-> SDK
-    AND -.-> MKT
-    PLUG -.->|"compileOnly"| MVN
+    AND <-->|"WSS / HTTPS · CA pinning"| Relay
+    HOST <-->|"WSS / HTTPS · mesh-v2 host handover"| Relay
 ```
 
-### Monorepo Map
+### Repository modules
 
-| Module | Stack | Role |
+| Path | Stack | Responsibility |
 | --- | --- | --- |
-| [`core/runtime-api/`](core/runtime-api/) | Kotlin JVM | Pure contracts decoupling runtime, tools, approvals, and memory from hosts |
-| [`core/runtime/`](core/runtime/) | Kotlin Multiplatform | JSONL session engine, Orch orchestration, Memory v3 (SQLite/FTS5), `goal`/`job`, timers, skills, MCP |
-| [`core/relay/`](core/relay/) | Kotlin Multiplatform | Relay WebSocket/HTTP client, multi-device bot/worker routing, live Orch host handover |
-| [`apps/android/`](apps/android/) | Kotlin · Compose | Android app (`io.github.sadami3066.sora`), Nebula overlay, Alpine/proot, Wireless ADB/Root, `:design`, `:plugin-api` |
-| [`apps/host/`](apps/host/) | Kotlin · Ktor · Clikt | Desktop JVM sidecar & standalone `sora` CLI, local REST/SSE API, Desktop Browser bridge |
-| [`apps/web/`](apps/web/) | React 19 · TypeScript · Vite | Desktop & browser workbench, Built-in Browser panel, Orch workspace, management center |
-| [`apps/desktop/`](apps/desktop/) | Electron · TypeScript | Native window shell (`io.github.sadami3066.sora.desktop`), tray, `sora://` deep links, `WebContentsView` host |
-| [`apps/relay/`](apps/relay/) | Node 24 · TypeScript · SQLite | Self-hosted relay (`@sora/relay`) for pairing, presence, `mesh-v2` routing, and Memory v3 sync |
-| [`packages/protocol/`](packages/protocol/) | TypeScript · JSON | Wire frame schemas and cross-language Kotlin/TypeScript test vectors (`@sora/protocol`) |
-| [`plugins/`](plugins/) | Kotlin · `.ddp` | 9 official plugins (`amap`, `feishu`, `hotel`, `mail`, `mcpui-demo`, `micloud`, `rail`, `ride`, `wecom`), starter template & compat sample |
-| [`docs-site/`](docs-site/) | VitePress | Bilingual documentation & Plugin API site deployed to [GitHub Pages](https://sadami3066.github.io/Sora/) |
+| [core/runtime-api/](core/runtime-api/) | Kotlin JVM | Contracts for tools, approvals, memory, and runtime state |
+| [core/runtime/](core/runtime/) | Kotlin Multiplatform | JSONL session engine, Orch, Memory v3, goals, jobs, timers, skills, and MCP |
+| [core/relay/](core/relay/) | Kotlin Multiplatform | Relay client, cross-device Bot and Worker routing, and Orch host handover |
+| [apps/android/](apps/android/) | Kotlin · Compose | Android client, assistant overlay, Alpine/proot, wireless ADB, virtual displays, `:design`, and `:plugin-api` |
+| [apps/host/](apps/host/) | Kotlin · Ktor · Clikt | Host daemon, standalone `sora` CLI, local REST/SSE API, and browser bridge |
+| [apps/web/](apps/web/) | React 19 · TypeScript · Vite | Desktop and browser workbench, browser panel, Orch views, and management |
+| [apps/desktop/](apps/desktop/) | Electron · TypeScript | Desktop shell, tray, `sora://` links, and embedded browser host |
+| [apps/relay/](apps/relay/) | Node.js 24 · TypeScript · SQLite | Self-hosted Relay for pairing, routing, host coordination, and memory sync |
+| [packages/protocol/](packages/protocol/) | TypeScript · JSON | Wire types and cross-language JSON test vectors |
+| [plugins/](plugins/) | Kotlin · `.ddp` | Official plugins, the `mcpui-demo` example, and templates |
+| [docs-site/](docs-site/) | VitePress | Bilingual guides and plugin API documentation |
 
-### Companion Repositories
+### Companion repositories
 
 | Repository | Purpose |
 | --- | --- |
-| [Sadami3066/Sora-KotlinSDK](https://github.com/Sadami3066/Sora-KotlinSDK) | Reusable KMP (`Android` + `JVM`) agent SDK (`pi-ai`, `pi-agent`, `pi-mcp`, `pi-coding-agent`) |
-| [Sadami3066/Sora-Market](https://github.com/Sadami3066/Sora-Market) | Ed25519-signed plugin, skill, and remote MCP registry served over GitHub Pages |
-| [Sadami3066/Sora-Maven](https://github.com/Sadami3066/Sora-Maven) | Static Maven repository hosting `Sora-KotlinSDK`, `plugin-api`, and `design` artifacts |
-| [Sadami3066/sora-website](https://github.com/Sadami3066/sora-website) | Product landing site and download portal |
-| [Sora-Purge](https://github.com/Sadami3066/Sora-Purge) · [sysu-materials-sora](https://github.com/Sadami3066/sysu-materials-sora) | Standalone ecosystem plugin repositories built against `Sora-Maven` |
+| [Sora-KotlinSDK](https://github.com/Sadami3066/Sora-KotlinSDK) | KMP agent SDK for model transport, agent loops, session persistence, and compaction |
+| [Sora-Market](https://github.com/Sadami3066/Sora-Market) | ECDSA-signed registry of plugins, skills, and remote MCP services |
+| [Sora-Maven](https://github.com/Sadami3066/Sora-Maven) | Static Maven repository for the SDK, `plugin-api`, and `design` |
+| [sora-website](https://github.com/Sadami3066/sora-website) | Product showcase site source |
+| [Sora-Purge](https://github.com/Sadami3066/Sora-Purge) · [sysu-materials-sora](https://github.com/Sadami3066/sysu-materials-sora) | Examples of third-party plugins built independently against Sora-Maven |
 
----
+### Documentation and source builds
 
-## Download Sora
+The full guides and plugin API reference are in the [Sora documentation](https://sadami3066.github.io/Sora/).
 
-Every platform ships together in each unified release on [GitHub Releases](https://github.com/Sadami3066/Sora/releases/latest) (`SHA256SUMS.txt` included):
+- **User guides** · [Getting Started](https://sadami3066.github.io/Sora/guide/getting-started) · [Android](https://sadami3066.github.io/Sora/guide/android) · [Desktop](https://sadami3066.github.io/Sora/guide/desktop) · [Orch](https://sadami3066.github.io/Sora/guide/orchestration) · [Memory v3](https://sadami3066.github.io/Sora/guide/memory) · [Self-hosting Relay](https://sadami3066.github.io/Sora/guide/self-hosting-relay)
+- **Plugins** · [Overview](https://sadami3066.github.io/Sora/plugins/overview) · [Quick Start](https://sadami3066.github.io/Sora/plugins/quickstart) · [Runtime API](https://sadami3066.github.io/Sora/plugins/runtime-api) · [UI Extensions](https://sadami3066.github.io/Sora/plugins/ui-extensions) · [Publishing](https://sadami3066.github.io/Sora/plugins/publishing)
+- **Architecture** · [Overview](https://sadami3066.github.io/Sora/architecture/overview) · [Tool Harness](https://sadami3066.github.io/Sora/architecture/tool-harness) · [Wire Protocol](https://sadami3066.github.io/Sora/architecture/protocol) · [Contributing](https://sadami3066.github.io/Sora/architecture/contributing)
 
-| Platform | Artifacts | Requirements |
-| --- | --- | --- |
-| **Android** | `Sora-0.1.0.apk` (signed universal release) | Android 10+ (`arm64-v8a` for bundled Alpine Linux) |
-| **Linux** | `AppImage`, `.deb`, `.rpm`, `.tar.gz` (`x64`) | 64-bit Linux |
-| **Windows** | NSIS Setup (`*-setup.exe`), Portable (`*-portable.exe`) | Windows 10/11 (64-bit) |
-| **macOS** | Apple Silicon (`arm64`) & Intel (`x64`) `.dmg` and `.zip` | macOS 12+ |
-| **Standalone Host CLI** | `sora-host-0.1.0-<platform>.tar.gz` / `.zip` | Headless JVM sidecar + `sora` CLI (JDK 21+) |
-| **Self-Hosted Relay** | `ghcr.io/sadami3066/sora-relay:0.1.0` & `:latest` (or tarball) | Docker or Node.js 24+ |
-
-### Quick Self-Host Relay
+Source development uses **JDK 21**, **Node.js 24+**, and the pnpm version pinned in the root `package.json`. Android and plugin builds also need **Android SDK 36**.
 
 ```bash
-# Docker (recommended)
-docker run -d --name sora-relay \
-  -p 8443:8443 -v sora-relay-data:/data \
-  ghcr.io/sadami3066/sora-relay:latest
-
-# Or from source with automatic LAN TLS certificate & QR pairing link
+# Run the desktop workbench locally (Host + Web + Electron)
 pnpm install
-./apps/relay/scripts/dev-relay.sh
-```
-
----
-
-## Documentation & Plugin API
-
-Full bilingual documentation (English & 中文) is published on GitHub Pages:
-
-👉 **[https://sadami3066.github.io/Sora/](https://sadami3066.github.io/Sora/)**
-
-- **Users**: [Getting Started](https://sadami3066.github.io/Sora/guide/getting-started) · [Android Guide](https://sadami3066.github.io/Sora/guide/android) · [Desktop Guide](https://sadami3066.github.io/Sora/guide/desktop) · [Orch Multi-Device](https://sadami3066.github.io/Sora/guide/orchestration) · [Memory v3](https://sadami3066.github.io/Sora/guide/memory) · [Self-Hosting Relay](https://sadami3066.github.io/Sora/guide/self-hosting-relay)
-- **Plugin Authors**: [Plugin Overview](https://sadami3066.github.io/Sora/plugins/overview) · [Quickstart](https://sadami3066.github.io/Sora/plugins/quickstart) · [Runtime API Reference](https://sadami3066.github.io/Sora/plugins/runtime-api) · [UI Extensions](https://sadami3066.github.io/Sora/plugins/ui-extensions) · [Manifest & Packaging](https://sadami3066.github.io/Sora/plugins/manifest-and-packaging) · [Testing & Signing](https://sadami3066.github.io/Sora/plugins/testing-and-signing) · [Publishing](https://sadami3066.github.io/Sora/plugins/publishing)
-- **Contributors**: [Architecture](https://sadami3066.github.io/Sora/architecture/overview) · [Tool Harness](https://sadami3066.github.io/Sora/architecture/tool-harness) · [Protocol](https://sadami3066.github.io/Sora/architecture/protocol) · [Contributing](https://sadami3066.github.io/Sora/architecture/contributing) · [v0.1.0 Release Notes](release-notes/v0.1.0.md)
-
----
-
-## Build from Source
-
-Prerequisites: **JDK 21**, **Node.js 24+**, **pnpm 10+**, and **Android SDK 36** (only for Android/plugin builds).
-
-```bash
-# 1. Run Desktop workbench locally (Kotlin Host sidecar + React UI + Electron)
-pnpm install
-./gradlew :apps:host:installDist --no-daemon
 pnpm build:web
+./scripts/gradlew-locked -Psora.hostOnly=true :apps:host:installDist --no-daemon
 pnpm dev:desktop
 
-# 2. Run TypeScript checks & unit tests across web, desktop, relay, protocol
+# Run TypeScript checks and tests (web / desktop / relay / protocol)
 pnpm check:ts
 
-# 3. Preview the documentation site locally
+# Preview the docs site locally
 pnpm dev:docs
 
-# 4. Run shared core + Host JVM tests (no Android SDK needed)
+# Run shared core and Host JVM tests without the Android SDK
 ./scripts/gradlew-locked -Psora.hostOnly=true \
   :verifyModuleBoundaries :core:runtime:jvmTest :core:relay:jvmTest :apps:host:check
 ```
 
-To build against a sibling checkout of `../Sora-KotlinSDK`, pass `-Psora.localSdk=true` or set `SORA_LOCAL_SDK=1`.
+To work with a sibling checkout of `../Sora-KotlinSDK`, use `-Psora.localSdk=true` or set `SORA_LOCAL_SDK=1`.
 
----
+## Contributing and license
 
-## Contributing & Community
-
-Issues, pull requests, plugins, and translations are all welcome:
-
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
-- Report security issues privately following [SECURITY.md](SECURITY.md).
-- Track releases in [CHANGELOG.md](CHANGELOG.md) and [plugins/CHANGELOG.md](plugins/CHANGELOG.md).
-
-## License
-
-Sora is licensed under the [Apache License 2.0](LICENSE). Third-party notices for bundled runtimes, fonts, and open-source components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+- See [CHANGELOG.md](CHANGELOG.md) and [plugins/CHANGELOG.md](plugins/CHANGELOG.md) for releases and changes.
+- Sora is released under the [Apache License 2.0](LICENSE). Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

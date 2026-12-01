@@ -107,7 +107,7 @@ flowchart TD
 
 - `core/runtime-api` depends on nothing but Kotlin and serialization. It is the contract seam used by both hosts and by plugins.
 - `core/runtime` owns state and execution; it must not depend on Android or Ktor. Android-specific pieces live in `androidMain`, JVM pieces in `jvmMain`.
-- `core/relay` is a transport and remote-gateway layer on top of the runtime. Only app surfaces open a Relay connection.
+- `core/relay` provides the Relay client and remote gateways. The Android app and the JVM Host open Relay connections on behalf of their devices.
 - `apps/host` is one JVM process: Ktor server, CLI, background jobs, and the Desktop browser bridge. The Web UI has no direct filesystem or process access; it talks HTTP/SSE to the Host.
 - The TypeScript workspace has its own boundaries: `@sora/protocol` has no runtime dependencies and is imported by `@sora/relay`; `@sora/web` and `@sora/desktop` communicate with the JVM Host, never with the Relay directly.
 

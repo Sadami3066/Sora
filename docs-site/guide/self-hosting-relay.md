@@ -8,7 +8,7 @@ outline: deep
 
 The Relay (`apps/relay`) is an optional Node.js service that lets your Sora devices act as one assistant. It tracks presence, routes bot sessions, worker tasks, orchestrator host handovers, workspace files, and media chunks, and stores shared Memory v3 state.
 
-It is not a model proxy. The Relay never runs models, executes tools, or inspects private chat payloads, and it never stores provider API keys.
+Clients call models and tools and store provider API keys. The Relay handles pairing, task routing, attachment transfer, and configured memory sync. Keep its data directory on persistent storage.
 
 ## What it does
 
@@ -29,7 +29,7 @@ It is not a model proxy. The Relay never runs models, executes tools, or inspect
 
 ## Run with Docker
 
-Images are published to GitHub Container Registry for every `relay-v*` tag:
+Unified releases publish versioned Relay images to GitHub Container Registry. The published image targets Linux x86-64.
 
 ```bash
 docker run -d \

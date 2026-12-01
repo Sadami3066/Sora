@@ -6,7 +6,7 @@ outline: deep
 
 # Memory v3
 
-Memory v3 is Sora's long-term memory: what the assistant knows about you beyond the current conversation. It is stored locally in SQLite, organized into four budgets, and never leaves your devices unless you pair them through your own Relay.
+Memory v3 is Sora's long-term memory: what the assistant knows about you beyond the current conversation. Sora stores memory in local SQLite and organizes it into four budgets. Relevant entries can be included in the context sent to your configured model. You can also sync memory through a self-hosted Relay after pairing devices.
 
 ## Four budgets
 

@@ -74,7 +74,7 @@ Match rules:
 - MCP tools are called through `tool_search` + `tool_execute` by default, and renderers do not need to care about that wrapper.
 - Structured content is for UI only and does not enter the model context; do not stuff images or large JSON into `details` expecting the host to render them — prefer `structuredContent`.
 - Renderer content is subject to the same plugin UI compatibility constraints (`ui.apiLevel` / `kotlin` / `compose`) and retries automatically after a version upgrade; Compose exceptions have no crash isolation, just like slots, so test them yourself.
-- Tool result renderers need `plugin-api 2.0.x` and host `2.0.0+`; plugins on the level 6 line keep using their 1.x SDK.
+- On Sora 0.1.0, build tool result renderers against the API level 7 `plugin-api` 2.0.x SDK. Older API level 6 plugins need to be rebuilt for this host.
 
 Pages and composer actions are contributions, not slots: `PluginUiContributions.pages` (built with `pluginPage(id, title, icon?, content)`) declares plugin pages with inline page content, and `PluginUiContributions.composerActions` (built with `composerAction(id, label, icon?)`) declares composer actions. `PluginUiContributions` is a read-only interface, `pages` / `composerActions` have default empty implementations, and plugins implement only `bindings` (plus the members they need). In the plugin page list, tapping a row that has `pages` enters the first page; composer action chips appear in the chat composer and open that plugin's page when tapped (the action id opens the matching page when it equals a page id, otherwise the first page).
 
@@ -263,7 +263,7 @@ DdPullToRefresh(isRefreshing = refreshing, onRefresh = { refreshing = true }) {
 if (viewer != null) DdImageViewer(path = viewer, onDismiss = { viewer = null })
 ```
 
-Date/time components use `java.time` (`LocalDate`/`LocalTime`). The current contract line writes `minHostVersion: "2.0.0"`; components added in 1.1.0 (including `DdExpandToggle` and `DdRemoteImage`) are available in the same SDK.
+Date/time components use `java.time` (`LocalDate`/`LocalTime`). Design SDK 1.1.0 includes `DdExpandToggle` and `DdRemoteImage`. Set `minHostVersion` from the Sora host versions on which you verified the UI.
 
 Conventions:
 

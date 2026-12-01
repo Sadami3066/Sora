@@ -1,42 +1,20 @@
 # Release Engineering
 
-Sora uses **tag-driven GitHub Actions** across the monorepo. Because the Android app's in-app updater monitors `/releases/latest` on `Sadami3066/Sora`, only Android tags (`vX.Y.Z`) promote a release to **Latest**; all other components publish with `--latest=false`.
+## Unified release
 
-## Tag & Workflow Matrix
+A stable `vX.Y.Z` tag triggers [`release.yml`](../../.github/workflows/release.yml). The release contains a signed Android APK, desktop packages and standalone Host bundles for Windows x64, Linux x64, macOS arm64 and macOS x64, the Relay tarball, and `SHA256SUMS.txt`. The Relay image is published to `ghcr.io/sadami3066/sora-relay`. Both clients use the unified GitHub `Latest` release for update checks.
 
-| Target | Tag Pattern | Workflow | Artifact / Output | Marks `Latest`? |
-|---|---|---|---|---|
-| **Android App** | `vX.Y.Z` (e.g. `v2.1.0`) | [`release-android.yml`](../../.github/workflows/release-android.yml) | Signed `Sora-X.Y.Z.apk` + `SHA256SUMS.txt` | **Yes** |
-| **Desktop** | `desktop-vX.Y.Z` | [`release-desktop.yml`](../../.github/workflows/release-desktop.yml) | Win (`nsis`), macOS (`dmg`), Linux (`AppImage`/`deb`) installers (`Sora-${version}-${arch}.${ext}`) | No |
-| **Relay** | `relay-vX.Y.Z` | [`release-relay.yml`](../../.github/workflows/release-relay.yml) | Docker `ghcr.io/sadami3066/sora-relay:X.Y.Z` & `:latest`, `sora-relay-X.Y.Z.tar.gz` | No |
-| **Plugin API / Design** | `plugin-api-vX.Y.Z` | [`release-plugin-api.yml`](../../.github/workflows/release-plugin-api.yml) | Pushes AAR/POM/sources (`io.github.sadami3066.sora`) to `Sora-Maven` | N/A |
-| **Official Plugins** | `plugin-<module>-vX.Y.Z` | [`release-plugin.yml`](../../.github/workflows/release-plugin.yml) | Signed `<module>-<ver>.ddp`, checksums, optional Market PR | No |
-| **KotlinSDK** *(companion repo)* | `vX.Y.Z` | `Sora-KotlinSDK` `release-maven.yml` | Pushes JVM/Android SDK artifacts (`io.github.sadami3066.sora.sdk`) to `Sora-Maven` | Yes (on SDK repo) |
+1. Set the same app version in Android, Host, the root package, Web, Desktop, Relay, and Protocol. Increase the Android `versionCode` for each Android release in the Sora application line. Keep SDK and plugin API versions on their own release lines.
+2. Write `release-notes/vX.Y.Z.md` and update the changelog. Refresh the bundled Market catalog and signature when the catalog changes.
+3. Verify the signed APK and desktop packages, tag the intended commit, and push the tag. The publish job collects the platform artifacts and generates the unified checksum file.
 
-All release workflows also support manual `workflow_dispatch` from the GitHub Actions tab.
+### Resuming a failed publish
 
-## Android App Release Contract (`vX.Y.Z`)
+For the same tag, use **Run workflow** on the unified workflow and supply `reuse_run_id` for the completed build run. Before resuming, confirm that the run built the commit pointed to by the tag and contains all six platform artifact groups. Reuse skips the build jobs and collects the existing artifacts. For missing or expired artifacts, run without `reuse_run_id` to rebuild.
 
-1. Sync `apps/android/app/src/main/assets/market/registry.json` (+ `.sig`) from `Sora-Market` when updating bundled catalog seeds.
-2. Update `versionCode` (+1 strictly higher than prior release) and `versionName = "X.Y.Z"` in `apps/android/app/build.gradle.kts`, plus `CHANGELOG.md`.
-3. Write user-facing notes at `release-notes/vX.Y.Z.md` (the in-app updater renders the GitHub release body verbatim).
-4. Run full verification (`:verifyModuleBoundaries`, `:verifyPackageBoundaries`, unit tests, `:apps:android:app:assembleRelease`) and smoke-test the minified APK on a real device, then push commit and tag:
+### Android signing
 
-```bash
-git tag v2.1.0
-git push origin main v2.1.0
-```
-
-### Android Release Signing & R8 Notes
-
-- **Required Secrets on `Sadami3066/Sora`**:
-  - `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
-- **Certificate Continuity**: Changing the release keystore prevents in-place upgrades (`android:allowBackup="false"`, so uninstalling removes local sessions/keys). Keep `~/.config/sora/secrets/android-release.keystore` backed up offline.
-- **Android Application ID**: `io.github.sadami3066.sora`.
-
-## Desktop Multi-Platform Release (`desktop-vX.Y.Z`)
-
-`release-desktop.yml` builds on `ubuntu-24.04`, `windows-latest`, `macos-latest` (`arm64`), and `macos-15-intel` (`x64`), compiling `:apps:host:installDist`, `@sora/web`, and `@sora/desktop` before packaging installers via `electron-builder.yml` (`appId: io.github.sadami3066.sora.desktop`, URI scheme `sora://`).
+Keep the release keystore and certificate for `io.github.sadami3066.sora` consistent across Sora updates. The release workflow uses `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Earlier Android builds with another application ID install separately.
 
 ## Maven Artifact Publishing (`Sora-Maven`)
 
@@ -46,7 +24,7 @@ Both `Sora` (`release-plugin-api.yml`) and `Sora-KotlinSDK` (`release-maven.yml`
 
 - Uses `PLUGIN_SIGNING_KEY` (Ed25519 PKCS#8 PEM).
 - Tagging `plugin-feishu-v2.8.0` builds, tests, signs, and attaches `feishu-<version>.ddp` + SHA-256 summary.
-- `workflow_dispatch` with `module: all` bundles all 10 official plugins into `plugins-YYYYMMDD`.
+- `workflow_dispatch` with `module: all` bundles official plugins into `plugins-YYYYMMDD`.
 - When `MARKET_PUSH_TOKEN` is configured, uploads `.ddp` assets to `Sora-Market` Releases and opens a catalog update PR.
 
 ## Local Release Smoke Commands

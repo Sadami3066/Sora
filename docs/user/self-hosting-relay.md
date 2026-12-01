@@ -4,7 +4,7 @@
 
 ## 1. Run with Docker (Recommended)
 
-Container images are published to GitHub Container Registry on every `relay-v*` tag:
+The unified app release publishes the Relay image to GitHub Container Registry. The published image currently targets Linux x86-64.
 
 ```bash
 docker run -d \

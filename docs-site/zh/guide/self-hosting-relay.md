@@ -8,7 +8,7 @@ outline: deep
 
 中继（`apps/relay`）是一个可选的 Node.js 服务，让多台 Sora 设备像一个助手一样协同：维护在线状态、路由 Bot 会话与 Worker 任务、支持 Orch 宿主热切换、传输工作区文件与媒体分块，并保存共享的 Memory v3 状态。
 
-它不是模型代理：中继不运行模型、不执行工具、不解析私密对话内容，也不保存模型服务商的 API Key。
+模型和工具由客户端调用。中继会处理配对、任务转发、附件传输与已配置的记忆同步，部署的数据目录因此需要持久化。模型服务商的 API Key 由客户端保存。
 
 ## 能力概览
 
@@ -29,7 +29,7 @@ outline: deep
 
 ## 用 Docker 运行
 
-每次 `relay-v*` 发布都会向 GitHub Container Registry 推送镜像：
+统一发布会在 GitHub Container Registry 提供版本镜像。当前发布镜像面向 Linux x86-64。
 
 ```bash
 docker run -d \

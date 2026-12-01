@@ -6,7 +6,7 @@ Initial release. Sora is one product line at `0.1.0`: the Android app, the Deskt
 
 ### Platform
 
-- **Android app `0.1.0`** (`io.github.sadami3066.sora`, `versionCode` 100, Android 10+/API 29+): Jetpack Compose assistant with the fluid Nebula Aura overlay, local JSONL sessions, the shared agent runtime, Alpine/`proot` Linux, Wireless ADB and Root system-access tiers, background virtual display, mini-apps, and an in-app updater that verifies the APK SHA-256 digest before installing.
+- **Android app `0.1.0`** (`io.github.sadami3066.sora`, `versionCode` 100, Android 10+/API 29+): Jetpack Compose assistant with the fluid Nebula Aura overlay, local JSONL sessions, the shared agent runtime, Alpine/`proot` Linux, Wireless ADB and Root system-access tiers, background virtual display, mini-apps, and an in-app updater that verifies the APK against the GitHub asset SHA-256 digest when available.
 - **Desktop client `0.1.0`**: Electron shell with the React 19 + Vite workbench and a local JVM `sora` Host sidecar; multi-bot chat, file/code preview and diff editing, integrated terminal, git worktrees and checkpoints, `sora://` deep links, and the Built-in Desktop Browser with live agent control, take-over/resume, and visual element capture.
 - **Shared KMP runtime `0.1.0`** (`core/runtime-api`, `core/runtime`, `core/relay`): one agent engine for Android and JVM hosts, with JSONL session authority, tool approvals, jobs and timers, skills and MCP, compaction, CA-pinned Relay transport, and `mesh-v2` Orch host handover.
 - **Self-hosted Relay `0.1.0`** (`apps/relay`, Node.js 24): HTTPS/WSS pairing, device presence, bot/worker routing, workspace file transfer, and Memory v3 sync; SQLite storage, CA-fingerprint pinning, per-device revocable tokens, a published Docker image, and `SORA_*` environment configuration.
@@ -29,5 +29,5 @@ Initial release. Sora is one product line at `0.1.0`: the Android app, the Deskt
 - **Sora-Market**: the plugin, skill, and remote MCP catalog is served as an ECDSA-signed `registry.json` from GitHub Pages, with per-entry validation and checksum verification of published artifacts.
 - **Sora-Maven**: static Maven repository for `plugin-api`, `design`, and the Kotlin SDK artifacts used by plugin builds.
 - **Documentation site**: a bilingual VitePress site under `docs-site/` covering the user guide, plugin development, architecture, and contributing, deployed to GitHub Pages.
-- **CI and releases**: tag-driven GitHub Actions for Android (`vX.Y.Z`), Desktop (`desktop-v*`), Relay (`relay-v*`), Plugin API (`plugin-api-v*`), and official plugins (`plugin-*-v*`); Android tags alone promote a release to Latest so the in-app updater stays on the app line.
+- **CI and releases**: `vX.Y.Z` publishes the Android app, desktop installers, Host bundles, and Relay in one GitHub Release. Plugin API and official plugins have separate publishing workflows.
 - **Repository docs**: `README.md`/`README.cn.md`, `docs/` guides, `CONTRIBUTING.md`, and `SECURITY.md` rewritten for the `0.1.0` layout and version scheme.
