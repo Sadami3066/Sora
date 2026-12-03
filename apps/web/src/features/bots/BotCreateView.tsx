@@ -1,0 +1,188 @@
+import { useMemo, useState } from "react";
+import { IconArrowLeft } from "@tabler/icons-react";
+import { useI18n } from "../../i18n";
+import { useBotStore } from "../../stores/botStore";
+import { useConnectionStore } from "../../stores/connectionStore";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { Button, Input, NoticeBar, Select, Switch } from "../../ui";
+import { BotAvatarPicker } from "./BotAvatarPicker";
+
+export function BotCreateView({
+  targetDeviceId,
+  targetDeviceName,
+  onBack,
+  onCreated,
+}: {
+  targetDeviceId?: string | null;
+  targetDeviceName?: string | null;
+  onBack: () => void;
+  onCreated: (botId: string) => void;
+}) {
+  const { t } = useI18n();
+  const client = useConnectionStore((s) => s.client);
+  const dark = useSettingsStore((s) => s.dark);
+  const providers = useSettingsStore((s) => s.providers);
+  const createBot = useBotStore((s) => s.createBot);
+
+  const [name, setName] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [intro, setIntro] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const [defaultModel, setDefaultModel] = useState("");
+  const [enabledInSuper, setEnabledInSuper] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const modelOptions = useMemo(() => {
+    const opts = [{ value: "__inherit__", label: t("bot.modelInherit") }];
+    for (const p of providers.filter((x) => x.configured)) {
+      for (const m of p.models) {
+        opts.push({ value: `${p.id}/${m.id}`, label: `${p.name} · ${m.displayName || m.id}` });
+      }
+    }
+    return opts;
+  }, [providers, t]);
+
+  const trimmedName = name.trim();
+  const showNameError = (nameTouched || submitted) && trimmedName.length === 0;
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    if (!client || busy || !trimmedName) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await createBot(client, {
+        name: trimmedName,
+        intro: intro.trim() || undefined,
+        avatar: avatar || undefined,
+        targetDeviceId: targetDeviceId || undefined,
+        model: !targetDeviceId && defaultModel ? defaultModel : undefined,
+        enabledInSuper,
+      });
+      onCreated(created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("conn.failedHint"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <header className="pi-workspace-header flex h-[48px] shrink-0 items-center justify-between gap-3 px-5">
+        <div className="flex items-center gap-2.5">
+          <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+            <IconArrowLeft size={15} stroke={1.8} />
+            <span>{t("common.back")}</span>
+          </Button>
+          <h1 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+            {targetDeviceName ? `${t("bot.createTitle")} · ${targetDeviceName}` : t("bot.createTitle")}
+          </h1>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7">
+        <form onSubmit={(e) => void handleCreate(e)} noValidate className="mx-auto max-w-[680px] space-y-6">
+          {error && <NoticeBar tone="danger" message={error} />}
+
+          <BotAvatarPicker
+            value={avatar || null}
+            fallbackName={trimmedName || "Bot"}
+            isRemote={Boolean(targetDeviceId)}
+            dark={dark}
+            hasExplicitAvatar={Boolean(avatar)}
+            onChange={setAvatar}
+            onReset={() => setAvatar("")}
+          />
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="bot-create-name"
+              className="block text-[12.5px] font-medium"
+              style={{ color: "var(--pi-ink-secondary)" }}
+            >
+              {t("bot.nameLabel")}
+            </label>
+            <Input
+              id="bot-create-name"
+              autoFocus
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setNameTouched(true)}
+              aria-invalid={showNameError}
+              aria-describedby={showNameError ? "bot-create-name-error" : undefined}
+              placeholder={t("bot.namePlaceholder")}
+            />
+            {showNameError && (
+              <p
+                id="bot-create-name-error"
+                role="alert"
+                className="text-[12px]"
+                style={{ color: "var(--pi-danger)" }}
+              >
+                {t("bot.nameRequired")}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="bot-create-intro"
+              className="block text-[12.5px] font-medium"
+              style={{ color: "var(--pi-ink-secondary)" }}
+            >
+              {t("bot.introLabel")}
+            </label>
+            <Input
+              id="bot-create-intro"
+              value={intro}
+              onChange={(e) => setIntro(e.target.value)}
+              placeholder={t("bot.introPlaceholder")}
+            />
+          </div>
+
+          {!targetDeviceId && (
+            <div className="space-y-1.5">
+              <div
+                className="block text-[12.5px] font-medium"
+                style={{ color: "var(--pi-ink-secondary)" }}
+              >
+                {t("wb.model")}
+              </div>
+              <Select
+                ariaLabel={t("wb.model")}
+                value={defaultModel || "__inherit__"}
+                onValueChange={(v) => setDefaultModel(v === "__inherit__" ? "" : v)}
+                options={modelOptions}
+                className="w-full"
+              />
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13.5px]" style={{ color: "var(--pi-ink)" }}>
+              {t("bot.superEnabled")}
+            </span>
+            <Switch
+              checked={enabledInSuper}
+              onCheckedChange={setEnabledInSuper}
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <Button type="button" variant="secondary" onClick={onBack} disabled={busy}>
+              {t("bot.cancel")}
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              {t("bot.create")}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

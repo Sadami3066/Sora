@@ -154,10 +154,9 @@ export const TurnItem = memo(function TurnItem({
   compactProcess,
   dark,
   canRetry = true,
-  canBranchOrRewind = false,
+  canRewind = false,
   onQuote,
   onRetry,
-  onForkFromTurn,
   onRewindTurn,
 }: {
   turn: ChatTurn;
@@ -167,10 +166,9 @@ export const TurnItem = memo(function TurnItem({
   compactProcess: boolean;
   dark: boolean;
   canRetry?: boolean;
-  canBranchOrRewind?: boolean;
+  canRewind?: boolean;
   onQuote: (text: string) => void;
   onRetry: () => void;
-  onForkFromTurn?: (upToUserTurn: number) => void;
   onRewindTurn?: (turnIndex: number, rawText: string) => void;
 }) {
   const { t } = useI18n();
@@ -454,7 +452,7 @@ export const TurnItem = memo(function TurnItem({
 
             {(turn.rawText ||
               turn.timestamp ||
-              (canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined)) && (
+              (canRewind && onRewindTurn && userTurnIndex !== undefined)) && (
               <div
                 className="pi-hover-reveal flex items-center gap-1"
                 style={{ color: "var(--pi-ink-tertiary)" }}
@@ -502,7 +500,7 @@ export const TurnItem = memo(function TurnItem({
                     </button>
                   </>
                 )}
-                {canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined && (
+                {canRewind && onRewindTurn && userTurnIndex !== undefined && (
                   <button
                     type="button"
                     onClick={() => onRewindTurn(userTurnIndex, turn.rawText)}
@@ -534,7 +532,7 @@ export const TurnItem = memo(function TurnItem({
             if (turn.rawText) onQuote(turn.rawText.slice(0, 140));
           }}
         />
-        {canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined && (
+        {canRewind && onRewindTurn && userTurnIndex !== undefined && (
           <ContextMenuItem
             icon={<IconArrowBackUp size={14} stroke={1.75} />}
             label={t("chat.rewindFromHere")}
@@ -647,7 +645,7 @@ export const TurnItem = memo(function TurnItem({
         </div>
       )}
 
-      {(copyText || (canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0)) && (
+      {(copyText || turn.timestamp) && (
         <div
           className={`mt-2 flex items-center gap-1 ${
             isLastAssistant ? "opacity-90" : "pi-hover-reveal"
@@ -680,17 +678,6 @@ export const TurnItem = memo(function TurnItem({
                 <BrandIcon name="action/quote" size={14} />
               </button>
             </>
-          )}
-          {canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0 && (
-            <button
-              type="button"
-              onClick={() => onForkFromTurn(userTurnIndex)}
-              aria-label={t("chat.forkFromHere")}
-              title={t("chat.forkFromHere")}
-              className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--pi-hover)]"
-            >
-              <BrandIcon name="system/git_branch" size={13.5} />
-            </button>
           )}
           {turn.timestamp && (
             <Tooltip
@@ -729,13 +716,6 @@ export const TurnItem = memo(function TurnItem({
           if (copyText) onQuote(copyText.slice(0, 140));
         }}
       />
-      {canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0 && (
-        <ContextMenuItem
-          icon={<BrandIcon name="system/git_branch" size={14} />}
-          label={t("chat.forkFromHere")}
-          onSelect={() => onForkFromTurn(userTurnIndex)}
-        />
-      )}
     </ContextMenu>
   );
 });

@@ -5,10 +5,8 @@ import type {
   ChatTurn,
   HostInterruptedRunDto,
   HostPendingQuestionDto,
-  HostPendingToolApprovalDto,
   HostQueuedInputDto,
   QuestionAnswerInput,
-  ToolApprovalDecision,
 } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useStreamStore } from "../../stores/streamStore";
@@ -18,7 +16,6 @@ import { MessageAnchorRail } from "./MessageAnchorRail";
 import { useChatScroll } from "./scrollPolicy";
 import { SelectionReplyBar } from "./SelectionReplyBar";
 import { StreamingTurnView } from "./StreamingTurnView";
-import { ToolApprovalCard } from "./ToolApprovalCard";
 import { TurnItem } from "./TurnItem";
 
 export function MessageList({
@@ -26,12 +23,11 @@ export function MessageList({
   turns,
   queuedInputs,
   pendingQuestion,
-  pendingApprovals,
   interruptedRun,
   compactProcess,
   dark,
   canRetry = true,
-  canBranchOrRewind = false,
+  canRewind = false,
   hasMoreEarlier = false,
   earlierCount = 0,
   loadingEarlier = false,
@@ -40,11 +36,9 @@ export function MessageList({
   onLoadEarlier,
   onQuote,
   onRetry,
-  onForkFromTurn,
   onRewindTurn,
   onAnswerQuestion,
   onDismissQuestion,
-  onResolveApproval,
   onResumeInterrupted,
   onDismissInterrupted,
   onWithdrawQueued,
@@ -56,12 +50,11 @@ export function MessageList({
   turns: ChatTurn[];
   queuedInputs?: HostQueuedInputDto[];
   pendingQuestion: HostPendingQuestionDto | null;
-  pendingApprovals?: HostPendingToolApprovalDto[];
   interruptedRun?: HostInterruptedRunDto | null;
   compactProcess: boolean;
   dark: boolean;
   canRetry?: boolean;
-  canBranchOrRewind?: boolean;
+  canRewind?: boolean;
   hasMoreEarlier?: boolean;
   earlierCount?: number;
   loadingEarlier?: boolean;
@@ -70,11 +63,9 @@ export function MessageList({
   onLoadEarlier?: () => Promise<void> | void;
   onQuote: (text: string) => void;
   onRetry: () => void;
-  onForkFromTurn?: (upToUserTurn: number) => void;
   onRewindTurn?: (turnIndex: number, rawText: string) => void;
   onAnswerQuestion: (requestId: string, answers: QuestionAnswerInput[]) => Promise<void>;
   onDismissQuestion: (requestId: string) => Promise<void>;
-  onResolveApproval?: (approvalId: string, decision: ToolApprovalDecision) => Promise<void>;
   onResumeInterrupted?: () => Promise<void> | void;
   onDismissInterrupted?: () => Promise<void> | void;
   onWithdrawQueued?: (kind: "steer" | "follow_up", text: string) => Promise<void> | void;
@@ -87,7 +78,6 @@ export function MessageList({
   const [interruptedError, setInterruptedError] = useState<string | null>(null);
   const hasLiveRun = useStreamStore((s) => Boolean(s.activeBySession[sessionId]));
   const isStreaming = useStreamStore((s) => Boolean(s.activeBySession[sessionId]?.streaming));
-  const approvalTrigger = (pendingApprovals ?? []).map((a) => a.id).join(",");
   const queuedTrigger = (queuedInputs ?? []).map((q) => `${q.kind}:${q.text.slice(0, 16)}`).join("|");
   const tailTurnId = turns[turns.length - 1]?.id ?? "";
   const headTurnId = turns[0]?.id ?? "";
@@ -101,7 +91,7 @@ export function MessageList({
     scheduleStickToBottom,
   } = useChatScroll(
     sessionId,
-    `${tailTurnId}:${pendingQuestion?.requestId ?? ""}:${approvalTrigger}:${queuedTrigger}`,
+    `${tailTurnId}:${pendingQuestion?.requestId ?? ""}:${queuedTrigger}`,
     {
       isStreaming,
     },
@@ -258,10 +248,9 @@ export function MessageList({
                       compactProcess={compactProcess}
                       dark={dark}
                       canRetry={canRetry}
-                      canBranchOrRewind={canBranchOrRewind && !isStreaming}
+                      canRewind={canRewind && !isStreaming}
                       onQuote={onQuote}
                       onRetry={onRetry}
-                      onForkFromTurn={onForkFromTurn}
                       onRewindTurn={onRewindTurn}
                     />
                   </div>
@@ -280,10 +269,9 @@ export function MessageList({
                     compactProcess={compactProcess}
                     dark={dark}
                     canRetry={canRetry}
-                    canBranchOrRewind={canBranchOrRewind && !isStreaming}
+                    canRewind={canRewind && !isStreaming}
                     onQuote={onQuote}
                     onRetry={onRetry}
-                    onForkFromTurn={onForkFromTurn}
                     onRewindTurn={onRewindTurn}
                   />
                 </div>
@@ -435,17 +423,6 @@ export function MessageList({
               )}
             </div>
           )}
-
-          {pendingApprovals &&
-            pendingApprovals.length > 0 &&
-            onResolveApproval &&
-            pendingApprovals.map((approval) => (
-              <ToolApprovalCard
-                key={approval.id}
-                approval={approval}
-                onResolve={onResolveApproval}
-              />
-            ))}
 
           {pendingQuestion && (
             <AskQuestionCard

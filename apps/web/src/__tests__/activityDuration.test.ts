@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatWorkerStatus } from "../api/formatters";
+import { formatDispatchStatus } from "../api/formatters";
 import { formatExactTimestamp, mapHostMessageToTurn, normalizeThinkingLevel } from "../api/mappers";
 import type { HostMessageDto } from "../api/types";
 import { translate } from "../i18n";
@@ -79,11 +79,11 @@ describe("activity duration, thinking max, and worker waiting status", () => {
     expect(activityBlocks[0].durationMs).toBe(11000);
   });
 
-  it("preserves max thinking level and formats waiting_input worker status", () => {
+  it("preserves max thinking level and formats waiting_input dispatch status", () => {
     expect(normalizeThinkingLevel("max")).toBe("max");
     expect(normalizeThinkingLevel("MAX")).toBe("max");
     const t = (key: Parameters<typeof translate>[1]) => translate("zh-CN", key);
-    expect(formatWorkerStatus("waiting_input", t)).toBe("等待确认");
+    expect(formatDispatchStatus("waiting_input", t)).toBe("等待确认");
   });
 
   it("formats exact hover timestamps with milliseconds and preserves timestampMs on turns", () => {

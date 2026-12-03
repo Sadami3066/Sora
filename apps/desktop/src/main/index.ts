@@ -333,7 +333,7 @@ function buildTrayMenu(): Menu {
     for (const sess of trayState.recentSessions.slice(0, 5)) {
       template.push({
         label: formatTraySessionLabel(sess.title, isEn),
-        click: () => dispatchNavigateCommand({ kind: "chat", sessionId: sess.id }),
+        click: () => dispatchNavigateCommand({ kind: "bot", botId: sess.id }),
       });
     }
   }

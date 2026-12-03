@@ -160,33 +160,29 @@ const CodeBlock = memo(function CodeBlock({
   }, [code]);
   const collapsible = !streaming && lineCount > COLLAPSE_LINE_THRESHOLD;
   const isShellCode = /^(bash|sh|shell|zsh)$/i.test(language);
-  const summaryBotId = useSessionStore((s) => s.summariesById[s.activeSessionId]?.botId);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
   const bots = useBotStore((s) => s.bots);
   const canRunShell =
-    isShellCode && !bots.find((b) => b.id === (summaryBotId || draftBotId))?.isRemote;
+    isShellCode && !bots.find((b) => b.id === activeBotId)?.isRemote;
 
   const runInTerminal = () => {
     const client = useConnectionStore.getState().client;
-    const activeSessionId = useSessionStore.getState().activeSessionId;
-    const summary = useSessionStore.getState().summariesById[activeSessionId];
+    const currentBotId = useSessionStore.getState().activeBotId;
     const currentBots = useBotStore.getState().bots;
-    const bot = currentBots.find((b) => b.id === summary?.botId) ?? currentBots[0];
+    const bot = currentBots.find((b) => b.id === currentBotId) ?? currentBots[0];
     if (!client || !bot || bot.isRemote) return;
     const workbench = useWorkbenchStore.getState();
-    const worktreeId = workbench.activeWorktreeByBot[bot.id] ?? summary?.worktreeId ?? null;
+    const targetCwd = workbench.workbenchRoot || bot.cwd || "";
     workbench.openPanel("terminal");
-    void Promise.all([
-      client.listTerminals(bot.id),
-      worktreeId ? client.listWorktrees(bot.id).catch(() => []) : Promise.resolve([]),
-    ])
-      .then(async ([list, worktrees]) => {
-        const wt = worktreeId ? worktrees.find((w) => w.id === worktreeId) : null;
-        const targetCwd = wt?.worktreePath || summary?.cwd || bot.cwd;
+    void client
+      .listTerminals(targetCwd || undefined)
+      .then(async (list) => {
         const normTarget = targetCwd.replace(/[\\/]+$/, "");
         const term =
-          list.find((t) => t.alive && t.cwd.replace(/[\\/]+$/, "") === normTarget) ??
-          (await client.createTerminal(bot.id, { worktreeId, fresh: false }));
+          (normTarget
+            ? list.find((t) => t.alive && t.cwd.replace(/[\\/]+$/, "") === normTarget)
+            : list.find((t) => t.alive)) ??
+          (await client.createTerminal({ cwd: targetCwd || undefined, fresh: false }));
         const cmd = code.endsWith("\n") ? code : `${code}\n`;
         await client.sendTerminalInput(term.id, cmd);
       })

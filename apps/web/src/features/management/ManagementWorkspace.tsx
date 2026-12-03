@@ -73,38 +73,30 @@ interface ManagementNavItem {
 
 export function ManagementWorkspace({
   section,
-  appMode,
   presentation = "canvas",
   autoCheckUpdateTick = 0,
   onSelectSection,
   onBack,
-  onOpenSession,
+  onOpenBot,
   onOpenSuperMain,
-  onOpenSuperWorker,
 }: {
   section: ManagementSectionId;
-  appMode: "pi" | "super";
   presentation?: "canvas" | "modal";
   autoCheckUpdateTick?: number;
   onSelectSection: (section: ManagementSectionId) => void;
   onBack: () => void;
-  onOpenSession: (sessionId?: string) => void;
+  onOpenBot: (botId: string) => void;
   onOpenSuperMain: () => void;
-  onOpenSuperWorker: (workerId: string) => void;
 }) {
   const { t } = useI18n();
   const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
   const settingsError = useSettingsStore((s) => s.settingsError);
   const clearSettingsError = useSettingsStore((s) => s.clearSettingsError);
-  const [automationScope, setAutomationScope] = useState<"pi" | "super">(appMode);
+  const [automationScope, setAutomationScope] = useState<"pi" | "super">("pi");
 
   useEffect(() => {
     clearSettingsError();
   }, [clearSettingsError, section]);
-
-  useEffect(() => {
-    setAutomationScope(appMode);
-  }, [appMode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -433,9 +425,8 @@ export function ManagementWorkspace({
                   </div>
                   <AutomationsSettings
                     scope={automationScope}
-                    onOpenSession={(sid) => onOpenSession(sid)}
+                    onOpenBot={(botId) => onOpenBot(botId)}
                     onOpenSuperMain={onOpenSuperMain}
-                    onOpenSuperWorker={onOpenSuperWorker}
                   />
                 </div>
               )}
@@ -449,7 +440,7 @@ export function ManagementWorkspace({
               {activeItem.id === "browser" && <BrowserSettings />}
               {activeItem.id === "shortcuts" && <ShortcutsSettings />}
               {activeItem.id === "archived" && (
-                <ArchivedSettings onOpenSession={() => onOpenSession()} />
+                <ArchivedSettings onOpenBot={(botId) => onOpenBot(botId)} />
               )}
               {activeItem.id === "diagnostics" && (
                 <DiagnosticsSettings autoCheckUpdateTick={autoCheckUpdateTick} />

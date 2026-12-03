@@ -144,9 +144,8 @@ export function WorkbenchDock({
   const pushOverlay = useWorkbenchStore((s) => s.pushOverlay);
   const popOverlay = useWorkbenchStore((s) => s.popOverlay);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const activeSummary = useSessionStore((s) => s.summariesById[s.activeSessionId]);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
+  const sessionIdByBot = useSessionStore((s) => s.sessionIdByBot);
   const bots = useBotStore((s) => s.bots);
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const isElectron = Boolean(desktopEnv?.isElectron);
@@ -183,11 +182,12 @@ export function WorkbenchDock({
     });
   }, [isElectron]);
 
-  const botId = activeSummary?.botId ?? draftBotId ?? bots[0]?.id ?? "home";
+  const botId = activeBotId || bots[0]?.id || "home";
+  const activeSessionId = sessionIdByBot[botId] ?? null;
   const activeBot = bots.find((b) => b.id === botId);
   const baseCtx = {
     botId,
-    sessionId: activeSessionId || null,
+    sessionId: activeSessionId,
     isRemote: Boolean(activeBot?.isRemote),
     activeView,
   };

@@ -1,20 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconAlertCircle, IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
-import { normalizeThinkingLevel } from "../../api/mappers";
-import type {
-  HostBotDto,
-  PermissionMode,
-  QuestionAnswerInput,
-  ToolApprovalDecision,
-} from "../../api/types";
+import {
+  IconAlertCircle,
+  IconArrowLeft,
+  IconHistory,
+  IconLayoutSidebarRight,
+  IconLoader2,
+  IconRefresh,
+} from "@tabler/icons-react";
+import {
+  formatClockTime,
+  mapHostMessageToTurn,
+  normalizeThinkingLevel,
+} from "../../api/mappers";
+import type { HostBotDto, QuestionAnswerInput } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
-import { draftComposerKey, useSessionStore } from "../../stores/sessionStore";
+import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useStreamStore } from "../../stores/streamStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
-import { Button, ChatLoadingSkeleton, IconButton, NoticeBar, Popover, StatusDot } from "../../ui";
+import {
+  Button,
+  ChatLoadingSkeleton,
+  ConfirmDialog,
+  IconButton,
+  NoticeBar,
+  Popover,
+  StatusDot,
+} from "../../ui";
 import { BotAvatar, BrandIcon, PiMascot } from "../shared/BrandAssets";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
@@ -72,53 +86,57 @@ export function ChatWorkspace({
   const remoteProvidersByBot = useBotStore((s) => s.remoteProvidersByBot);
   const loadBotCommands = useBotStore((s) => s.loadBotCommands);
   const loadRemoteBotModels = useBotStore((s) => s.loadRemoteBotModels);
-  const setPermissionMode = useBotStore((s) => s.setPermissionMode);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
-  const draftModelByBot = useSessionStore((s) => s.draftModelByBot);
-  const summariesById = useSessionStore((s) => s.summariesById);
-  const summaryFromList = useSessionStore((s) => s.summariesById[s.activeSessionId]);
-  const archivedMatch = useSessionStore((s) =>
-    s.archivedSessions.find((x) => x.id === s.activeSessionId),
-  );
-  const summary = summaryFromList ?? archivedMatch;
-  const transcript = useSessionStore((s) => s.transcriptsById[s.activeSessionId]);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
+  const sessionIdByBot = useSessionStore((s) => s.sessionIdByBot);
+  const botIdBySessionId = useSessionStore((s) => s.botIdBySessionId);
+  const transcriptByBot = useSessionStore((s) => s.transcriptByBot);
+  const busyByBot = useSessionStore((s) => s.busyByBot);
+  const loadingBotIds = useSessionStore((s) => s.loadingBotIds);
+  const botLoadErrors = useSessionStore((s) => s.botLoadErrors);
+  const loadingEarlierByBot = useSessionStore((s) => s.loadingEarlierByBot);
+  const loadEarlierErrorByBot = useSessionStore((s) => s.loadEarlierErrorByBot);
+  const archivesByBot = useSessionStore((s) => s.archivesByBot);
+  const archivedDetail = useSessionStore((s) => s.archivedDetail);
   const pendingQuestions = useSessionStore((s) => s.pendingQuestions);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const slashStatusBySession = useSessionStore((s) => s.slashStatusBySession);
+
   const setQuotedText = useSessionStore((s) => s.setQuotedText);
-  const loadSession = useSessionStore((s) => s.loadSession);
-  const selectSession = useSessionStore((s) => s.selectSession);
-  const setDraftModel = useSessionStore((s) => s.setDraftModel);
-  const sendMessage = useSessionStore((s) => s.sendMessage);
-  const isLoadingSession = useSessionStore((s) =>
-    Boolean(s.activeSessionId && s.loadingSessionIds[s.activeSessionId]),
-  );
-  const sessionLoadError = useSessionStore((s) =>
-    s.activeSessionId ? s.sessionLoadErrors[s.activeSessionId] ?? "" : "",
-  );
-  const loadingEarlier = useSessionStore((s) =>
-    Boolean(s.activeSessionId && s.loadingEarlierBySession[s.activeSessionId]),
-  );
-  const earlierError = useSessionStore((s) =>
-    s.activeSessionId ? s.loadEarlierErrorBySession[s.activeSessionId] ?? "" : "",
-  );
+  const selectBot = useSessionStore((s) => s.selectBot);
+  const loadBotSession = useSessionStore((s) => s.loadBotSession);
   const loadEarlierMessages = useSessionStore((s) => s.loadEarlierMessages);
-  const stopSession = useSessionStore((s) => s.stopSession);
-  const retrySession = useSessionStore((s) => s.retrySession);
-  const compactSession = useSessionStore((s) => s.compactSession);
-  const forkSession = useSessionStore((s) => s.forkSession);
-  const rewindSessionTurn = useSessionStore((s) => s.rewindSessionTurn);
-  const updateSessionModel = useSessionStore((s) => s.updateSessionModel);
+  const resetBotSession = useSessionStore((s) => s.resetBotSession);
+  const rewindBot = useSessionStore((s) => s.rewindBot);
+  const loadBotArchives = useSessionStore((s) => s.loadBotArchives);
+  const openArchive = useSessionStore((s) => s.openArchive);
+  const closeArchive = useSessionStore((s) => s.closeArchive);
+  const sendMessage = useSessionStore((s) => s.sendMessage);
+  const stopBot = useSessionStore((s) => s.stopBot);
+  const retryBot = useSessionStore((s) => s.retryBot);
+  const compactBot = useSessionStore((s) => s.compactBot);
+  const updateBotModel = useSessionStore((s) => s.updateBotModel);
   const removeQueuedInput = useSessionStore((s) => s.removeQueuedInput);
   const promoteQueuedInput = useSessionStore((s) => s.promoteQueuedInput);
   const answerQuestion = useSessionStore((s) => s.answerQuestion);
   const dismissQuestion = useSessionStore((s) => s.dismissQuestion);
-  const resolveToolApproval = useSessionStore((s) => s.resolveToolApproval);
   const resumeInterruptedRun = useSessionStore((s) => s.resumeInterruptedRun);
   const dismissInterruptedRun = useSessionStore((s) => s.dismissInterruptedRun);
   const clearSlashStatus = useSessionStore((s) => s.clearSlashStatus);
-  const renameSession = useSessionStore((s) => s.renameSession);
+
+  const activeBot = useMemo(
+    () => bots.find((b) => b.id === activeBotId) ?? bots[0] ?? null,
+    [activeBotId, bots],
+  );
+  const resolvedBotId = activeBot?.id ?? "";
+  const activeSessionId = resolvedBotId ? sessionIdByBot[resolvedBotId] ?? "" : "";
+  const transcript = resolvedBotId ? transcriptByBot[resolvedBotId] : undefined;
+  const isBusy = Boolean(resolvedBotId && busyByBot[resolvedBotId]);
+  const isLoadingSession = Boolean(resolvedBotId && loadingBotIds[resolvedBotId]);
+  const sessionLoadError = resolvedBotId ? botLoadErrors[resolvedBotId] ?? "" : "";
+  const loadingEarlier = Boolean(resolvedBotId && loadingEarlierByBot[resolvedBotId]);
+  const earlierError = resolvedBotId ? loadEarlierErrorByBot[resolvedBotId] ?? "" : "";
+  const slashStatus = resolvedBotId ? slashStatusBySession[resolvedBotId] ?? null : null;
+  const botArchives = resolvedBotId ? archivesByBot[resolvedBotId] : undefined;
 
   const hasLiveRun = useStreamStore((s) =>
     Boolean(activeSessionId && s.activeBySession[activeSessionId]),
@@ -137,8 +155,7 @@ export function ChatWorkspace({
 
   const [compacting, setCompacting] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const dragDepthRef = useRef(0);
   const rewindingRef = useRef(false);
@@ -149,74 +166,63 @@ export function ChatWorkspace({
     dragDepthRef.current = 0;
     rewindingRef.current = false;
     setDraggingFiles(false);
-  }, [activeSessionId, draftBotId]);
-
-  const activeBot = useMemo(() => {
-    if (summary) {
-      return bots.find((b) => b.id === summary.botId) ?? bots[0];
-    }
-    if (draftBotId) {
-      return bots.find((b) => b.id === draftBotId) ?? bots[0];
-    }
-    return bots[0];
-  }, [bots, draftBotId, summary]);
-
-  const composerKey = activeSessionId || (activeBot ? draftComposerKey(activeBot.id) : "");
-  const slashStatus = useSessionStore((s) =>
-    composerKey ? s.slashStatusBySession[composerKey] : undefined,
-  );
+  }, [resolvedBotId]);
 
   useEffect(() => {
     if (!client || !activeBot) return;
-    void loadBotCommands(client, activeBot.id);
+    if (!commandsByBot[activeBot.id]) {
+      void loadBotCommands(client, activeBot.id);
+    }
     if (activeBot.isRemote && activeBot.online) {
       void loadRemoteBotModels(client, activeBot.id, activeSessionId || undefined);
     }
   }, [
-    activeBot?.id,
-    activeBot?.isRemote,
-    activeBot?.online,
+    activeBot,
     activeSessionId,
     client,
+    commandsByBot,
     loadBotCommands,
     loadRemoteBotModels,
   ]);
 
   const effectiveProviders = useMemo(() => {
-    if (activeBot?.isRemote && remoteProvidersByBot[activeBot.id]) {
-      return remoteProvidersByBot[activeBot.id];
+    if (activeBot?.isRemote) {
+      return remoteProvidersByBot[activeBot.id] ?? [];
     }
     return providers;
   }, [activeBot, providers, remoteProvidersByBot]);
 
-  const draftModel = !activeSessionId && activeBot ? draftModelByBot[activeBot.id] : undefined;
-
-  const hasConfiguredProvider = useMemo(
+  const hasConfiguredEffectiveProvider = useMemo(
     () => effectiveProviders.some((p) => p.configured),
     [effectiveProviders],
   );
-  const resolvedDefaultModel = useMemo(() => {
-    const candidate =
-      activeBot?.defaultModel ||
-      (hostSettings ? `${hostSettings.defaultProvider}/${hostSettings.defaultModel}` : "");
-    if (!candidate || !hasConfiguredProvider) return "";
-    const slash = candidate.indexOf("/");
-    const providerId = slash > 0 ? candidate.slice(0, slash) : "";
-    return effectiveProviders.some((p) => p.id === providerId && p.configured) ? candidate : "";
-  }, [activeBot?.defaultModel, effectiveProviders, hasConfiguredProvider, hostSettings]);
 
-  const currentModel =
-    draftModel?.model ||
-    (transcript && transcript.turns.length > 0 ? transcript.model : "") ||
-    resolvedDefaultModel ||
-    (hasConfiguredProvider ? transcript?.model || "" : "");
+  const currentModel = useMemo(() => {
+    if (!hasConfiguredEffectiveProvider) return "";
+    if (transcript?.model) {
+      const pid = transcript.model.split("/")[0];
+      if (effectiveProviders.some((p) => p.id === pid && p.configured)) return transcript.model;
+    }
+    if (activeBot?.defaultModel) {
+      const pid = activeBot.defaultModel.split("/")[0];
+      if (effectiveProviders.some((p) => p.id === pid && p.configured)) {
+        return activeBot.defaultModel;
+      }
+    }
+    if (hostSettings && !activeBot?.isRemote) {
+      const pid = hostSettings.defaultProvider;
+      if (effectiveProviders.some((p) => p.id === pid && p.configured)) {
+        return `${hostSettings.defaultProvider}/${hostSettings.defaultModel}`;
+      }
+    }
+    return "";
+  }, [activeBot, effectiveProviders, hasConfiguredEffectiveProvider, hostSettings, transcript?.model]);
 
-  const currentThinking =
-    draftModel?.thinking ??
+  const currentThinking = normalizeThinkingLevel(
     transcript?.thinking ??
-    (activeBot?.defaultThinkingLevel
-      ? normalizeThinkingLevel(activeBot.defaultThinkingLevel)
-      : normalizeThinkingLevel(hostSettings?.defaultThinkingLevel));
+      activeBot?.defaultThinkingLevel ??
+      (activeBot?.isRemote ? "off" : hostSettings?.defaultThinkingLevel),
+  );
 
   const activeQuestion = useMemo(() => {
     if (!activeSessionId) return null;
@@ -227,66 +233,39 @@ export function ChatWorkspace({
     );
   }, [activeSessionId, pendingQuestions, transcript?.pendingQuestion]);
 
-  const activeApprovals = useMemo(() => {
-    if (!activeSessionId) return [];
-    const live = pendingApprovals.filter((a) => a.sessionId === activeSessionId);
-    const fromTranscript = transcript?.pendingApprovals ?? [];
-    const interrupted = transcript?.interruptedApprovals ?? [];
-    const base = live.length > 0 ? live : fromTranscript;
-    if (interrupted.length === 0) return base;
-    const seen = new Set(base.map((a) => a.id));
-    return [...base, ...interrupted.filter((a) => !seen.has(a.id))];
-  }, [
-    activeSessionId,
-    pendingApprovals,
-    transcript?.interruptedApprovals,
-    transcript?.pendingApprovals,
-  ]);
-
-  const foreignPendingSessionId = useMemo(
-    () =>
-      pendingQuestions.find((q) => q.sessionId !== activeSessionId)?.sessionId ??
-      pendingApprovals.find((a) => a.sessionId !== activeSessionId)?.sessionId ??
-      null,
-    [activeSessionId, pendingApprovals, pendingQuestions],
+  const foreignPendingQuestion = useMemo(
+    () => pendingQuestions.find((q) => q.sessionId !== activeSessionId) ?? null,
+    [activeSessionId, pendingQuestions],
   );
+  const foreignPendingBotId = foreignPendingQuestion
+    ? botIdBySessionId[foreignPendingQuestion.sessionId] ?? null
+    : null;
+  const foreignPendingBot = foreignPendingBotId
+    ? bots.find((b) => b.id === foreignPendingBotId) ?? null
+    : null;
 
-  const greetingKeys = useMemo(() => resolveGreetingKeys(), [activeSessionId, draftBotId]);
+  const greetingKeys = useMemo(() => resolveGreetingKeys(), [resolvedBotId]);
 
   const handleQuote = useCallback(
     (txt: string) => {
-      if (composerKey) setQuotedText(composerKey, txt);
+      if (resolvedBotId) setQuotedText(resolvedBotId, txt);
     },
-    [composerKey, setQuotedText],
+    [resolvedBotId, setQuotedText],
   );
 
   const handleRetry = useCallback(() => {
-    if (client && activeSessionId) void retrySession(client, activeSessionId);
-  }, [activeSessionId, client, retrySession]);
-
-  const handleForkFromTurn = useCallback(
-    (upToUserTurn: number) => {
-      if (client && activeSessionId) {
-        void forkSession(client, activeSessionId, locale, upToUserTurn);
-      }
-    },
-    [activeSessionId, client, forkSession, locale],
-  );
+    if (client && resolvedBotId) void retryBot(client, resolvedBotId);
+  }, [client, resolvedBotId, retryBot]);
 
   const handleRequestRewind = useCallback(
     (turnIndex: number, rawText: string) => {
-      if (!client || !activeSessionId || rewindingRef.current) return;
+      if (!client || !resolvedBotId || rewindingRef.current) return;
       rewindingRef.current = true;
-      void rewindSessionTurn(client, activeSessionId, {
-        turnIndex,
-        mode: "files_and_chat",
-        restoreText: rawText,
-        locale,
-      }).finally(() => {
+      void rewindBot(client, resolvedBotId, turnIndex, rawText, locale).finally(() => {
         rewindingRef.current = false;
       });
     },
-    [activeSessionId, client, locale, rewindSessionTurn],
+    [client, locale, resolvedBotId, rewindBot],
   );
 
   const handleAnswerQuestion = useCallback(
@@ -303,14 +282,15 @@ export function ChatWorkspace({
     [client, dismissQuestion],
   );
 
-  const handleResolveApproval = useCallback(
-    async (approvalId: string, decision: ToolApprovalDecision) => {
-      if (client) await resolveToolApproval(client, approvalId, decision);
-    },
-    [client, resolveToolApproval],
-  );
-
   const turns = useMemo(() => transcript?.turns ?? [], [transcript?.turns]);
+
+  const viewingArchive = Boolean(
+    archivedDetail && activeBot && archivedDetail.botId === activeBot.id,
+  );
+  const archivedTurns = useMemo(() => {
+    if (!viewingArchive || !archivedDetail) return [];
+    return archivedDetail.messages.map((m) => mapHostMessageToTurn(m, locale));
+  }, [archivedDetail, locale, viewingArchive]);
 
   if (!activeBot) {
     return null;
@@ -321,13 +301,12 @@ export function ChatWorkspace({
   const usage = transcript?.usage;
   const userNickname = hostSettings?.userNickname?.trim() || "";
   const isHeroEmpty =
-    !activeSessionId ||
-    (!isLoadingSession &&
-      !sessionLoadError &&
-      turns.length === 0 &&
-      !hasLiveRun &&
-      !activeQuestion &&
-      activeApprovals.length === 0);
+    !viewingArchive &&
+    !isLoadingSession &&
+    !sessionLoadError &&
+    turns.length === 0 &&
+    !hasLiveRun &&
+    !activeQuestion;
 
   const slashStatusBar = slashStatus ? (
     <div className="my-2 w-full">
@@ -341,11 +320,20 @@ export function ChatWorkspace({
       >
         <div className="flex min-w-0 items-center gap-2">
           {slashStatus.phase === "running" ? (
-            <IconLoader2 size={14} className="shrink-0 animate-spin" style={{ color: "var(--pi-accent)" }} />
+            <IconLoader2
+              size={14}
+              className="shrink-0 animate-spin"
+              style={{ color: "var(--pi-accent)" }}
+            />
           ) : slashStatus.phase === "error" ? (
             <IconAlertCircle size={14} className="shrink-0" style={{ color: "var(--pi-danger)" }} />
           ) : (
-            <BrandIcon name="status/confirm" size={14} className="shrink-0" style={{ color: "var(--pi-success)" }} />
+            <BrandIcon
+              name="status/confirm"
+              size={14}
+              className="shrink-0"
+              style={{ color: "var(--pi-success)" }}
+            />
           )}
           <span className="truncate">{slashStatus.message}</span>
         </div>
@@ -356,7 +344,6 @@ export function ChatWorkspace({
               size="sm"
               onClick={() => {
                 void sendMessage(client, {
-                  sessionId: activeSessionId,
                   botId: activeBot.id,
                   locale,
                   sendWhileRunning: hostSettings?.sendWhileRunning === "queue" ? "queue" : "steer",
@@ -370,7 +357,7 @@ export function ChatWorkspace({
           {slashStatus.phase !== "running" && (
             <button
               type="button"
-              onClick={() => clearSlashStatus(composerKey)}
+              onClick={() => clearSlashStatus(activeBot.id)}
               aria-label={t("common.close")}
               className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-[var(--pi-hover)]"
             >
@@ -386,33 +373,25 @@ export function ChatWorkspace({
     <Composer
       dark={dark}
       variant={variant}
-      sessionId={composerKey}
+      sessionId={activeBot.id}
       queuedInputs={transcript?.queuedInputs ?? []}
       providers={effectiveProviders}
       slashCommands={commandsByBot[activeBot.id] ?? []}
       currentModel={currentModel}
       currentThinking={currentThinking}
-      permissionMode={(activeBot.permissionMode as PermissionMode) || "workspace_auto"}
       isRemote={Boolean(activeBot.isRemote)}
       remoteOffline={remoteOffline}
-      isBusy={Boolean(summary?.busy)}
+      isBusy={isBusy}
+      isStreamingOverride={isBusy || isStreaming}
       sendKey={hostSettings?.sendKey === "mod_enter" ? "mod_enter" : "enter"}
       sendWhileRunning="steer"
-      onChangePermissionMode={async (mode) => {
-        if (client) await setPermissionMode(client, activeBot.id, mode);
-      }}
       onModelChange={async (model, thinking) => {
-        if (!activeSessionId) {
-          setDraftModel(activeBot.id, model, thinking);
-          return;
-        }
-        if (client) await updateSessionModel(client, activeSessionId, model, thinking, locale);
+        if (client) await updateBotModel(client, activeBot.id, model, thinking, locale);
       }}
       onOpenProvidersSettings={onOpenProvidersSettings}
       onSend={(overrideText, atts) => {
         if (!client) return false;
         return sendMessage(client, {
-          sessionId: activeSessionId,
           botId: activeBot.id,
           locale,
           sendWhileRunning: "steer",
@@ -423,7 +402,6 @@ export function ChatWorkspace({
       onSendFollowUp={(overrideText, atts) => {
         if (!client) return false;
         return sendMessage(client, {
-          sessionId: activeSessionId,
           botId: activeBot.id,
           locale,
           sendWhileRunning: "queue",
@@ -432,8 +410,14 @@ export function ChatWorkspace({
         });
       }}
       onStop={() => {
-        if (client && activeSessionId) void stopSession(client, activeSessionId);
+        if (client) void stopBot(client, activeBot.id);
       }}
+      onRemoveQueued={
+        client ? (kind, text) => removeQueuedInput(client, activeBot.id, kind, text) : undefined
+      }
+      onPromoteQueued={
+        client ? (text) => promoteQueuedInput(client, activeBot.id, text) : undefined
+      }
       onSnapToBottom={() => snapToBottomRef.current?.()}
       attachFilesRef={attachFilesRef}
     />
@@ -443,13 +427,17 @@ export function ChatWorkspace({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       onDragEnter={(e) => {
-        if (remoteOffline || !Array.from(e.dataTransfer.types).includes("Files")) return;
+        if (remoteOffline || viewingArchive || !Array.from(e.dataTransfer.types).includes("Files")) {
+          return;
+        }
         e.preventDefault();
         dragDepthRef.current += 1;
         setDraggingFiles(true);
       }}
       onDragOver={(e) => {
-        if (remoteOffline || !Array.from(e.dataTransfer.types).includes("Files")) return;
+        if (remoteOffline || viewingArchive || !Array.from(e.dataTransfer.types).includes("Files")) {
+          return;
+        }
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
       }}
@@ -464,7 +452,7 @@ export function ChatWorkspace({
       onDrop={(e) => {
         dragDepthRef.current = 0;
         setDraggingFiles(false);
-        if (remoteOffline) return;
+        if (remoteOffline || viewingArchive) return;
         const files = e.dataTransfer.files;
         if (files && files.length > 0) {
           e.preventDefault();
@@ -491,65 +479,14 @@ export function ChatWorkspace({
               dark={dark}
               size={18}
             />
-            <span className="max-w-[140px] truncate text-[13px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+            <span
+              className="max-w-[160px] truncate text-[13px] font-semibold"
+              style={{ color: "var(--pi-ink)" }}
+            >
               {activeBot.name}
             </span>
           </button>
 
-          {editingTitle && summary ? (
-            <input
-              autoFocus
-              value={titleDraft}
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={() => {
-                if (client && titleDraft.trim() && titleDraft.trim() !== summary.title) {
-                  void renameSession(client, summary.id, titleDraft);
-                }
-                setEditingTitle(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter") {
-                  if (client && titleDraft.trim() && titleDraft.trim() !== summary.title) {
-                    void renameSession(client, summary.id, titleDraft);
-                  }
-                  setEditingTitle(false);
-                } else if (e.key === "Escape") {
-                  setEditingTitle(false);
-                }
-              }}
-              className="h-6 min-w-[140px] max-w-[240px] rounded-[6px] px-2 text-[12.5px] outline-none"
-              style={{
-                background: "var(--pi-paper)",
-                border: "0.5px solid var(--pi-accent)",
-                color: "var(--pi-ink)",
-              }}
-            />
-          ) : (
-            summary?.title && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTitleDraft(summary.title);
-                  setEditingTitle(true);
-                }}
-                title={t("nav.rename")}
-                className="hidden max-w-[220px] truncate rounded-[6px] px-1.5 py-0.5 text-[12.5px] whitespace-nowrap transition-colors hover:bg-[var(--pi-hover)] sm:inline-block"
-                style={{ color: "var(--pi-ink-tertiary)" }}
-              >
-                / {summary.title}
-              </button>
-            )
-          )}
-          {summary?.worktreeBranch && (
-            <span
-              className="hidden items-center gap-1 text-[11.5px] whitespace-nowrap md:inline-flex"
-              style={{ color: "var(--pi-ink-tertiary)", fontFamily: "var(--pi-font-mono)" }}
-            >
-              <BrandIcon name="system/git_branch" size={11.5} />
-              <span>{summary.worktreeBranch}</span>
-            </span>
-          )}
           {activeBot.isRemote && activeBot.deviceName && (
             <span
               className="hidden items-center gap-1.5 text-[11.5px] whitespace-nowrap md:inline-flex"
@@ -562,6 +499,96 @@ export function ChatWorkspace({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+          <Popover
+            align="end"
+            className="w-[300px] p-2.5"
+            trigger={
+              <IconButton
+                size="sm"
+                label={t("bot.archivesTitle")}
+                onClick={() => {
+                  if (client) void loadBotArchives(client, activeBot.id);
+                }}
+              >
+                <IconHistory size={15.5} stroke={1.65} />
+              </IconButton>
+            }
+          >
+            <div className="space-y-1.5">
+              <div
+                className="flex items-center justify-between px-1.5 py-0.5 text-[11.5px] font-semibold"
+                style={{ color: "var(--pi-ink-secondary)" }}
+              >
+                <span>{t("bot.archivesTitle")}</span>
+                {client && (
+                  <button
+                    type="button"
+                    onClick={() => void loadBotArchives(client, activeBot.id)}
+                    className="text-[11px] font-medium hover:underline"
+                    style={{ color: "var(--pi-accent)" }}
+                  >
+                    {t("conn.retry")}
+                  </button>
+                )}
+              </div>
+              {!botArchives || botArchives.length === 0 ? (
+                <div
+                  className="px-2 py-4 text-center text-[12px]"
+                  style={{ color: "var(--pi-ink-tertiary)" }}
+                >
+                  {t("bot.archivesEmpty")}
+                </div>
+              ) : (
+                <div className="max-h-[280px] space-y-1 overflow-y-auto">
+                  {botArchives.map((item) => {
+                    const selectedArchive =
+                      viewingArchive && archivedDetail?.archiveId === item.archiveId;
+                    return (
+                      <button
+                        key={item.archiveId}
+                        type="button"
+                        onClick={() => {
+                          if (client) void openArchive(client, activeBot.id, item.archiveId);
+                        }}
+                        className="w-full rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background: selectedArchive ? "var(--pi-wash)" : "transparent",
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span style={{ color: "var(--pi-ink-tertiary)" }}>
+                            {formatClockTime(item.archivedAt, locale)}
+                          </span>
+                          <span
+                            className="tabular-nums"
+                            style={{ color: "var(--pi-ink-tertiary)" }}
+                          >
+                            {t("bot.archiveMessageCount", { count: item.messageCount })}
+                          </span>
+                        </div>
+                        <div
+                          className="mt-0.5 truncate text-[12.5px]"
+                          style={{ color: "var(--pi-ink)" }}
+                        >
+                          {item.preview || t("nav.untitledChat")}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </Popover>
+
+          <IconButton
+            size="sm"
+            label={t("bot.resetSession")}
+            disabled={remoteOffline || !client}
+            onClick={() => setConfirmReset(true)}
+          >
+            <IconRefresh size={15} stroke={1.7} />
+          </IconButton>
+
           {activeSessionId && (
             <Popover
               align="end"
@@ -572,17 +599,25 @@ export function ChatWorkspace({
                 percent={ctxPct}
                 usage={usage}
                 compacting={compacting}
-                busy={isStreaming || !client}
+                busy={isStreaming || isBusy || !client}
                 onCompact={() => {
-                  if (!client || !activeSessionId) return;
+                  if (!client) return;
                   setCompacting(true);
-                  void compactSession(client, activeSessionId, locale).finally(() =>
+                  void compactBot(client, activeBot.id, locale).finally(() =>
                     setCompacting(false),
                   );
                 }}
               />
             </Popover>
           )}
+
+          <IconButton
+            size="sm"
+            label={t("nav.botSettings")}
+            onClick={() => onOpenBotSettings(activeBot)}
+          >
+            <BrandIcon name="system/settings" size={15} />
+          </IconButton>
 
           {!isElectron && (
             <IconButton
@@ -606,19 +641,17 @@ export function ChatWorkspace({
         </div>
       )}
 
-      {foreignPendingSessionId && (
+      {foreignPendingBot && (
         <div className="px-4 pt-2">
           <NoticeBar
             tone="warning"
-            message={t("chat.foreignQuestionBanner", {
-              title: summariesById[foreignPendingSessionId]?.title || t("nav.untitledChat"),
-            })}
+            message={t("chat.foreignQuestionBanner", { title: foreignPendingBot.name })}
             action={
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  if (client) void selectSession(client, foreignPendingSessionId, locale);
+                  if (client) void selectBot(client, foreignPendingBot.id, locale);
                 }}
               >
                 {t("chat.foreignQuestionJump")}
@@ -628,7 +661,35 @@ export function ChatWorkspace({
         </div>
       )}
 
-      {isHeroEmpty ? (
+      {viewingArchive && archivedDetail ? (
+        <>
+          <div className="px-4 pt-2">
+            <NoticeBar
+              tone="info"
+              message={t("bot.archiveReadOnlyBanner")}
+              action={
+                <Button variant="secondary" size="sm" onClick={closeArchive}>
+                  <IconArrowLeft size={13} stroke={1.8} />
+                  <span>{t("bot.archiveBackToLive")}</span>
+                </Button>
+              }
+            />
+          </div>
+          <MessageList
+            sessionId={`archive:${archivedDetail.archiveId}`}
+            turns={archivedTurns}
+            pendingQuestion={null}
+            compactProcess={hostSettings?.processDetail === "compact"}
+            dark={dark}
+            canRetry={false}
+            canRewind={false}
+            onQuote={handleQuote}
+            onRetry={() => {}}
+            onAnswerQuestion={handleAnswerQuestion}
+            onDismissQuestion={handleDismissQuestion}
+          />
+        </>
+      ) : isHeroEmpty ? (
         <div
           data-ui-id="ChatWorkspace > Hero"
           className="pi-hero-shell flex min-h-0 flex-1 flex-col items-center justify-center px-6 pb-10"
@@ -657,7 +718,7 @@ export function ChatWorkspace({
                     <Button
                       variant="primary"
                       size="sm"
-                      onClick={() => void loadSession(client, activeSessionId, locale)}
+                      onClick={() => void loadBotSession(client, activeBot.id, locale)}
                     >
                       {t("chat.retry")}
                     </Button>
@@ -678,15 +739,15 @@ export function ChatWorkspace({
       ) : (
         <>
           <MessageList
-            sessionId={activeSessionId}
+            sessionId={activeSessionId || activeBot.id}
             turns={turns}
             queuedInputs={transcript?.queuedInputs ?? []}
             pendingQuestion={activeQuestion}
-            pendingApprovals={activeApprovals}
             interruptedRun={transcript?.interruptedRun ?? null}
             compactProcess={hostSettings?.processDetail === "compact"}
             dark={dark}
-            canBranchOrRewind={!activeBot.isRemote && Boolean(activeSessionId)}
+            canRetry={!remoteOffline}
+            canRewind={!activeBot.isRemote && Boolean(activeSessionId)}
             hasMoreEarlier={Boolean(transcript?.hasMore)}
             earlierCount={
               transcript?.nextBefore ??
@@ -696,51 +757,43 @@ export function ChatWorkspace({
             earlierError={earlierError || null}
             userTurnOffset={transcript?.userTurnOffset ?? 0}
             onLoadEarlier={
-              client && activeSessionId
+              client
                 ? () => {
-                    void loadEarlierMessages(client, activeSessionId, locale);
+                    void loadEarlierMessages(client, activeBot.id, locale);
                   }
                 : undefined
             }
             onQuote={handleQuote}
             onRetry={handleRetry}
-            onForkFromTurn={handleForkFromTurn}
             onRewindTurn={handleRequestRewind}
             onAnswerQuestion={handleAnswerQuestion}
             onDismissQuestion={handleDismissQuestion}
-            onResolveApproval={handleResolveApproval}
             onResumeInterrupted={
-              client && activeSessionId
-                ? () => resumeInterruptedRun(client, activeSessionId, locale)
-                : undefined
+              client ? () => resumeInterruptedRun(client, activeBot.id, locale) : undefined
             }
             onDismissInterrupted={
-              client && activeSessionId
-                ? () => dismissInterruptedRun(client, activeSessionId)
-                : undefined
+              client ? () => dismissInterruptedRun(client, activeBot.id) : undefined
             }
             onWithdrawQueued={
-              client && activeSessionId
-                ? (kind, text) => removeQueuedInput(client, activeSessionId, kind, text)
-                : undefined
+              client ? (kind, text) => removeQueuedInput(client, activeBot.id, kind, text) : undefined
             }
             onPromoteQueued={
-              client && activeSessionId
-                ? (text) => promoteQueuedInput(client, activeSessionId, text)
-                : undefined
+              client ? (text) => promoteQueuedInput(client, activeBot.id, text) : undefined
             }
             footerSlot={slashStatusBar}
             scrollRefOut={snapToBottomRef}
           />
-          <div className="shrink-0 px-4">
-            <GoalBar sessionId={activeSessionId} />
-            <JobsBar sessionId={activeSessionId} />
-          </div>
+          {activeSessionId && (
+            <div className="shrink-0 px-4">
+              <GoalBar sessionId={activeSessionId} />
+              <JobsBar sessionId={activeSessionId} />
+            </div>
+          )}
           {composerElement("docked")}
         </>
       )}
 
-      {draggingFiles && !remoteOffline && (
+      {draggingFiles && !remoteOffline && !viewingArchive && (
         <div
           className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[18px] border-2 border-dashed"
           style={{
@@ -752,6 +805,20 @@ export function ChatWorkspace({
           <span className="text-[14px] font-medium">{t("chat.dropFiles")}</span>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        title={t("bot.resetSessionTitle")}
+        description={t("bot.resetSessionDesc", { name: activeBot.name })}
+        confirmLabel={t("bot.resetSessionConfirm")}
+        cancelLabel={t("common.cancel")}
+        onConfirm={() => {
+          if (!client) return;
+          setConfirmReset(false);
+          void resetBotSession(client, activeBot.id, locale);
+        }}
+      />
     </div>
   );
 }

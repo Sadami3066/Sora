@@ -66,7 +66,7 @@ import {
   subscribeBrowserFindResult,
   subscribeBrowserState,
 } from "../platform/bridge";
-import { draftComposerKey, useSessionStore } from "../stores/sessionStore";
+import { useSessionStore } from "../stores/sessionStore";
 import { DEFAULT_BROWSER_HOMEPAGE, useSettingsStore } from "../stores/settingsStore";
 import { SUPER_SESSION_ID, useSuperStore } from "../stores/superStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
@@ -152,7 +152,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
   const overlayCount = useWorkbenchStore((s) => s.overlayCount);
   const updateTabTitle = useWorkbenchStore((s) => s.updateTabTitle);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId) || context.sessionId || "";
+  const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "home";
   const setComposerText = useSessionStore((s) => s.setComposerText);
   const addElementComment = useSessionStore((s) => s.addElementComment);
 
@@ -351,13 +351,10 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
 
   const resolveTargetComposerKey = useCallback((): string => {
     if (context.activeView === "super") {
-      const selectedWorkerId = useSuperStore.getState().selectedWorkerId;
-      return selectedWorkerId ? `worker:${selectedWorkerId}` : SUPER_SESSION_ID;
+      return SUPER_SESSION_ID;
     }
-    const sessionState = useSessionStore.getState();
-    const resolvedBotId = sessionState.draftBotId || context.botId || "home";
-    return activeSessionId || draftComposerKey(resolvedBotId);
-  }, [activeSessionId, context.activeView, context.botId]);
+    return useSessionStore.getState().activeBotId || context.botId || activeBotId;
+  }, [activeBotId, context.activeView, context.botId]);
 
   const handleTogglePickElement = async () => {
     if (!tabState.url) return;

@@ -24,16 +24,10 @@ import { BotAvatar } from "../shared/BrandAssets";
 import type { ManagementSectionId } from "./ManagementWorkspace";
 
 const DEFAULT_SUPER_SETTINGS: HostSuperSettingsDto = {
-  maxConcurrentWorkers: 3,
-  workerMaxSlotsPerBot: 2,
-  workerIdleCleanupMinutes: 60,
-  workerStallTimeoutMinutes: 10,
+  stallTimeoutMinutes: 10,
   questionTimeoutMinutes: 30,
   coalesceWindowMs: 1500,
   receiptMaxChars: 4000,
-  workerJobWake: true,
-  workerCompactionOverrideEnabled: false,
-  workerCompactionTriggerPercent: 75,
 };
 
 export function SuperManagementPanel({
@@ -66,7 +60,6 @@ export function SuperManagementPanel({
 
   const [settingsDraft, setSettingsDraft] = useState<HostSuperSettingsDto | null>(null);
   const [limitsDirty, setLimitsDirty] = useState(false);
-  const [showAdvancedLimits, setShowAdvancedLimits] = useState(false);
   const [confirmResetDefaults, setConfirmResetDefaults] = useState(false);
   const [limitsSaved, setLimitsSaved] = useState(false);
 
@@ -270,12 +263,12 @@ export function SuperManagementPanel({
                             >
                               {member.name}
                             </span>
-                            {member.usedWorkerSlots > 0 && (
+                            {member.busy && (
                               <span
-                                className="text-[11.5px] font-medium tabular-nums"
+                                className="text-[11.5px] font-medium"
                                 style={{ color: "var(--pi-accent)" }}
                               >
-                                {member.usedWorkerSlots}/{member.maxWorkerSlots}
+                                {t("enum.worker.running")}
                               </span>
                             )}
                           </div>
@@ -287,26 +280,20 @@ export function SuperManagementPanel({
                               {member.intro}
                             </div>
                           )}
-                          {!member.supportsSuperWorker ? (
-                            <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--pi-warning)" }}>
-                              {t("super.memberUnsupported")}
-                            </div>
-                          ) : (
-                            <MetaLine
-                              className="mt-0.5"
-                              items={[
-                                t("super.memberSkills", { count: member.skills.length }),
-                                t("super.memberMcp", { count: member.mcpServers.length }),
-                              ]}
-                            />
-                          )}
+                          <MetaLine
+                            className="mt-0.5"
+                            items={[
+                              t("super.memberSkills", { count: member.skills.length }),
+                              t("super.memberMcp", { count: member.mcpServers.length }),
+                            ]}
+                          />
                         </div>
                       </div>
 
                       <Switch
                         checked={member.enabledInSuper}
                         ariaLabel={member.name}
-                        disabled={busy || hostReadOnly || !member.supportsSuperWorker}
+                        disabled={busy || hostReadOnly}
                         onCheckedChange={(checked) => {
                           if (!client) return;
                           setBusy(true);
@@ -434,207 +421,83 @@ export function SuperManagementPanel({
 
           {settingsDraft ? (
             <Card className="space-y-4 p-5">
-              <div className="space-y-1.5">
-                <label className="block text-[12.5px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                  {t("super.limitConcurrent")}
-                </label>
-                <Input
-                  type="number"
-                  disabled={busy || hostReadOnly}
-                  min={1}
-                  max={10}
-                  value={settingsDraft.maxConcurrentWorkers}
-                  onChange={(e) => {
-                    updateSettingsDraft({
-                      ...settingsDraft,
-                      maxConcurrentWorkers: Number(e.target.value) || 1,
-                    });
-                  }}
-                />
-              </div>
-
-              <div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowAdvancedLimits((v) => !v)}
-                >
-                  {showAdvancedLimits ? t("super.teamAdvancedHide") : t("super.teamAdvancedShow")}
-                </Button>
-              </div>
-
-              {showAdvancedLimits && (
-                <div
-                  className="space-y-3.5 rounded-[12px] p-4"
-                  style={{ background: "var(--pi-paper)", border: "0.5px solid var(--pi-hairline)" }}
-                >
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.limitPerBot")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={1}
-                        max={16}
-                        value={settingsDraft.workerMaxSlotsPerBot}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            workerMaxSlotsPerBot: Number(e.target.value) || 1,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.limitIdleMinutes")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={5}
-                        max={1440}
-                        value={settingsDraft.workerIdleCleanupMinutes}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            workerIdleCleanupMinutes: Number(e.target.value) || 5,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1">
-                        <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                          {t("super.limitStallMinutes")}
-                        </label>
-                        <InfoTip text={t("super.limitStallMinutesHint")} label={t("super.limitStallMinutes")} />
-                      </div>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={0}
-                        max={60}
-                        value={settingsDraft.workerStallTimeoutMinutes}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            workerStallTimeoutMinutes: Number(e.target.value) || 0,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.questionTimeout")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={1}
-                        max={180}
-                        value={settingsDraft.questionTimeoutMinutes}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            questionTimeoutMinutes: Number(e.target.value) || 30,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.coalesceWindow")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={0}
-                        max={30000}
-                        value={settingsDraft.coalesceWindowMs}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            coalesceWindowMs: Number(e.target.value) || 0,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.receiptMaxChars")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={500}
-                        max={32000}
-                        value={settingsDraft.receiptMaxChars}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            receiptMaxChars: Number(e.target.value) || 4000,
-                          });
-                        }}
-                      />
-                    </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1">
+                    <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                      {t("super.limitStallMinutes")}
+                    </label>
+                    <InfoTip text={t("super.limitStallMinutesHint")} label={t("super.limitStallMinutes")} />
                   </div>
-
-                  <div className="flex items-center justify-between gap-3 pt-1">
-                    <span className="text-[13px]" style={{ color: "var(--pi-ink)" }}>
-                      {t("super.limitJobWake")}
-                    </span>
-                    <Switch
-                      checked={settingsDraft.workerJobWake}
-                      ariaLabel={t("super.limitJobWake")}
-                      disabled={busy || hostReadOnly}
-                      onCheckedChange={(checked) => {
-                        updateSettingsDraft({ ...settingsDraft, workerJobWake: checked });
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[13px]" style={{ color: "var(--pi-ink)" }}>
-                      {t("super.limitCompactionOverride")}
-                    </span>
-                    <Switch
-                      checked={settingsDraft.workerCompactionOverrideEnabled}
-                      ariaLabel={t("super.limitCompactionOverride")}
-                      disabled={busy || hostReadOnly}
-                      onCheckedChange={(checked) => {
-                        updateSettingsDraft({
-                          ...settingsDraft,
-                          workerCompactionOverrideEnabled: checked,
-                        });
-                      }}
-                    />
-                  </div>
-
-                  {settingsDraft.workerCompactionOverrideEnabled && (
-                    <div className="space-y-1">
-                      <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                        {t("super.limitCompactionPct")}
-                      </label>
-                      <Input
-                        type="number"
-                        disabled={busy || hostReadOnly}
-                        min={50}
-                        max={95}
-                        value={settingsDraft.workerCompactionTriggerPercent}
-                        onChange={(e) => {
-                          updateSettingsDraft({
-                            ...settingsDraft,
-                            workerCompactionTriggerPercent: Number(e.target.value) || 75,
-                          });
-                        }}
-                      />
-                    </div>
-                  )}
+                  <Input
+                    type="number"
+                    disabled={busy || hostReadOnly}
+                    min={0}
+                    max={60}
+                    value={settingsDraft.stallTimeoutMinutes}
+                    onChange={(e) => {
+                      updateSettingsDraft({
+                        ...settingsDraft,
+                        stallTimeoutMinutes: Number(e.target.value) || 0,
+                      });
+                    }}
+                  />
                 </div>
-              )}
+                <div className="space-y-1">
+                  <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                    {t("super.questionTimeout")}
+                  </label>
+                  <Input
+                    type="number"
+                    disabled={busy || hostReadOnly}
+                    min={1}
+                    max={180}
+                    value={settingsDraft.questionTimeoutMinutes}
+                    onChange={(e) => {
+                      updateSettingsDraft({
+                        ...settingsDraft,
+                        questionTimeoutMinutes: Number(e.target.value) || 30,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                    {t("super.coalesceWindow")}
+                  </label>
+                  <Input
+                    type="number"
+                    disabled={busy || hostReadOnly}
+                    min={0}
+                    max={30000}
+                    value={settingsDraft.coalesceWindowMs}
+                    onChange={(e) => {
+                      updateSettingsDraft({
+                        ...settingsDraft,
+                        coalesceWindowMs: Number(e.target.value) || 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                    {t("super.receiptMaxChars")}
+                  </label>
+                  <Input
+                    type="number"
+                    disabled={busy || hostReadOnly}
+                    min={500}
+                    max={32000}
+                    value={settingsDraft.receiptMaxChars}
+                    onChange={(e) => {
+                      updateSettingsDraft({
+                        ...settingsDraft,
+                        receiptMaxChars: Number(e.target.value) || 4000,
+                      });
+                    }}
+                  />
+                </div>
+              </div>
 
               <div className="flex items-center justify-between pt-2">
                 <Button

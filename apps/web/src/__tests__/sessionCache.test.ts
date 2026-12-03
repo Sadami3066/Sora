@@ -4,7 +4,8 @@ import { evictTranscriptLru, MAX_CACHED_TRANSCRIPTS } from "../stores/sessionSto
 
 function makeTranscript(id: string): SessionTranscript {
   return {
-    sessionId: id,
+    sessionId: `s-${id}`,
+    botId: id,
     turns: [],
     usage: null,
     contextPercent: 0,
@@ -15,20 +16,21 @@ function makeTranscript(id: string): SessionTranscript {
 }
 
 describe("sessionStore LRU eviction", () => {
-  it("caps cached transcripts at MAX_CACHED_TRANSCRIPTS while preserving activeSessionId", () => {
+  it("caps cached transcripts at MAX_CACHED_TRANSCRIPTS while preserving activeBotId", () => {
     const cache: Record<string, SessionTranscript> = {};
     const order: string[] = [];
-    for (let i = 1; i <= 7; i++) {
-      const id = `s-${i}`;
+    const total = MAX_CACHED_TRANSCRIPTS + 2;
+    for (let i = 1; i <= total; i++) {
+      const id = `bot-${i}`;
       cache[id] = makeTranscript(id);
       order.push(id);
     }
 
-    const result = evictTranscriptLru(cache, order, "s-1", MAX_CACHED_TRANSCRIPTS);
-    expect(Object.keys(result.transcriptsById)).toHaveLength(MAX_CACHED_TRANSCRIPTS);
-    expect(result.transcriptsById["s-1"]).toBeDefined();
-    expect(result.transcriptsById["s-2"]).toBeUndefined();
-    expect(result.transcriptsById["s-3"]).toBeUndefined();
-    expect(result.transcriptsById["s-7"]).toBeDefined();
+    const result = evictTranscriptLru(cache, order, "bot-1", MAX_CACHED_TRANSCRIPTS);
+    expect(Object.keys(result.transcriptByBot)).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+    expect(result.transcriptByBot["bot-1"]).toBeDefined();
+    expect(result.transcriptByBot["bot-2"]).toBeUndefined();
+    expect(result.transcriptByBot["bot-3"]).toBeUndefined();
+    expect(result.transcriptByBot[`bot-${total}`]).toBeDefined();
   });
 });

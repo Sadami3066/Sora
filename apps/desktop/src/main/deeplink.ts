@@ -28,6 +28,12 @@ export function parseDeepLinkUrl(rawUrl: string): DesktopNavigateCommand | null 
       }
     });
 
+  if (host === "bot") {
+    const botId = segments[0];
+    if (!botId) return null;
+    return { kind: "bot", botId };
+  }
+
   if (host === "chat") {
     const sessionId = segments[0];
     if (!sessionId) return null;

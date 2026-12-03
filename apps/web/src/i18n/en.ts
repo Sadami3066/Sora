@@ -1170,4 +1170,26 @@ export const en: Record<I18nKey, string> = {
   "super.savedFeedback": "Saved",
   "super.manageHostInDevices": "Switch in Devices & Sync",
   "super.hostOfflineBannerShort": "Host offline · {name}",
+  "super.openBot": "Open Bot",
+
+  "bot.nameRequired": "Bot name is required",
+  "bot.navIdentity": "Identity",
+  "bot.navInstructions": "Instructions",
+  "bot.navCapabilities": "Capabilities",
+  "bot.resetSession": "Reset session",
+  "bot.resetSessionTitle": "Reset Bot session",
+  "bot.resetSessionDesc": "Archive the current conversation for \"{name}\" and start fresh? Archived conversations remain read-only.",
+  "bot.resetSessionConfirm": "Reset",
+  "bot.archivesTitle": "Archives",
+  "bot.archivesEmpty": "No archived conversations yet",
+  "bot.archiveMessageCount": "{count} messages",
+  "bot.archiveReadOnlyBanner": "Viewing a read-only archived conversation.",
+  "bot.archiveBackToLive": "Back to active session",
+
+  "nav.search": "Search",
+  "nav.toolsGroup": "Tools & Workspace",
+
+  "files.chooseRoot": "Select folder",
+  "files.chooseRootTitle": "Switch workbench folder",
+  "files.rootPathPlaceholder": "Enter local folder path…",
 };

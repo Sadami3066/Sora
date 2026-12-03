@@ -47,7 +47,9 @@ export default function DevDesignBar() {
   const requestJump = useDesignPreviewStore((s) => s.requestJump);
 
   const client = useConnectionStore((s) => s.client);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSessionId = useSessionStore((s) =>
+    s.activeBotId ? s.sessionIdByBot[s.activeBotId] ?? "" : "",
+  );
   const dark = useSettingsStore((s) => s.dark);
   const setAppearance = useSettingsStore((s) => s.setAppearance);
 

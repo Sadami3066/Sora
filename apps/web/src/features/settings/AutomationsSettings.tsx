@@ -5,7 +5,6 @@ import type { HostSaveTimerRequest, HostTimerDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
-import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSuperStore } from "../../stores/superStore";
 import {
@@ -26,36 +25,26 @@ import {
 import { BrandIcon } from "../shared/BrandAssets";
 import { formatTimerSchedule, validateTimerDraft, weekdayLabel } from "./timerSchedule";
 
-const SUPER_ROUTER_SESSION_ID = "super:router";
-const SUPER_WORKER_PREFIX = "worker:";
+const SUPER_ROUTER_TARGET = "super:router";
 
-function isSuperSessionId(sessionId: string): boolean {
-  return sessionId === SUPER_ROUTER_SESSION_ID || sessionId.startsWith(SUPER_WORKER_PREFIX);
-}
-
-function parseWorkerIdFromTimerSession(sessionId: string): string | null {
-  return sessionId.startsWith(SUPER_WORKER_PREFIX)
-    ? sessionId.slice(SUPER_WORKER_PREFIX.length)
-    : null;
+function isSuperTarget(targetBotId?: string | null): boolean {
+  const clean = (targetBotId ?? "").trim().toLowerCase();
+  return clean === SUPER_ROUTER_TARGET || clean === "sora";
 }
 
 export function AutomationsSettings({
   scope = "pi",
-  onOpenSession,
+  onOpenBot,
   onOpenSuperMain,
-  onOpenSuperWorker,
 }: {
   scope?: "pi" | "super";
-  onOpenSession?: (sessionId: string) => void;
+  onOpenBot?: (botId: string) => void;
   onOpenSuperMain?: () => void;
-  onOpenSuperWorker?: (workerId: string) => void;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
   const locale = useSettingsStore((s) => s.locale);
   const bots = useBotStore((s) => s.bots);
-  const summariesById = useSessionStore((s) => s.summariesById);
-  const superState = useSuperStore((s) => s.state);
   const refreshSuperState = useSuperStore((s) => s.refreshState);
 
   const [timers, setTimers] = useState<HostTimerDto[]>([]);
@@ -80,17 +69,7 @@ export function AutomationsSettings({
 
   const isSuperScope = scope === "super";
   const localBots = useMemo(() => bots.filter((b) => !b.isRemote), [bots]);
-  const localBotIds = useMemo(() => new Set(localBots.map((b) => b.id)), [localBots]);
   const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
-  const workers = useMemo(() => superState?.workers ?? [], [superState?.workers]);
-
-  const localSessions = useMemo(
-    () =>
-      Object.values(summariesById)
-        .filter((s) => !s.archived && localBotIds.has(s.botId))
-        .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs),
-    [localBotIds, summariesById],
-  );
 
   const loadTimers = useCallback(async () => {
     if (!client) return;
@@ -102,7 +81,7 @@ export function AutomationsSettings({
         isSuperScope ? refreshSuperState(client) : Promise.resolve(),
       ]);
       const scoped = timerList.filter((item) =>
-        isSuperScope ? isSuperSessionId(item.sessionId) : !isSuperSessionId(item.sessionId),
+        isSuperScope ? isSuperTarget(item.targetBotId) : !isSuperTarget(item.targetBotId),
       );
       setTimers(scoped);
     } catch (err) {
@@ -118,65 +97,30 @@ export function AutomationsSettings({
 
   const targetOptions = useMemo(() => {
     if (isSuperScope) {
-      const opts = [{ value: `sess:${SUPER_ROUTER_SESSION_ID}`, label: t("auto.targetSuperMain") }];
-      for (const w of workers.toSorted((a, b) => b.updatedAt - a.updatedAt)) {
-        opts.push({
-          value: `sess:${SUPER_WORKER_PREFIX}${w.workerId}`,
-          label: `${w.botName} · ${w.title || w.workerId}`,
-        });
-      }
-      return opts;
+      return [{ value: SUPER_ROUTER_TARGET, label: t("auto.targetSuperMain") }];
     }
-    const opts: Array<{ value: string; label: string }> = [];
-    for (const s of localSessions.slice(0, 30)) {
-      const botName = botNameById.get(s.botId);
-      const title = s.title || t("nav.untitledChat");
-      opts.push({
-        value: `sess:${s.id}`,
-        label: botName ? `${botName} · ${title}` : title,
-      });
-    }
-    if (editingTimer?.sessionId) {
-      const editingVal = `sess:${editingTimer.sessionId}`;
-      if (!opts.some((o) => o.value === editingVal)) {
-        const s = summariesById[editingTimer.sessionId];
-        const botName = s ? botNameById.get(s.botId) : undefined;
-        const title = s?.title || editingTimer.sessionId;
-        opts.unshift({
-          value: editingVal,
-          label: botName ? `${botName} · ${title}` : title,
-        });
-      }
-    }
-    for (const b of localBots) {
-      opts.push({
-        value: `bot:${b.id}`,
-        label: `${b.name} (${t("nav.newChat")})`,
+    const opts = localBots.map((b) => ({
+      value: b.id,
+      label: b.name,
+    }));
+    if (editingTimer?.targetBotId && !opts.some((o) => o.value === editingTimer.targetBotId)) {
+      opts.unshift({
+        value: editingTimer.targetBotId,
+        label: botNameById.get(editingTimer.targetBotId) ?? editingTimer.targetBotId,
       });
     }
     return opts;
-  }, [botNameById, editingTimer?.sessionId, isSuperScope, localBots, localSessions, summariesById, t, workers]);
+  }, [botNameById, editingTimer?.targetBotId, isSuperScope, localBots, t]);
 
   const resolveTimerTargetLabel = useCallback(
     (timer: HostTimerDto): string | null => {
-      if (!timer.sessionId) return null;
-      if (timer.sessionId === SUPER_ROUTER_SESSION_ID) {
+      if (!timer.targetBotId) return null;
+      if (isSuperTarget(timer.targetBotId)) {
         return t("auto.targetSuperMain");
       }
-      const workerId = parseWorkerIdFromTimerSession(timer.sessionId);
-      if (workerId) {
-        const w = workers.find((x) => x.workerId === workerId);
-        return w ? `${w.botName} · ${w.title || workerId}` : workerId;
-      }
-      const sess = summariesById[timer.sessionId];
-      if (sess) {
-        const botName = botNameById.get(sess.botId);
-        const title = sess.title || t("nav.untitledChat");
-        return botName ? `${botName} · ${title}` : title;
-      }
-      return null;
+      return botNameById.get(timer.targetBotId) ?? timer.targetBotId;
     },
-    [botNameById, summariesById, t, workers],
+    [botNameById, t],
   );
 
   const formatTimerError = (code: string): string => {
@@ -197,10 +141,10 @@ export function AutomationsSettings({
     setDays(existing?.days.length ? existing.days : [1, 2, 3, 4, 5]);
     setCronExpression(existing?.cronExpression || "0 9 * * 1-5");
     setEnabledDraft(existing ? existing.enabled : true);
-    if (existing?.sessionId) {
-      setTargetValue(`sess:${existing.sessionId}`);
+    if (existing?.targetBotId) {
+      setTargetValue(existing.targetBotId);
     } else {
-      setTargetValue(targetOptions[0]?.value ?? "");
+      setTargetValue(targetOptions[0]?.value ?? (isSuperScope ? SUPER_ROUTER_TARGET : "home"));
     }
     setFormError(null);
     setEditorOpen(true);
@@ -213,14 +157,9 @@ export function AutomationsSettings({
       name.trim() ||
       (trimmedPrompt ? trimmedPrompt.replace(/\s+/g, " ").slice(0, 28) : "");
 
-    const isSessionTarget = targetValue.startsWith("sess:");
-    const isBotTarget = targetValue.startsWith("bot:");
-    const targetSessionId = isSessionTarget
-      ? targetValue.slice("sess:".length)
-      : isSuperScope
-        ? SUPER_ROUTER_SESSION_ID
-        : undefined;
-    const targetBotId = isBotTarget ? targetValue.slice("bot:".length) : undefined;
+    const resolvedTarget =
+      targetValue.trim() ||
+      (isSuperScope ? SUPER_ROUTER_TARGET : localBots[0]?.id ?? "home");
 
     const payload: HostSaveTimerRequest = {
       name: trimmedName,
@@ -231,8 +170,7 @@ export function AutomationsSettings({
       days: triggerType === "weekly" ? days : undefined,
       cronExpression: triggerType === "cron" ? cronExpression.trim() : undefined,
       enabled: enabledDraft,
-      sessionId: targetSessionId,
-      botId: targetBotId,
+      targetBotId: resolvedTarget,
     };
 
     const issue = validateTimerDraft(payload);
@@ -266,17 +204,12 @@ export function AutomationsSettings({
   };
 
   const handleOpenTimerTarget = (timer: HostTimerDto) => {
-    if (!timer.sessionId) return;
-    if (timer.sessionId === SUPER_ROUTER_SESSION_ID) {
+    if (!timer.targetBotId) return;
+    if (isSuperTarget(timer.targetBotId)) {
       onOpenSuperMain?.();
       return;
     }
-    const workerId = parseWorkerIdFromTimerSession(timer.sessionId);
-    if (workerId) {
-      onOpenSuperWorker?.(workerId);
-      return;
-    }
-    onOpenSession?.(timer.sessionId);
+    onOpenBot?.(timer.targetBotId);
   };
 
   const filteredTimers = useMemo(() => {
@@ -360,7 +293,7 @@ export function AutomationsSettings({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
-          {timer.sessionId && (
+          {timer.targetBotId && (
             <Button variant="ghost" size="sm" onClick={() => handleOpenTimerTarget(timer)}>
               <BrandIcon name="navigation/external_link" size={13.5} />
               <span>{t("auto.openSession")}</span>

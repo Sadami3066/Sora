@@ -152,6 +152,7 @@ export interface BrowserStorageSummary {
 export type DesktopFeatureView = "timers" | "inbox" | "memory" | "skills" | "mcp";
 
 export type DesktopNavigateCommand =
+  | { kind: "bot"; botId: string }
   | { kind: "chat"; sessionId: string }
   | { kind: "super" }
   | { kind: "new_chat" }

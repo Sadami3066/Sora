@@ -2,13 +2,14 @@ import type { I18nKey } from "../i18n";
 
 type Translate = (key: I18nKey) => string;
 
-const WORKER_STATUS_MAP: Record<string, I18nKey> = {
+const DISPATCH_STATUS_MAP: Record<string, I18nKey> = {
   queued: "enum.worker.queued",
   running: "enum.worker.running",
   working: "enum.worker.running",
+  dispatched: "enum.worker.running",
   waiting: "enum.worker.waiting",
   waiting_input: "enum.worker.waiting",
-  waiting_approval: "enum.worker.waiting",
+  waiting_question: "enum.worker.waiting",
   stalled: "enum.worker.stalled",
   idle: "enum.worker.idle",
   done: "enum.worker.done",
@@ -148,8 +149,8 @@ function lookup(map: Record<string, I18nKey>, raw: string | null | undefined, t:
   return key ? t(key) : cleaned;
 }
 
-export function formatWorkerStatus(raw: string, t: Translate): string {
-  return lookup(WORKER_STATUS_MAP, raw, t, false);
+export function formatDispatchStatus(raw: string, t: Translate): string {
+  return lookup(DISPATCH_STATUS_MAP, raw, t, false);
 }
 
 export function formatGoalPhase(raw: string, t: Translate): string {

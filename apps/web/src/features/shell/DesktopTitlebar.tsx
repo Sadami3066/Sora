@@ -9,19 +9,14 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { IconButton } from "../../ui";
 import { PiBrandMark } from "../shared/BrandAssets";
-import { ModeSwitcher } from "./ModeSwitcher";
 import { WindowControls } from "./WindowControls";
 
 export function DesktopTitlebar({
-  appMode,
-  onChangeAppMode,
   sidebarOpen,
   onToggleSidebar,
   workbenchOpen,
   onToggleWorkbench,
 }: {
-  appMode: "pi" | "super";
-  onChangeAppMode: (mode: "pi" | "super") => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   workbenchOpen: boolean;
@@ -75,13 +70,7 @@ export function DesktopTitlebar({
         </div>
       </div>
 
-      <div className="pi-no-drag flex items-center justify-center">
-        <ModeSwitcher
-          compact
-          activeView={appMode === "super" ? "super" : "chat"}
-          onChange={(v) => onChangeAppMode(v === "super" ? "super" : "pi")}
-        />
-      </div>
+      <div />
 
       <div className="flex shrink-0 items-center justify-self-end">
         <div className={isFrameless ? "pi-no-drag pr-1.5" : "pi-no-drag pr-3"}>

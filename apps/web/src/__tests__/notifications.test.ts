@@ -14,7 +14,6 @@ describe("desktop notification dedupe and abort filters", () => {
   it("seeds baselines and emits only newly arrived items", () => {
     seedNotificationBaselines({
       questionIds: ["q1"],
-      approvalIds: ["a1"],
       inboxIds: ["i1"],
     });
 

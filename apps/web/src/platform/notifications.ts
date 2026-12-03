@@ -1,5 +1,4 @@
 const seenQuestionIds = new Set<string>();
-const seenApprovalIds = new Set<string>();
 const seenInboxIds = new Set<string>();
 
 const USER_ABORT_RE =
@@ -13,22 +12,16 @@ export function isUserAbortedError(text?: string | null): boolean {
 
 export function resetNotificationBaselines(): void {
   seenQuestionIds.clear();
-  seenApprovalIds.clear();
   seenInboxIds.clear();
 }
 
 export function seedNotificationBaselines(params: {
   questionIds?: readonly string[];
-  approvalIds?: readonly string[];
   inboxIds?: readonly string[];
 }): void {
   if (params.questionIds) {
     seenQuestionIds.clear();
     for (const id of params.questionIds) seenQuestionIds.add(id);
-  }
-  if (params.approvalIds) {
-    seenApprovalIds.clear();
-    for (const id of params.approvalIds) seenApprovalIds.add(id);
   }
   if (params.inboxIds) {
     seenInboxIds.clear();
@@ -37,16 +30,11 @@ export function seedNotificationBaselines(params: {
 }
 
 export function collectNewNotificationItems<T>(
-  kind: "question" | "approval" | "inbox",
+  kind: "question" | "inbox",
   items: readonly T[],
   getId: (item: T) => string,
 ): T[] {
-  const set =
-    kind === "question"
-      ? seenQuestionIds
-      : kind === "approval"
-        ? seenApprovalIds
-        : seenInboxIds;
+  const set = kind === "question" ? seenQuestionIds : seenInboxIds;
   const fresh: T[] = [];
   const nextIds = new Set<string>();
   for (const item of items) {

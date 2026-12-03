@@ -12,26 +12,23 @@ import type {
   BrowserElementComment,
   ChatTurn,
   ComposerAttachment,
+  HostArchivedSessionDetailDto,
+  HostArchivedSessionSummaryDto,
   HostBotDto,
   HostPendingQuestionDto,
-  HostPendingToolApprovalDto,
   HostQueuedInputDto,
-  HostSessionSummaryDto,
   HostUsageDto,
   QuestionAnswerInput,
-  SessionSummary,
   SessionTranscript,
   ThinkingLevel,
-  ToolApprovalDecision,
   TurnBlock,
 } from "../api/types";
 import { translate } from "../i18n";
 import { useBotStore } from "./botStore";
-import { useSettingsStore } from "./settingsStore";
 import { type LiveRunState, useStreamStore } from "./streamStore";
 import { useSuperStore } from "./superStore";
 
-export const MAX_CACHED_TRANSCRIPTS = 5;
+export const MAX_CACHED_TRANSCRIPTS = 10;
 export const DEFAULT_SESSION_PAGE_SIZE = 40;
 
 export interface SlashCommandStatus {
@@ -41,21 +38,8 @@ export interface SlashCommandStatus {
   retryText?: string;
 }
 
-export interface PendingDeleteItem {
-  id: string;
-  title: string;
-  botId: string;
-  expiresAt: number;
-}
-
-export function draftComposerKey(botId: string): string {
-  return `__draft__:${botId}`;
-}
-
-const ACTIVE_SESSION_STORAGE_KEY = "sora:activeSessionId";
+const ACTIVE_BOT_STORAGE_KEY = "sora:activeBotId";
 const COMPOSER_DRAFTS_STORAGE_KEY = "sora:composerDrafts";
-const DRAFT_BOT_STORAGE_KEY = "sora:draftBotId";
-const DRAFT_MODELS_STORAGE_KEY = "sora:draftModelByBot";
 const MAX_STORED_DRAFTS = 50;
 const MAX_DRAFT_CHARS = 32_768;
 
@@ -63,19 +47,20 @@ let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingDraftsToFlush: Record<string, string> | null = null;
 let draftFlushHookInstalled = false;
 
-function loadStoredSessionId(): string {
+function loadStoredBotId(): string {
   if (typeof window === "undefined") return "";
   try {
-    return window.localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY) ?? "";
+    return window.localStorage.getItem(ACTIVE_BOT_STORAGE_KEY) ?? "";
   } catch {
     return "";
   }
 }
 
-function saveStoredSessionId(sessionId: string): void {
+function saveStoredBotId(botId: string): void {
   if (typeof window === "undefined") return;
   try {
-    if (sessionId) window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+    if (botId) window.localStorage.setItem(ACTIVE_BOT_STORAGE_KEY, botId);
+    else window.localStorage.removeItem(ACTIVE_BOT_STORAGE_KEY);
   } catch {
     return;
   }
@@ -107,7 +92,10 @@ function writeComposerDraftsNow(drafts: Record<string, string>): void {
       .filter(([, v]) => typeof v === "string" && v.length > 0)
       .slice(-MAX_STORED_DRAFTS)
       .map(([k, v]) => [k, v.length > MAX_DRAFT_CHARS ? v.slice(0, MAX_DRAFT_CHARS) : v] as const);
-    window.localStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    window.localStorage.setItem(
+      COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
   } catch {
     return;
   }
@@ -153,105 +141,47 @@ function schedulePersistComposerDrafts(drafts: Record<string, string>, immediate
   }, 250);
 }
 
-function loadStoredDraftBotId(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const val = window.localStorage.getItem(DRAFT_BOT_STORAGE_KEY)?.trim();
-    return val || null;
-  } catch {
-    return null;
-  }
-}
-
-function saveStoredDraftBotId(botId: string | null): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (botId) window.localStorage.setItem(DRAFT_BOT_STORAGE_KEY, botId);
-    else window.localStorage.removeItem(DRAFT_BOT_STORAGE_KEY);
-  } catch {
-    return;
-  }
-}
-
-function loadStoredDraftModels(): Record<string, { model: string; thinking: ThinkingLevel }> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(DRAFT_MODELS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, { model: string; thinking: ThinkingLevel }> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (v && typeof v === "object" && typeof (v as { model?: unknown }).model === "string") {
-        const rec = v as { model: string; thinking?: unknown };
-        out[k] = {
-          model: rec.model,
-          thinking: normalizeThinkingLevel(typeof rec.thinking === "string" ? rec.thinking : "off"),
-        };
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function saveStoredDraftModels(models: Record<string, { model: string; thinking: ThinkingLevel }>): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(DRAFT_MODELS_STORAGE_KEY, JSON.stringify(models));
-  } catch {
-    return;
-  }
-}
-
 export function evictTranscriptLru(
   cache: Record<string, SessionTranscript>,
   order: string[],
-  keepSessionId: string,
+  keepBotId: string,
   maxCount = MAX_CACHED_TRANSCRIPTS,
-): { transcriptsById: Record<string, SessionTranscript>; lruOrder: string[] } {
+): { transcriptByBot: Record<string, SessionTranscript>; lruOrder: string[] } {
   const nextOrder = [...order];
   const nextCache = { ...cache };
   while (nextOrder.length > maxCount) {
-    const candidateIdx = nextOrder.findIndex((id) => id !== keepSessionId);
+    const candidateIdx = nextOrder.findIndex((id) => id !== keepBotId);
     if (candidateIdx < 0) break;
     const [evictId] = nextOrder.splice(candidateIdx, 1);
     delete nextCache[evictId];
   }
-  return { transcriptsById: nextCache, lruOrder: nextOrder };
+  return { transcriptByBot: nextCache, lruOrder: nextOrder };
 }
 
-function touchLru(order: string[], sessionId: string): string[] {
-  return [...order.filter((id) => id !== sessionId), sessionId];
-}
-
-function resolveBotIdByCwd(cwd: string, bots: HostBotDto[]): string {
-  const cleanCwd = cwd.replace(/\/+$/, "");
-  const matched = bots.find((b) => b.cwd.replace(/\/+$/, "") === cleanCwd);
-  return matched?.id ?? bots[0]?.id ?? "home";
+function touchLru(order: string[], id: string): string[] {
+  return [...order.filter((x) => x !== id), id];
 }
 
 function clearResolvedQuestionFromState(
-  state: Pick<SessionStoreState, "pendingQuestions" | "transcriptsById">,
+  state: Pick<SessionStoreState, "pendingQuestions" | "transcriptByBot">,
   requestId: string,
 ): Partial<SessionStoreState> {
   const nextPending = state.pendingQuestions.filter((q) => q.requestId !== requestId);
-  let nextTranscripts = state.transcriptsById;
+  let nextTranscripts = state.transcriptByBot;
   let changed = nextPending.length !== state.pendingQuestions.length;
-  for (const [sid, tr] of Object.entries(state.transcriptsById)) {
+  for (const [botId, tr] of Object.entries(state.transcriptByBot)) {
     if (tr.pendingQuestion?.requestId === requestId) {
-      if (nextTranscripts === state.transcriptsById) {
-        nextTranscripts = { ...state.transcriptsById };
+      if (nextTranscripts === state.transcriptByBot) {
+        nextTranscripts = { ...state.transcriptByBot };
       }
-      nextTranscripts[sid] = { ...tr, pendingQuestion: null };
+      nextTranscripts[botId] = { ...tr, pendingQuestion: null };
       changed = true;
     }
   }
   if (!changed) return state as Partial<SessionStoreState>;
   return {
     pendingQuestions: nextPending,
-    transcriptsById: nextTranscripts,
+    transcriptByBot: nextTranscripts,
   };
 }
 
@@ -302,9 +232,7 @@ function mergeOptimisticTurns(
     }
   }
   if (trailingLocal.length === 0) return serverTurns;
-  const serverUserTail = [...serverTurns]
-    .reverse()
-    .find((t) => t.role === "user");
+  const serverUserTail = [...serverTurns].reverse().find((t) => t.role === "user");
   const unpersisted = trailingLocal.filter((localTurn) => {
     const localText = localTurn.rawText.trim();
     if (!serverUserTail) return true;
@@ -321,57 +249,25 @@ function mergeOptimisticTurns(
 const inFlightLoads = new Map<string, Promise<void>>();
 const pendingLoads = new Map<string, { locale: "zh-CN" | "en"; reconcileRunId?: string }>();
 const inFlightSends = new Map<string, Promise<boolean>>();
-const modelUpdateSeqBySession = new Map<string, number>();
+const modelUpdateSeqByBot = new Map<string, number>();
 const slashStatusTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const pendingDeleteRecords = new Map<
-  string,
-  {
-    client: HostClient;
-    summary: SessionSummary;
-    transcript?: SessionTranscript;
-    wasArchived: boolean;
-    timer: ReturnType<typeof setTimeout>;
-  }
->();
 let localSeq = 0;
-let refreshSeq = 0;
-let createInFlight = false;
-const RECENTLY_CREATED_TTL_MS = 15_000;
-const recentlyCreatedAt = new Map<string, number>();
-
-function pickMostRecentFallbackSessionId(
-  summariesById: Record<string, SessionSummary>,
-  excludeId?: string,
-): string {
-  let bestId = "";
-  let bestTs = -Infinity;
-  for (const [id, sum] of Object.entries(summariesById)) {
-    if (id === excludeId) continue;
-    if (sum.updatedAtMs > bestTs) {
-      bestTs = sum.updatedAtMs;
-      bestId = id;
-    }
-  }
-  return bestId;
-}
 
 export interface SessionStoreState {
-  summariesById: Record<string, SessionSummary>;
-  sessionIdsByBot: Record<string, string[]>;
-  transcriptsById: Record<string, SessionTranscript>;
+  activeBotId: string;
+  sessionIdByBot: Record<string, string>;
+  botIdBySessionId: Record<string, string>;
+  transcriptByBot: Record<string, SessionTranscript>;
   lruOrder: string[];
-  archivedSessions: SessionSummary[];
+  busyByBot: Record<string, boolean>;
+  unreadByBot: Record<string, true>;
+  loadingBotIds: Record<string, true>;
+  botLoadErrors: Record<string, string>;
+  loadingEarlierByBot: Record<string, true>;
+  loadEarlierErrorByBot: Record<string, string>;
+  archivesByBot: Record<string, HostArchivedSessionSummaryDto[]>;
+  archivedDetail: HostArchivedSessionDetailDto | null;
   pendingQuestions: HostPendingQuestionDto[];
-  pendingApprovals: HostPendingToolApprovalDto[];
-  activeSessionId: string;
-  draftBotId: string | null;
-  draftModelByBot: Record<string, { model: string; thinking: ThinkingLevel }>;
-  unreadSessionIds: Record<string, true>;
-  loadingSessionIds: Record<string, true>;
-  sessionLoadErrors: Record<string, string>;
-  loadingEarlierBySession: Record<string, true>;
-  loadEarlierErrorBySession: Record<string, string>;
-  pendingDeletes: PendingDeleteItem[];
   composerFocusTick: number;
   actionError: string | null;
   composerTextBySession: Record<string, string>;
@@ -380,94 +276,59 @@ export interface SessionStoreState {
   slashStatusBySession: Record<string, SlashCommandStatus>;
 
   clearActionError: () => void;
-  clearSlashStatus: (sessionId: string) => void;
-  startDraftSession: (botId: string) => void;
-  setDraftModel: (botId: string, model: string, thinking: ThinkingLevel) => void;
-
-  hydrateSessionLists: (
+  clearSlashStatus: (key: string) => void;
+  hydrateBots: (client: HostClient, bots: HostBotDto[], locale: "zh-CN" | "en") => Promise<void>;
+  syncBots: (bots: HostBotDto[], locale: "zh-CN" | "en", client?: HostClient) => void;
+  selectBot: (client: HostClient, botId: string, locale: "zh-CN" | "en") => Promise<void>;
+  loadBotSession: (
     client: HostClient,
-    bots: HostBotDto[],
-    locale: "zh-CN" | "en",
-  ) => Promise<void>;
-  refreshSessionLists: (client: HostClient, bots: HostBotDto[]) => Promise<void>;
-  loadSession: (
-    client: HostClient,
-    sessionId: string,
+    botId: string,
     locale: "zh-CN" | "en",
     reconcileRunId?: string,
   ) => Promise<void>;
   loadEarlierMessages: (
     client: HostClient,
-    sessionId: string,
-    locale: "zh-CN" | "en",
-  ) => Promise<number>;
-  patchSessionUsage: (sessionId: string, usage: HostUsageDto) => void;
-  loadArchivedSessions: (client: HostClient) => Promise<void>;
-  refreshQuestions: (client: HostClient) => Promise<void>;
-  refreshApprovals: (client: HostClient) => Promise<void>;
-  selectSession: (client: HostClient, sessionId: string, locale: "zh-CN" | "en") => Promise<void>;
-  createSession: (
-    client: HostClient,
     botId: string,
     locale: "zh-CN" | "en",
-    initialTitle?: string,
-    options?: { skipLoad?: boolean },
-  ) => Promise<string | null>;
-  forkSession: (
+  ) => Promise<number>;
+  resetBotSession: (client: HostClient, botId: string, locale: "zh-CN" | "en") => Promise<void>;
+  rewindBot: (
     client: HostClient,
-    sessionId: string,
+    botId: string,
+    beforeUserTurnIndex: number,
+    restoreText: string | undefined,
     locale: "zh-CN" | "en",
-    upToUserTurn?: number,
-  ) => Promise<string | null>;
-  rewindSessionTurn: (
-    client: HostClient,
-    sessionId: string,
-    options: {
-      turnIndex: number;
-      mode: "chat_only" | "files_only" | "files_and_chat";
-      checkpointId?: string;
-      restoreText?: string;
-      locale: "zh-CN" | "en";
-    },
   ) => Promise<boolean>;
-  renameSession: (client: HostClient, sessionId: string, title: string) => Promise<void>;
-  togglePinSession: (client: HostClient, sessionId: string, pinned: boolean) => Promise<void>;
-  toggleArchiveSession: (client: HostClient, sessionId: string, archived: boolean) => Promise<void>;
-  toggleMemoryExclude: (
+  loadBotArchives: (client: HostClient, botId: string) => Promise<void>;
+  openArchive: (client: HostClient, botId: string, archiveId: string) => Promise<void>;
+  closeArchive: () => void;
+  patchSessionUsage: (sessionId: string, usage: HostUsageDto) => void;
+  refreshQuestions: (client: HostClient) => Promise<void>;
+  updateBotModel: (
     client: HostClient,
-    sessionId: string,
-    excluded: boolean,
-  ) => Promise<void>;
-  deleteSession: (client: HostClient, sessionId: string) => Promise<void>;
-  scheduleDeleteSession: (client: HostClient, sessionId: string) => void;
-  undoDeleteSession: (sessionId: string) => void;
-  flushPendingDeletes: () => Promise<void>;
-  updateSessionModel: (
-    client: HostClient,
-    sessionId: string,
+    botId: string,
     model: string,
     thinking: ThinkingLevel,
     locale: "zh-CN" | "en",
     options?: { skipLoad?: boolean },
   ) => Promise<void>;
-  compactSession: (
+  compactBot: (
     client: HostClient,
-    sessionId: string,
+    botId: string,
     locale: "zh-CN" | "en",
   ) => Promise<{ ok: boolean; message?: string | null }>;
   setQueueForSession: (sessionId: string, queue: HostQueuedInputDto[]) => void;
   admitOptimisticUserInput: (sessionId: string, text: string, locale: "zh-CN" | "en") => void;
   removeQueuedInput: (
     client: HostClient,
-    sessionId: string,
+    botId: string,
     kind: "steer" | "follow_up",
     text: string,
   ) => Promise<void>;
-  promoteQueuedInput: (client: HostClient, sessionId: string, text: string) => Promise<void>;
+  promoteQueuedInput: (client: HostClient, botId: string, text: string) => Promise<void>;
   sendMessage: (
     client: HostClient,
     options: {
-      sessionId: string;
       botId: string;
       locale: "zh-CN" | "en";
       sendWhileRunning: "steer" | "queue";
@@ -475,1309 +336,931 @@ export interface SessionStoreState {
       attachments?: ComposerAttachment[];
     },
   ) => Promise<boolean>;
-  stopSession: (client: HostClient, sessionId: string) => Promise<void>;
-  retrySession: (client: HostClient, sessionId: string) => Promise<void>;
+  stopBot: (client: HostClient, botId: string) => Promise<void>;
+  retryBot: (client: HostClient, botId: string) => Promise<void>;
   answerQuestion: (
     client: HostClient,
     requestId: string,
     answers: QuestionAnswerInput[],
   ) => Promise<void>;
   dismissQuestion: (client: HostClient, requestId: string) => Promise<void>;
-  resolveToolApproval: (
-    client: HostClient,
-    approvalId: string,
-    decision: ToolApprovalDecision,
-    note?: string,
-  ) => Promise<void>;
   resumeInterruptedRun: (
     client: HostClient,
-    sessionId: string,
+    botId: string,
     locale: "zh-CN" | "en",
   ) => Promise<void>;
-  dismissInterruptedRun: (client: HostClient, sessionId: string) => Promise<void>;
-  setComposerText: (sessionId: string, value: string) => void;
-  setQuotedText: (sessionId: string, value: string | null) => void;
-  addElementComment: (sessionId: string, item: BrowserElementComment) => void;
-  removeElementComment: (sessionId: string, commentId: string) => void;
-  clearElementComments: (sessionId: string) => void;
-  setSessionBusy: (sessionId: string, busy: boolean) => void;
-  markSessionUnread: (sessionId: string) => void;
-  clearSessionUnread: (sessionId: string) => void;
+  dismissInterruptedRun: (client: HostClient, botId: string) => Promise<void>;
+  setComposerText: (key: string, value: string) => void;
+  setQuotedText: (key: string, value: string | null) => void;
+  addElementComment: (key: string, item: BrowserElementComment) => void;
+  removeElementComment: (key: string, commentId: string) => void;
+  clearElementComments: (key: string) => void;
+  setBotBusy: (botId: string, busy: boolean) => void;
+  markBotUnread: (botId: string) => void;
+  clearBotUnread: (botId: string) => void;
   requestComposerFocus: () => void;
   reset: () => void;
 }
 
-function mapSummary(dto: HostSessionSummaryDto, botId: string): SessionSummary {
-  return {
-    id: dto.id,
-    botId,
-    title: dto.title || "",
-    updatedAtMs: dto.updatedAt,
-    cwd: dto.cwd,
-    pinned: dto.pinned,
-    archived: dto.archived,
-    memoryExcluded: dto.memoryExcluded,
-    busy: dto.busy,
-    worktreeId: dto.worktreeId ?? null,
-    worktreeBranch: dto.worktreeBranch ?? null,
-  };
-}
-
 export const useSessionStore = create<SessionStoreState>((set, get) => {
   const setSlashStatus = (
-    sessionId: string,
+    key: string,
     status: SlashCommandStatus,
     autoClearMs?: number,
   ) => {
-    const prevTimer = slashStatusTimers.get(sessionId);
+    const prevTimer = slashStatusTimers.get(key);
     if (prevTimer) {
       clearTimeout(prevTimer);
-      slashStatusTimers.delete(sessionId);
+      slashStatusTimers.delete(key);
     }
     set((s) => ({
-      slashStatusBySession: { ...s.slashStatusBySession, [sessionId]: status },
+      slashStatusBySession: { ...s.slashStatusBySession, [key]: status },
     }));
     if (autoClearMs && autoClearMs > 0) {
       const timer = setTimeout(() => {
-        slashStatusTimers.delete(sessionId);
-        get().clearSlashStatus(sessionId);
+        slashStatusTimers.delete(key);
+        get().clearSlashStatus(key);
       }, autoClearMs);
-      slashStatusTimers.set(sessionId, timer);
-    }
-  };
-
-  const restoreDeletedRecord = (
-    s: SessionStoreState,
-    rec: {
-      summary: SessionSummary;
-      transcript?: SessionTranscript;
-      wasArchived: boolean;
-    },
-    actionError: string | null,
-    activateRestored: boolean,
-  ): Partial<SessionStoreState> => {
-    const sid = rec.summary.id;
-    const baseState: Partial<SessionStoreState> = {
-      pendingDeletes: s.pendingDeletes.filter((item) => item.id !== sid),
-      actionError,
-    };
-    if (rec.wasArchived) {
-      const exists = s.archivedSessions.some((x) => x.id === sid);
-      return {
-        ...baseState,
-        archivedSessions: exists ? s.archivedSessions : [rec.summary, ...s.archivedSessions],
-      };
-    }
-    const nextSummaries = { ...s.summariesById, [sid]: rec.summary };
-    const existingIds = s.sessionIdsByBot[rec.summary.botId] ?? [];
-    const nextBotIds = existingIds.includes(sid) ? existingIds : [sid, ...existingIds];
-    const nextByBot = { ...s.sessionIdsByBot, [rec.summary.botId]: nextBotIds };
-    const nextCache = rec.transcript
-      ? { ...s.transcriptsById, [sid]: rec.transcript }
-      : s.transcriptsById;
-    const nextLru = rec.transcript ? touchLru(s.lruOrder, sid) : s.lruOrder;
-    const shouldActivate = activateRestored || !s.activeSessionId;
-    const nextActive = shouldActivate ? sid : s.activeSessionId;
-    if (shouldActivate) saveStoredSessionId(sid);
-    return {
-      ...baseState,
-      summariesById: nextSummaries,
-      sessionIdsByBot: nextByBot,
-      transcriptsById: nextCache,
-      lruOrder: nextLru,
-      activeSessionId: nextActive,
-      draftBotId: nextActive ? null : s.draftBotId,
-    };
-  };
-
-  const commitPendingDelete = async (sessionId: string): Promise<void> => {
-    const rec = pendingDeleteRecords.get(sessionId);
-    if (!rec) return;
-    pendingDeleteRecords.delete(sessionId);
-    clearTimeout(rec.timer);
-    set((s) => ({
-      pendingDeletes: s.pendingDeletes.filter((item) => item.id !== sessionId),
-    }));
-    try {
-      await rec.client.deleteSession(sessionId);
-      useStreamStore.getState().clearRun(sessionId);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to delete session";
-      set((s) => restoreDeletedRecord(s, rec, msg, false));
+      slashStatusTimers.set(key, timer);
     }
   };
 
   return {
-  summariesById: {},
-  sessionIdsByBot: {},
-  transcriptsById: {},
-  lruOrder: [],
-  archivedSessions: [],
-  pendingQuestions: [],
-  pendingApprovals: [],
-  activeSessionId: loadStoredSessionId(),
-  draftBotId: loadStoredDraftBotId(),
-  draftModelByBot: loadStoredDraftModels(),
-  unreadSessionIds: {},
-  loadingSessionIds: {},
-  sessionLoadErrors: {},
-  loadingEarlierBySession: {},
-  loadEarlierErrorBySession: {},
-  pendingDeletes: [],
-  composerFocusTick: 0,
-  actionError: null,
-  composerTextBySession: loadStoredComposerDrafts(),
-  quotedTextBySession: {},
-  elementCommentsBySession: {},
-  slashStatusBySession: {},
+    activeBotId: loadStoredBotId(),
+    sessionIdByBot: {},
+    botIdBySessionId: {},
+    transcriptByBot: {},
+    lruOrder: [],
+    busyByBot: {},
+    unreadByBot: {},
+    loadingBotIds: {},
+    botLoadErrors: {},
+    loadingEarlierByBot: {},
+    loadEarlierErrorByBot: {},
+    archivesByBot: {},
+    archivedDetail: null,
+    pendingQuestions: [],
+    composerFocusTick: 0,
+    actionError: null,
+    composerTextBySession: loadStoredComposerDrafts(),
+    quotedTextBySession: {},
+    elementCommentsBySession: {},
+    slashStatusBySession: {},
 
-  clearActionError: () => set({ actionError: null }),
+    clearActionError: () => set({ actionError: null }),
 
-  clearSlashStatus: (sessionId) => {
-    const prevTimer = slashStatusTimers.get(sessionId);
-    if (prevTimer) {
-      clearTimeout(prevTimer);
-      slashStatusTimers.delete(sessionId);
-    }
-    set((s) => {
-      if (!s.slashStatusBySession[sessionId]) return s;
-      const next = { ...s.slashStatusBySession };
-      delete next[sessionId];
-      return { slashStatusBySession: next };
-    });
-  },
-
-  startDraftSession: (botId) => {
-    useBotStore.getState().setBotCollapsed(botId, false);
-    saveStoredDraftBotId(botId);
-    set((s) => ({
-      activeSessionId: "",
-      draftBotId: botId,
-      actionError: null,
-      composerFocusTick: s.composerFocusTick + 1,
-    }));
-  },
-
-  setDraftModel: (botId, model, thinking) => {
-    set((s) => {
-      const next = {
-        ...s.draftModelByBot,
-        [botId]: { model, thinking },
-      };
-      saveStoredDraftModels(next);
-      return { draftModelByBot: next };
-    });
-  },
-
-  hydrateSessionLists: async (client, bots, locale) => {
-    const results = await Promise.all(
-      bots.map(async (b) => {
-        const list = await client.listSessions(b.id).catch(() => [] as HostSessionSummaryDto[]);
-        return { botId: b.id, list: list.filter((x) => !x.archived) };
-      }),
-    );
-
-    const summariesById: Record<string, SessionSummary> = {};
-    const sessionIdsByBot: Record<string, string[]> = {};
-
-    for (const { botId, list } of results) {
-      sessionIdsByBot[botId] = list.map((s) => s.id);
-      for (const dto of list) {
-        summariesById[dto.id] = mapSummary(dto, botId);
+    clearSlashStatus: (key) => {
+      const prevTimer = slashStatusTimers.get(key);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        slashStatusTimers.delete(key);
       }
-    }
-
-    const allIds = Object.keys(summariesById);
-    let targetId = get().activeSessionId;
-    let draftBotId: string | null = null;
-    if (!targetId || !summariesById[targetId]) {
-      if (allIds.length > 0) {
-        targetId = allIds[0];
-      } else if (bots.length > 0) {
-        targetId = "";
-        draftBotId = bots[0].id;
-      }
-    }
-
-    if (targetId) {
-      saveStoredSessionId(targetId);
-    }
-    set({ summariesById, sessionIdsByBot, activeSessionId: targetId, draftBotId });
-    if (targetId) {
-      void get().loadSession(client, targetId, locale);
-    }
-    void get().refreshQuestions(client);
-  },
-
-  refreshSessionLists: async (client, bots) => {
-    const seq = ++refreshSeq;
-    const results = await Promise.all(
-      bots.map(async (b) => {
-        try {
-          const list = await client.listSessions(b.id);
-          return {
-            botId: b.id,
-            ok: true as const,
-            list: list.filter((x) => !x.archived && !pendingDeleteRecords.has(x.id)),
-          };
-        } catch {
-          return { botId: b.id, ok: false as const, list: [] as HostSessionSummaryDto[] };
-        }
-      }),
-    );
-    if (seq !== refreshSeq) return;
-    set((s) => {
-      const summariesById: Record<string, SessionSummary> = {};
-      const sessionIdsByBot: Record<string, string[]> = {};
-      for (const { botId, ok, list } of results) {
-        if (ok) {
-          sessionIdsByBot[botId] = list.map((item) => item.id);
-          for (const dto of list) {
-            summariesById[dto.id] = mapSummary(dto, botId);
-          }
-        } else {
-          const prevIds = (s.sessionIdsByBot[botId] ?? []).filter(
-            (id) => !pendingDeleteRecords.has(id),
-          );
-          sessionIdsByBot[botId] = prevIds;
-          for (const id of prevIds) {
-            const prevSum = s.summariesById[id];
-            if (prevSum) summariesById[id] = prevSum;
-          }
-        }
-      }
-      const validBotIds = new Set(bots.map((b) => b.id));
-      const nowMs = Date.now();
-      for (const [recentId, createdMs] of recentlyCreatedAt.entries()) {
-        if (nowMs - createdMs > RECENTLY_CREATED_TTL_MS) {
-          recentlyCreatedAt.delete(recentId);
-        } else if (!summariesById[recentId] && s.summariesById[recentId]) {
-          const prevSum = s.summariesById[recentId];
-          if (!pendingDeleteRecords.has(recentId) && validBotIds.has(prevSum.botId)) {
-            summariesById[recentId] = prevSum;
-            const prevList = sessionIdsByBot[prevSum.botId] ?? [];
-            if (!prevList.includes(recentId)) {
-              sessionIdsByBot[prevSum.botId] = [recentId, ...prevList];
-            }
-          }
-        }
-      }
-      const curActive = s.activeSessionId;
-      if (!curActive && s.draftBotId) {
-        if (validBotIds.has(s.draftBotId)) {
-          return { summariesById, sessionIdsByBot };
-        }
-        const fallbackId = pickMostRecentFallbackSessionId(summariesById);
-        if (fallbackId) {
-          saveStoredSessionId(fallbackId);
-          return { summariesById, sessionIdsByBot, activeSessionId: fallbackId, draftBotId: null };
-        }
-        return { summariesById, sessionIdsByBot, activeSessionId: "", draftBotId: bots[0]?.id ?? null };
-      }
-      if (curActive && summariesById[curActive]) {
-        return { summariesById, sessionIdsByBot, activeSessionId: curActive };
-      }
-      const fallbackId = pickMostRecentFallbackSessionId(summariesById);
-      if (fallbackId) {
-        saveStoredSessionId(fallbackId);
-        return { summariesById, sessionIdsByBot, activeSessionId: fallbackId, draftBotId: null };
-      }
-      saveStoredSessionId("");
-      return { summariesById, sessionIdsByBot, activeSessionId: "", draftBotId: bots[0]?.id ?? null };
-    });
-  },
-
-  loadSession: async (client, sessionId, locale, reconcileRunId) => {
-    const existing = inFlightLoads.get(sessionId);
-    if (existing) {
-      const prev = pendingLoads.get(sessionId);
-      pendingLoads.set(sessionId, {
-        locale,
-        reconcileRunId: reconcileRunId ?? prev?.reconcileRunId,
-      });
-      return existing;
-    }
-
-    const promise = (async () => {
       set((s) => {
-        const nextErrors = { ...s.sessionLoadErrors };
-        delete nextErrors[sessionId];
+        if (!s.slashStatusBySession[key]) return s;
+        const next = { ...s.slashStatusBySession };
+        delete next[key];
+        return { slashStatusBySession: next };
+      });
+    },
+
+    hydrateBots: async (client, bots, locale) => {
+      const nextBusy: Record<string, boolean> = {};
+      for (const b of bots) {
+        if (typeof b.busy === "boolean") {
+          nextBusy[b.id] = b.busy;
+        }
+      }
+      let targetBotId = get().activeBotId;
+      if (!targetBotId || !bots.some((b) => b.id === targetBotId)) {
+        targetBotId = bots.find((b) => b.isHome)?.id ?? bots[0]?.id ?? "";
+      }
+      saveStoredBotId(targetBotId);
+      set((s) => ({
+        activeBotId: targetBotId,
+        busyByBot: { ...nextBusy, ...s.busyByBot },
+      }));
+      await Promise.all([
+        targetBotId ? get().loadBotSession(client, targetBotId, locale) : Promise.resolve(),
+        targetBotId ? useBotStore.getState().loadBotCommands(client, targetBotId) : Promise.resolve(),
+        get().refreshQuestions(client),
+      ]);
+    },
+
+    syncBots: (bots, locale, client) => {
+      const curActive = get().activeBotId;
+      const valid = new Set(bots.map((b) => b.id));
+      let nextActive = curActive;
+      if (!nextActive || !valid.has(nextActive)) {
+        nextActive = bots.find((b) => b.isHome)?.id ?? bots[0]?.id ?? "";
+      }
+      if (nextActive !== curActive) {
+        saveStoredBotId(nextActive);
+      }
+      set((s) => {
+        const nextSessionIdByBot: Record<string, string> = {};
+        const nextBotIdBySessionId: Record<string, string> = {};
+        for (const [bId, sId] of Object.entries(s.sessionIdByBot)) {
+          if (valid.has(bId)) {
+            nextSessionIdByBot[bId] = sId;
+            nextBotIdBySessionId[sId] = bId;
+          }
+        }
+        const nextTranscriptByBot: Record<string, SessionTranscript> = {};
+        for (const [bId, tr] of Object.entries(s.transcriptByBot)) {
+          if (valid.has(bId)) {
+            nextTranscriptByBot[bId] = tr;
+            nextBotIdBySessionId[tr.sessionId] = bId;
+          }
+        }
+        const nextLruOrder = s.lruOrder.filter((bId) => valid.has(bId));
+        const nextBusy: Record<string, boolean> = {};
+        for (const [bId, busy] of Object.entries(s.busyByBot)) {
+          if (valid.has(bId)) nextBusy[bId] = busy;
+        }
+        for (const b of bots) {
+          if (typeof b.busy === "boolean" && nextBusy[b.id] === undefined) {
+            nextBusy[b.id] = b.busy;
+          }
+        }
+        const nextUnread: Record<string, true> = {};
+        for (const bId of Object.keys(s.unreadByBot)) {
+          if (valid.has(bId)) nextUnread[bId] = true;
+        }
+        const nextArchives: Record<string, HostArchivedSessionSummaryDto[]> = {};
+        for (const [bId, list] of Object.entries(s.archivesByBot)) {
+          if (valid.has(bId)) nextArchives[bId] = list;
+        }
         return {
-          loadingSessionIds: { ...s.loadingSessionIds, [sessionId]: true },
-          sessionLoadErrors: nextErrors,
+          activeBotId: nextActive,
+          sessionIdByBot: nextSessionIdByBot,
+          botIdBySessionId: nextBotIdBySessionId,
+          transcriptByBot: nextTranscriptByBot,
+          lruOrder: nextLruOrder,
+          busyByBot: nextBusy,
+          unreadByBot: nextUnread,
+          archivesByBot: nextArchives,
         };
       });
-      try {
-        const existingTranscript = get().transcriptsById[sessionId];
-        const limit =
-          existingTranscript && existingTranscript.turns.length > DEFAULT_SESSION_PAGE_SIZE
-            ? Math.min(5000, existingTranscript.turns.length + 10)
-            : DEFAULT_SESSION_PAGE_SIZE;
-        const detail = await client.getSession(sessionId, { limit });
+      if (client && nextActive && nextActive !== curActive) {
+        void get().loadBotSession(client, nextActive, locale);
+        void useBotStore.getState().loadBotCommands(client, nextActive);
+      }
+    },
 
-        const serverTurns: ChatTurn[] = detail.messages
-          .filter((m) => !m.streaming)
-          .map((m) => mapHostMessageToTurn(m, locale));
-        const liveNow = useStreamStore.getState().activeBySession[sessionId];
-        const preserveOptimistic =
-          !reconcileRunId &&
-          Boolean(
-            (detail.busy && liveNow?.streaming) ||
-              liveNow?.runId.startsWith("pending-") ||
-              inFlightSends.has(sessionId),
-          );
-        const latestExisting = get().transcriptsById[sessionId];
-        const turns = mergeOptimisticTurns(serverTurns, latestExisting?.turns, preserveOptimistic);
-
-        const model =
-          detail.model?.providerId && detail.model?.modelId
-            ? `${detail.model.providerId}/${detail.model.modelId}`
-            : latestExisting?.model;
-        const thinking = detail.model?.thinkingLevel
-          ? normalizeThinkingLevel(detail.model.thinkingLevel)
-          : latestExisting?.thinking;
-
-        const transcript: SessionTranscript = {
-          sessionId,
-          turns,
-          model,
-          thinking,
-          usage: detail.usage ?? null,
-          contextPercent: computeContextPercent(detail.usage),
-          queuedInputs: detail.queuedInputs ?? [],
-          pendingQuestion: detail.pendingQuestion ?? null,
-          pendingApprovals: detail.pendingApprovals ?? [],
-          interruptedRun: detail.interruptedRun ?? null,
-          interruptedApprovals: detail.interruptedApprovals ?? [],
-          totalMessages: Math.max(detail.totalMessages ?? 0, turns.length),
-          hasMore: Boolean(detail.hasMore),
-          nextBefore: detail.nextBefore ?? null,
-          userTurnOffset: detail.userTurnOffset ?? 0,
-          loadedAt: Date.now(),
+    selectBot: async (client, botId, locale) => {
+      saveStoredBotId(botId);
+      set((s) => {
+        const nextOrder = s.transcriptByBot[botId] ? touchLru(s.lruOrder, botId) : s.lruOrder;
+        const nextUnread = { ...s.unreadByBot };
+        delete nextUnread[botId];
+        return {
+          activeBotId: botId,
+          archivedDetail: null,
+          lruOrder: nextOrder,
+          unreadByBot: nextUnread,
+          composerFocusTick: s.composerFocusTick + 1,
         };
+      });
+      await Promise.all([
+        get().loadBotSession(client, botId, locale),
+        useBotStore.getState().loadBotCommands(client, botId),
+      ]);
+    },
 
+    loadBotSession: async (client, botId, locale, reconcileRunId) => {
+      const existing = inFlightLoads.get(botId);
+      if (existing) {
+        const prev = pendingLoads.get(botId);
+        pendingLoads.set(botId, {
+          locale,
+          reconcileRunId: reconcileRunId ?? prev?.reconcileRunId,
+        });
+        return existing;
+      }
+
+      const promise = (async () => {
         set((s) => {
-          const curExisting = s.transcriptsById[sessionId];
-          const curLive = useStreamStore.getState().activeBySession[sessionId];
-          const keepOptimistic =
+          const nextErrors = { ...s.botLoadErrors };
+          delete nextErrors[botId];
+          return {
+            loadingBotIds: { ...s.loadingBotIds, [botId]: true },
+            botLoadErrors: nextErrors,
+          };
+        });
+        try {
+          const existingTranscript = get().transcriptByBot[botId];
+          const limit =
+            existingTranscript && existingTranscript.turns.length > DEFAULT_SESSION_PAGE_SIZE
+              ? Math.min(5000, existingTranscript.turns.length + 10)
+              : DEFAULT_SESSION_PAGE_SIZE;
+          const detail = await client.getBotSession(botId, { limit });
+          const sessionId = detail.sessionId;
+
+          const serverTurns: ChatTurn[] = detail.messages
+            .filter((m) => !m.streaming)
+            .map((m) => mapHostMessageToTurn(m, locale));
+          const liveNow = useStreamStore.getState().activeBySession[sessionId];
+          const preserveOptimistic =
             !reconcileRunId &&
             Boolean(
-              (detail.busy && curLive?.streaming) ||
-                curLive?.runId.startsWith("pending-") ||
-                inFlightSends.has(sessionId),
+              (detail.busy && liveNow?.streaming) ||
+                liveNow?.runId.startsWith("pending-") ||
+                inFlightSends.has(botId),
             );
-          const mergedTurns = mergeOptimisticTurns(serverTurns, curExisting?.turns, keepOptimistic);
-          const finalTranscript: SessionTranscript =
-            mergedTurns === transcript.turns
-              ? transcript
-              : {
-                  ...transcript,
-                  turns: mergedTurns,
-                  totalMessages: Math.max(transcript.totalMessages ?? 0, mergedTurns.length),
-                };
-          const nextOrder = touchLru(s.lruOrder, sessionId);
-          const evicted = evictTranscriptLru(
-            { ...s.transcriptsById, [sessionId]: finalTranscript },
-            nextOrder,
-            s.activeSessionId,
-          );
-          const prevSum = s.summariesById[sessionId];
-          const nextLoading = { ...s.loadingSessionIds };
-          delete nextLoading[sessionId];
-          const nextErrors = { ...s.sessionLoadErrors };
-          delete nextErrors[sessionId];
-          return {
-            ...evicted,
-            loadingSessionIds: nextLoading,
-            sessionLoadErrors: nextErrors,
-            summariesById: prevSum
-              ? {
-                  ...s.summariesById,
-                  [sessionId]: {
-                    ...prevSum,
-                    title: detail.title || prevSum.title,
-                    busy: detail.busy,
-                    cwd: detail.cwd || prevSum.cwd,
-                    worktreeId: detail.worktreeId ?? prevSum.worktreeId,
-                    worktreeBranch: detail.worktreeBranch ?? prevSum.worktreeBranch,
-                  },
-                }
-              : s.summariesById,
-          };
-        });
+          const latestExisting = get().transcriptByBot[botId];
+          const turns = mergeOptimisticTurns(serverTurns, latestExisting?.turns, preserveOptimistic);
 
-        if (reconcileRunId) {
-          useStreamStore.getState().clearRun(sessionId, reconcileRunId);
-        } else if (!detail.busy) {
-          const live = useStreamStore.getState().activeBySession[sessionId];
-          if (live && !live.runId.startsWith("pending-") && !inFlightSends.has(sessionId)) {
-            useStreamStore.getState().clearRun(sessionId);
+          const model =
+            detail.model?.providerId && detail.model?.modelId
+              ? `${detail.model.providerId}/${detail.model.modelId}`
+              : latestExisting?.model;
+          const thinking = detail.model?.thinkingLevel
+            ? normalizeThinkingLevel(detail.model.thinkingLevel)
+            : latestExisting?.thinking;
+
+          const transcript: SessionTranscript = {
+            sessionId,
+            botId,
+            turns,
+            model,
+            thinking,
+            usage: detail.usage ?? null,
+            contextPercent: computeContextPercent(detail.usage),
+            queuedInputs: detail.queuedInputs ?? [],
+            pendingQuestion: detail.pendingQuestion ?? null,
+            interruptedRun: detail.interruptedRun ?? null,
+            totalMessages: Math.max(detail.totalMessages ?? 0, turns.length),
+            hasMore: Boolean(detail.hasMore),
+            nextBefore: detail.nextBefore ?? null,
+            userTurnOffset: detail.userTurnOffset ?? 0,
+            loadedAt: Date.now(),
+          };
+
+          set((s) => {
+            const curExisting = s.transcriptByBot[botId];
+            const curLive = useStreamStore.getState().activeBySession[sessionId];
+            const keepOptimistic =
+              !reconcileRunId &&
+              Boolean(
+                (detail.busy && curLive?.streaming) ||
+                  curLive?.runId.startsWith("pending-") ||
+                  inFlightSends.has(botId),
+              );
+            const mergedTurns = mergeOptimisticTurns(
+              serverTurns,
+              curExisting?.turns,
+              keepOptimistic,
+            );
+            const finalTranscript: SessionTranscript =
+              mergedTurns === transcript.turns
+                ? transcript
+                : {
+                    ...transcript,
+                    turns: mergedTurns,
+                    totalMessages: Math.max(transcript.totalMessages ?? 0, mergedTurns.length),
+                  };
+            const nextOrder = touchLru(s.lruOrder, botId);
+            const evicted = evictTranscriptLru(
+              { ...s.transcriptByBot, [botId]: finalTranscript },
+              nextOrder,
+              s.activeBotId,
+            );
+            const nextLoading = { ...s.loadingBotIds };
+            delete nextLoading[botId];
+            const nextErrors = { ...s.botLoadErrors };
+            delete nextErrors[botId];
+            const nextBotBySession = { ...s.botIdBySessionId, [sessionId]: botId };
+            return {
+              ...evicted,
+              sessionIdByBot: { ...s.sessionIdByBot, [botId]: sessionId },
+              botIdBySessionId: nextBotBySession,
+              busyByBot: { ...s.busyByBot, [botId]: Boolean(detail.busy) },
+              loadingBotIds: nextLoading,
+              botLoadErrors: nextErrors,
+            };
+          });
+
+          if (reconcileRunId) {
+            useStreamStore.getState().clearRun(sessionId, reconcileRunId);
+          } else if (!detail.busy) {
+            const live = useStreamStore.getState().activeBySession[sessionId];
+            if (live && !live.runId.startsWith("pending-") && !inFlightSends.has(botId)) {
+              useStreamStore.getState().clearRun(sessionId);
+            }
+          } else if (detail.busy && detail.activeRunSnapshot) {
+            useStreamStore.getState().hydrateFromSnapshot(sessionId, detail.activeRunSnapshot);
           }
-        } else if (detail.busy && detail.activeRunSnapshot) {
-          useStreamStore.getState().hydrateFromSnapshot(sessionId, detail.activeRunSnapshot);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Failed to load bot session";
+          set((s) => {
+            const nextLoading = { ...s.loadingBotIds };
+            delete nextLoading[botId];
+            return {
+              loadingBotIds: nextLoading,
+              botLoadErrors: { ...s.botLoadErrors, [botId]: msg },
+            };
+          });
+        } finally {
+          inFlightLoads.delete(botId);
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to load session";
+      })();
+
+      inFlightLoads.set(botId, promise);
+      await promise;
+
+      const queued = pendingLoads.get(botId);
+      if (queued) {
+        pendingLoads.delete(botId);
+        await get().loadBotSession(client, botId, queued.locale, queued.reconcileRunId);
+      }
+    },
+
+    loadEarlierMessages: async (client, botId, locale) => {
+      const curState = get();
+      if (curState.loadingEarlierByBot[botId]) return 0;
+      const current = curState.transcriptByBot[botId];
+      if (!current || !current.hasMore || current.nextBefore == null) return 0;
+
+      set((s) => {
+        const nextErr = { ...s.loadEarlierErrorByBot };
+        delete nextErr[botId];
+        return {
+          loadingEarlierByBot: { ...s.loadingEarlierByBot, [botId]: true },
+          loadEarlierErrorByBot: nextErr,
+        };
+      });
+
+      try {
+        const detail = await client.getBotSession(botId, {
+          limit: DEFAULT_SESSION_PAGE_SIZE,
+          before: current.nextBefore,
+        });
+        const olderTurns = detail.messages
+          .filter((m) => !m.streaming)
+          .map((m) => mapHostMessageToTurn(m, locale));
+
+        let addedCount = 0;
         set((s) => {
-          const nextLoading = { ...s.loadingSessionIds };
-          delete nextLoading[sessionId];
+          const latest = s.transcriptByBot[botId];
+          if (!latest) {
+            const nextLoad = { ...s.loadingEarlierByBot };
+            delete nextLoad[botId];
+            return { loadingEarlierByBot: nextLoad };
+          }
+          const existingIds = new Set(latest.turns.map((t) => t.id));
+          const uniqueOlder = olderTurns.filter((t) => !existingIds.has(t.id));
+          addedCount = uniqueOlder.length;
+          const nextLoad = { ...s.loadingEarlierByBot };
+          delete nextLoad[botId];
           return {
-            loadingSessionIds: nextLoading,
-            sessionLoadErrors: { ...s.sessionLoadErrors, [sessionId]: msg },
+            loadingEarlierByBot: nextLoad,
+            transcriptByBot: {
+              ...s.transcriptByBot,
+              [botId]: {
+                ...latest,
+                turns: [...uniqueOlder, ...latest.turns],
+                totalMessages: detail.totalMessages ?? latest.totalMessages,
+                hasMore: Boolean(detail.hasMore),
+                nextBefore: detail.nextBefore ?? null,
+                userTurnOffset: detail.userTurnOffset ?? 0,
+              },
+            },
           };
         });
-      } finally {
-        inFlightLoads.delete(sessionId);
+        return addedCount;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to load earlier messages";
+        set((s) => {
+          const nextLoad = { ...s.loadingEarlierByBot };
+          delete nextLoad[botId];
+          return {
+            loadingEarlierByBot: nextLoad,
+            loadEarlierErrorByBot: { ...s.loadEarlierErrorByBot, [botId]: msg },
+          };
+        });
+        return 0;
       }
-    })();
+    },
 
-    inFlightLoads.set(sessionId, promise);
-    await promise;
-
-    const queued = pendingLoads.get(sessionId);
-    if (queued) {
-      pendingLoads.delete(sessionId);
-      await get().loadSession(client, sessionId, queued.locale, queued.reconcileRunId);
-    }
-  },
-
-  loadEarlierMessages: async (client, sessionId, locale) => {
-    const curState = get();
-    if (curState.loadingEarlierBySession[sessionId]) return 0;
-    const current = curState.transcriptsById[sessionId];
-    if (!current || !current.hasMore || current.nextBefore == null) return 0;
-
-    set((s) => {
-      const nextErr = { ...s.loadEarlierErrorBySession };
-      delete nextErr[sessionId];
-      return {
-        loadingEarlierBySession: { ...s.loadingEarlierBySession, [sessionId]: true },
-        loadEarlierErrorBySession: nextErr,
-      };
-    });
-
-    try {
-      const detail = await client.getSession(sessionId, {
-        limit: DEFAULT_SESSION_PAGE_SIZE,
-        before: current.nextBefore,
-      });
-      const olderTurns = detail.messages
-        .filter((m) => !m.streaming)
-        .map((m) => mapHostMessageToTurn(m, locale));
-
-      let addedCount = 0;
-      set((s) => {
-        const latest = s.transcriptsById[sessionId];
-        if (!latest) {
-          const nextLoad = { ...s.loadingEarlierBySession };
-          delete nextLoad[sessionId];
-          return { loadingEarlierBySession: nextLoad };
+    resetBotSession: async (client, botId, locale) => {
+      set({ actionError: null });
+      const oldSessionId = get().sessionIdByBot[botId];
+      try {
+        const res = await client.resetBotSession(botId);
+        if (oldSessionId) {
+          useStreamStore.getState().clearRun(oldSessionId);
         }
-        const existingIds = new Set(latest.turns.map((t) => t.id));
-        const uniqueOlder = olderTurns.filter((t) => !existingIds.has(t.id));
-        addedCount = uniqueOlder.length;
-        const nextLoad = { ...s.loadingEarlierBySession };
-        delete nextLoad[sessionId];
+        set((s) => {
+          const prevTr = s.transcriptByBot[botId];
+          const emptyTr: SessionTranscript = {
+            sessionId: res.newSessionId,
+            botId,
+            turns: [],
+            model: prevTr?.model,
+            thinking: prevTr?.thinking,
+            usage: null,
+            contextPercent: 0,
+            queuedInputs: [],
+            pendingQuestion: null,
+            interruptedRun: null,
+            totalMessages: 0,
+            hasMore: false,
+            nextBefore: null,
+            userTurnOffset: 0,
+            loadedAt: Date.now(),
+          };
+          return {
+            sessionIdByBot: { ...s.sessionIdByBot, [botId]: res.newSessionId },
+            botIdBySessionId: { ...s.botIdBySessionId, [res.newSessionId]: botId },
+            transcriptByBot: { ...s.transcriptByBot, [botId]: emptyTr },
+            busyByBot: { ...s.busyByBot, [botId]: false },
+            archivedDetail: null,
+          };
+        });
+        await Promise.all([
+          get().loadBotSession(client, botId, locale),
+          get().loadBotArchives(client, botId),
+        ]);
+      } catch (err) {
+        set({
+          actionError: err instanceof Error ? err.message : "Failed to reset session",
+        });
+      }
+    },
+
+    rewindBot: async (client, botId, beforeUserTurnIndex, restoreText, locale) => {
+      set({ actionError: null });
+      try {
+        await client.rewindBot(botId, beforeUserTurnIndex);
+        const sid = get().sessionIdByBot[botId];
+        if (sid) {
+          useStreamStore.getState().clearRun(sid);
+        }
+        await get().loadBotSession(client, botId, locale);
+        if (restoreText) {
+          set((s) => ({
+            composerTextBySession: {
+              ...s.composerTextBySession,
+              [botId]: restoreText,
+            },
+            composerFocusTick: s.composerFocusTick + 1,
+          }));
+        }
+        return true;
+      } catch (err) {
+        set({
+          actionError: err instanceof Error ? err.message : "Failed to rewind conversation",
+        });
+        return false;
+      }
+    },
+
+    loadBotArchives: async (client, botId) => {
+      try {
+        const list = await client.listBotArchives(botId);
+        set((s) => ({
+          archivesByBot: { ...s.archivesByBot, [botId]: list },
+        }));
+      } catch {
+        void 0;
+      }
+    },
+
+    openArchive: async (client, botId, archiveId) => {
+      set({ actionError: null });
+      try {
+        const detail = await client.getBotArchive(botId, archiveId);
+        set({ archivedDetail: detail });
+      } catch (err) {
+        set({
+          actionError: err instanceof Error ? err.message : "Failed to load archived session",
+        });
+      }
+    },
+
+    closeArchive: () => set({ archivedDetail: null }),
+
+    patchSessionUsage: (sessionId, usage) => {
+      set((s) => {
+        const botId = s.botIdBySessionId[sessionId];
+        if (!botId) return s;
+        const tr = s.transcriptByBot[botId];
+        if (!tr) return s;
         return {
-          loadingEarlierBySession: nextLoad,
-          transcriptsById: {
-            ...s.transcriptsById,
-            [sessionId]: {
-              ...latest,
-              turns: [...uniqueOlder, ...latest.turns],
-              totalMessages: detail.totalMessages ?? latest.totalMessages,
-              hasMore: Boolean(detail.hasMore),
-              nextBefore: detail.nextBefore ?? null,
-              userTurnOffset: detail.userTurnOffset ?? 0,
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [botId]: {
+              ...tr,
+              usage,
+              contextPercent: computeContextPercent(usage),
             },
           },
         };
       });
-      return addedCount;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load earlier messages";
+    },
+
+    refreshQuestions: async (client) => {
+      let list: HostPendingQuestionDto[];
+      try {
+        list = await client.listQuestions();
+      } catch {
+        return;
+      }
+      const bySession = new Map(list.map((q) => [q.sessionId, q]));
       set((s) => {
-        const nextLoad = { ...s.loadingEarlierBySession };
-        delete nextLoad[sessionId];
-        return {
-          loadingEarlierBySession: nextLoad,
-          loadEarlierErrorBySession: { ...s.loadEarlierErrorBySession, [sessionId]: msg },
-        };
-      });
-      return 0;
-    }
-  },
-
-  patchSessionUsage: (sessionId, usage) => {
-    set((s) => {
-      const tr = s.transcriptsById[sessionId];
-      if (!tr) return s;
-      return {
-        transcriptsById: {
-          ...s.transcriptsById,
-          [sessionId]: {
-            ...tr,
-            usage,
-            contextPercent: computeContextPercent(usage),
-          },
-        },
-      };
-    });
-  },
-
-  loadArchivedSessions: async (client) => {
-    const list = await client.listArchivedSessions().catch(() => [] as HostSessionSummaryDto[]);
-    const bots = useBotStore.getState().bots;
-    set({
-      archivedSessions: list.map((s) => mapSummary(s, resolveBotIdByCwd(s.cwd, bots))),
-    });
-  },
-
-  refreshQuestions: async (client) => {
-    let list: HostPendingQuestionDto[];
-    try {
-      list = await client.listQuestions();
-    } catch {
-      return;
-    }
-    const bySession = new Map(list.map((q) => [q.sessionId, q]));
-    set((s) => {
-      let changed = false;
-      let nextTranscripts = s.transcriptsById;
-      for (const [sid, tr] of Object.entries(s.transcriptsById)) {
-        const nextQ = bySession.get(sid) ?? null;
-        if ((tr.pendingQuestion?.requestId ?? null) !== (nextQ?.requestId ?? null)) {
-          if (!changed) {
-            nextTranscripts = { ...s.transcriptsById };
-            changed = true;
+        let changed = false;
+        let nextTranscripts = s.transcriptByBot;
+        for (const [botId, tr] of Object.entries(s.transcriptByBot)) {
+          const nextQ = bySession.get(tr.sessionId) ?? null;
+          if ((tr.pendingQuestion?.requestId ?? null) !== (nextQ?.requestId ?? null)) {
+            if (!changed) {
+              nextTranscripts = { ...s.transcriptByBot };
+              changed = true;
+            }
+            nextTranscripts[botId] = { ...tr, pendingQuestion: nextQ };
           }
-          nextTranscripts[sid] = { ...tr, pendingQuestion: nextQ };
         }
+        return changed
+          ? { pendingQuestions: list, transcriptByBot: nextTranscripts }
+          : { pendingQuestions: list };
+      });
+    },
+
+    updateBotModel: async (client, botId, model, thinking, locale, options) => {
+      const slash = model.indexOf("/");
+      if (slash < 1) return;
+      const providerId = model.slice(0, slash);
+      const modelId = model.slice(slash + 1);
+      let sid = get().sessionIdByBot[botId];
+      if (!sid) {
+        await get().loadBotSession(client, botId, locale);
+        sid = get().sessionIdByBot[botId];
       }
-      return changed
-        ? { pendingQuestions: list, transcriptsById: nextTranscripts }
-        : { pendingQuestions: list };
-    });
-  },
-
-  refreshApprovals: async (client) => {
-    try {
-      const list = await client.listApprovals();
-      set({ pendingApprovals: list });
-    } catch {
-      return;
-    }
-  },
-
-  selectSession: async (client, sessionId, locale) => {
-    saveStoredSessionId(sessionId);
-    set((s) => {
-      const nextOrder = s.transcriptsById[sessionId] ? touchLru(s.lruOrder, sessionId) : s.lruOrder;
-      const nextUnread = { ...s.unreadSessionIds };
-      delete nextUnread[sessionId];
-      return {
-        activeSessionId: sessionId,
-        draftBotId: null,
-        lruOrder: nextOrder,
-        unreadSessionIds: nextUnread,
-        composerFocusTick: s.composerFocusTick + 1,
-      };
-    });
-    await get().loadSession(client, sessionId, locale);
-  },
-
-  createSession: async (client, botId, locale, initialTitle = "", options) => {
-    if (createInFlight) return null;
-    createInFlight = true;
-    set({ actionError: null });
-    useBotStore.getState().setBotCollapsed(botId, false);
-    try {
-      const created = await client.createSession(botId);
-      const id = created.sessionId;
-      refreshSeq += 1;
-      recentlyCreatedAt.set(id, Date.now());
-      const summary: SessionSummary = {
-        id,
-        botId,
-        title: initialTitle,
-        updatedAtMs: Date.now(),
-        cwd: created.cwd,
-        pinned: false,
-        archived: false,
-        memoryExcluded: false,
-        busy: false,
-      };
-      const transcript: SessionTranscript = {
-        sessionId: id,
-        turns: [],
-        usage: null,
-        contextPercent: 0,
-        queuedInputs: [],
-        pendingQuestion: null,
-        loadedAt: Date.now(),
-      };
-      saveStoredSessionId(id);
+      if (!sid) return;
+      const prevTr = get().transcriptByBot[botId];
       set((s) => {
-        const existingIds = s.sessionIdsByBot[botId] ?? [];
-        const nextBotIds = existingIds.includes(id) ? existingIds : [id, ...existingIds];
-        const evicted = evictTranscriptLru(
-          { ...s.transcriptsById, [id]: transcript },
-          touchLru(s.lruOrder, id),
-          id,
-        );
+        const tr = s.transcriptByBot[botId];
+        if (!tr) return s;
         return {
-          ...evicted,
-          activeSessionId: id,
-          draftBotId: null,
-          composerFocusTick: s.composerFocusTick + 1,
-          summariesById: { ...s.summariesById, [id]: summary },
-          sessionIdsByBot: { ...s.sessionIdsByBot, [botId]: nextBotIds },
-        };
-      });
-      if (!options?.skipLoad) {
-        void get().loadSession(client, id, locale);
-      }
-      return id;
-    } catch (err) {
-      set({
-        actionError: err instanceof Error ? err.message : "Failed to create session",
-      });
-      return null;
-    } finally {
-      createInFlight = false;
-    }
-  },
-
-  forkSession: async (client, sessionId, locale, upToUserTurn) => {
-    set({ actionError: null });
-    try {
-      const src = get().summariesById[sessionId];
-      const forkTitle = src?.title ? `${src.title} (branch)` : undefined;
-      const payload: { title?: string; upToUserTurn?: number } = {};
-      if (forkTitle) payload.title = forkTitle;
-      if (upToUserTurn !== undefined) payload.upToUserTurn = upToUserTurn;
-      const res = await client.forkSession(
-        sessionId,
-        Object.keys(payload).length > 0 ? payload : undefined,
-      );
-      const bots = useBotStore.getState().bots;
-      await get().refreshSessionLists(client, bots);
-      if (res.sessionId) {
-        await get().selectSession(client, res.sessionId, locale);
-        return res.sessionId;
-      }
-      return null;
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to branch session" });
-      return null;
-    }
-  },
-
-  rewindSessionTurn: async (client, sessionId, options) => {
-    set({ actionError: null });
-    try {
-      await client.rewindSession(sessionId, {
-        turnIndex: options.turnIndex,
-        mode: options.mode,
-        checkpointId: options.checkpointId,
-      });
-      useStreamStore.getState().clearRun(sessionId);
-      await get().loadSession(client, sessionId, options.locale);
-      await get().refreshSessionLists(client, useBotStore.getState().bots);
-      if (options.mode !== "files_only" && options.restoreText) {
-        set((s) => ({
-          composerTextBySession: {
-            ...s.composerTextBySession,
-            [sessionId]: options.restoreText ?? "",
+          actionError: null,
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [botId]: { ...tr, model, thinking },
           },
-          composerFocusTick: s.composerFocusTick + 1,
-        }));
-      }
-      return true;
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to rewind session" });
-      return false;
-    }
-  },
-
-  renameSession: async (client, sessionId, title) => {
-    const clean = title.trim();
-    if (!clean) return;
-    set({ actionError: null });
-    try {
-      await client.updateSession(sessionId, { title: clean });
-      set((s) => {
-        const cur = s.summariesById[sessionId];
-        if (!cur) return s;
-        return {
-          summariesById: { ...s.summariesById, [sessionId]: { ...cur, title: clean } },
         };
       });
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to rename session" });
-    }
-  },
-
-  togglePinSession: async (client, sessionId, pinned) => {
-    set({ actionError: null });
-    try {
-      await client.updateSession(sessionId, { pinned });
-      set((s) => {
-        const cur = s.summariesById[sessionId];
-        if (!cur) return s;
-        return {
-          summariesById: { ...s.summariesById, [sessionId]: { ...cur, pinned } },
-        };
-      });
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to update session" });
-    }
-  },
-
-  toggleArchiveSession: async (client, sessionId, archived) => {
-    set({ actionError: null });
-    const prevActiveId = get().activeSessionId;
-    let fallbackToLoad = "";
-    try {
-      await client.updateSession(sessionId, { archived });
-      set((s) => {
-        if (!archived) {
+      const seq = (modelUpdateSeqByBot.get(botId) ?? 0) + 1;
+      modelUpdateSeqByBot.set(botId, seq);
+      try {
+        await client.setSessionModel(sid, providerId, modelId, thinking.toUpperCase());
+        if (!options?.skipLoad && modelUpdateSeqByBot.get(botId) === seq) {
+          void get().loadBotSession(client, botId, locale);
+        }
+      } catch (err) {
+        if (modelUpdateSeqByBot.get(botId) !== seq) return;
+        const msg = err instanceof Error ? err.message : "Failed to switch model";
+        set((s) => {
+          const cur = s.transcriptByBot[botId];
           return {
-            archivedSessions: s.archivedSessions.filter((x) => x.id !== sessionId),
+            actionError: msg,
+            transcriptByBot:
+              cur && prevTr
+                ? {
+                    ...s.transcriptByBot,
+                    [botId]: { ...cur, model: prevTr.model, thinking: prevTr.thinking },
+                  }
+                : s.transcriptByBot,
           };
-        }
-        const nextSummaries = { ...s.summariesById };
-        const removed = nextSummaries[sessionId];
-        delete nextSummaries[sessionId];
-        const nextByBot = { ...s.sessionIdsByBot };
-        if (removed && nextByBot[removed.botId]) {
-          nextByBot[removed.botId] = nextByBot[removed.botId].filter((id) => id !== sessionId);
-        }
-        const fallbackId =
-          s.activeSessionId === sessionId
-            ? pickMostRecentFallbackSessionId(nextSummaries)
-            : s.activeSessionId;
-        if (fallbackId !== s.activeSessionId && fallbackId) {
-          saveStoredSessionId(fallbackId);
-          fallbackToLoad = fallbackId;
-        }
-        const nextDraftBotId =
-          !fallbackId ? removed?.botId ?? useBotStore.getState().bots[0]?.id ?? s.draftBotId : null;
-        return {
-          summariesById: nextSummaries,
-          sessionIdsByBot: nextByBot,
-          activeSessionId: fallbackId,
-          draftBotId: nextDraftBotId,
-        };
-      });
-      if (!archived) {
-        await get().refreshSessionLists(client, useBotStore.getState().bots);
-      } else if (
-        fallbackToLoad &&
-        fallbackToLoad !== prevActiveId &&
-        !get().transcriptsById[fallbackToLoad]
-      ) {
-        void get().loadSession(client, fallbackToLoad, useSettingsStore.getState().locale);
+        });
+        throw err;
       }
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to archive session" });
-    }
-  },
+    },
 
-  toggleMemoryExclude: async (client, sessionId, excluded) => {
-    set({ actionError: null });
-    try {
-      await client.updateSession(sessionId, { memoryExcluded: excluded });
-      set((s) => {
-        const cur = s.summariesById[sessionId];
-        if (!cur) return s;
-        return {
-          summariesById: {
-            ...s.summariesById,
-            [sessionId]: { ...cur, memoryExcluded: excluded },
-          },
-        };
-      });
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to update memory option" });
-    }
-  },
-
-  deleteSession: async (client, sessionId) => {
-    const pending = pendingDeleteRecords.get(sessionId);
-    if (pending) {
-      await commitPendingDelete(sessionId);
-      return;
-    }
-    set({ actionError: null });
-    try {
-      await client.deleteSession(sessionId);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to delete session" });
-      throw err;
-    }
-    useStreamStore.getState().clearRun(sessionId);
-    const prevActiveId = get().activeSessionId;
-    let fallbackToLoad = "";
-    set((s) => {
-      const nextSummaries = { ...s.summariesById };
-      const removed = nextSummaries[sessionId];
-      delete nextSummaries[sessionId];
-      const nextByBot = { ...s.sessionIdsByBot };
-      if (removed && nextByBot[removed.botId]) {
-        nextByBot[removed.botId] = nextByBot[removed.botId].filter((id) => id !== sessionId);
+    compactBot: async (client, botId, locale) => {
+      let sid = get().sessionIdByBot[botId];
+      if (!sid) {
+        await get().loadBotSession(client, botId, locale);
+        sid = get().sessionIdByBot[botId];
       }
-      const nextCache = { ...s.transcriptsById };
-      delete nextCache[sessionId];
-      const fallbackId =
-        s.activeSessionId === sessionId
-          ? pickMostRecentFallbackSessionId(nextSummaries)
-          : s.activeSessionId;
-      if (fallbackId !== s.activeSessionId && fallbackId) {
-        saveStoredSessionId(fallbackId);
-        fallbackToLoad = fallbackId;
+      if (!sid) {
+        return { ok: false, message: "No active session" };
       }
-      const nextDraftBotId =
-        !fallbackId ? removed?.botId ?? useBotStore.getState().bots[0]?.id ?? s.draftBotId : null;
-      return {
-        summariesById: nextSummaries,
-        sessionIdsByBot: nextByBot,
-        transcriptsById: nextCache,
-        lruOrder: s.lruOrder.filter((id) => id !== sessionId),
-        archivedSessions: s.archivedSessions.filter((x) => x.id !== sessionId),
-        activeSessionId: fallbackId,
-        draftBotId: nextDraftBotId,
-      };
-    });
-    if (
-      fallbackToLoad &&
-      fallbackToLoad !== prevActiveId &&
-      !get().transcriptsById[fallbackToLoad]
-    ) {
-      void get().loadSession(client, fallbackToLoad, useSettingsStore.getState().locale);
-    }
-  },
-
-  scheduleDeleteSession: (client, sessionId) => {
-    if (pendingDeleteRecords.has(sessionId)) return;
-    const s = get();
-    const activeSum = s.summariesById[sessionId];
-    const archivedSum = s.archivedSessions.find((x) => x.id === sessionId);
-    const target = activeSum ?? archivedSum;
-    if (!target) {
-      void get().deleteSession(client, sessionId).catch(() => void 0);
-      return;
-    }
-    const transcript = s.transcriptsById[sessionId];
-    const wasArchived = !activeSum && Boolean(archivedSum);
-    const expiresAt = Date.now() + 5000;
-    const timer = setTimeout(() => {
-      void commitPendingDelete(sessionId);
-    }, 5000);
-    pendingDeleteRecords.set(sessionId, {
-      client,
-      summary: target,
-      transcript,
-      wasArchived,
-      timer,
-    });
-    const prevActiveId = s.activeSessionId;
-    let fallbackToLoad = "";
-    set((cur) => {
-      const nextSummaries = { ...cur.summariesById };
-      delete nextSummaries[sessionId];
-      const nextByBot = { ...cur.sessionIdsByBot };
-      if (nextByBot[target.botId]) {
-        nextByBot[target.botId] = nextByBot[target.botId].filter((id) => id !== sessionId);
-      }
-      const nextCache = { ...cur.transcriptsById };
-      delete nextCache[sessionId];
-      const fallbackId =
-        cur.activeSessionId === sessionId
-          ? pickMostRecentFallbackSessionId(nextSummaries)
-          : cur.activeSessionId;
-      if (fallbackId !== cur.activeSessionId && fallbackId) {
-        saveStoredSessionId(fallbackId);
-        fallbackToLoad = fallbackId;
-      }
-      const nextDraftBotId =
-        !fallbackId ? target.botId ?? useBotStore.getState().bots[0]?.id ?? cur.draftBotId : null;
-      return {
-        actionError: null,
-        summariesById: nextSummaries,
-        sessionIdsByBot: nextByBot,
-        transcriptsById: nextCache,
-        lruOrder: cur.lruOrder.filter((id) => id !== sessionId),
-        archivedSessions: cur.archivedSessions.filter((x) => x.id !== sessionId),
-        activeSessionId: fallbackId,
-        draftBotId: nextDraftBotId,
-        pendingDeletes: [
-          ...cur.pendingDeletes,
-          { id: sessionId, title: target.title, botId: target.botId, expiresAt },
-        ],
-      };
-    });
-    if (
-      fallbackToLoad &&
-      fallbackToLoad !== prevActiveId &&
-      !get().transcriptsById[fallbackToLoad]
-    ) {
-      void get().loadSession(client, fallbackToLoad, useSettingsStore.getState().locale);
-    }
-  },
-
-  undoDeleteSession: (sessionId) => {
-    const rec = pendingDeleteRecords.get(sessionId);
-    if (!rec) return;
-    pendingDeleteRecords.delete(sessionId);
-    clearTimeout(rec.timer);
-    set((s) => restoreDeletedRecord(s, rec, null, !rec.wasArchived));
-  },
-
-  flushPendingDeletes: async () => {
-    const ids = Array.from(pendingDeleteRecords.keys());
-    await Promise.all(ids.map((id) => commitPendingDelete(id)));
-  },
-
-  updateSessionModel: async (client, sessionId, model, thinking, locale, options) => {
-    const slash = model.indexOf("/");
-    if (slash < 1) return;
-    const providerId = model.slice(0, slash);
-    const modelId = model.slice(slash + 1);
-    const prevTr = get().transcriptsById[sessionId];
-    set((s) => {
-      const tr = s.transcriptsById[sessionId];
-      if (!tr) return s;
-      return {
-        actionError: null,
-        transcriptsById: {
-          ...s.transcriptsById,
-          [sessionId]: { ...tr, model, thinking },
-        },
-      };
-    });
-    const seq = (modelUpdateSeqBySession.get(sessionId) ?? 0) + 1;
-    modelUpdateSeqBySession.set(sessionId, seq);
-    try {
-      await client.setSessionModel(sessionId, providerId, modelId, thinking.toUpperCase());
-      if (!options?.skipLoad && modelUpdateSeqBySession.get(sessionId) === seq) {
-        void get().loadSession(client, sessionId, locale);
-      }
-    } catch (err) {
-      if (modelUpdateSeqBySession.get(sessionId) !== seq) return;
-      const msg = err instanceof Error ? err.message : "Failed to switch model";
-      set((s) => {
-        const cur = s.transcriptsById[sessionId];
-        return {
-          actionError: msg,
-          transcriptsById:
-            cur && prevTr
-              ? {
-                  ...s.transcriptsById,
-                  [sessionId]: { ...cur, model: prevTr.model, thinking: prevTr.thinking },
-                }
-              : s.transcriptsById,
-        };
-      });
-      throw err;
-    }
-  },
-
-  compactSession: async (client, sessionId, locale) => {
-    setSlashStatus(sessionId, {
-      kind: "compact",
-      phase: "running",
-      message: translate(locale, "slash.compacting"),
-    });
-    try {
-      const res = await client.compactSession(sessionId);
-      if (res.ok) {
-        await get().loadSession(client, sessionId, locale);
-        setSlashStatus(
-          sessionId,
-          {
-            kind: "compact",
-            phase: "done",
-            message: res.message || translate(locale, "slash.compactDone"),
-          },
-          3600,
-        );
-      } else {
-        setSlashStatus(
-          sessionId,
-          {
-            kind: "compact",
-            phase: "done",
-            message: res.message || translate(locale, "slash.compactEmpty"),
-          },
-          3600,
-        );
-      }
-      return { ok: res.ok, message: res.message };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Compaction failed";
-      setSlashStatus(sessionId, {
+      setSlashStatus(botId, {
         kind: "compact",
-        phase: "error",
-        message: translate(locale, "slash.compactFailed", { error: msg }),
-        retryText: "/compact",
+        phase: "running",
+        message: translate(locale, "slash.compacting"),
       });
-      return { ok: false, message: msg };
-    }
-  },
-
-  setQueueForSession: (sessionId, queue) => {
-    set((s) => {
-      const tr = s.transcriptsById[sessionId];
-      if (!tr) return s;
-      return {
-        transcriptsById: {
-          ...s.transcriptsById,
-          [sessionId]: { ...tr, queuedInputs: queue },
-        },
-      };
-    });
-  },
-
-  admitOptimisticUserInput: (sessionId, text, locale) => {
-    const cleanText = text.trim();
-    if (!cleanText) return;
-    set((s) => {
-      const tr = s.transcriptsById[sessionId];
-      if (!tr) return s;
-      const last = tr.turns[tr.turns.length - 1];
-      if (last && last.role === "user" && last.rawText.trim() === cleanText) return s;
-      localSeq += 1;
-      const admittedTurn: ChatTurn = {
-        id: `u-admitted-${Date.now()}-${localSeq}`,
-        runId: "",
-        role: "user",
-        rawText: cleanText,
-        timestamp: formatClockTime(Date.now(), locale),
-        status: "done",
-        failed: false,
-        notices: [],
-        attachments: [],
-        blocks: [],
-      };
-      return {
-        transcriptsById: {
-          ...s.transcriptsById,
-          [sessionId]: {
-            ...tr,
-            turns: [...tr.turns, admittedTurn],
-            queuedInputs: tr.queuedInputs.filter((q) => q.text.trim() !== cleanText),
-          },
-        },
-      };
-    });
-  },
-
-  removeQueuedInput: async (client, sessionId, kind, text) => {
-    try {
-      const queue = await client.removeQueuedInput(sessionId, kind, text);
-      get().setQueueForSession(sessionId, queue);
-      const currentDraft = (get().composerTextBySession[sessionId] ?? "").trim();
-      const restored = currentDraft ? `${text}\n${currentDraft}` : text;
-      get().setComposerText(sessionId, restored);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to remove queued message" });
-    }
-  },
-
-  promoteQueuedInput: async (client, sessionId, text) => {
-    try {
-      const queue = await client.promoteQueuedInput(sessionId, text);
-      get().setQueueForSession(sessionId, queue);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to promote queued message" });
-    }
-  },
-
-  sendMessage: async (client, options) => {
-    const lockKey = options.sessionId || draftComposerKey(options.botId);
-    if (inFlightSends.has(lockKey)) return false;
-
-    const sendMessageImpl = async (
-      c: HostClient,
-      opts: Parameters<SessionStoreState["sendMessage"]>[1],
-    ): Promise<boolean> => {
-      const {
-        botId,
-        locale,
-        sendWhileRunning,
-        overrideText,
-        attachments = [],
-      } = opts;
-      const isDraft = !opts.sessionId || opts.sessionId.startsWith("__draft__:");
-      const composerKey = opts.sessionId || draftComposerKey(botId);
-      const state = get();
-      const raw = (overrideText ?? state.composerTextBySession[composerKey] ?? "").trim();
-      if (!raw && attachments.length === 0) return false;
-
-      if (attachments.length === 0 && raw === "/compact") {
-        state.setComposerText(composerKey, "");
-        if (isDraft) {
+      try {
+        const res = await client.compactSession(sid);
+        if (res.ok) {
+          await get().loadBotSession(client, botId, locale);
           setSlashStatus(
-            composerKey,
+            botId,
             {
               kind: "compact",
               phase: "done",
-              message: translate(locale, "slash.compactEmpty"),
+              message: res.message || translate(locale, "slash.compactDone"),
             },
             3600,
           );
-          return true;
-        }
-        await get().compactSession(c, opts.sessionId, locale);
-        return true;
-      }
-
-      const goalMatch = attachments.length === 0 ? raw.match(/^\/goal(?:\s+([\s\S]*))?$/i) : null;
-      if (goalMatch) {
-        const currentBot = useBotStore.getState().bots.find((b) => b.id === botId);
-        if (currentBot?.isRemote) {
-          state.setComposerText(composerKey, "");
-          setSlashStatus(composerKey, {
-            kind: "goal",
-            phase: "error",
-            message: translate(locale, "slash.goalRemoteUnsupported"),
-          });
-          return false;
-        }
-        const arg = (goalMatch[1] ?? "").trim();
-        const lowerArg = arg.toLowerCase();
-        state.setComposerText(composerKey, "");
-        if (!arg) {
-          setSlashStatus(composerKey, {
-            kind: "goal",
-            phase: "error",
-            message: translate(locale, "slash.goalUsage"),
-          });
-          return false;
-        }
-        if (isDraft && (lowerArg === "pause" || lowerArg === "resume" || lowerArg === "clear" || lowerArg === "stop")) {
-          setSlashStatus(composerKey, {
-            kind: "goal",
-            phase: "error",
-            message: translate(locale, "slash.goalUsage"),
-          });
-          return false;
-        }
-
-        let targetSessionId = opts.sessionId;
-        if (isDraft) {
-          const createdId = await get().createSession(c, botId, locale, "", { skipLoad: true });
-          if (!createdId) return false;
-          const draftModel = get().draftModelByBot[botId];
-          if (draftModel) {
-            await get()
-              .updateSessionModel(c, createdId, draftModel.model, draftModel.thinking, locale, {
-                skipLoad: true,
-              })
-              .catch(() => void 0);
-          }
-          targetSessionId = createdId;
-        }
-
-        try {
-          if (lowerArg === "pause") {
-            setSlashStatus(targetSessionId, {
-              kind: "goal",
-              phase: "running",
-              message: translate(locale, "common.loading"),
-            });
-            await c.pauseSessionGoal(targetSessionId);
-            useSuperStore.getState().bumpGoalVersion();
-            setSlashStatus(
-              targetSessionId,
-              { kind: "goal", phase: "done", message: translate(locale, "slash.goalPaused") },
-              3600,
-            );
-            return true;
-          }
-          if (lowerArg === "resume") {
-            setSlashStatus(targetSessionId, {
-              kind: "goal",
-              phase: "running",
-              message: translate(locale, "common.loading"),
-            });
-            await c.resumeSessionGoal(targetSessionId);
-            useSuperStore.getState().bumpGoalVersion();
-            setSlashStatus(
-              targetSessionId,
-              { kind: "goal", phase: "done", message: translate(locale, "slash.goalResumed") },
-              3600,
-            );
-            return true;
-          }
-          if (lowerArg === "clear" || lowerArg === "stop" || lowerArg === "cancel") {
-            setSlashStatus(targetSessionId, {
-              kind: "goal",
-              phase: "running",
-              message: translate(locale, "common.loading"),
-            });
-            await c.deleteSessionGoal(targetSessionId);
-            useSuperStore.getState().bumpGoalVersion();
-            setSlashStatus(
-              targetSessionId,
-              { kind: "goal", phase: "done", message: translate(locale, "slash.goalCleared") },
-              3600,
-            );
-            return true;
-          }
-
-          setSlashStatus(targetSessionId, {
-            kind: "goal",
-            phase: "running",
-            message: translate(locale, "common.loading"),
-          });
-          await c.createSessionGoal(targetSessionId, { objective: arg });
-          useSuperStore.getState().bumpGoalVersion();
+        } else {
           setSlashStatus(
-            targetSessionId,
+            botId,
             {
-              kind: "goal",
+              kind: "compact",
               phase: "done",
-              message: translate(locale, "slash.goalStarted", { objective: arg }),
+              message: res.message || translate(locale, "slash.compactEmpty"),
             },
             3600,
           );
-          const live = useStreamStore.getState().activeBySession[targetSessionId];
-          const busy = Boolean(live?.streaming) || Boolean(get().summariesById[targetSessionId]?.busy);
-          if (!busy) {
-            await sendMessageImpl(c, {
-              sessionId: targetSessionId,
-              botId,
-              locale,
-              sendWhileRunning,
-              overrideText: arg,
-            });
-          }
+        }
+        return { ok: res.ok, message: res.message };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Compaction failed";
+        setSlashStatus(botId, {
+          kind: "compact",
+          phase: "error",
+          message: translate(locale, "slash.compactFailed", { error: msg }),
+          retryText: "/compact",
+        });
+        return { ok: false, message: msg };
+      }
+    },
+
+    setQueueForSession: (sessionId, queue) => {
+      set((s) => {
+        const botId = s.botIdBySessionId[sessionId];
+        if (!botId) return s;
+        const tr = s.transcriptByBot[botId];
+        if (!tr) return s;
+        return {
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [botId]: { ...tr, queuedInputs: queue },
+          },
+        };
+      });
+    },
+
+    admitOptimisticUserInput: (sessionId, text, locale) => {
+      const cleanText = text.trim();
+      if (!cleanText) return;
+      set((s) => {
+        const botId = s.botIdBySessionId[sessionId];
+        if (!botId) return s;
+        const tr = s.transcriptByBot[botId];
+        if (!tr) return s;
+        const last = tr.turns[tr.turns.length - 1];
+        if (last && last.role === "user" && last.rawText.trim() === cleanText) return s;
+        localSeq += 1;
+        const admittedTurn: ChatTurn = {
+          id: `u-admitted-${Date.now()}-${localSeq}`,
+          runId: "",
+          role: "user",
+          rawText: cleanText,
+          timestamp: formatClockTime(Date.now(), locale),
+          status: "done",
+          failed: false,
+          notices: [],
+          attachments: [],
+          blocks: [],
+        };
+        return {
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [botId]: {
+              ...tr,
+              turns: [...tr.turns, admittedTurn],
+              queuedInputs: tr.queuedInputs.filter((q) => q.text.trim() !== cleanText),
+            },
+          },
+        };
+      });
+    },
+
+    removeQueuedInput: async (client, botId, kind, text) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      try {
+        const queue = await client.removeQueuedInput(sid, kind, text);
+        get().setQueueForSession(sid, queue);
+        const currentDraft = (get().composerTextBySession[botId] ?? "").trim();
+        const restored = currentDraft ? `${text}\n${currentDraft}` : text;
+        get().setComposerText(botId, restored);
+      } catch (err) {
+        set({
+          actionError: err instanceof Error ? err.message : "Failed to remove queued message",
+        });
+      }
+    },
+
+    promoteQueuedInput: async (client, botId, text) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      try {
+        const queue = await client.promoteQueuedInput(sid, text);
+        get().setQueueForSession(sid, queue);
+      } catch (err) {
+        set({
+          actionError: err instanceof Error ? err.message : "Failed to promote queued message",
+        });
+      }
+    },
+
+    sendMessage: async (client, options) => {
+      const lockKey = options.botId;
+      if (inFlightSends.has(lockKey)) return false;
+
+      const sendMessageImpl = async (
+        c: HostClient,
+        opts: Parameters<SessionStoreState["sendMessage"]>[1],
+      ): Promise<boolean> => {
+        const {
+          botId,
+          locale,
+          sendWhileRunning,
+          overrideText,
+          attachments = [],
+        } = opts;
+        const raw = (overrideText ?? get().composerTextBySession[botId] ?? "").trim();
+        if (!raw && attachments.length === 0) return false;
+
+        if (attachments.length === 0 && raw === "/compact") {
+          get().setComposerText(botId, "");
+          await get().compactBot(c, botId, locale);
           return true;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "Goal command failed";
-          setSlashStatus(targetSessionId, {
-            kind: "goal",
-            phase: "error",
-            message: translate(locale, "slash.goalFailed", { error: msg }),
-            retryText: raw,
-          });
+        }
+
+        let sessionId = get().sessionIdByBot[botId];
+        if (!sessionId) {
+          await get().loadBotSession(c, botId, locale);
+          sessionId = get().sessionIdByBot[botId];
+        }
+        if (!sessionId) {
+          set({ actionError: "Bot session is not ready yet" });
           return false;
         }
-      }
 
-      const quoted = overrideText === undefined ? state.quotedTextBySession[composerKey] : null;
-      const baseText = quoted ? `> ${quoted}\n\n${raw}` : raw;
-
-      const inlineImages: Array<{ data: string; mimeType: string; name?: string }> = [];
-      const stagedMeta: Array<{ path: string; name: string; mime: string; size: number }> = [];
-      const chips: AttachmentChip[] = [];
-
-      for (const att of attachments) {
-        if (att.kind === "folder" && att.folderPath) {
+        const goalMatch =
+          attachments.length === 0 ? raw.match(/^\/goal(?:\s+([\s\S]*))?$/i) : null;
+        if (goalMatch) {
+          const currentBot = useBotStore.getState().bots.find((b) => b.id === botId);
+          if (currentBot?.isRemote) {
+            get().setComposerText(botId, "");
+            setSlashStatus(botId, {
+              kind: "goal",
+              phase: "error",
+              message: translate(locale, "slash.goalRemoteUnsupported"),
+            });
+            return false;
+          }
+          const arg = (goalMatch[1] ?? "").trim();
+          const lowerArg = arg.toLowerCase();
+          get().setComposerText(botId, "");
+          if (!arg) {
+            setSlashStatus(botId, {
+              kind: "goal",
+              phase: "error",
+              message: translate(locale, "slash.goalUsage"),
+            });
+            return false;
+          }
           try {
-            const staged = await c.stageFolderAttachment(botId, att.folderPath);
+            if (lowerArg === "pause") {
+              setSlashStatus(botId, {
+                kind: "goal",
+                phase: "running",
+                message: translate(locale, "common.loading"),
+              });
+              await c.pauseSessionGoal(sessionId);
+              useSuperStore.getState().bumpGoalVersion();
+              setSlashStatus(
+                botId,
+                { kind: "goal", phase: "done", message: translate(locale, "slash.goalPaused") },
+                3600,
+              );
+              return true;
+            }
+            if (lowerArg === "resume") {
+              setSlashStatus(botId, {
+                kind: "goal",
+                phase: "running",
+                message: translate(locale, "common.loading"),
+              });
+              await c.resumeSessionGoal(sessionId);
+              useSuperStore.getState().bumpGoalVersion();
+              setSlashStatus(
+                botId,
+                { kind: "goal", phase: "done", message: translate(locale, "slash.goalResumed") },
+                3600,
+              );
+              return true;
+            }
+            if (lowerArg === "clear" || lowerArg === "stop" || lowerArg === "cancel") {
+              setSlashStatus(botId, {
+                kind: "goal",
+                phase: "running",
+                message: translate(locale, "common.loading"),
+              });
+              await c.deleteSessionGoal(sessionId);
+              useSuperStore.getState().bumpGoalVersion();
+              setSlashStatus(
+                botId,
+                { kind: "goal", phase: "done", message: translate(locale, "slash.goalCleared") },
+                3600,
+              );
+              return true;
+            }
+
+            setSlashStatus(botId, {
+              kind: "goal",
+              phase: "running",
+              message: translate(locale, "common.loading"),
+            });
+            await c.createSessionGoal(sessionId, { objective: arg });
+            useSuperStore.getState().bumpGoalVersion();
+            setSlashStatus(
+              botId,
+              {
+                kind: "goal",
+                phase: "done",
+                message: translate(locale, "slash.goalStarted", { objective: arg }),
+              },
+              3600,
+            );
+            const live = useStreamStore.getState().activeBySession[sessionId];
+            const busy = Boolean(live?.streaming) || Boolean(get().busyByBot[botId]);
+            if (!busy) {
+              await sendMessageImpl(c, {
+                botId,
+                locale,
+                sendWhileRunning,
+                overrideText: arg,
+              });
+            }
+            return true;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Goal command failed";
+            setSlashStatus(botId, {
+              kind: "goal",
+              phase: "error",
+              message: translate(locale, "slash.goalFailed", { error: msg }),
+              retryText: raw,
+            });
+            return false;
+          }
+        }
+
+        const quoted = overrideText === undefined ? get().quotedTextBySession[botId] : null;
+        const baseText = quoted ? `> ${quoted}\n\n${raw}` : raw;
+
+        const inlineImages: Array<{ data: string; mimeType: string; name?: string }> = [];
+        const stagedMeta: Array<{ path: string; name: string; mime: string; size: number }> = [];
+        const chips: AttachmentChip[] = [];
+
+        for (const att of attachments) {
+          if (att.kind === "folder" && att.folderPath) {
+            try {
+              const staged = await c.stageFolderAttachment(botId, att.folderPath);
+              stagedMeta.push({
+                path: staged.path,
+                name: staged.name,
+                mime: staged.mime,
+                size: staged.size,
+              });
+              chips.push({
+                id: staged.id,
+                name: staged.name,
+                mime: staged.mime,
+                size: staged.size,
+                path: staged.path,
+                kind: "folder",
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Failed to attach folder";
+              set({
+                actionError: translate(locale, "chat.folderStageFailed", { error: msg }),
+              });
+              return false;
+            }
+            continue;
+          }
+
+          if (att.isInlineImage && att.dataBase64) {
+            inlineImages.push({
+              data: att.dataBase64,
+              mimeType: att.mimeType,
+              name: att.name,
+            });
+          }
+          try {
+            const staged = att.file
+              ? await c.stageAttachmentStream(botId, att.file, att.name, att.mimeType)
+              : await c.stageAttachment(botId, {
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  dataBase64: att.dataBase64 ?? "",
+                });
             stagedMeta.push({
               path: staged.path,
               name: staged.name,
@@ -1790,488 +1273,360 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
               mime: staged.mime,
               size: staged.size,
               path: staged.path,
-              kind: "folder",
+              kind: att.kind,
+              previewUrl: att.previewUrl,
             });
           } catch (err) {
-            const msg = err instanceof Error ? err.message : "Failed to attach folder";
-            set({
-              actionError: translate(locale, "chat.folderStageFailed", { error: msg }),
-            });
-            return false;
-          }
-          continue;
-        }
-
-        if (att.isInlineImage && att.dataBase64) {
-          inlineImages.push({
-            data: att.dataBase64,
-            mimeType: att.mimeType,
-            name: att.name,
-          });
-        }
-        try {
-          const staged = att.file
-            ? await c.stageAttachmentStream(botId, att.file, att.name, att.mimeType)
-            : await c.stageAttachment(botId, {
-                name: att.name,
-                mimeType: att.mimeType,
-                dataBase64: att.dataBase64 ?? "",
+            if (!att.isInlineImage || !att.dataBase64) {
+              set({
+                actionError: err instanceof Error ? err.message : "Failed to upload attachment",
               });
-          stagedMeta.push({
-            path: staged.path,
-            name: staged.name,
-            mime: staged.mime,
-            size: staged.size,
-          });
-          chips.push({
-            id: staged.id,
-            name: staged.name,
-            mime: staged.mime,
-            size: staged.size,
-            path: staged.path,
-            kind: att.kind,
-            previewUrl: att.previewUrl,
-          });
-        } catch (err) {
-          if (!att.isInlineImage || !att.dataBase64) {
-            set({
-              actionError: err instanceof Error ? err.message : "Failed to upload attachment",
+              return false;
+            }
+            chips.push({
+              id: att.id,
+              name: att.name,
+              mime: att.mimeType,
+              size: att.size,
+              path: att.name,
+              kind: "image",
+              previewUrl: att.previewUrl,
             });
+          }
+        }
+
+        const attachmentBlock = encodeAttachmentBlock(stagedMeta);
+        const userContent = attachmentBlock
+          ? baseText
+            ? `${attachmentBlock}\n\n${baseText}`
+            : attachmentBlock
+          : baseText;
+
+        const clearDraftOnSuccess = () => {
+          if (overrideText === undefined) {
+            get().setComposerText(botId, "");
+            get().setQuotedText(botId, null);
+          }
+        };
+
+        const liveRun = useStreamStore.getState().activeBySession[sessionId];
+        const isCurrentlyRunning = Boolean(liveRun?.streaming) || Boolean(get().busyByBot[botId]);
+
+        if (isCurrentlyRunning) {
+          const queuedKind: "steer" | "follow_up" =
+            sendWhileRunning === "queue" ? "follow_up" : "steer";
+          const optimisticItem: HostQueuedInputDto = { kind: queuedKind, text: userContent };
+          const prevQueue = get().transcriptByBot[botId]?.queuedInputs ?? [];
+          get().setQueueForSession(sessionId, [...prevQueue, optimisticItem]);
+          clearDraftOnSuccess();
+          try {
+            if (sendWhileRunning === "queue") {
+              await c.followUpSession(sessionId, userContent, inlineImages);
+            } else {
+              await c.sendPrompt(sessionId, {
+                text: userContent,
+                steer: true,
+                images: inlineImages,
+              });
+            }
+            return true;
+          } catch (err) {
+            const curQueue = get().transcriptByBot[botId]?.queuedInputs ?? [];
+            let removed = false;
+            get().setQueueForSession(
+              sessionId,
+              curQueue.filter((item) => {
+                if (!removed && item.kind === queuedKind && item.text === userContent) {
+                  removed = true;
+                  return false;
+                }
+                return true;
+              }),
+            );
+            if (overrideText === undefined && !(get().composerTextBySession[botId] ?? "").trim()) {
+              get().setComposerText(botId, baseText);
+            }
+            set({ actionError: err instanceof Error ? err.message : "Request failed" });
             return false;
           }
-          chips.push({
-            id: att.id,
-            name: att.name,
-            mime: att.mimeType,
-            size: att.size,
-            path: att.name,
-            kind: "image",
-            previewUrl: att.previewUrl,
-          });
         }
-      }
 
-      let sessionId = opts.sessionId;
-      if (isDraft) {
-        const seedTitle = (baseText || chips[0]?.name || "").trim().slice(0, 28);
-        const createdId = await get().createSession(c, botId, locale, seedTitle, {
-          skipLoad: true,
+        const carryTurn = liveRun ? materializeFinishedLiveRun(liveRun, locale) : null;
+        localSeq += 1;
+        const pendingRunId = `pending-${Date.now()}-${localSeq}`;
+        const userTurn: ChatTurn = {
+          id: `u-local-${Date.now()}-${localSeq}`,
+          runId: pendingRunId,
+          role: "user",
+          rawText: baseText,
+          timestamp: formatClockTime(Date.now(), locale),
+          status: "done",
+          failed: false,
+          notices: [],
+          attachments: chips,
+          blocks: [],
+        };
+
+        set((s) => {
+          const tr = s.transcriptByBot[botId];
+          const baseTurns = tr ? [...tr.turns] : [];
+          if (
+            carryTurn &&
+            !baseTurns.some((t) => t.role === "assistant" && t.runId === carryTurn.runId)
+          ) {
+            baseTurns.push(carryTurn);
+          }
+          const nextTurns = [...baseTurns, userTurn];
+          const nextTr: SessionTranscript = tr
+            ? { ...tr, turns: nextTurns }
+            : {
+                sessionId,
+                botId,
+                turns: nextTurns,
+                usage: null,
+                contextPercent: 0,
+                queuedInputs: [],
+                pendingQuestion: null,
+                loadedAt: Date.now(),
+              };
+          return {
+            transcriptByBot: { ...s.transcriptByBot, [botId]: nextTr },
+            busyByBot: { ...s.busyByBot, [botId]: true },
+          };
         });
-        if (!createdId) return false;
-        const draftModel = get().draftModelByBot[botId];
-        if (draftModel) {
-          await get()
-            .updateSessionModel(c, createdId, draftModel.model, draftModel.thinking, locale, {
-              skipLoad: true,
-            })
-            .catch(() => void 0);
-        }
-        sessionId = createdId;
-        if (overrideText === undefined) {
-          get().setComposerText(sessionId, raw);
-          if (quoted) get().setQuotedText(sessionId, quoted);
-        }
-      }
 
-      const attachmentBlock = encodeAttachmentBlock(stagedMeta);
-      const userContent = attachmentBlock
-        ? baseText
-          ? `${attachmentBlock}\n\n${baseText}`
-          : attachmentBlock
-        : baseText;
+        useStreamStore.getState().beginRun(sessionId, pendingRunId);
 
-      const clearDraftOnSuccess = () => {
-        if (overrideText === undefined) {
-          get().setComposerText(composerKey, "");
-          get().setQuotedText(composerKey, null);
-          if (sessionId !== composerKey) {
-            get().setComposerText(sessionId, "");
-            get().setQuotedText(sessionId, null);
-          }
-        }
-      };
-
-      const liveRun = useStreamStore.getState().activeBySession[sessionId];
-      const isCurrentlyRunning =
-        Boolean(liveRun?.streaming) || Boolean(get().summariesById[sessionId]?.busy);
-
-      if (isCurrentlyRunning) {
-        const queuedKind: "steer" | "follow_up" =
-          sendWhileRunning === "queue" ? "follow_up" : "steer";
-        const optimisticItem: HostQueuedInputDto = { kind: queuedKind, text: userContent };
-        const prevQueue = get().transcriptsById[sessionId]?.queuedInputs ?? [];
-        get().setQueueForSession(sessionId, [...prevQueue, optimisticItem]);
-        clearDraftOnSuccess();
         try {
-          if (sendWhileRunning === "queue") {
-            await c.followUpSession(sessionId, userContent, inlineImages);
-          } else {
-            await c.sendPrompt(sessionId, {
-              text: userContent,
-              steer: true,
-              images: inlineImages,
-            });
-          }
+          await c.sendPrompt(sessionId, {
+            text: userContent,
+            steer: false,
+            images: inlineImages,
+          });
+          clearDraftOnSuccess();
           return true;
         } catch (err) {
-          const curQueue = get().transcriptsById[sessionId]?.queuedInputs ?? [];
-          let removed = false;
-          get().setQueueForSession(
-            sessionId,
-            curQueue.filter((item) => {
-              if (!removed && item.kind === queuedKind && item.text === userContent) {
-                removed = true;
-                return false;
-              }
-              return true;
-            }),
-          );
-          if (overrideText === undefined && !(get().composerTextBySession[composerKey] ?? "").trim()) {
-            get().setComposerText(composerKey, baseText);
-          }
-          set({ actionError: err instanceof Error ? err.message : "Request failed" });
+          const msg = err instanceof Error ? err.message : "Request failed";
+          useStreamStore.getState().failRun(sessionId, pendingRunId, msg);
+          get().setBotBusy(botId, false);
+          set({ actionError: msg });
           return false;
         }
-      }
-
-      const carryTurn = liveRun ? materializeFinishedLiveRun(liveRun, locale) : null;
-      localSeq += 1;
-      const pendingRunId = `pending-${Date.now()}-${localSeq}`;
-      const userTurn: ChatTurn = {
-        id: `u-local-${Date.now()}-${localSeq}`,
-        runId: pendingRunId,
-        role: "user",
-        rawText: baseText,
-        timestamp: formatClockTime(Date.now(), locale),
-        status: "done",
-        failed: false,
-        notices: [],
-        attachments: chips,
-        blocks: [],
       };
 
-      set((s) => {
-        const tr = s.transcriptsById[sessionId];
-        const sum = s.summariesById[sessionId];
-        const baseTurns = tr ? [...tr.turns] : [];
-        if (carryTurn && !baseTurns.some((t) => t.role === "assistant" && t.runId === carryTurn.runId)) {
-          baseTurns.push(carryTurn);
-        }
-        const nextTurns = [...baseTurns, userTurn];
-        const nextTr: SessionTranscript = tr
-          ? { ...tr, turns: nextTurns }
-          : {
-              sessionId,
-              turns: nextTurns,
-              usage: null,
-              contextPercent: 0,
-              queuedInputs: [],
-              pendingQuestion: null,
-              loadedAt: Date.now(),
-            };
-        return {
-          transcriptsById: { ...s.transcriptsById, [sessionId]: nextTr },
-          summariesById: sum
-            ? {
-                ...s.summariesById,
-                [sessionId]: {
-                  ...sum,
-                  busy: true,
-                  updatedAtMs: Date.now(),
-                  title: sum.title || baseText.slice(0, 28),
-                },
-              }
-            : s.summariesById,
-        };
+      const promise = sendMessageImpl(client, options).finally(() => {
+        inFlightSends.delete(lockKey);
       });
+      inFlightSends.set(lockKey, promise);
+      return promise;
+    },
 
-      useStreamStore.getState().beginRun(sessionId, pendingRunId);
-
+    stopBot: async (client, botId) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      set({ actionError: null });
       try {
-        await c.sendPrompt(sessionId, {
-          text: userContent,
-          steer: false,
-          images: inlineImages,
-        });
-        clearDraftOnSuccess();
-        return true;
+        await client.abortSession(sid);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Request failed";
-        useStreamStore.getState().failRun(sessionId, pendingRunId, msg);
-        get().setSessionBusy(sessionId, false);
-        if (isDraft) {
-          set((s) => {
-            const nextSummaries = { ...s.summariesById };
-            delete nextSummaries[sessionId];
-            const nextTranscripts = { ...s.transcriptsById };
-            delete nextTranscripts[sessionId];
-            const nextIds = (s.sessionIdsByBot[botId] ?? []).filter((id) => id !== sessionId);
-            return {
-              summariesById: nextSummaries,
-              transcriptsById: nextTranscripts,
-              sessionIdsByBot: { ...s.sessionIdsByBot, [botId]: nextIds },
-              activeSessionId: s.activeSessionId === sessionId ? "" : s.activeSessionId,
-              draftBotId: s.activeSessionId === sessionId ? botId : s.draftBotId,
-              actionError: msg,
-            };
-          });
-          void c.deleteSession(sessionId).catch(() => void 0);
-        } else {
-          set({ actionError: msg });
-        }
-        return false;
+        set({ actionError: err instanceof Error ? err.message : "Failed to stop bot" });
+        return;
       }
-    };
+      const cur = useStreamStore.getState().activeBySession[sid];
+      if (cur) {
+        useStreamStore.getState().finishRun(sid, cur.runId, "stopped");
+      }
+      get().setBotBusy(botId, false);
+    },
 
-    const promise = sendMessageImpl(client, options).finally(() => {
-      inFlightSends.delete(lockKey);
-    });
-    inFlightSends.set(lockKey, promise);
-    return promise;
-  },
+    retryBot: async (client, botId) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      const pendingRunId = `pending-retry-${Date.now()}`;
+      useStreamStore.getState().beginRun(sid, pendingRunId);
+      get().setBotBusy(botId, true);
+      try {
+        await client.retrySession(sid);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Retry failed";
+        useStreamStore.getState().failRun(sid, pendingRunId, msg);
+        get().setBotBusy(botId, false);
+      }
+    },
 
-  stopSession: async (client, sessionId) => {
-    set({ actionError: null });
-    try {
-      await client.abortSession(sessionId);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to stop session" });
-      return;
-    }
-    const cur = useStreamStore.getState().activeBySession[sessionId];
-    if (cur) {
-      useStreamStore.getState().finishRun(sessionId, cur.runId, "stopped");
-    }
-    get().setSessionBusy(sessionId, false);
-  },
+    answerQuestion: async (client, requestId, answers) => {
+      set({ actionError: null });
+      try {
+        await client.answerQuestion(requestId, answers);
+        set((s) => clearResolvedQuestionFromState(s, requestId));
+        await get().refreshQuestions(client);
+      } catch (err) {
+        set({ actionError: err instanceof Error ? err.message : "Failed to submit answer" });
+      }
+    },
 
-  retrySession: async (client, sessionId) => {
-    const pendingRunId = `pending-retry-${Date.now()}`;
-    useStreamStore.getState().beginRun(sessionId, pendingRunId);
-    get().setSessionBusy(sessionId, true);
-    try {
-      await client.retrySession(sessionId);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Retry failed";
-      useStreamStore.getState().failRun(sessionId, pendingRunId, msg);
-      get().setSessionBusy(sessionId, false);
-    }
-  },
+    dismissQuestion: async (client, requestId) => {
+      set({ actionError: null });
+      try {
+        await client.dismissQuestion(requestId);
+        set((s) => clearResolvedQuestionFromState(s, requestId));
+        await get().refreshQuestions(client);
+      } catch (err) {
+        set({ actionError: err instanceof Error ? err.message : "Failed to dismiss question" });
+      }
+    },
 
-  answerQuestion: async (client, requestId, answers) => {
-    set({ actionError: null });
-    try {
-      await client.answerQuestion(requestId, answers);
-      set((s) => clearResolvedQuestionFromState(s, requestId));
-      await get().refreshQuestions(client);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to submit answer" });
-    }
-  },
-
-  dismissQuestion: async (client, requestId) => {
-    set({ actionError: null });
-    try {
-      await client.dismissQuestion(requestId);
-      set((s) => clearResolvedQuestionFromState(s, requestId));
-      await get().refreshQuestions(client);
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to dismiss question" });
-    }
-  },
-
-  resolveToolApproval: async (client, approvalId, decision, note) => {
-    set({ actionError: null });
-    try {
-      await client.resolveApproval(approvalId, decision, note);
-      const activeId = get().activeSessionId;
-      await get().refreshApprovals(client);
-      if (activeId) {
+    resumeInterruptedRun: async (client, botId, locale) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      set({ actionError: null });
+      try {
+        await client.resumeInterruptedRun(sid);
         set((s) => {
-          const tr = s.transcriptsById[activeId];
-          const inPending = Boolean(tr?.pendingApprovals?.some((a) => a.id === approvalId));
-          const inInterrupted = Boolean(tr?.interruptedApprovals?.some((a) => a.id === approvalId));
-          if (!tr || (!inPending && !inInterrupted)) return s;
+          const tr = s.transcriptByBot[botId];
+          if (!tr) return s;
           return {
-            transcriptsById: {
-              ...s.transcriptsById,
-              [activeId]: {
-                ...tr,
-                pendingApprovals: (tr.pendingApprovals ?? []).filter((a) => a.id !== approvalId),
-                interruptedApprovals: (tr.interruptedApprovals ?? []).filter((a) => a.id !== approvalId),
-                ...(inInterrupted && decision !== "deny" ? { interruptedRun: null } : {}),
-              },
+            transcriptByBot: {
+              ...s.transcriptByBot,
+              [botId]: { ...tr, interruptedRun: null },
             },
           };
         });
+        await get().loadBotSession(client, botId, locale);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to resume task";
+        set({ actionError: msg });
+        throw err;
       }
-    } catch (err) {
-      set({ actionError: err instanceof Error ? err.message : "Failed to resolve approval" });
-    }
-  },
+    },
 
-  resumeInterruptedRun: async (client, sessionId, locale) => {
-    set({ actionError: null });
-    try {
-      await client.resumeInterruptedRun(sessionId);
-      set((s) => {
-        const tr = s.transcriptsById[sessionId];
-        if (!tr) return s;
-        return {
-          transcriptsById: {
-            ...s.transcriptsById,
-            [sessionId]: {
-              ...tr,
-              interruptedRun: null,
-              interruptedApprovals: [],
+    dismissInterruptedRun: async (client, botId) => {
+      const sid = get().sessionIdByBot[botId];
+      if (!sid) return;
+      set({ actionError: null });
+      try {
+        await client.dismissInterruptedRun(sid);
+        set((s) => {
+          const tr = s.transcriptByBot[botId];
+          if (!tr) return s;
+          return {
+            transcriptByBot: {
+              ...s.transcriptByBot,
+              [botId]: { ...tr, interruptedRun: null },
             },
+          };
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to dismiss notice";
+        set({ actionError: msg });
+        throw err;
+      }
+    },
+
+    setComposerText: (key, value) => {
+      set((s) => {
+        const next = { ...s.composerTextBySession, [key]: value };
+        schedulePersistComposerDrafts(next, value.length === 0);
+        return { composerTextBySession: next };
+      });
+    },
+
+    setQuotedText: (key, value) => {
+      set((s) => ({
+        quotedTextBySession: { ...s.quotedTextBySession, [key]: value },
+        composerFocusTick: value ? s.composerFocusTick + 1 : s.composerFocusTick,
+      }));
+    },
+
+    addElementComment: (key, item) => {
+      set((s) => {
+        const existing = s.elementCommentsBySession[key] ?? [];
+        return {
+          elementCommentsBySession: {
+            ...s.elementCommentsBySession,
+            [key]: [...existing, item],
           },
+          composerFocusTick: s.composerFocusTick + 1,
         };
       });
-      await get().loadSession(client, sessionId, locale);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to resume task";
-      set({ actionError: msg });
-      throw err;
-    }
-  },
+    },
 
-  dismissInterruptedRun: async (client, sessionId) => {
-    set({ actionError: null });
-    try {
-      await client.dismissInterruptedRun(sessionId);
+    removeElementComment: (key, commentId) => {
       set((s) => {
-        const tr = s.transcriptsById[sessionId];
-        if (!tr) return s;
+        const existing = s.elementCommentsBySession[key];
+        if (!existing || existing.length === 0) return s;
+        const next = existing.filter((c) => c.id !== commentId);
+        const nextMap = { ...s.elementCommentsBySession };
+        if (next.length === 0) {
+          delete nextMap[key];
+        } else {
+          nextMap[key] = next;
+        }
+        return { elementCommentsBySession: nextMap };
+      });
+    },
+
+    clearElementComments: (key) => {
+      set((s) => {
+        if (!s.elementCommentsBySession[key]) return s;
+        const nextMap = { ...s.elementCommentsBySession };
+        delete nextMap[key];
+        return { elementCommentsBySession: nextMap };
+      });
+    },
+
+    setBotBusy: (botId, busy) => {
+      set((s) => {
+        if (Boolean(s.busyByBot[botId]) === busy) return s;
         return {
-          transcriptsById: {
-            ...s.transcriptsById,
-            [sessionId]: {
-              ...tr,
-              interruptedRun: null,
-              interruptedApprovals: [],
-            },
-          },
+          busyByBot: { ...s.busyByBot, [botId]: busy },
         };
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to dismiss notice";
-      set({ actionError: msg });
-      throw err;
-    }
-  },
+    },
 
-  setComposerText: (sessionId, value) => {
-    set((s) => {
-      const next = { ...s.composerTextBySession, [sessionId]: value };
-      schedulePersistComposerDrafts(next, value.length === 0);
-      return { composerTextBySession: next };
-    });
-  },
+    markBotUnread: (botId) => {
+      set((s) => ({
+        unreadByBot: { ...s.unreadByBot, [botId]: true },
+      }));
+    },
 
-  setQuotedText: (sessionId, value) => {
-    set((s) => ({
-      quotedTextBySession: { ...s.quotedTextBySession, [sessionId]: value },
-      composerFocusTick: value ? s.composerFocusTick + 1 : s.composerFocusTick,
-    }));
-  },
+    clearBotUnread: (botId) => {
+      set((s) => {
+        if (!s.unreadByBot[botId]) return s;
+        const next = { ...s.unreadByBot };
+        delete next[botId];
+        return { unreadByBot: next };
+      });
+    },
 
-  addElementComment: (sessionId, item) => {
-    set((s) => {
-      const existing = s.elementCommentsBySession[sessionId] ?? [];
-      return {
-        elementCommentsBySession: {
-          ...s.elementCommentsBySession,
-          [sessionId]: [...existing, item],
-        },
-        composerFocusTick: s.composerFocusTick + 1,
-      };
-    });
-  },
+    requestComposerFocus: () => {
+      set((s) => ({ composerFocusTick: s.composerFocusTick + 1 }));
+    },
 
-  removeElementComment: (sessionId, commentId) => {
-    set((s) => {
-      const existing = s.elementCommentsBySession[sessionId];
-      if (!existing || existing.length === 0) return s;
-      const next = existing.filter((c) => c.id !== commentId);
-      const nextMap = { ...s.elementCommentsBySession };
-      if (next.length === 0) {
-        delete nextMap[sessionId];
-      } else {
-        nextMap[sessionId] = next;
+    reset: () => {
+      inFlightLoads.clear();
+      pendingLoads.clear();
+      inFlightSends.clear();
+      modelUpdateSeqByBot.clear();
+      for (const timer of slashStatusTimers.values()) {
+        clearTimeout(timer);
       }
-      return { elementCommentsBySession: nextMap };
-    });
-  },
-
-  clearElementComments: (sessionId) => {
-    set((s) => {
-      if (!s.elementCommentsBySession[sessionId]) return s;
-      const nextMap = { ...s.elementCommentsBySession };
-      delete nextMap[sessionId];
-      return { elementCommentsBySession: nextMap };
-    });
-  },
-
-  setSessionBusy: (sessionId, busy) => {
-    set((s) => {
-      const sum = s.summariesById[sessionId];
-      if (!sum || sum.busy === busy) return s;
-      return {
-        summariesById: { ...s.summariesById, [sessionId]: { ...sum, busy } },
-      };
-    });
-  },
-
-  markSessionUnread: (sessionId) => {
-    set((s) => ({
-      unreadSessionIds: { ...s.unreadSessionIds, [sessionId]: true },
-    }));
-  },
-
-  clearSessionUnread: (sessionId) => {
-    set((s) => {
-      if (!s.unreadSessionIds[sessionId]) return s;
-      const next = { ...s.unreadSessionIds };
-      delete next[sessionId];
-      return { unreadSessionIds: next };
-    });
-  },
-
-  requestComposerFocus: () => {
-    set((s) => ({ composerFocusTick: s.composerFocusTick + 1 }));
-  },
-
-  reset: () => {
-    inFlightLoads.clear();
-    pendingLoads.clear();
-    inFlightSends.clear();
-    for (const rec of pendingDeleteRecords.values()) {
-      clearTimeout(rec.timer);
-    }
-    pendingDeleteRecords.clear();
-    for (const timer of slashStatusTimers.values()) {
-      clearTimeout(timer);
-    }
-    slashStatusTimers.clear();
-    set({
-      summariesById: {},
-      sessionIdsByBot: {},
-      transcriptsById: {},
-      lruOrder: [],
-      archivedSessions: [],
-      pendingQuestions: [],
-      pendingApprovals: [],
-      unreadSessionIds: {},
-      loadingSessionIds: {},
-      sessionLoadErrors: {},
-      loadingEarlierBySession: {},
-      loadEarlierErrorBySession: {},
-      pendingDeletes: [],
-      draftBotId: null,
-      draftModelByBot: {},
-      slashStatusBySession: {},
-    });
-  },
+      slashStatusTimers.clear();
+      set({
+        sessionIdByBot: {},
+        botIdBySessionId: {},
+        transcriptByBot: {},
+        lruOrder: [],
+        busyByBot: {},
+        unreadByBot: {},
+        loadingBotIds: {},
+        botLoadErrors: {},
+        loadingEarlierByBot: {},
+        loadEarlierErrorByBot: {},
+        archivesByBot: {},
+        archivedDetail: null,
+        pendingQuestions: [],
+        slashStatusBySession: {},
+      });
+    },
   };
 });

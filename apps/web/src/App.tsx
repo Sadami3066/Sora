@@ -1,7 +1,6 @@
 import { Component, lazy, Suspense, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   IconFolder,
-  IconGitBranch,
   IconTerminal2,
   IconWorld,
 } from "@tabler/icons-react";
@@ -29,20 +28,10 @@ registerWorkbenchPanel({
 });
 
 registerWorkbenchPanel({
-  id: "diff",
-  labelKey: "wb.diffTitle",
-  icon: IconGitBranch,
-  order: 20,
-  isAvailable: (ctx) => !ctx.isRemote,
-  Component: lazy(() => import("./workbench/DiffWorktreePanel")),
-});
-
-registerWorkbenchPanel({
   id: "terminal",
   labelKey: "wb.terminalTitle",
   icon: IconTerminal2,
   order: 30,
-  isAvailable: (ctx) => !ctx.isRemote,
   Component: lazy(() => import("./workbench/TerminalPanel")),
 });
 

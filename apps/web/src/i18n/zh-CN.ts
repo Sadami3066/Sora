@@ -1168,6 +1168,28 @@ export const zhCN = {
   "super.savedFeedback": "已保存",
   "super.manageHostInDevices": "在多端互联中切换",
   "super.hostOfflineBannerShort": "主设备离线 · {name}",
+  "super.openBot": "查看 Bot",
+
+  "bot.nameRequired": "请输入 Bot 名称",
+  "bot.navIdentity": "基础信息",
+  "bot.navInstructions": "角色说明",
+  "bot.navCapabilities": "能力与记忆",
+  "bot.resetSession": "重置会话",
+  "bot.resetSessionTitle": "重置当前会话",
+  "bot.resetSessionDesc": "确定要归档「{name}」当前对话并开始全新会话吗？归档记录仍可只读查看。",
+  "bot.resetSessionConfirm": "确认重置",
+  "bot.archivesTitle": "历史归档",
+  "bot.archivesEmpty": "暂无归档对话",
+  "bot.archiveMessageCount": "{count} 条消息",
+  "bot.archiveReadOnlyBanner": "正在查看只读历史归档，返回后可继续当前对话。",
+  "bot.archiveBackToLive": "返回当前对话",
+
+  "nav.search": "搜索",
+  "nav.toolsGroup": "扩展与工具",
+
+  "files.chooseRoot": "选择工作区目录",
+  "files.chooseRootTitle": "切换工作区根目录",
+  "files.rootPathPlaceholder": "输入本地目录绝对路径…",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

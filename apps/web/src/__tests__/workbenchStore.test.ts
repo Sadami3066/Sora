@@ -13,7 +13,7 @@ describe("workbenchStore default launcher behavior", () => {
       openFiles: [],
       activeFileKey: null,
       overlayCount: 0,
-      activeWorktreeByBot: {},
+      workbenchRoot: "",
     });
   });
 

@@ -7,7 +7,6 @@ import type {
   HostProviderDto,
   HostQueuedInputDto,
   HostSlashCommandDto,
-  PermissionMode,
   ThinkingLevel,
 } from "../../api/types";
 import { useI18n } from "../../i18n";
@@ -15,7 +14,7 @@ import { pickWorkspaceDirectory } from "../../platform/bridge";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useStreamStore } from "../../stores/streamStore";
-import { DropdownItem, DropdownMenu, IconButton, Popover, Select, type SelectOption } from "../../ui";
+import { DropdownItem, DropdownMenu, IconButton, Popover } from "../../ui";
 import { BrandIcon } from "../shared/BrandAssets";
 import { ModelPicker } from "./ModelPicker";
 
@@ -120,8 +119,6 @@ export const Composer = memo(function Composer({
   slashCommands = [],
   currentModel,
   currentThinking,
-  permissionMode = "workspace_auto",
-  showPermissions = true,
   allowFolderAttach = true,
   allowAttachments = true,
   showModelPicker = true,
@@ -132,7 +129,6 @@ export const Composer = memo(function Composer({
   placeholderOverride,
   sendKey,
   sendWhileRunning,
-  onChangePermissionMode,
   onModelChange,
   onOpenProvidersSettings,
   onSend,
@@ -151,8 +147,6 @@ export const Composer = memo(function Composer({
   slashCommands?: HostSlashCommandDto[];
   currentModel: string;
   currentThinking: ThinkingLevel;
-  permissionMode?: PermissionMode;
-  showPermissions?: boolean;
   allowFolderAttach?: boolean;
   allowAttachments?: boolean;
   showModelPicker?: boolean;
@@ -163,7 +157,6 @@ export const Composer = memo(function Composer({
   placeholderOverride?: string;
   sendKey: "enter" | "mod_enter";
   sendWhileRunning: "steer" | "queue";
-  onChangePermissionMode?: (mode: PermissionMode) => Promise<void>;
   onModelChange: (model: string, thinking: ThinkingLevel) => Promise<void> | void;
   onOpenProvidersSettings: () => void;
   onSend: (overrideText?: string, attachments?: ComposerAttachment[]) => Promise<boolean | void> | boolean | void;
@@ -448,16 +441,6 @@ export const Composer = memo(function Composer({
       sendingRef.current = false;
     }
   };
-
-  const permissionOptions: SelectOption[] = useMemo(
-    () => [
-      { value: "read_only", label: t("perm.read_only") },
-      { value: "ask_commands", label: t("perm.ask_commands") },
-      { value: "workspace_auto", label: t("perm.workspace_auto") },
-      { value: "full_auto", label: t("perm.full_auto") },
-    ],
-    [t],
-  );
 
   const canSend =
     (composerText.trim().length > 0 || attachments.length > 0 || elementComments.length > 0) &&
@@ -889,34 +872,6 @@ export const Composer = memo(function Composer({
                   }}
                   onOpenProvidersSettings={onOpenProvidersSettings}
                 />
-              )}
-
-              {showPermissions && !isRemote && onChangePermissionMode && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="pi-composer-perm mx-0.5 h-3.5 w-[1px] shrink-0"
-                    style={{ background: "var(--pi-canvas-border)" }}
-                  />
-                  <div className="pi-composer-perm shrink-0 items-center gap-0.5">
-                    <BrandIcon
-                      name="system/permissions"
-                      size={13.5}
-                      style={{ color: "var(--pi-ink-tertiary)" }}
-                    />
-                    <Select
-                      size="sm"
-                      ariaLabel={t("perm.label")}
-                      value={permissionMode}
-                      onValueChange={(v) => {
-                        void onChangePermissionMode(v as PermissionMode).catch((err) => {
-                          showWarning(err instanceof Error ? err.message : t("chat.switchFailed"));
-                        });
-                      }}
-                      options={permissionOptions}
-                    />
-                  </div>
-                </>
               )}
 
               {isStreaming && !remoteOffline && canSend && onSendFollowUp && (
