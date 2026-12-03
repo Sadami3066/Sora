@@ -22,19 +22,15 @@ import kotlinx.serialization.json.put
 
 internal val RELAY_CAPABILITIES = listOf(
     "remote-bot",
-    "bot-sessions",
     "bot-images",
     "bot-approval",
     "bot-live-sync",
     "bot-manage",
-    "session-manage",
     "workspace-files",
     "bot-controls",
-    "session-controls",
     "sync-events",
     "bot-capabilities",
     "present-artifacts",
-    "super-worker",
     "memory-v3",
     "super-host",
     "mesh-v2",
@@ -42,7 +38,6 @@ internal val RELAY_CAPABILITIES = listOf(
 
 internal val RELAY_CAPABILITIES_READONLY = listOf(
     "remote-bot",
-    "bot-sessions",
     "bot-images",
     "bot-approval",
     "bot-live-sync",
@@ -68,6 +63,8 @@ data class RelayBot(
     val name: String,
     val avatar: String? = null,
     val intro: String = "",
+    val enabledInSuper: Boolean? = null,
+    val busy: Boolean? = null,
     val capabilities: RelayBotCapabilities? = null,
 )
 
@@ -86,14 +83,11 @@ data class RouteImagePart(
     val mimeType: String,
 )
 
-data class RemoteSessionSummaryDto(
-    val id: String,
-    val title: String,
-    val updatedAt: Long,
+data class ArchivedSessionSummaryDto(
+    val archiveId: String,
+    val archivedAt: Long,
     val messageCount: Int = 0,
-    val busy: Boolean = false,
-    val pinned: Boolean = false,
-    val archived: Boolean = false,
+    val preview: String = "",
 )
 
 data class RemoteFileEntryDto(
@@ -275,6 +269,17 @@ object RelayFrames {
         put("id", id)
         put("seq", seq)
         put("event", event)
+    }
+
+    fun dispatchEvent(
+        dispatchId: String,
+        kind: String,
+        payload: JsonObject? = null,
+    ): JsonObject = buildJsonObject {
+        put("type", "dispatch_event")
+        put("dispatchId", dispatchId)
+        put("kind", kind)
+        payload?.let { put("payload", it) }
     }
 
     fun ping(): JsonObject = buildJsonObject { put("type", "ping") }
@@ -491,19 +496,16 @@ object RelayFrames {
         values.mapNotNull { value -> value.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) },
     )
 
-    fun parseRemoteSessions(result: JsonObject?): List<RemoteSessionSummaryDto> {
-        val array = result?.get("sessions") as? JsonArray ?: return emptyList()
+    fun parseArchivedSessions(result: JsonObject?): List<ArchivedSessionSummaryDto> {
+        val array = result?.get("archives") as? JsonArray ?: return emptyList()
         return array.mapNotNull { item ->
             val json = item as? JsonObject ?: return@mapNotNull null
-            val id = json.string("id") ?: return@mapNotNull null
-            RemoteSessionSummaryDto(
-                id = id,
-                title = json.string("title") ?: "Untitled",
-                updatedAt = json["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            val id = json.string("archiveId") ?: json.string("id") ?: return@mapNotNull null
+            ArchivedSessionSummaryDto(
+                archiveId = id,
+                archivedAt = json["archivedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                 messageCount = json["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
-                busy = json["busy"]?.jsonPrimitive?.booleanOrNull ?: false,
-                pinned = json["pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
-                archived = json["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
+                preview = json.string("preview").orEmpty(),
             )
         }
     }
@@ -680,6 +682,8 @@ object RelayFrames {
             name = json.string("name") ?: id,
             avatar = json.string("avatar")?.takeIf { it.isNotBlank() },
             intro = json.string("intro")?.trim()?.take(MAX_BOT_INTRO_LENGTH).orEmpty(),
+            enabledInSuper = json["enabledInSuper"]?.jsonPrimitive?.booleanOrNull,
+            busy = json["busy"]?.jsonPrimitive?.booleanOrNull,
             capabilities = parseBotCapabilities(json["capabilities"]),
         )
     }
@@ -710,6 +714,8 @@ object RelayFrames {
                 put("name", bot.name)
                 bot.avatar?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
                 bot.intro.trim().take(MAX_BOT_INTRO_LENGTH).takeIf { it.isNotEmpty() }?.let { put("intro", it) }
+                bot.enabledInSuper?.let { put("enabledInSuper", it) }
+                bot.busy?.let { put("busy", it) }
                 bot.capabilities?.let { cap ->
                     put(
                         "capabilities",

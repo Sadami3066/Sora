@@ -109,16 +109,4 @@ class RemoteSessionEngine(
     }
 
     override suspend fun loadMcpServers(): Map<String, McpServerConfig> = emptyMap()
-
-    override fun titleFor(text: String): String {
-        val normalized = text.trim().replace(Regex("\\s+"), " ")
-        if (normalized.isEmpty()) return DEFAULT_TITLE
-        return if (normalized.length <= TITLE_LENGTH) normalized else normalized.take(TITLE_LENGTH) + ELLIPSIS
-    }
-
-    private companion object {
-        private const val TITLE_LENGTH = 28
-        private const val DEFAULT_TITLE = "New chat"
-        private const val ELLIPSIS = "…"
-    }
 }

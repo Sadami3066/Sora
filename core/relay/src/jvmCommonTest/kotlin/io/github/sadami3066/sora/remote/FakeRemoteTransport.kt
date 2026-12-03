@@ -127,12 +127,9 @@ internal class FakeRemoteTransport(
         const val PEER_SESSION_ID = "peer-1"
         val DEFAULT_CAPABILITIES = listOf(
             "remote-bot",
-            "bot-sessions",
             "bot-manage",
-            "session-manage",
             "workspace-files",
             "bot-controls",
-            "session-controls",
             "sync-events",
             "bot-capabilities",
             "present-artifacts",

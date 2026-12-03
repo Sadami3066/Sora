@@ -7,6 +7,7 @@ import io.github.sadami3066.sora.data.relay.RemoteCallError
 import io.github.sadami3066.sora.data.relay.RemoteHistoryDto
 import io.github.sadami3066.sora.data.relay.RouteImagePart
 import io.github.sadami3066.sora.runtime.BackgroundTurnStarted
+import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RunStatus
@@ -77,7 +78,7 @@ class RemoteSessionHandleTest {
         val peerSessionId = "peer-new"
         val summary = checkNotNull(
             RemoteSessionBrowser.materializeHistory(
-                runtime = FakeAgentRuntime(),
+                runtime = FakeAgentRuntime(sessionDir = agentDir),
                 agentDir = agentDir,
                 workspace = RuntimeWorkspace(
                     id = "remote-pi",
@@ -119,7 +120,7 @@ class RemoteSessionHandleTest {
         val yesterdayTs = 1_700_000_000_000L
         val summary = checkNotNull(
             RemoteSessionBrowser.materializeHistory(
-                runtime = FakeAgentRuntime(),
+                runtime = FakeAgentRuntime(sessionDir = agentDir),
                 agentDir = agentDir,
                 workspace = RuntimeWorkspace(
                     id = "remote-pi",
@@ -163,7 +164,7 @@ class RemoteSessionHandleTest {
 
         val legacySummary = checkNotNull(
             RemoteSessionBrowser.materializeHistory(
-                runtime = FakeAgentRuntime(),
+                runtime = FakeAgentRuntime(sessionDir = agentDir),
                 agentDir = agentDir,
                 workspace = RuntimeWorkspace(
                     id = "remote-pi",
@@ -208,7 +209,11 @@ class RemoteSessionHandleTest {
             cwd = cwd.absolutePath,
             remote = RemoteBotRef(FakeRemoteTransport.DEVICE_ID, "Phone", "pi", "Pi", online = true),
         )
-        val runtime = FakeAgentRuntime()
+        val runtime = FakeAgentRuntime().apply {
+            val stubPath = File(agentDir, "session-1.jsonl").absolutePath
+            sessions = listOf(ConversationSummary("session-1", "Phone chat", 1_700_000_000_000L, stubPath, cwd.absolutePath))
+            botSessions["remote-pi"] = "session-1"
+        }
         val stub = RemoteSessionBrowser.ensureStubMirror(
             runtime = runtime,
             agentDir = agentDir,
@@ -287,27 +292,27 @@ class RemoteSessionHandleTest {
     }
 
     @Test
-    fun pruneStaleMirrorsRemovesDeletedAndArchivedPeerMirrorsWhileKeepingActiveAndBusy() = runTest {
+    fun pruneStaleMirrorsReturnsEmptyInSingleSessionModel() = runTest {
         val workspace = RuntimeWorkspace(
             id = "remote-pi",
             name = "Pi",
             cwd = cwd.absolutePath,
             remote = RemoteBotRef(FakeRemoteTransport.DEVICE_ID, "Phone", "pi", "Pi", online = true),
         )
-        val runtime = FakeAgentRuntime()
+        val runtime = FakeAgentRuntime().apply {
+            val stubPath = File(agentDir, "session-1.jsonl").absolutePath
+            sessions = listOf(ConversationSummary("session-1", "Phone chat", 1_700_000_000_000L, stubPath, cwd.absolutePath))
+            botSessions["remote-pi"] = "session-1"
+        }
         val kept = RemoteSessionBrowser.ensureStubMirror(runtime, agentDir, workspace, "peer-keep", "Keep")
-        val deletedOnPeer = RemoteSessionBrowser.ensureStubMirror(runtime, agentDir, workspace, "peer-gone", "Gone")
-        val archivedLocally = RemoteSessionBrowser.ensureStubMirror(runtime, agentDir, workspace, "peer-arch", "Archived")
-            .copy(archived = true)
-        runtime.sessions = listOf(kept, deletedOnPeer, archivedLocally)
+        assertTrue(kept.id.isNotBlank())
 
         val pruned = RemoteSessionBrowser.pruneStaleMirrors(
             runtime = runtime,
             workspace = workspace,
             authoritativePeerSessionIds = setOf("peer-keep"),
         )
-        assertEquals(setOf(deletedOnPeer.id, archivedLocally.id), pruned.toSet())
-        assertTrue(kept.id !in pruned)
+        assertTrue(pruned.isEmpty())
     }
 
     @Test
@@ -1035,7 +1040,7 @@ class RemoteSessionHandleTest {
                         },
                     )
                 }
-                "session.compact" -> buildJsonObject {
+                "bot.compact" -> buildJsonObject {
                     put("sessionId", FakeRemoteTransport.PEER_SESSION_ID)
                     put("compacted", true)
                     put("tokensBefore", 900L)
@@ -1053,7 +1058,7 @@ class RemoteSessionHandleTest {
                         },
                     )
                 }
-                "session.retry" -> buildJsonObject {
+                "bot.retry" -> buildJsonObject {
                     put("sessionId", FakeRemoteTransport.PEER_SESSION_ID)
                     put("retried", true)
                 }
@@ -1071,7 +1076,7 @@ class RemoteSessionHandleTest {
 
         val retryJob = launch { handle.retryLastAssistant() }
         runCurrent()
-        val retryCall = transport.calls.last { it.method == "session.retry" }
+        val retryCall = transport.calls.last { it.method == "bot.retry" }
         assertEquals(FakeRemoteTransport.PEER_SESSION_ID, retryCall.params.getValue("sessionId").jsonPrimitive.content)
         transport.emit(retryCall.routeId, 2, FakeEvents.textDelta("complete"))
         transport.emit(retryCall.routeId, 3, FakeEvents.settled())
@@ -1482,37 +1487,6 @@ class RemoteSessionHandleTest {
     }
 
     @Test
-    fun pruneStaleMirrorsPreservesUnmappedOrNonCacheFiles() = runTest {
-        val workspace = io.github.sadami3066.sora.runtime.RuntimeWorkspace(
-            id = "remote-pi",
-            name = "Pi",
-            cwd = cwd.absolutePath,
-            remote = RemoteBotRef(FakeRemoteTransport.DEVICE_ID, "Phone", "pi", "Pi", online = true),
-        )
-        val runtime = FakeAgentRuntime()
-        val kept = RemoteSessionBrowser.ensureStubMirror(runtime, agentDir, workspace, "peer-keep", "Keep")
-        val unmappedCache = RemoteSessionCache.create(cwd, agentDir, persistEmpty = true)
-        unmappedCache.appendUserMessage("unsent first prompt", emptyList())
-        val unmappedSummary = io.github.sadami3066.sora.runtime.ConversationSummary(
-            id = unmappedCache.sessionId,
-            title = "Draft",
-            updatedAt = 100L,
-            filePath = unmappedCache.sessionFile!!,
-            cwd = cwd.absolutePath,
-        )
-        unmappedCache.close()
-        runtime.sessions = listOf(kept, unmappedSummary)
-
-        val pruned = RemoteSessionBrowser.pruneStaleMirrors(
-            runtime = runtime,
-            workspace = workspace,
-            authoritativePeerSessionIds = setOf("peer-keep"),
-        )
-        assertTrue(unmappedSummary.id !in pruned)
-        assertTrue(kept.id !in pruned)
-    }
-
-    @Test
     fun materializeHistoryInPlacePreservesUnconfirmedTailUserMessage() = runTest {
         val workspace = io.github.sadami3066.sora.runtime.RuntimeWorkspace(
             id = "remote-pi",
@@ -1520,7 +1494,11 @@ class RemoteSessionHandleTest {
             cwd = cwd.absolutePath,
             remote = RemoteBotRef(FakeRemoteTransport.DEVICE_ID, "Phone", "pi", "Pi", online = true),
         )
-        val runtime = FakeAgentRuntime()
+        val runtime = FakeAgentRuntime().apply {
+            val stubPath = File(agentDir, "session-1.jsonl").absolutePath
+            sessions = listOf(ConversationSummary("session-1", "Phone chat", 1_700_000_000_000L, stubPath, cwd.absolutePath))
+            botSessions["remote-pi"] = "session-1"
+        }
         val cache = RemoteSessionCache.create(cwd, agentDir, persistEmpty = true)
         cache.appendRemoteMapping("device-1", "pi", "peer-tail-1", historySeq = 1L)
         cache.appendUserMessage("pending local resend", emptyList())

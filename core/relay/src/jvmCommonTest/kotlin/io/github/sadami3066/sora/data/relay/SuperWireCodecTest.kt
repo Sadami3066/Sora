@@ -3,6 +3,8 @@ package io.github.sadami3066.sora.data.relay
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotDispatchStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.SuperHostSnapshotData
 import io.github.sadami3066.sora.runtime.SuperRouterExport
@@ -14,8 +16,6 @@ import io.github.sadami3066.sora.runtime.SuperTimerExport
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.runtime.superagent.SuperThreadEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -51,27 +51,15 @@ class SuperWireCodecTest {
                 instructionsContent = "Always reply in Chinese.",
                 modelPreference = ModelConfig("openai", "gpt-5", ThinkingLevel.HIGH),
             ),
-            settings = SuperRuntimeSettings(maxConcurrentWorkers = 7, maxSlotsPerBot = 8, receiptMaxChars = 2500),
+            settings = SuperRuntimeSettings(stallTimeoutMs = 12 * 60_000L, receiptMaxChars = 2500),
             canonicalWhitelist = mapOf("bot:dev-pc:home" to true, "bot:dev-phone:home" to true),
-            canonicalWorkers = listOf(
-                WorkerRunRecord(
-                    workerId = "wrk-1",
-                    botRef = "bot:dev-pc:home",
-                    botId = "home",
-                    botName = "PC Bot",
-                    deviceId = "dev-pc",
-                    deviceName = "Workstation",
-                    title = "Build project",
-                    status = WorkerStatus.RUNNING,
-                    linkOffline = true,
-                ),
-            ),
             timers = listOf(
                 SuperTimerExport(
                     name = "Morning Brief",
                     prompt = "Summarize news",
                     triggerJson = """{"type":"daily","time":"08:00"}""",
                     enabled = true,
+                    targetBotId = "home",
                 ),
             ),
         )
@@ -85,13 +73,12 @@ class SuperWireCodecTest {
         assertEquals(original.router.sessionJsonl, decoded.router.sessionJsonl)
         assertEquals(original.router.instructionsContent, decoded.router.instructionsContent)
         assertEquals(original.router.modelPreference, decoded.router.modelPreference)
-        assertEquals(original.settings.maxConcurrentWorkers, decoded.settings.maxConcurrentWorkers)
+        assertEquals(original.settings.stallTimeoutMs, decoded.settings.stallTimeoutMs)
+        assertEquals(original.settings.receiptMaxChars, decoded.settings.receiptMaxChars)
         assertEquals(original.canonicalWhitelist, decoded.canonicalWhitelist)
-        assertEquals(1, decoded.canonicalWorkers.size)
-        assertEquals("wrk-1", decoded.canonicalWorkers.first().workerId)
-        assertTrue(decoded.canonicalWorkers.first().linkOffline)
         assertEquals(1, decoded.timers.size)
         assertEquals("Morning Brief", decoded.timers.first().name)
+        assertEquals("home", decoded.timers.first().targetBotId)
     }
 
     @Test
@@ -188,12 +175,12 @@ class SuperWireCodecTest {
     }
 
     @Test
-    fun settingsPatchAndTimersRoundTrip() {
+    fun settingsPatchTimersAndDispatchRecordRoundTrip() {
         val patch = SuperSettingsPatch(
-            maxConcurrentWorkers = 6,
+            stallTimeoutMs = 15 * 60_000L,
             questionTimeoutMs = 90 * 60_000L,
-            workerCompactionOverrideEnabled = true,
-            workerCompactionTriggerPercent = 82,
+            coalesceWindowMs = 2_000L,
+            receiptMaxChars = 2_500,
         )
         val decodedPatch = SuperWireCodec.decodeSettingsPatch(SuperWireCodec.encodeSettingsPatch(patch))
         assertEquals(patch, decodedPatch)
@@ -206,9 +193,7 @@ class SuperWireCodecTest {
             time = "09:00",
             days = listOf(1, 2, 3, 4, 5),
             enabled = true,
-            sessionId = SuperRuntime.SUPER_THREAD_SESSION_ID,
-            sessionFile = "/tmp/s.jsonl",
-            cwd = "/tmp",
+            targetBotId = SuperRuntime.SORA_TIMER_TARGET,
             nextRunAt = 1_700_000_100_000L,
             createdAt = 1_700_000_000_000L,
             updatedAt = 1_700_000_050_000L,
@@ -221,9 +206,24 @@ class SuperWireCodecTest {
             triggerType = "cron",
             cronExpression = "0 18 * * 1-5",
             enabled = true,
-            sessionId = "worker:wrk-1",
+            targetBotId = "coder",
         )
         assertEquals(saveReq, SuperWireCodec.decodeTimerSaveRequest(SuperWireCodec.encodeTimerSaveRequest(saveReq)))
+
+        val dispatch = BotDispatchRecord(
+            dispatchId = "disp-1",
+            botRef = "bot:dev-pc:home",
+            botId = "home",
+            botName = "PC Bot",
+            deviceId = "dev-pc",
+            deviceName = "Workstation",
+            status = BotDispatchStatus.RUNNING,
+            promptPreview = "Run tests",
+            activeStepText = "Running bash",
+            linkOffline = true,
+        )
+        val decodedDispatch = SuperWireCodec.decodeBotDispatchRecord(SuperWireCodec.encodeBotDispatchRecord(dispatch))
+        assertEquals(dispatch, decodedDispatch)
     }
 
     @Test

@@ -275,7 +275,7 @@ class RemoteSessionHandle internal constructor(
         if (closed || activeTurn != null || passiveTurn != null || peerSessionGone) return false
         if (pendingFailedPrompt != null) return true
         if (peerSessionId == null) return false
-        if (!transport.supportsPeerCapability(target.deviceId, RemoteBotControlClient.CAP_SESSION_CONTROLS)) {
+        if (!transport.supportsPeerCapability(target.deviceId, RemoteBotControlClient.CAP_BOT_CONTROLS)) {
             return false
         }
         val currentMessages = mirror.messages()
@@ -343,7 +343,7 @@ class RemoteSessionHandle internal constructor(
     override suspend fun compact(): SessionCompaction? {
         val sessionId = peerSessionId ?: return null
         if (closed || !target.isOnline()) return null
-        if (!transport.supportsPeerCapability(target.deviceId, RemoteBotControlClient.CAP_SESSION_CONTROLS)) {
+        if (!transport.supportsPeerCapability(target.deviceId, RemoteBotControlClient.CAP_BOT_CONTROLS)) {
             return null
         }
         val outcome = transport.callWithOutcome(
@@ -1822,8 +1822,8 @@ class RemoteSessionHandle internal constructor(
         private const val BOT_RESUME = "bot.resume"
         private const val BOT_HISTORY = "bot.history"
         private const val BOT_APPROVAL = "bot.approval"
-        private const val SESSION_COMPACT = "session.compact"
-        private const val SESSION_RETRY = "session.retry"
+        private const val SESSION_COMPACT = "bot.compact"
+        private const val SESSION_RETRY = "bot.retry"
         private const val STATUS_STOPPED = "stopped"
         private const val STATUS_FAILED = "failed"
         private const val SESSION_NOT_FOUND = "session_not_found"

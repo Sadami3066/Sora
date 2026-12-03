@@ -7,7 +7,6 @@ import io.github.sadami3066.sora.remote.RemoteStreamClosed
 import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionCenter
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
@@ -45,16 +44,6 @@ enum class RelayLiveState {
     Unauthorized,
 }
 
-sealed interface RemoteSessionsOutcome {
-    data class Ok(val sessions: List<RemoteSessionSummaryDto>) : RemoteSessionsOutcome
-
-    data object RelayUpgradeRequired : RemoteSessionsOutcome
-
-    data object PeerUpgradeRequired : RemoteSessionsOutcome
-
-    data class Failed(val error: RemoteCallError) : RemoteSessionsOutcome
-}
-
 sealed interface RemoteHistoryOutcome {
     data class Ok(val history: RemoteHistoryDto) : RemoteHistoryOutcome
 
@@ -80,7 +69,6 @@ class RelayLive(
     private val workspaceToolPolicies: () -> WorkspaceToolPolicyStore? = { null },
     private val installedCapabilities: suspend (String) -> RemoteCapabilitiesInventory = { RemoteCapabilitiesInventory() },
     expandSkillPrompt: suspend (String, String) -> String = { _, text -> text },
-    private val localWorkerPool: LocalWorkerPool? = null,
     private val onRemoteMemoryChanged: (Long) -> Unit = {},
     private val platform: String = "android",
     private val osTag: String = "",
@@ -106,7 +94,6 @@ class RelayLive(
         workspaceToolPolicies = workspaceToolPolicies,
         installedCapabilities = installedCapabilities,
         expandSkillPrompt = expandSkillPrompt,
-        localWorkerPool = localWorkerPool,
     )
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
@@ -384,34 +371,11 @@ class RelayLive(
         )
     }
 
-    suspend fun listRemoteSessions(
+    suspend fun getRemoteHistory(
         deviceId: String,
         botId: String,
-        includeArchived: Boolean = false,
-    ): RemoteSessionsOutcome {
-        when (val check = checkSessionBrowseSupport(deviceId)) {
-            SessionBrowseCheck.Ok -> Unit
-            SessionBrowseCheck.RelayUpgrade -> return RemoteSessionsOutcome.RelayUpgradeRequired
-            SessionBrowseCheck.PeerUpgrade -> return RemoteSessionsOutcome.PeerUpgradeRequired
-            is SessionBrowseCheck.Failed -> return RemoteSessionsOutcome.Failed(check.error)
-        }
-        val params = buildJsonObject {
-            put("botId", botId)
-            if (includeArchived) put("includeArchived", true)
-        }
-        return when (val outcome = callWithOutcome(deviceId, BOT_SESSIONS, params)) {
-            is RemoteCallOutcome.Ok -> RemoteSessionsOutcome.Ok(RelayFrames.parseRemoteSessions(outcome.result))
-            is RemoteCallOutcome.Failed -> {
-                if (isUnsupportedMethodError(outcome.error)) {
-                    RemoteSessionsOutcome.PeerUpgradeRequired
-                } else {
-                    RemoteSessionsOutcome.Failed(outcome.error)
-                }
-            }
-        }
-    }
-
-    suspend fun getRemoteHistory(deviceId: String, botId: String, sessionId: String): RemoteHistoryOutcome {
+        sessionId: String? = null,
+    ): RemoteHistoryOutcome {
         when (val check = checkSessionBrowseSupport(deviceId)) {
             SessionBrowseCheck.Ok -> Unit
             SessionBrowseCheck.RelayUpgrade -> return RemoteHistoryOutcome.RelayUpgradeRequired
@@ -420,7 +384,7 @@ class RelayLive(
         }
         val params = buildJsonObject {
             put("botId", botId)
-            put("sessionId", sessionId)
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         }
         return when (val outcome = callWithOutcome(deviceId, BOT_HISTORY, params)) {
             is RemoteCallOutcome.Ok -> {
@@ -534,15 +498,9 @@ class RelayLive(
         if (socket.state.value != RelaySocketState.Online) {
             return SessionBrowseCheck.Failed(RemoteCallError(RemoteCallCodes.NOT_CONNECTED, "relay is not connected"))
         }
-        if (!_relayCapabilities.value.contains(CAPABILITY_BOT_SESSIONS)) {
-            return SessionBrowseCheck.RelayUpgrade
-        }
         val peer = _devices.value.firstOrNull { it.deviceId == deviceId }
         if (peer != null && !peer.online) {
             return SessionBrowseCheck.Failed(RemoteCallError(RemoteCallCodes.NOT_CONNECTED, "device is offline"))
-        }
-        if (peer != null && peer.capabilities.isNotEmpty() && !peer.capabilities.contains(CAPABILITY_BOT_SESSIONS)) {
-            return SessionBrowseCheck.PeerUpgrade
         }
         return SessionBrowseCheck.Ok
     }
@@ -691,11 +649,7 @@ class RelayLive(
 
     private suspend fun helloFrame(current: RelayAccount): JsonObject {
         val baseCaps = if (_allowRemote.value) {
-            if (localWorkerPool != null) {
-                RELAY_CAPABILITIES
-            } else {
-                RELAY_CAPABILITIES.filterNot { it == CAPABILITY_SUPER_WORKER }
-            }
+            RELAY_CAPABILITIES
         } else {
             RELAY_CAPABILITIES_READONLY
         }
@@ -833,9 +787,14 @@ class RelayLive(
             }
             is RelayServerFrame.Route -> if (!_allowRemote.value) {
                 val code = if (frame.method.startsWith("super.") ||
-                    frame.method.startsWith("session.") ||
                     frame.method.startsWith("file.") ||
-                    frame.method.startsWith("worker.") ||
+                    frame.method == "bot.dispatch" ||
+                    frame.method == "bot.archive_reset" ||
+                    frame.method == "bot.archives" ||
+                    frame.method == "bot.archive_history" ||
+                    frame.method == "bot.rewind" ||
+                    frame.method == "bot.compact" ||
+                    frame.method == "bot.retry" ||
                     frame.method == "bot.create" ||
                     frame.method == "bot.update" ||
                     frame.method == "bot.delete" ||
@@ -892,11 +851,8 @@ class RelayLive(
         private const val IDEMPOTENT_RECONNECT_WAIT_MILLIS = 20_000L
         private const val REMOTE_EVENT_BUFFER = 2_048
         private const val SYNC_EVENT_BUFFER = 256
-        private const val CAPABILITY_BOT_SESSIONS = "bot-sessions"
         private const val CAPABILITY_SYNC_EVENTS = "sync-events"
-        private const val CAPABILITY_SUPER_WORKER = "super-worker"
-        private val LEGACY_CAPABILITIES = setOf("remote-bot", "bot-sessions", "bot-images", "bot-approval")
-        private const val BOT_SESSIONS = "bot.sessions"
+        private val LEGACY_CAPABILITIES = setOf("remote-bot", "bot-images", "bot-approval")
         private const val BOT_HISTORY = "bot.history"
     }
 }

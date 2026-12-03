@@ -2,20 +2,16 @@ export const PROTOCOL_VERSION = 1
 
 export const RELAY_CAPABILITIES = [
   'remote-bot',
-  'bot-sessions',
   'bot-images',
   'bot-approval',
   'bot-live-sync',
   'bot-manage',
-  'session-manage',
   'workspace-files',
   'sync-events',
   'bot-controls',
-  'session-controls',
   'bot-capabilities',
   'present-artifacts',
   'memory-v3',
-  'super-worker',
   'super-host',
   'mesh-v2',
 ] as const
@@ -45,14 +41,20 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
 
 export const ROUTE_METHODS = [
   'bot.prompt',
+  'bot.dispatch',
   'bot.steer',
   'bot.follow_up',
   'bot.abort',
   'bot.state',
   'bot.resume',
   'bot.approval',
-  'bot.sessions',
   'bot.history',
+  'bot.archive_reset',
+  'bot.archives',
+  'bot.archive_history',
+  'bot.rewind',
+  'bot.compact',
+  'bot.retry',
   'bot.create',
   'bot.update',
   'bot.delete',
@@ -65,12 +67,6 @@ export const ROUTE_METHODS = [
   'bot.reload',
   'bot.capabilities.get',
   'bot.capabilities.set',
-  'session.create',
-  'session.rename',
-  'session.delete',
-  'session.update_meta',
-  'session.compact',
-  'session.retry',
   'file.list',
   'file.stat',
   'file.read_chunk',
@@ -79,17 +75,6 @@ export const ROUTE_METHODS = [
   'file.rename',
   'file.delete',
   'artifact.read_chunk',
-  'worker.list',
-  'worker.start',
-  'worker.continue',
-  'worker.resume',
-  'worker.steer',
-  'worker.abort',
-  'worker.approval',
-  'worker.inspect',
-  'worker.delete',
-  'worker.compact',
-  'worker.set_model',
   'super.state',
   'super.subscribe',
   'super.prompt',
@@ -114,15 +99,9 @@ export const ROUTE_METHODS = [
   'super.timers.delete',
   'super.timers.toggle',
   'super.timers.run_now',
-  'super.worker.snapshot',
-  'super.worker.subscribe',
-  'super.worker.prompt',
-  'super.worker.stop',
-  'super.worker.delete',
-  'super.worker.compact',
-  'super.worker.set_model',
-  'super.worker.set_thinking',
-  'super.worker.question',
+  'super.bot.stop',
+  'super.bot.question',
+  'super.bot.inspect',
 ] as const
 
 export type RouteMethod = (typeof ROUTE_METHODS)[number]
@@ -146,6 +125,8 @@ export interface BotInfo {
   name: string
   avatar?: string
   intro?: string
+  enabledInSuper?: boolean
+  busy?: boolean
   capabilities?: BotCapabilitiesSummary
 }
 
@@ -275,6 +256,7 @@ export type BotEvent =
   | { type: 'retry_start' }
   | { type: 'retry_end' }
   | { type: 'super_event'; kind: string; payload?: unknown }
+  | { type: 'dispatch_event'; dispatchId: string; kind: string; payload?: unknown }
 
 export interface HelloFrame {
   type: 'hello'
@@ -503,6 +485,13 @@ export function isBotEvent(value: unknown): value is BotEvent {
       return true
     case 'super_event':
       return isNonEmptyString(value.kind) && value.kind.length <= 64
+    case 'dispatch_event':
+      return (
+        isNonEmptyString(value.dispatchId) &&
+        value.dispatchId.length <= MAX_IDENTIFIER_LENGTH &&
+        isNonEmptyString(value.kind) &&
+        value.kind.length <= 64
+      )
     default:
       return false
   }
@@ -884,6 +873,16 @@ function requireBots(value: unknown, tolerantAvatars: boolean): BotInfo[] {
         bot.capabilities = summary
       }
     }
+    if (typeof entry.enabledInSuper === 'boolean') {
+      bot.enabledInSuper = entry.enabledInSuper
+    } else if (entry.enabledInSuper !== undefined && entry.enabledInSuper !== null && !tolerantAvatars) {
+      throw new ProtocolError('bot.enabledInSuper must be a boolean')
+    }
+    if (typeof entry.busy === 'boolean') {
+      bot.busy = entry.busy
+    } else if (entry.busy !== undefined && entry.busy !== null && !tolerantAvatars) {
+      throw new ProtocolError('bot.busy must be a boolean')
+    }
     return bot
   })
 }
@@ -1085,7 +1084,11 @@ function validateBotApprovalParams(params: Record<string, unknown>, routeId: str
       throw new RouteValidationError(routeId, 'invalid approval answers')
     }
   }
+  if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
+    throw new RouteValidationError(routeId, 'dismissed must be a boolean')
+  }
   const hasResolution =
+    params.dismissed === true ||
     params.cancelled === true ||
     typeof params.confirmed === 'boolean' ||
     typeof params.value === 'string' ||
@@ -1144,6 +1147,19 @@ function validateRouteParams(
       }
       return params
     }
+    case 'bot.dispatch': {
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'dispatchId', routeId)
+      return requireRouteBoundedTextOrImages(params, 'text', 32_768, routeId)
+    }
+    case 'bot.abort':
+      if (params.botId !== undefined) {
+        requireRouteBotId(params, routeId)
+      }
+      if (params.cancelQueuedDispatches !== undefined && typeof params.cancelQueuedDispatches !== 'boolean') {
+        throw new RouteValidationError(routeId, 'cancelQueuedDispatches must be a boolean')
+      }
+      return params
     case 'bot.approval':
       validateBotApprovalParams(params, routeId)
       return params
@@ -1155,7 +1171,36 @@ function validateRouteParams(
     case 'bot.commands':
     case 'bot.instructions.get':
     case 'bot.capabilities.get':
+    case 'bot.archive_reset':
+    case 'bot.archives':
+    case 'bot.retry':
       requireRouteBotId(params, routeId)
+      return params
+    case 'bot.archive_history':
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'archiveId', routeId)
+      return params
+    case 'bot.rewind':
+      requireRouteBotId(params, routeId)
+      if (
+        typeof params.beforeUserTurnIndex !== 'number' ||
+        !Number.isInteger(params.beforeUserTurnIndex) ||
+        params.beforeUserTurnIndex < 0
+      ) {
+        throw new RouteValidationError(routeId, 'beforeUserTurnIndex must be a non-negative integer')
+      }
+      return params
+    case 'bot.history':
+      requireRouteBotId(params, routeId)
+      if (params.sessionId !== undefined) {
+        requireRouteIdentifier(params, 'sessionId', routeId)
+      }
+      if (
+        params.tail !== undefined &&
+        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 500)
+      ) {
+        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 500')
+      }
       return params
     case 'bot.capabilities.set':
       return validateBotCapabilitiesSetParams(params, routeId)
@@ -1193,23 +1238,7 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'instructions exceed 64 KiB limit', 'payload_too_large')
       }
       return params
-    case 'session.create':
-      requireRouteBotId(params, routeId)
-      if (params.title !== undefined && (typeof params.title !== 'string' || params.title.length > 128)) {
-        throw new RouteValidationError(routeId, 'title must be a string within 128 characters')
-      }
-      return params
-    case 'session.rename':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      requireRouteBoundedNonEmpty(params, 'title', 128, routeId)
-      return params
-    case 'session.delete':
-    case 'session.retry':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      return params
-    case 'session.compact':
+    case 'bot.compact':
       requireRouteBotId(params, routeId)
       if (params.sessionId !== undefined) {
         requireRouteIdentifier(params, 'sessionId', routeId)
@@ -1219,19 +1248,6 @@ function validateRouteParams(
         (typeof params.customInstructions !== 'string' || params.customInstructions.length > 2000)
       ) {
         throw new RouteValidationError(routeId, 'customInstructions must be a string within 2000 characters')
-      }
-      return params
-    case 'session.update_meta':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      if (params.pinned !== undefined && typeof params.pinned !== 'boolean') {
-        throw new RouteValidationError(routeId, 'pinned must be a boolean')
-      }
-      if (params.archived !== undefined && typeof params.archived !== 'boolean') {
-        throw new RouteValidationError(routeId, 'archived must be a boolean')
-      }
-      if (typeof params.pinned !== 'boolean' && typeof params.archived !== 'boolean') {
-        throw new RouteValidationError(routeId, 'pinned or archived is required')
       }
       return params
     case 'file.list':
@@ -1261,95 +1277,6 @@ function validateRouteParams(
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
     case 'artifact.read_chunk':
       return validateArtifactReadChunkParams(params, routeId)
-    case 'worker.list':
-      if (params.botId !== undefined) {
-        requireRouteBotId(params, routeId)
-      }
-      return params
-    case 'worker.start': {
-      requireRouteBotId(params, routeId)
-      const next = requireRouteBoundedTextOrImages(params, 'task', 32_768, routeId)
-      if (next.workerId !== undefined) {
-        requireRouteIdentifier(next, 'workerId', routeId)
-      }
-      if (next.callerDeviceId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'callerDeviceId', 128, routeId)
-      }
-      if (next.providerId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'providerId', 128, routeId)
-      }
-      if (next.modelId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'modelId', 256, routeId)
-      }
-      if (next.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'thinkingLevel', 32, routeId)
-      }
-      if (next.title !== undefined && next.title !== null && (typeof next.title !== 'string' || next.title.length > 256)) {
-        throw new RouteValidationError(routeId, 'title must be a string within 256 characters')
-      }
-      if (next.name !== undefined && next.name !== null && (typeof next.name !== 'string' || next.name.length > 256)) {
-        throw new RouteValidationError(routeId, 'name must be a string within 256 characters')
-      }
-      return next
-    }
-    case 'worker.continue':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'message', 32_768, routeId)
-    case 'worker.resume':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (
-        params.afterSeq !== undefined &&
-        (typeof params.afterSeq !== 'number' || !Number.isInteger(params.afterSeq) || params.afterSeq < 0)
-      ) {
-        throw new RouteValidationError(routeId, 'afterSeq must be a non-negative integer')
-      }
-      return params
-    case 'worker.steer':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'message', 16_384, routeId)
-    case 'worker.abort':
-    case 'worker.delete':
-    case 'worker.compact':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return params
-    case 'worker.set_model':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (params.providerId !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'providerId', 128, routeId)
-      }
-      if (params.modelId !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'modelId', 256, routeId)
-      }
-      if (params.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      }
-      if (
-        (params.providerId !== undefined && params.modelId === undefined) ||
-        (params.providerId === undefined && params.modelId !== undefined)
-      ) {
-        throw new RouteValidationError(routeId, 'providerId and modelId must both be specified')
-      }
-      if (params.providerId === undefined && params.thinkingLevel === undefined) {
-        throw new RouteValidationError(routeId, 'providerId/modelId or thinkingLevel is required')
-      }
-      return params
-    case 'worker.approval':
-      return validateWorkerApprovalParams(params, routeId)
-    case 'worker.inspect':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (
-        params.tail !== undefined &&
-        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 200)
-      ) {
-        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 200')
-      }
-      return params
     case 'super.state':
     case 'super.abort':
     case 'super.compact':
@@ -1447,48 +1374,27 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'abortIfBusy must be a boolean')
       }
       return params
-    case 'super.worker.snapshot':
-    case 'super.worker.stop':
-    case 'super.worker.delete':
-    case 'super.worker.compact':
+    case 'super.bot.stop':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       return params
-    case 'super.worker.subscribe':
+    case 'super.bot.inspect':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       if (
-        params.afterSeq !== undefined &&
-        (typeof params.afterSeq !== 'number' || !Number.isInteger(params.afterSeq) || params.afterSeq < 0)
+        params.tail !== undefined &&
+        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 200)
       ) {
-        throw new RouteValidationError(routeId, 'afterSeq must be a non-negative integer')
+        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 200')
       }
       return params
-    case 'super.worker.prompt':
+    case 'super.bot.question':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'text', 32_768, routeId)
-    case 'super.worker.set_model':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      requireRouteBoundedNonEmpty(params, 'providerId', 128, routeId)
-      requireRouteBoundedNonEmpty(params, 'modelId', 256, routeId)
-      if (params.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      }
-      return params
-    case 'super.worker.set_thinking':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      return params
-    case 'super.worker.question':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       requireRouteIdentifier(params, 'requestId', routeId)
       if (params.answers !== undefined) {
         if (!Array.isArray(params.answers) || params.answers.length > 16 || !params.answers.every(isBotQuestionAnswer)) {
-          throw new RouteValidationError(routeId, 'invalid worker question answers')
+          throw new RouteValidationError(routeId, 'invalid bot question answers')
         }
       }
       if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
@@ -1501,30 +1407,6 @@ function validateRouteParams(
     default:
       return params
   }
-}
-
-function validateWorkerApprovalParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  requireRouteIdentifier(params, 'workerId', routeId)
-  requireRouteIdentifier(params, 'requestId', routeId)
-  if (params.answers !== undefined) {
-    if (!Array.isArray(params.answers) || params.answers.length > 16 || !params.answers.every(isBotQuestionAnswer)) {
-      throw new RouteValidationError(routeId, 'invalid approval answers')
-    }
-  }
-  if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
-    throw new RouteValidationError(routeId, 'dismissed must be a boolean')
-  }
-  const hasResolution =
-    params.dismissed === true ||
-    params.cancelled === true ||
-    typeof params.confirmed === 'boolean' ||
-    typeof params.value === 'string' ||
-    params.answers !== undefined
-  if (!hasResolution) {
-    throw new RouteValidationError(routeId, 'approval response payload is required')
-  }
-  return params
 }
 
 function validateBotCapabilitiesSetParams(
@@ -1607,6 +1489,9 @@ function validateBotCreateParams(params: Record<string, unknown>, routeId: strin
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
   }
+  if (params.enabledInSuper !== undefined && typeof params.enabledInSuper !== 'boolean') {
+    throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
+  }
   if (params.avatar !== undefined && params.avatar !== null) {
     if (typeof params.avatar !== 'string') {
       throw new RouteValidationError(routeId, 'avatar must be a valid data URL')
@@ -1631,6 +1516,9 @@ function validateBotUpdateParams(params: Record<string, unknown>, routeId: strin
     (typeof params.intro !== 'string' || params.intro.length > 256)
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
+  }
+  if (params.enabledInSuper !== undefined && typeof params.enabledInSuper !== 'boolean') {
+    throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
   }
   if (params.avatar !== undefined && params.avatar !== null) {
     if (typeof params.avatar !== 'string') {

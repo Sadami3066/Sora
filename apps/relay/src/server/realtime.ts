@@ -307,14 +307,10 @@ export function createRealtimeHub(
     }
     const sessionKey =
       frame.method === 'bot.resume'
-        ? `${typeof frame.params.botId === 'string' ? frame.params.botId : ''}:${typeof frame.params.sessionId === 'string' ? frame.params.sessionId : ''}`
-        : frame.method === 'worker.resume'
-          ? `worker:${typeof frame.params.botId === 'string' ? frame.params.botId : ''}:${typeof frame.params.workerId === 'string' ? frame.params.workerId : ''}`
-          : frame.method === 'super.subscribe'
-            ? 'super:thread'
-            : frame.method === 'super.worker.subscribe'
-              ? `super:worker:${typeof frame.params.workerId === 'string' ? frame.params.workerId : ''}`
-              : undefined
+        ? `${typeof frame.params.botId === 'string' ? frame.params.botId : ''}${typeof frame.params.sessionId === 'string' ? `:${frame.params.sessionId}` : ''}`
+        : frame.method === 'super.subscribe'
+          ? 'super:thread'
+          : undefined
     if (sessionKey !== undefined) {
       const resumeEntries: Array<[string, PendingRoute]> = []
       for (const [existingId, existingRoute] of pendingRoutes) {
@@ -371,13 +367,10 @@ export function createRealtimeHub(
     }
     const streaming =
       frame.method === 'bot.prompt' ||
+      frame.method === 'bot.dispatch' ||
       frame.method === 'bot.resume' ||
-      frame.method === 'session.retry' ||
-      frame.method === 'worker.start' ||
-      frame.method === 'worker.continue' ||
-      frame.method === 'worker.resume' ||
-      frame.method === 'super.subscribe' ||
-      frame.method === 'super.worker.subscribe'
+      frame.method === 'bot.retry' ||
+      frame.method === 'super.subscribe'
     const current = now()
     pendingRoutes.set(frame.id, {
       from: connection.deviceId,
@@ -808,10 +801,5 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
 }
 
 function isPersistentSubscriptionMethod(method: InboundRouteFrame['method']): boolean {
-  return (
-    method === 'bot.resume' ||
-    method === 'worker.resume' ||
-    method === 'super.subscribe' ||
-    method === 'super.worker.subscribe'
-  )
+  return method === 'bot.resume' || method === 'super.subscribe'
 }

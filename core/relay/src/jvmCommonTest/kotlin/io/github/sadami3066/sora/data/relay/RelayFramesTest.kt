@@ -113,14 +113,14 @@ class RelayFramesTest {
 
         val parsed = RelayFrames.parse(
             """
-            {"type":"hello_ok","accountId":"acct","memoryVersion":1,"capabilities":["remote-bot","bot-sessions"],"devices":[
-              {"deviceId":"dev-1","name":"Phone","platform":"android","online":true,"lastSeen":5,"capabilities":["remote-bot","bot-sessions"],
+            {"type":"hello_ok","accountId":"acct","memoryVersion":1,"capabilities":["remote-bot","bot-live-sync"],"devices":[
+              {"deviceId":"dev-1","name":"Phone","platform":"android","online":true,"lastSeen":5,"capabilities":["remote-bot","bot-live-sync"],
                "bots":[{"id":"bot-a","name":"Bot A","avatar":"$dataUrl"},{"id":"bot-b","name":"Bot B","avatar":""}]}
             ]}
             """.trimIndent(),
         ) as RelayServerFrame.HelloOk
-        assertEquals(listOf("remote-bot", "bot-sessions"), parsed.capabilities)
-        assertEquals(listOf("remote-bot", "bot-sessions"), parsed.devices.single().capabilities)
+        assertEquals(listOf("remote-bot", "bot-live-sync"), parsed.capabilities)
+        assertEquals(listOf("remote-bot", "bot-live-sync"), parsed.devices.single().capabilities)
         val bots = parsed.devices.single().bots
         assertEquals(dataUrl, bots[0].avatar)
         assertEquals(null, bots[1].avatar)
@@ -137,26 +137,26 @@ class RelayFramesTest {
         val caps = hello.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }
         assertEquals(RELAY_CAPABILITIES, caps)
 
-        val sessions = RelayFrames.parseRemoteSessions(
+        val archives = RelayFrames.parseArchivedSessions(
             buildJsonObject {
                 put(
-                    "sessions",
+                    "archives",
                     kotlinx.serialization.json.buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("id", "s-1")
-                                put("title", "Remote Chat")
-                                put("updatedAt", 123L)
+                                put("archiveId", "arch-1")
+                                put("archivedAt", 123L)
                                 put("messageCount", 4)
+                                put("preview", "Remote Chat")
                             },
                         )
                     },
                 )
             },
         )
-        assertEquals(1, sessions.size)
-        assertEquals("Remote Chat", sessions.single().title)
-        assertEquals(4, sessions.single().messageCount)
+        assertEquals(1, archives.size)
+        assertEquals("Remote Chat", archives.single().preview)
+        assertEquals(4, archives.single().messageCount)
 
         val history = RelayFrames.parseRemoteHistory(
             buildJsonObject {
@@ -198,13 +198,17 @@ class RelayFramesTest {
 
     @Test
     fun parsesAndEncodesCapabilitiesSyncEventsFileEntriesAndPaths() {
-        assertTrue(RELAY_CAPABILITIES.containsAll(listOf("bot-live-sync", "bot-manage", "session-manage", "workspace-files", "bot-controls", "session-controls", "sync-events", "memory-v3")))
+        assertTrue(RELAY_CAPABILITIES.containsAll(listOf("bot-live-sync", "bot-manage", "workspace-files", "bot-controls", "sync-events", "memory-v3")))
+        assertFalse(RELAY_CAPABILITIES.contains("bot-sessions"))
+        assertFalse(RELAY_CAPABILITIES.contains("session-manage"))
+        assertFalse(RELAY_CAPABILITIES.contains("session-controls"))
+        assertFalse(RELAY_CAPABILITIES.contains("super-worker"))
         assertFalse(RELAY_CAPABILITIES.contains("memory-v2"))
         assertFalse(RELAY_CAPABILITIES.contains("workspace-git"))
         assertFalse(RELAY_CAPABILITIES.contains("session-fork"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("bot-manage"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("bot-controls"))
-        assertFalse(RELAY_CAPABILITIES_READONLY.contains("session-controls"))
+        assertFalse(RELAY_CAPABILITIES_READONLY.contains("bot-sessions"))
         assertTrue(RELAY_CAPABILITIES_READONLY.containsAll(listOf("sync-events", "memory-v3")))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("memory-v2"))
 
@@ -242,30 +246,18 @@ class RelayFramesTest {
         assertEquals(true, parsedSync.busy)
         assertEquals(2, parsedSync.pendingApprovals)
 
-        val sessions = RelayFrames.parseRemoteSessions(
+        val parsedBot = RelayFrames.parseRemoteBot(
             buildJsonObject {
-                put(
-                    "sessions",
-                    kotlinx.serialization.json.buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("id", "s-1")
-                                put("title", "Archived Pin")
-                                put("updatedAt", 99L)
-                                put("pinned", true)
-                                put("archived", true)
-                            },
-                        )
-                    },
-                )
+                put("id", "b1")
+                put("name", "Coder")
+                put("enabledInSuper", true)
+                put("busy", false)
             },
         )
-        assertEquals(true, sessions.single().pinned)
-        assertEquals(true, sessions.single().archived)
-
-        val parsedBot = RelayFrames.parseRemoteBot(buildJsonObject { put("id", "b1"); put("name", "Coder") })
         assertEquals("b1", parsedBot?.id)
         assertEquals("Coder", parsedBot?.name)
+        assertEquals(true, parsedBot?.enabledInSuper)
+        assertEquals(false, parsedBot?.busy)
 
         val fileList = RelayFrames.parseRemoteFileList(
             buildJsonObject {
@@ -384,9 +376,13 @@ class RelayEventMapperTest {
     }
 
     @Test
-    fun encodesAndParsesSuperWorkerCapabilityAndRichBotMetadata() {
-        assertTrue(RELAY_CAPABILITIES.contains("super-worker"))
+    fun encodesAndParsesSuperHostCapabilityAndRichBotMetadata() {
         assertTrue(RELAY_CAPABILITIES.contains("super-host"))
+        assertTrue(RELAY_CAPABILITIES.contains("mesh-v2"))
+        assertFalse(RELAY_CAPABILITIES.contains("super-worker"))
+        assertFalse(RELAY_CAPABILITIES.contains("bot-sessions"))
+        assertFalse(RELAY_CAPABILITIES.contains("session-manage"))
+        assertFalse(RELAY_CAPABILITIES.contains("session-controls"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("super-worker"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("super-host"))
 
@@ -437,7 +433,8 @@ class RelayEventMapperTest {
             }.toString(),
         ) as RelayServerFrame.HelloOk
 
-        assertTrue(parsed.capabilities.contains("super-worker"))
+        assertTrue(parsed.capabilities.contains("super-host"))
+        assertFalse(parsed.capabilities.contains("super-worker"))
         val bots = parsed.devices.single().bots
         assertEquals("Personal assistant", bots[0].intro)
         assertEquals(caps, bots[0].capabilities)

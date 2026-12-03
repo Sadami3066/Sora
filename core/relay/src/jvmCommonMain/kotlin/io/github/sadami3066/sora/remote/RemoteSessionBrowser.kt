@@ -51,34 +51,31 @@ object RemoteSessionBrowser {
         archived: Boolean = false,
     ): ConversationSummary = workspaceLock(workspace).withLock {
         val remote = workspace.remote ?: error("workspace is not remote")
-        val existing = findMirrorByPeerSession(runtime.sessions(workspace.id), peerSessionId)
-        if (existing != null) return@withLock existing
-        val cache = RemoteSessionCache.create(File(workspace.cwd), agentDir, persistEmpty = true)
-        try {
-            cache.appendRemoteMapping(remote.deviceId, remote.botId, peerSessionId)
-            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleanTitle != null) {
-                cache.appendName(cleanTitle)
+        val opened = runtime.openBotSession(workspace.id)
+        val filePath = opened.filePath ?: error("session cache file is unavailable")
+        val existingFile = File(filePath)
+        val existingPeer = readPeerSessionId(existingFile)
+        if (existingPeer != peerSessionId) {
+            runCatching { runtime.closeSessionWithoutMemory(opened.sessionId) }
+            val cache = RemoteSessionCache.recreateInPlace(existingFile, opened.sessionId, File(workspace.cwd))
+            try {
+                cache.appendRemoteMapping(remote.deviceId, remote.botId, peerSessionId)
+                title?.trim()?.takeIf { it.isNotEmpty() }?.let { cache.appendName(it) }
+                cache.close()
+            } catch (error: Exception) {
+                runCatching { cache.close() }
+                throw error
             }
-            val filePath = cache.sessionFile ?: error("session cache file is unavailable")
-            val sessionId = cache.sessionId
-            cache.close()
-            if (pinned) {
-                runCatching { runtime.setSessionPinned(sessionId, true) }
-            }
-            ConversationSummary(
-                id = sessionId,
-                title = cleanTitle ?: "New chat",
-                updatedAt = updatedAt,
-                filePath = filePath,
-                cwd = workspace.cwd,
-                pinned = pinned,
-                archived = archived,
-            )
-        } catch (error: Exception) {
-            runCatching { cache.close() }
-            throw error
         }
+        ConversationSummary(
+            id = opened.sessionId,
+            title = title?.trim()?.takeIf { it.isNotEmpty() } ?: "New chat",
+            updatedAt = updatedAt,
+            filePath = existingFile.absolutePath,
+            cwd = workspace.cwd,
+            pinned = pinned,
+            archived = archived,
+        )
     }
 
     data class MaterializeInPlaceResult(
@@ -90,29 +87,7 @@ object RemoteSessionBrowser {
         runtime: AgentRuntime,
         workspace: RuntimeWorkspace,
         authoritativePeerSessionIds: Set<String>,
-    ): List<String> = workspaceLock(workspace).withLock {
-        if (workspace.remote == null) return@withLock emptyList()
-        val activeLocal = runCatching { runtime.sessions(workspace.id) }.getOrDefault(emptyList())
-        val archivedLocal = runCatching {
-            runtime.archivedSessions().filter { it.cwd == workspace.cwd }
-        }.getOrDefault(emptyList())
-        val candidates = (activeLocal + archivedLocal).distinctBy { it.id }
-        val busyIds = runtime.busySessionIds.value
-        val deletedIds = mutableListOf<String>()
-        for (summary in candidates) {
-            if (summary.id in busyIds || RemoteSessionRegistry.isPassiveStreaming(summary.id)) continue
-            val file = File(summary.filePath)
-            if (!RemoteSessionCache.isCacheFile(file)) continue
-            val peerId = readPeerSessionId(file)
-                ?: RemoteSessionRegistry.peerSessionId(summary.id)
-                ?: continue
-            if (peerId !in authoritativePeerSessionIds) {
-                runCatching { runtime.deleteSession(summary.id) }
-                deletedIds += summary.id
-            }
-        }
-        deletedIds
-    }
+    ): List<String> = emptyList()
 
     suspend fun materializeHistoryInPlace(
         runtime: AgentRuntime,
@@ -132,8 +107,17 @@ object RemoteSessionBrowser {
     ): MaterializeInPlaceResult = workspaceLock(workspace).withLock {
         val remote = workspace.remote ?: error("workspace is not remote")
         val digest = computeDigest(history)
-        val existing = existingSummary ?: findMirrorByPeerSession(runtime.sessions(workspace.id), history.sessionId)
-        if (existing == null || existing.filePath.isBlank()) {
+        val existing = existingSummary ?: run {
+            val opened = runtime.openBotSession(workspace.id)
+            ConversationSummary(
+                id = opened.sessionId,
+                title = history.title?.trim()?.takeIf { it.isNotEmpty() } ?: "New chat",
+                updatedAt = System.currentTimeMillis(),
+                filePath = opened.filePath.orEmpty(),
+                cwd = opened.cwd,
+            )
+        }
+        if (existing.filePath.isBlank()) {
             val created = checkNotNull(
                 materializeHistoryLocked(
                     runtime = runtime,
@@ -150,7 +134,8 @@ object RemoteSessionBrowser {
             val existingCache = runCatching { RemoteSessionCache.open(existingFile) }.getOrNull()
             if (existingCache != null) {
                 val (upToDate, preserveLocalTail) = try {
-                    (existingCache.historyDigest == digest) to existingCache.hasUnconfirmedTailUserMessage()
+                    (existingCache.historyDigest == digest && existingCache.peerSessionId == history.sessionId) to
+                        existingCache.hasUnconfirmedTailUserMessage()
                 } finally {
                     runCatching { existingCache.close() }
                 }
@@ -206,45 +191,51 @@ object RemoteSessionBrowser {
     ): ConversationSummary? {
         val remote = workspace.remote ?: error("workspace is not remote")
         val digest = computeDigest(history)
-        val existingSummaries = runtime.sessions(workspace.id)
-        val existing = findMirrorByPeerSession(existingSummaries, history.sessionId)
-        var preservePinned = false
-        if (existing != null) {
-            val existingCache = runCatching { RemoteSessionCache.open(File(existing.filePath)) }.getOrNull()
+        val opened = runtime.openBotSession(workspace.id)
+        val filePath = opened.filePath ?: error("session cache file is unavailable")
+        val sessionFile = File(filePath)
+        if (sessionFile.isFile) {
+            val existingCache = runCatching { RemoteSessionCache.open(sessionFile) }.getOrNull()
             if (existingCache != null) {
-                val (upToDate, preserveLocalTail) = try {
-                    (existingCache.historyDigest == digest) to existingCache.hasUnconfirmedTailUserMessage()
+                val (upToDate, preserveLocalTail, existingName) = try {
+                    Triple(
+                        existingCache.historyDigest == digest && existingCache.peerSessionId == history.sessionId,
+                        existingCache.hasUnconfirmedTailUserMessage(),
+                        existingCache.name(),
+                    )
                 } finally {
                     runCatching { existingCache.close() }
                 }
-                if (upToDate || preserveLocalTail) return if (skipIfUnchanged) null else existing
+                if (upToDate || preserveLocalTail) {
+                    return if (skipIfUnchanged) null else ConversationSummary(
+                        id = opened.sessionId,
+                        title = history.title?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: existingName?.takeIf { it.isNotBlank() }
+                            ?: "New chat",
+                        updatedAt = System.currentTimeMillis(),
+                        filePath = filePath,
+                        cwd = workspace.cwd,
+                    )
+                }
             }
-            if (existing.id in runtime.busySessionIds.value || RemoteSessionRegistry.isPassiveStreaming(existing.id)) {
-                return if (skipIfUnchanged) null else existing
-            }
-            preservePinned = existing.pinned
-            runCatching { runtime.deleteSession(existing.id) }
         }
-        val cache = RemoteSessionCache.create(File(workspace.cwd), agentDir, persistEmpty = true)
+        if (opened.sessionId in runtime.busySessionIds.value || RemoteSessionRegistry.isPassiveStreaming(opened.sessionId)) {
+            return null
+        }
+        runCatching { runtime.closeSessionWithoutMemory(opened.sessionId) }
+        val cache = RemoteSessionCache.recreateInPlace(sessionFile, opened.sessionId, File(workspace.cwd))
         try {
             cache.hydrateRemoteHistory(remote.deviceId, remote.botId, history, digest)
-            val filePath = cache.sessionFile ?: error("session cache file is unavailable")
-            val sessionId = cache.sessionId
             val title = history.title?.trim()?.takeIf { it.isNotEmpty() }
                 ?: cache.name()?.takeIf { it.isNotBlank() }
                 ?: "New chat"
             cache.close()
-            if (preservePinned) {
-                runCatching { runtime.setSessionPinned(sessionId, true) }
-            }
             return ConversationSummary(
-                id = sessionId,
+                id = opened.sessionId,
                 title = title,
                 updatedAt = System.currentTimeMillis(),
                 filePath = filePath,
                 cwd = workspace.cwd,
-                pinned = preservePinned,
-                archived = false,
             )
         } catch (error: Exception) {
             runCatching { cache.close() }

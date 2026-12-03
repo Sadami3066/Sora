@@ -300,14 +300,14 @@ class RemoteBotControlClient(
         sessionId: String? = null,
         customInstructions: String? = null,
     ): RemoteControlResult<RemoteCompactResult> {
-        checkCapability(deviceId, CAP_SESSION_CONTROLS)?.let { return it }
+        checkCapability(deviceId, CAP_BOT_CONTROLS)?.let { return it }
         val params = buildJsonObject {
             put("botId", botId)
             sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
             customInstructions?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customInstructions", it) }
         }
         return when (
-            val outcome = transport.callWithOutcome(deviceId, "session.compact", params, timeoutMillis = COMPACT_TIMEOUT_MILLIS)
+            val outcome = transport.callWithOutcome(deviceId, "bot.compact", params, timeoutMillis = COMPACT_TIMEOUT_MILLIS)
         ) {
             is RemoteCallOutcome.Ok -> {
                 val json = outcome.result
@@ -330,15 +330,15 @@ class RemoteBotControlClient(
     suspend fun retrySession(
         deviceId: String,
         botId: String,
-        sessionId: String,
+        sessionId: String? = null,
     ): RemoteControlResult<String> {
-        checkCapability(deviceId, CAP_SESSION_CONTROLS)?.let { return it }
+        checkCapability(deviceId, CAP_BOT_CONTROLS)?.let { return it }
         val params = buildJsonObject {
             put("botId", botId)
-            put("sessionId", sessionId)
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         }
-        return when (val outcome = transport.callWithOutcome(deviceId, "session.retry", params)) {
-            is RemoteCallOutcome.Ok -> RemoteControlResult.Ok(outcome.result?.str("sessionId") ?: sessionId)
+        return when (val outcome = transport.callWithOutcome(deviceId, "bot.retry", params)) {
+            is RemoteCallOutcome.Ok -> RemoteControlResult.Ok(outcome.result?.str("sessionId") ?: sessionId.orEmpty())
             is RemoteCallOutcome.Failed -> RemoteControlResult.Error(outcome.error.code, outcome.error.message)
         }
     }
@@ -578,7 +578,6 @@ class RemoteBotControlClient(
 
     companion object {
         const val CAP_BOT_CONTROLS = "bot-controls"
-        const val CAP_SESSION_CONTROLS = "session-controls"
         const val CAP_BOT_CAPABILITIES = "bot-capabilities"
         const val CAPABILITY_UNAVAILABLE = "capability_unavailable"
         const val MAX_INSTRUCTIONS_BYTES = 64 * 1024
