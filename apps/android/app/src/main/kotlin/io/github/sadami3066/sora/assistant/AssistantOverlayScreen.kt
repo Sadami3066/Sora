@@ -115,8 +115,8 @@ internal data class AssistantOverlayActions(
     val onOpenFile: (String) -> Unit,
     val onShareFile: (String) -> Unit,
     val onOpenMiniapp: (String) -> Unit,
-    val onOpenSession: (String) -> Unit,
-    val onNewSessionInWorkspace: (String) -> Unit,
+    val onSelectBot: (String) -> Unit,
+    val onResetBot: (String) -> Unit,
     val onRefreshLists: () -> Unit,
     val onSelectProvider: (String) -> Unit,
     val onSelectModel: (String) -> Unit,
@@ -167,7 +167,6 @@ internal fun AssistantOverlayScreen(
     var dismissing by remember { mutableStateOf(false) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
     var switcherOpen by remember { mutableStateOf(false) }
-    var switcherLevel by remember { mutableStateOf<OverlaySwitcherLevel>(OverlaySwitcherLevel.Workspaces) }
     var voiceSendRequested by remember { mutableStateOf(false) }
     var focusRequest by remember { mutableStateOf(0) }
     var handledEntryGeneration by rememberSaveable { mutableIntStateOf(0) }
@@ -482,7 +481,6 @@ internal fun AssistantOverlayScreen(
                     onQuote = quote,
                     onOpenInApp = { state.sessionId?.let(actions.onOpenInApp) },
                     onOpenWorkspaceSwitcher = {
-                        switcherLevel = OverlaySwitcherLevel.Workspaces
                         switcherOpen = true
                     },
                     maxHeight = panelMaxHeight,
@@ -550,10 +548,8 @@ internal fun AssistantOverlayScreen(
             state = state,
             actions = actions,
             visible = switcherOpen && config.switcherVisible,
-            level = switcherLevel,
             width = minOf(272.dp, maxWidth * 0.76f),
             onClose = { switcherOpen = false },
-            onLevelChange = { switcherLevel = it },
         )
         if (preview != null) {
             AttachmentPreviewDialog(

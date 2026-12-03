@@ -20,6 +20,7 @@ import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.conversation.ConversationStore
 import io.github.sadami3066.sora.conversation.RunCompletion
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ConversationQueries
 import io.github.sadami3066.sora.runtime.GoalService
 import io.github.sadami3066.sora.runtime.GoalTerminalEvent
@@ -30,10 +31,6 @@ import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.runtime.WorkerOutcome
-import io.github.sadami3066.sora.runtime.WorkerStatus
-import io.github.sadami3066.sora.runtime.isBusyForCommands
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +73,7 @@ class NotificationCenter(
     private var questionCollector: Job? = null
     private var goalTerminalCollector: Job? = null
     private var superThreadCollector: Job? = null
-    private var superWorkersCollector: Job? = null
+    private var superDispatchesCollector: Job? = null
     private var superQuestionsCollector: Job? = null
     private var superEventsCollector: Job? = null
     @Volatile
@@ -148,48 +145,13 @@ class NotificationCenter(
                         initialized = true
                     }
             }
-            superWorkersCollector = scope.launch {
-                var initialized = false
-                var previousStatuses = emptyMap<String, WorkerStatus>()
-                superRt.workers.collect { workers ->
-                    if (initialized) {
-                        workers.forEach { worker ->
-                            val prev = previousStatuses[worker.workerId]
-                            if (prev != null && prev.isBusyForCommands && !worker.status.isBusyForCommands) {
-                                val targetId = workerSessionTarget(worker.workerId)
-                                val title = formatSuperWorkerTitle(worker.botName, worker.title)
-                                when (worker.status) {
-                                    WorkerStatus.FAILED -> postResult(
-                                        sessionId = targetId,
-                                        title = title,
-                                        status = RunStatus.FAILED,
-                                        text = "",
-                                        error = worker.lastError,
-                                    )
-                                    WorkerStatus.IDLE -> if (worker.lastOutcome == WorkerOutcome.SUCCEEDED &&
-                                        !worker.lastTurnSilent &&
-                                        !LocalWorkerPool.isSilentNoUpdateReply(worker.lastSummary.orEmpty())
-                                    ) {
-                                        postResult(
-                                            sessionId = targetId,
-                                            title = title,
-                                            status = RunStatus.DONE,
-                                            text = worker.lastSummary.orEmpty(),
-                                            error = null,
-                                        )
-                                    }
-                                    else -> Unit
-                                }
-                            }
-                        }
-                    }
-                    previousStatuses = workers.associate { it.workerId to it.status }
-                    initialized = true
+            superDispatchesCollector = scope.launch {
+                superRt.activeDispatches.collect {
                     updateForeground()
                 }
             }
             superQuestionsCollector = scope.launch {
-                superRt.pendingWorkerQuestions.collect {
+                superRt.pendingBotQuestions.collect {
                     refreshAllQuestions()
                 }
             }
@@ -210,8 +172,8 @@ class NotificationCenter(
         goalTerminalCollector = null
         superThreadCollector?.cancel()
         superThreadCollector = null
-        superWorkersCollector?.cancel()
-        superWorkersCollector = null
+        superDispatchesCollector?.cancel()
+        superDispatchesCollector = null
         superQuestionsCollector?.cancel()
         superQuestionsCollector = null
         superEventsCollector?.cancel()
@@ -289,7 +251,12 @@ class NotificationCenter(
 
     private fun mergedPendingQuestions(): List<PendingQuestion> {
         val superRt = superRuntime ?: return pendingQuestions.value
-        return pendingQuestions.value + buildSuperPendingQuestions(superRt.threadState.value, superRt.workers.value)
+        val combined = pendingQuestions.value + buildSuperPendingQuestions(
+            superRt.threadState.value,
+            superRt.pendingBotQuestions.value,
+        )
+        val seen = HashSet<String>(combined.size)
+        return combined.filter { seen.add(it.requestId) }
     }
 
     private suspend fun onPendingQuestions(pending: List<PendingQuestion>) {
@@ -359,17 +326,25 @@ class NotificationCenter(
         if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
             return SUPER_DISPLAY_TITLE
         }
-        if (sessionId.startsWith(WORKER_TARGET_PREFIX)) {
-            val workerId = sessionId.removePrefix(WORKER_TARGET_PREFIX)
-            val worker = superRuntime?.workers?.value?.firstOrNull { it.workerId == workerId }
-            if (worker != null) {
-                return formatSuperWorkerTitle(worker.botName, worker.title)
+        val superRt = superRuntime
+        if (superRt != null) {
+            val dispatch = superRt.activeDispatches.value.firstOrNull {
+                it.botRef == sessionId || dispatchTargetSessionId(it, superRt.selfDeviceId) == sessionId
             }
-            return SUPER_DISPLAY_TITLE
+            if (dispatch != null) {
+                val deviceLabel = if (dispatch.isOnDevice(superRt.selfDeviceId)) "" else dispatch.deviceName
+                return formatDispatchedBotTitle(dispatch.botName, deviceLabel)
+            }
         }
-        return runCatching { runtime.sessionTitle(sessionId) }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: context.getString(R.string.app_name)
+        val botId = runtime.botIdForSession(sessionId) ?: AgentRuntime.parseBotSessionId(sessionId)
+        if (botId != null) {
+            val botName = runCatching { runtime.workspaces() }.getOrNull()
+                ?.firstOrNull { it.id == botId }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+            if (botName != null) return botName
+        }
+        return context.getString(R.string.app_name)
     }
 
     fun foregroundNotification(): Notification {
@@ -528,7 +503,13 @@ class NotificationCenter(
     private fun mergedActiveRuns(): Map<String, ActiveRunView> {
         val superRt = superRuntime ?: return store.activeRuns.value
         val merged = LinkedHashMap<String, ActiveRunView>(store.activeRuns.value)
-        merged.putAll(buildSuperActiveRuns(superRt.threadState.value, superRt.workers.value))
+        merged.putAll(
+            buildSuperActiveRuns(
+                superRt.threadState.value,
+                superRt.activeDispatches.value,
+                superRt.selfDeviceId,
+            ),
+        )
         return merged
     }
 
@@ -716,10 +697,7 @@ class NotificationCenter(
 
     companion object {
         const val EXTRA_SESSION_ID = "io.github.sadami3066.sora.extra.SESSION_ID"
-        const val WORKER_TARGET_PREFIX = "worker:"
-        const val SUPER_DISPLAY_TITLE = "Orch"
-
-        fun workerSessionTarget(workerId: String): String = "$WORKER_TARGET_PREFIX$workerId"
+        const val SUPER_DISPLAY_TITLE = "Sora"
 
         internal const val CHANNEL_RUNTIME = "agent_runtime"
         internal const val CHANNEL_RESULTS = "session_results"

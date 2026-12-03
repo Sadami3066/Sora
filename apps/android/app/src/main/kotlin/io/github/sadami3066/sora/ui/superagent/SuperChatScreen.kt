@@ -138,7 +138,7 @@ internal fun SuperChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenTeam: () -> Unit,
     onOpenSettings: () -> Unit = {},
-    onOpenWorkerMonitor: (String) -> Unit,
+    onOpenBot: (botId: String, deviceId: String) -> Unit,
     onManageProviders: () -> Unit,
     onOpenMiniapp: (String) -> Unit,
     onOpenPluginPage: (String, String) -> Unit,
@@ -375,6 +375,11 @@ internal fun SuperChatScreen(
                 )
             }
         }
+        ActiveDispatchesStrip(
+            dispatches = ui.activeDispatches,
+            selfDeviceId = ui.hostStatus.selfDeviceId,
+            onOpenBot = onOpenBot,
+        )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!ui.thread.ready && ui.messages.isEmpty() && ui.error == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -546,23 +551,29 @@ internal fun SuperChatScreen(
                                 onDismiss = viewModel::dismissError,
                             )
                         }
-                        ui.pendingWorkerApprovals.firstOrNull()?.let { (worker, question) ->
+                        ui.pendingBotQuestions.firstOrNull()?.let { pendingItem ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                WorkerApprovalBanner(
-                                    worker = worker,
-                                    question = question,
+                                PendingBotQuestionBanner(
+                                    item = pendingItem,
                                     selfDeviceId = ui.hostStatus.selfDeviceId,
-                                    onOpenWorkerMonitor = onOpenWorkerMonitor,
+                                    onOpenBot = onOpenBot,
                                     onAnswer = { answers ->
-                                        viewModel.answerWorkerQuestion(worker.workerId, question.requestId, answers)
+                                        viewModel.answerBotQuestion(
+                                            pendingItem.botRef,
+                                            pendingItem.question.requestId,
+                                            answers,
+                                        )
                                     },
                                     onDismiss = {
-                                        viewModel.dismissWorkerQuestion(worker.workerId, question.requestId)
+                                        viewModel.dismissBotQuestion(
+                                            pendingItem.botRef,
+                                            pendingItem.question.requestId,
+                                        )
                                     },
                                 )
                             }

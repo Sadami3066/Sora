@@ -62,6 +62,8 @@ data class ChatTopBarActions(
     val onOpenFiles: () -> Unit = {},
     val onExportSession: () -> Unit = {},
     val onOpenBotSettings: (String) -> Unit = {},
+    val onOpenArchives: () -> Unit = {},
+    val onRequestArchiveAndReset: () -> Unit = {},
     val onToggleMemoryExcluded: () -> Unit = {},
 )
 
@@ -206,8 +208,40 @@ internal fun ChatTopBar(
                         DdMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
-                            menuWidth = 172.dp,
+                            menuWidth = 180.dp,
                         ) {
+                            if (activeBot != null && activeBot.remote?.online != false) {
+                                DdMenuItem(
+                                    text = stringResource(R.string.bot_settings),
+                                    icon = DdIcons.Settings,
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onOpenBotSettings(activeBot.id)
+                                    },
+                                    testTag = "chat_menu_bot_settings",
+                                )
+                            }
+                            DdMenuItem(
+                                text = stringResource(R.string.bot_archives_view),
+                                icon = DdIcons.Archive,
+                                onClick = {
+                                    menuOpen = false
+                                    actions.onOpenArchives()
+                                },
+                                testTag = "chat_menu_archives",
+                            )
+                            if (activeBot?.remote?.online != false) {
+                                DdMenuItem(
+                                    text = stringResource(R.string.super_chat_menu_archive),
+                                    icon = DdIcons.Refresh,
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onRequestArchiveAndReset()
+                                    },
+                                    testTag = "chat_menu_archive_reset",
+                                )
+                            }
+                            DdRowDivider()
                             if (activeBot?.remote == null || state.remoteFilesVisible) {
                                 DdMenuItem(
                                     text = stringResource(R.string.files_menu),

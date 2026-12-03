@@ -4,67 +4,255 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.core.AppDependencies
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.BotAvatarStore
+import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.data.relay.RemoteCallCodes
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.RemoteAdminResult
 import io.github.sadami3066.sora.remote.RemoteBotAdminClient
 import io.github.sadami3066.sora.remote.RemoteBotControlClient
 import io.github.sadami3066.sora.remote.RemoteControlResult
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.ArchivedSessionSummary
+import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
+import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppNavigator
 import io.github.sadami3066.sora.ui.sessions.ArchivedSessionsScreen
-import io.github.sadami3066.sora.ui.sessions.SessionSearchScreen
 import io.github.sadami3066.sora.ui.timers.TimerScreen
+import io.github.sadami3066.sora.ui.workspaces.BotCreateScreen
 import io.github.sadami3066.sora.ui.workspaces.RemoteBotSettingsScreen
+import io.github.sadami3066.sora.ui.workspaces.RemoteHostTarget
 import io.github.sadami3066.sora.ui.workspaces.WorkspaceSettingsScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ArchivedRoute(
+internal fun BotCreateRoute(
+    dependencies: AppDependencies,
     chatViewModel: ChatViewModel,
-    archived: List<ConversationSummary>,
-    onOpenChat: () -> Unit,
+    workspaces: List<RuntimeWorkspace>,
+    initialTargetDeviceId: String?,
+    onSelectBot: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    ArchivedSessionsScreen(
-        archivedSessions = archived,
-        onBack = onBack,
-        onOpen = { id ->
-            chatViewModel.openConversation(id)
-            onOpenChat()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val botAvatarStore = remember(context) { BotAvatarStore(context) }
+    val remoteDevices by dependencies.remoteTransport.devices.collectAsStateWithLifecycle()
+    val relayState by dependencies.relayLive.state.collectAsStateWithLifecycle()
+    val offlineText = stringResource(R.string.drawer_remote_device_offline)
+    val upgradeText = stringResource(R.string.drawer_remote_peer_upgrade)
+    val timeoutText = stringResource(R.string.drawer_remote_timeout)
+    val actionFailedText = stringResource(R.string.drawer_remote_action_failed)
+    fun localizeError(code: String, message: String): String = when (code) {
+        RemoteCallCodes.NOT_CONNECTED,
+        RemoteCallCodes.DISCONNECTED,
+        "device_offline",
+        -> offlineText
+
+        "capability_unavailable" -> upgradeText
+        RemoteCallCodes.TIMEOUT -> timeoutText
+        else -> message.takeIf { it.isNotBlank() } ?: actionFailedText
+    }
+
+    val remoteTargets = remember(remoteDevices, relayState) {
+        if (relayState != RelayLiveState.Online) {
+            emptyList()
+        } else {
+            remoteDevices
+                .filter {
+                    it.online &&
+                        dependencies.remoteTransport.supportsPeerCapability(
+                            it.deviceId,
+                            RemoteBotAdminClient.CAP_BOT_MANAGE,
+                        )
+                }
+                .map { RemoteHostTarget(it.deviceId, it.name) }
+        }
+    }
+    val localExistingNames = remember(workspaces) {
+        workspaces.filter { it.remote == null }.map { it.name }
+    }
+    val remoteBotNamesByDevice = remember(workspaces) {
+        workspaces
+            .mapNotNull { ws -> ws.remote?.let { it.deviceId to ws.name } }
+            .groupBy({ it.first }, { it.second })
+    }
+    var submitting by remember { mutableStateOf(false) }
+    var remoteError by remember { mutableStateOf<String?>(null) }
+
+    BotCreateScreen(
+        existingNames = localExistingNames,
+        remoteTargets = remoteTargets,
+        remoteBotNamesByDevice = remoteBotNamesByDevice,
+        initialTargetDeviceId = initialTargetDeviceId,
+        submitting = submitting,
+        remoteError = remoteError,
+        onConfirm = { name, avatar, intro, enabledInSuper ->
+            submitting = true
+            remoteError = null
+            scope.launch {
+                val avatarPath = avatar?.let { withContext(Dispatchers.IO) { botAvatarStore.save(it) } }
+                chatViewModel.createWorkspace(name, avatarPath, intro, enabledInSuper) {
+                    submitting = false
+                    val createdId = chatViewModel.state.value.workspaces
+                        .lastOrNull { it.remote == null && it.name == name }
+                        ?.id
+                    if (createdId != null) {
+                        onSelectBot(createdId)
+                    }
+                    Toast.makeText(context, R.string.bot_created_toast, Toast.LENGTH_LONG).show()
+                    onBack()
+                }
+            }
         },
-        onRename = chatViewModel::renameSession,
-        onUnarchive = { id -> chatViewModel.setSessionArchived(id, false) },
-        onDelete = chatViewModel::deleteSession,
+        onConfirmRemote = { target, name, avatar, intro, enabledInSuper ->
+            submitting = true
+            remoteError = null
+            scope.launch {
+                val dataUrl = avatar?.let { withContext(Dispatchers.IO) { encodeAvatarBitmapDataUrl(it) } }
+                when (
+                    val res = dependencies.remoteBotAdminClient.createBot(
+                        deviceId = target.deviceId,
+                        name = name,
+                        avatarDataUrl = dataUrl,
+                        intro = intro,
+                        enabledInSuper = enabledInSuper,
+                    )
+                ) {
+                    is RemoteAdminResult.Ok -> {
+                        submitting = false
+                        remoteError = null
+                        chatViewModel.refreshWorkspaces()
+                        Toast.makeText(context, R.string.bot_created_toast, Toast.LENGTH_SHORT).show()
+                        onBack()
+                    }
+                    is RemoteAdminResult.Error -> {
+                        submitting = false
+                        remoteError = localizeError(res.code, res.message)
+                    }
+                }
+            }
+        },
+        onBack = onBack,
     )
 }
 
 @Composable
-internal fun SearchRoute(
+internal fun BotArchivesRoute(
+    dependencies: AppDependencies,
     chatViewModel: ChatViewModel,
-    navigator: AppNavigator,
+    workspaces: List<RuntimeWorkspace>,
+    botId: String,
+    onSelectBot: (String) -> Unit,
+    onOpenChat: () -> Unit,
     onBack: () -> Unit,
 ) {
-    SessionSearchScreen(
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val workspace = workspaces.firstOrNull { it.id == botId }
+    val remote = workspace?.remote
+    val loadFailedText = stringResource(R.string.drawer_remote_action_failed)
+    val offlineText = stringResource(R.string.drawer_remote_device_offline)
+    val timeoutText = stringResource(R.string.drawer_remote_timeout)
+    fun localizeError(code: String, message: String): String = when (code) {
+        RemoteCallCodes.NOT_CONNECTED,
+        RemoteCallCodes.DISCONNECTED,
+        "device_offline",
+        -> offlineText
+        RemoteCallCodes.TIMEOUT -> timeoutText
+        else -> message.takeIf { it.isNotBlank() } ?: loadFailedText
+    }
+
+    var archives by remember(botId) { mutableStateOf<List<ArchivedSessionSummary>>(emptyList()) }
+    var loading by remember(botId) { mutableStateOf(true) }
+    var error by remember(botId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(botId, remote?.deviceId, remote?.botId) {
+        loading = true
+        error = null
+        if (remote != null) {
+            when (val res = dependencies.remoteBotAdminClient.listArchives(remote.deviceId, remote.botId)) {
+                is RemoteAdminResult.Ok -> {
+                    archives = res.value.map { item ->
+                        ArchivedSessionSummary(
+                            archiveId = item.archiveId,
+                            botId = botId,
+                            archivedAt = item.archivedAt,
+                            filePath = "",
+                            messageCount = item.messageCount,
+                            preview = item.preview,
+                        )
+                    }
+                }
+                is RemoteAdminResult.Error -> {
+                    error = localizeError(res.code, res.message)
+                }
+            }
+        } else {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { dependencies.host.archivedBotSessions(botId) }.getOrNull()
+            }
+            if (loaded != null) {
+                archives = loaded
+            } else {
+                error = loadFailedText
+            }
+        }
+        loading = false
+    }
+
+    ArchivedSessionsScreen(
+        botName = workspace?.name.orEmpty(),
+        archives = archives,
+        loading = loading,
+        error = error,
         onBack = onBack,
-        loadSessions = chatViewModel::loadSearchSessions,
-        onOpen = { id ->
-            chatViewModel.openConversation(id)
-            navigator.reset(AppDestination.Chat)
+        onOpenArchive = { archive ->
+            if (remote != null) {
+                scope.launch {
+                    when (
+                        val res = dependencies.remoteBotAdminClient.readArchiveHistory(
+                            remote.deviceId,
+                            remote.botId,
+                            archive.archiveId,
+                        )
+                    ) {
+                        is RemoteAdminResult.Ok -> {
+                            onSelectBot(botId)
+                            chatViewModel.openArchiveMessages(botId, archive, res.value)
+                            onOpenChat()
+                        }
+                        is RemoteAdminResult.Error -> {
+                            Toast.makeText(
+                                context,
+                                localizeError(res.code, res.message),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            } else {
+                onSelectBot(botId)
+                chatViewModel.openArchive(archive)
+                onOpenChat()
+            }
         },
     )
 }
@@ -72,35 +260,26 @@ internal fun SearchRoute(
 @Composable
 internal fun TimersRoute(
     dependencies: AppDependencies,
-    chatViewModel: ChatViewModel,
-    conversationId: String?,
-    appMode: AppMode,
+    initialTargetBotId: String?,
+    onSelectSora: () -> Unit,
+    onSelectBot: (String) -> Unit,
     navigator: AppNavigator,
     onBack: () -> Unit,
 ) {
-    val superMode = appMode == AppMode.SUPER
     TimerScreen(
         service = dependencies.timerService,
         runtime = dependencies.host,
-        initialConversationId = conversationId,
+        initialTargetBotId = initialTargetBotId,
         onBack = onBack,
-        onOpenConversation = { sessionId ->
-            when {
-                sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> navigator.reset(AppDestination.Chat)
-                SuperRuntime.parseWorkerSessionId(sessionId) != null -> {
-                    SuperRuntime.parseWorkerSessionId(sessionId)?.let { workerId ->
-                        navigator.reset(AppDestination.Chat)
-                        navigator.push(AppDestination.WorkerMonitor(workerId))
-                    }
-                }
-                else -> {
-                    chatViewModel.openConversationById(sessionId)
-                    navigator.reset(AppDestination.Chat)
-                }
+        onOpenTarget = { targetBotId ->
+            if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+                onSelectSora()
+            } else {
+                onSelectBot(targetBotId)
             }
+            navigator.reset(AppDestination.Chat)
         },
         superRuntime = dependencies.superRuntime,
-        superMode = superMode,
     )
 }
 
@@ -108,12 +287,13 @@ internal fun TimersRoute(
 internal fun WorkspaceSettingsRoute(
     dependencies: AppDependencies,
     navigator: AppNavigator,
+    chatViewModel: ChatViewModel,
     workspaces: List<RuntimeWorkspace>,
     workspaceId: String,
     configuredProviderIds: Set<String> = emptySet(),
-    globalModelConfig: io.github.sadami3066.sora.runtime.ModelConfig = io.github.sadami3066.sora.runtime.ModelConfig(),
+    globalModelConfig: ModelConfig = ModelConfig(),
     onUpdateProfile: (String, String?, String?) -> Unit,
-    onUpdateDefaultModel: (String, io.github.sadami3066.sora.runtime.ModelConfig?) -> Unit = { _, _ -> },
+    onUpdateDefaultModel: (String, ModelConfig?) -> Unit = { _, _ -> },
     onRenameWorkspace: (String, String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -225,9 +405,64 @@ internal fun WorkspaceSettingsRoute(
                         Result.failure(IllegalStateException(localizeError(res.code, res.message)))
                 }
             },
+            onUpdateSuperEnabled = { enabled ->
+                when (
+                    val res = dependencies.remoteBotAdminClient.updateBot(
+                        deviceId = remote.deviceId,
+                        botId = remote.botId,
+                        enabledInSuper = enabled,
+                    )
+                ) {
+                    is RemoteAdminResult.Ok -> {
+                        chatViewModel.refreshWorkspaces()
+                        Result.success(Unit)
+                    }
+                    is RemoteAdminResult.Error ->
+                        Result.failure(IllegalStateException(localizeError(res.code, res.message)))
+                }
+            },
+            onOpenArchives = { navigator.push(AppDestination.BotArchives(workspaceId)) },
+            onArchiveAndReset = {
+                when (val res = dependencies.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
+                    is RemoteAdminResult.Ok -> {
+                        chatViewModel.reloadBotSessionIfActive(workspaceId)
+                        Result.success(Unit)
+                    }
+                    is RemoteAdminResult.Error ->
+                        Result.failure(IllegalStateException(localizeError(res.code, res.message)))
+                }
+            },
+            onDeleteBot = if (supportsBotManage && remote.botId != "home") {
+                {
+                    when (val res = dependencies.remoteBotAdminClient.deleteBot(remote.deviceId, remote.botId)) {
+                        is RemoteAdminResult.Ok -> {
+                            chatViewModel.onRemoteBotDeleted(workspaceId)
+                            navigator.pop()
+                            Result.success(Unit)
+                        }
+                        is RemoteAdminResult.Error ->
+                            Result.failure(IllegalStateException(localizeError(res.code, res.message)))
+                    }
+                }
+            } else {
+                null
+            },
             onBack = onBack,
         )
         return
+    }
+    var archiveRefreshEpoch by remember(workspaceId) { mutableIntStateOf(0) }
+    var archiveCount by remember(workspaceId) { mutableIntStateOf(0) }
+    LaunchedEffect(workspaceId, archiveRefreshEpoch) {
+        archiveCount = withContext(Dispatchers.IO) {
+            try {
+                dependencies.host.archivedBotSessions(workspaceId).size
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                0
+            }
+        }
     }
     WorkspaceSettingsScreen(
         workspace = workspace,
@@ -265,6 +500,24 @@ internal fun WorkspaceSettingsRoute(
         },
         onIntroChange = { intro ->
             onUpdateProfile(workspaceId, workspace.avatar, intro.trim().takeIf { it.isNotEmpty() })
+        },
+        onUpdateSuperEnabled = { enabled ->
+            chatViewModel.updateWorkspaceSuperEnabled(workspaceId, enabled)
+        },
+        archiveCount = archiveCount,
+        onOpenArchives = { navigator.push(AppDestination.BotArchives(workspaceId)) },
+        onArchiveAndReset = {
+            chatViewModel.archiveAndResetBot(workspaceId) { archiveRefreshEpoch += 1 }
+        },
+        onDeleteBot = if (workspace.isHome) {
+            null
+        } else {
+            {
+                chatViewModel.deleteWorkspace(workspaceId) {
+                    scope.launch(Dispatchers.IO) { botAvatars.delete(workspace.avatar) }
+                }
+                navigator.pop()
+            }
         },
         onBack = onBack,
     )

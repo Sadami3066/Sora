@@ -11,17 +11,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -32,66 +29,51 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.core.AppDependencies
 import io.github.sadami3066.sora.core.resolveAttachmentRoot
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.AttachmentExport
 import io.github.sadami3066.sora.data.AttachmentKind
 import io.github.sadami3066.sora.data.LanguagePreferences
 import io.github.sadami3066.sora.data.PersonalizationUi
 import io.github.sadami3066.sora.data.ProfileAvatarStore
+import io.github.sadami3066.sora.data.SORA_CHAT_TARGET
 import io.github.sadami3066.sora.data.SharePayload
-import io.github.sadami3066.sora.data.relay.RelayLiveState
-import io.github.sadami3066.sora.data.relay.RemoteCallCodes
-import io.github.sadami3066.sora.data.relay.RemoteHistoryOutcome
-import io.github.sadami3066.sora.data.relay.RemoteSessionsOutcome
-import io.github.sadami3066.sora.data.session.SessionExporter
 import io.github.sadami3066.sora.data.UiPreferences
 import io.github.sadami3066.sora.data.exportShareIntent
 import io.github.sadami3066.sora.data.normalizeCompactionTriggerPercent
+import io.github.sadami3066.sora.data.relay.RelayLiveState
+import io.github.sadami3066.sora.data.relay.RemoteCallCodes
+import io.github.sadami3066.sora.data.session.SessionExporter
 import io.github.sadami3066.sora.data.update.hasUpdate
-import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdFontStyle
 import io.github.sadami3066.sora.design.DdFonts
-import io.github.sadami3066.sora.design.DdText
-import io.github.sadami3066.sora.design.DdTextAction
-import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.plugin.host.services.PluginUiBridge
-import io.github.sadami3066.sora.remote.RemoteAdminResult
 import io.github.sadami3066.sora.remote.RemoteBotAdminClient
 import io.github.sadami3066.sora.remote.RemoteBotControlClient
 import io.github.sadami3066.sora.remote.RemoteControlResult
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteModelRef
 import io.github.sadami3066.sora.remote.RemoteModelsSnapshot
-import io.github.sadami3066.sora.remote.RemoteSessionBrowser
 import io.github.sadami3066.sora.remote.RemoteSessionRegistry
 import io.github.sadami3066.sora.remote.RemoteSlashCommand
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.JobStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
-import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.resolveThinkingLevel
-import io.github.sadami3066.sora.service.NotificationCenter
-import io.github.sadami3066.sora.ui.RemoteDrawerState
-import io.github.sadami3066.sora.ui.RemoteDrawerStatus
-import io.github.sadami3066.sora.ui.workspaces.RemoteHostTarget
+import io.github.sadami3066.sora.ui.botIdsWithEnabledTimers
+import io.github.sadami3066.sora.ui.botIdsWithRunningJobs
 import io.github.sadami3066.sora.ui.chat.ChatScreen
 import io.github.sadami3066.sora.ui.chat.ChatScreenActions
 import io.github.sadami3066.sora.ui.chat.ChatScreenOverlay
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
 import io.github.sadami3066.sora.ui.chat.CommandItem
-import io.github.sadami3066.sora.ui.chat.RemoteSessionOpenResult
 import io.github.sadami3066.sora.ui.common.LocalHapticsEnabled
-import io.github.sadami3066.sora.ui.common.ProfileAvatarCache
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.rememberAvatarBitmap
 import io.github.sadami3066.sora.ui.common.shareChooser
-import io.github.sadami3066.sora.ui.sessionIdsWithEnabledTimers
-import io.github.sadami3066.sora.ui.sessionIdsWithRunningJobs
 import io.github.sadami3066.sora.ui.navigation.AnimatedScreenHost
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppRouteContent
@@ -99,33 +81,17 @@ import io.github.sadami3066.sora.ui.navigation.AppRouteHost
 import io.github.sadami3066.sora.ui.navigation.ChatRouteData
 import io.github.sadami3066.sora.ui.navigation.ShellRouteUi
 import io.github.sadami3066.sora.ui.navigation.deepLinkStack
-import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
-import java.io.File
 import io.github.sadami3066.sora.ui.navigation.rememberAppNavigator
-import io.github.sadami3066.sora.ui.shell.ShellCommandAction
-import io.github.sadami3066.sora.ui.shell.ShellCommandExecutor
-import io.github.sadami3066.sora.ui.shell.ShellCommandPalette
-import io.github.sadami3066.sora.ui.shell.ShellDrawerActions
-import io.github.sadami3066.sora.ui.shell.ShellDrawerState
-import io.github.sadami3066.sora.ui.shell.ShellIntakeActions
-import io.github.sadami3066.sora.ui.shell.ShellIntakeChatState
-import io.github.sadami3066.sora.ui.shell.ShellIntakeHost
-import io.github.sadami3066.sora.ui.shell.ShellNavigationBackHandler
-import io.github.sadami3066.sora.ui.shell.ShellNavigationChrome
-import io.github.sadami3066.sora.ui.shell.ShellSubmitPlan
-import io.github.sadami3066.sora.ui.shell.buildCommandItems
-import io.github.sadami3066.sora.ui.shell.commandInsertion
-import io.github.sadami3066.sora.ui.shell.planSubmission
-import io.github.sadami3066.sora.ui.shell.rememberFrozenChatState
+import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
 import io.github.sadami3066.sora.ui.superagent.SuperChatScreen
 import io.github.sadami3066.sora.ui.superagent.SuperChatViewModel
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-
 
 @Composable
 internal fun AppShell(
@@ -153,7 +119,6 @@ internal fun AppShell(
     val switchThinkingFailedMessage = stringResource(R.string.chat_error_switch_thinking)
     val sessionMissingMessage = stringResource(R.string.chat_error_session_missing)
     val shareImportTimeoutMessage = stringResource(R.string.chat_share_import_timeout)
-    val forkSuffix = stringResource(R.string.chat_fork_suffix)
     val availableSkills by chatViewModel.availableSkills.collectAsStateWithLifecycle()
     val attachmentRoot = remember(state.conversationCwd) {
         resolveAttachmentRoot(state.conversationCwd, graph.homeDir)
@@ -162,7 +127,6 @@ internal fun AppShell(
     val avatarStore = remember(context) { ProfileAvatarStore(context) }
     val shareChooserTitle = stringResource(R.string.assistant_attach_share)
     val authKinds by graph.credentials.authKinds.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val credentialRevision by graph.credentials.revision.collectAsStateWithLifecycle(initialValue = 0L)
     val avatarRevision by ProfileAvatarStore.revision.collectAsStateWithLifecycle(initialValue = 0L)
     val avatarKey = remember(avatarRevision) { "profile:${avatarStore.current()?.lastModified() ?: 0L}" }
     val avatarBitmap by rememberAvatarBitmap(avatarKey) { avatarStore.load() }
@@ -235,15 +199,7 @@ internal fun AppShell(
     val remoteBots by graph.relayLive.remoteBots.collectAsStateWithLifecycle()
     val remoteDevices by graph.remoteTransport.devices.collectAsStateWithLifecycle()
     val relayState by graph.relayLive.state.collectAsStateWithLifecycle()
-    val relayCapabilities by graph.relayLive.relayCapabilities.collectAsStateWithLifecycle()
     LaunchedEffect(remoteBots) { chatViewModel.refreshWorkspaces() }
-    val linuxState by graph.linuxEnvironment.state.collectAsStateWithLifecycle()
-    val linuxEnabled by graph.linuxSettings.enabled.collectAsStateWithLifecycle(initialValue = false)
-    val sharedStorageEnabled by graph.linuxSettings.sharedStorageEnabled.collectAsStateWithLifecycle(
-        initialValue = false,
-    )
-    val devPackages by graph.devPackageManager.state.collectAsStateWithLifecycle()
-    val voiceAutoSpeak by graph.voicePreferences.autoSpeak.collectAsStateWithLifecycle(initialValue = false)
     val updateUi by graph.updateManager.ui.collectAsStateWithLifecycle()
     val appLanguage = remember(context) { LanguagePreferences(context).read() }
     val colors = soraColors()
@@ -296,14 +252,14 @@ internal fun AppShell(
         PluginUiBridge.consumeClosePage()
     }
     val uiPreferences by graph.appPreferences.preferences.collectAsStateWithLifecycle(initialValue = UiPreferences())
-    var optimisticAppMode by remember { mutableStateOf<AppMode?>(null) }
-    LaunchedEffect(uiPreferences.appMode) {
-        if (optimisticAppMode == uiPreferences.appMode) {
-            optimisticAppMode = null
+    var optimisticIsSora by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(uiPreferences.isSoraActive) {
+        if (optimisticIsSora == uiPreferences.isSoraActive) {
+            optimisticIsSora = null
         }
     }
-    val appMode = optimisticAppMode ?: uiPreferences.appMode
-    var mountedAppMode by remember { mutableStateOf(appMode) }
+    val isSoraActive = optimisticIsSora ?: uiPreferences.isSoraActive
+    var mountedIsSora by remember { mutableStateOf(isSoraActive) }
     val superDir = remember(graph.agentDir) { File(graph.agentDir, "super") }
     val superRouterWorkspace = remember(superDir) { File(superDir, "router/workspace") }
     val shellConversationStrings = rememberShellConversationStrings()
@@ -326,45 +282,53 @@ internal fun AppShell(
     LaunchedEffect(catalogRevision) {
         superChatViewModel.refreshModelCatalog()
     }
-    LaunchedEffect(appMode) {
-        if (mountedAppMode != appMode) {
-            if (drawerOpen) kotlinx.coroutines.delay(180)
-            mountedAppMode = appMode
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { graph.superRuntime.ensureStarted() }
         }
-        if (appMode == AppMode.SUPER) {
-            withContext(Dispatchers.IO) {
-                runCatching { graph.superRuntime.ensureStarted() }
-            }
+    }
+    LaunchedEffect(isSoraActive) {
+        if (mountedIsSora != isSoraActive) {
+            if (drawerOpen) delay(180)
+            mountedIsSora = isSoraActive
         }
     }
     val superUiState by superChatViewModel.state.collectAsStateWithLifecycle()
-    val superWorkers by graph.superRuntime.workers.collectAsStateWithLifecycle()
+    val activeDispatches by graph.superRuntime.activeDispatches.collectAsStateWithLifecycle()
     val superBlueprints by graph.superRuntime.blueprints.collectAsStateWithLifecycle()
     val pendingQuestions by graph.questionCenter.pending.collectAsStateWithLifecycle()
     val activeQuestions = pendingQuestions.filter { it.sessionId == state.conversationId }
     val foreignQuestion = pendingQuestions.firstOrNull { it.sessionId != state.conversationId }
     val goals by graph.goalService.goals.collectAsStateWithLifecycle()
-    val activeGoal = state.conversationId?.let { goals[it] }?.takeIf { it.goal.phase != io.github.sadami3066.sora.runtime.GoalPhase.COMPLETE }
+    val activeGoal = state.conversationId?.let { goals[it] }?.takeIf {
+        it.goal.phase != io.github.sadami3066.sora.runtime.GoalPhase.COMPLETE
+    }
     val allJobs by graph.jobRegistry.jobs.collectAsStateWithLifecycle()
     val activeJobs = remember(allJobs, state.conversationId) {
         allJobs.filter { it.sessionId == state.conversationId }
     }
-    val timerSessionIds = remember(timers) { sessionIdsWithEnabledTimers(timers) }
-    val jobSessionIds = remember(allJobs) { sessionIdsWithRunningJobs(allJobs) }
+    val timerBotIds = remember(timers) { botIdsWithEnabledTimers(timers) }
+    val jobBotIds = remember(allJobs) { botIdsWithRunningJobs(allJobs) }
+    var remoteBusyWorkspaceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val busyBotIds = remember(state.busySessionIds, remoteBusyWorkspaceIds) {
+        val localBusy = state.busySessionIds.mapNotNullTo(mutableSetOf()) { sid ->
+            graph.host.botIdForSession(sid) ?: AgentRuntime.parseBotSessionId(sid)
+        }
+        localBusy + remoteBusyWorkspaceIds
+    }
     var modelsOpen by remember { mutableStateOf(false) }
     var remoteControlJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var remoteControlSeq by remember { mutableStateOf(0L) }
-    var excludeConfirmSession by remember { mutableStateOf<Pair<String, Int>?>(null) }
-    var exportSummary by remember { mutableStateOf<ConversationSummary?>(null) }
+    var exportTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        val summary = exportSummary
-        exportSummary = null
-        if (uri != null && summary != null) {
+        val target = exportTarget
+        exportTarget = null
+        if (uri != null && target != null) {
             scope.launch {
                 val ok = runCatching {
-                    SessionExporter.write(context.contentResolver, uri, summary.filePath)
+                    SessionExporter.write(context.contentResolver, uri, target.first)
                 }.isSuccess
                 Toast.makeText(
                     context,
@@ -378,35 +342,7 @@ internal fun AppShell(
         initialValue = PersonalizationUi(),
     )
     val nickname = personalization.nickname.trim().ifBlank { "Sora" }
-    val expandedWorkspacesSaver = remember {
-        Saver<Set<String>, ArrayList<String>>(
-            save = { ArrayList(it) },
-            restore = { it.toSet() },
-        )
-    }
-    var expandedWorkspaceIds by rememberSaveable(stateSaver = expandedWorkspacesSaver) {
-        mutableStateOf(emptySet<String>())
-    }
-    var manuallyCollapsedWorkspaceIds by rememberSaveable(stateSaver = expandedWorkspacesSaver) {
-        mutableStateOf(emptySet<String>())
-    }
-    LaunchedEffect(state.currentWorkspaceId) {
-        val activeId = state.currentWorkspaceId
-        if (activeId.isNotBlank() && activeId !in manuallyCollapsedWorkspaceIds && activeId !in expandedWorkspaceIds) {
-            expandedWorkspaceIds = expandedWorkspaceIds + activeId
-        }
-    }
-    var remoteDrawerStates by remember {
-        mutableStateOf<Map<String, RemoteDrawerState>>(emptyMap())
-    }
-    var showArchivedRemoteWorkspaces by rememberSaveable(stateSaver = expandedWorkspacesSaver) {
-        mutableStateOf(emptySet<String>())
-    }
-    var remoteRefreshEpoch by remember { mutableStateOf(0) }
-    val remoteRelayUpgradeMessage = stringResource(R.string.drawer_remote_relay_upgrade)
     val remotePeerUpgradeMessage = stringResource(R.string.drawer_remote_peer_upgrade)
-    val remoteOpenFailedMessage = stringResource(R.string.drawer_remote_open_failed)
-    val remoteLoadFailedMessage = stringResource(R.string.drawer_remote_load_failed)
     val remoteActionFailedMessage = stringResource(R.string.drawer_remote_action_failed)
     val remoteOfflineMessage = stringResource(R.string.drawer_remote_device_offline)
     val remoteTimeoutMessage = stringResource(R.string.drawer_remote_timeout)
@@ -420,25 +356,18 @@ internal fun AppShell(
         RemoteCallCodes.TIMEOUT -> remoteTimeoutMessage
         else -> fallback
     }
-    val remoteTargets = remember(remoteDevices, relayState) {
+    val remoteTargetsAvailable = remember(remoteDevices, relayState) {
         if (relayState != RelayLiveState.Online) {
-            emptyList()
+            emptySet()
         } else {
             remoteDevices
                 .filter {
                     it.online &&
                         graph.remoteTransport.supportsPeerCapability(it.deviceId, RemoteBotAdminClient.CAP_BOT_MANAGE)
                 }
-                .map { RemoteHostTarget(it.deviceId, it.name) }
+                .map { it.deviceId }
+                .toSet()
         }
-    }
-    val remoteBotNamesByDevice = remember(state.workspaces) {
-        state.workspaces
-            .mapNotNull { ws -> ws.remote?.let { it.deviceId to ws.name } }
-            .groupBy({ it.first }, { it.second })
-    }
-    val canCreateRemoteBotDeviceIds = remember(remoteTargets) {
-        remoteTargets.map { it.deviceId }.toSet()
     }
     val remoteBotManageWorkspaceIds = remember(state.workspaces, remoteDevices, relayState) {
         if (relayState != RelayLiveState.Online) {
@@ -448,17 +377,6 @@ internal fun AppShell(
                 val remote = ws.remote ?: return@filter false
                 remote.online &&
                     graph.remoteTransport.supportsPeerCapability(remote.deviceId, RemoteBotAdminClient.CAP_BOT_MANAGE)
-            }.map { it.id }.toSet()
-        }
-    }
-    val remoteSessionManageWorkspaceIds = remember(state.workspaces, remoteDevices, relayState) {
-        if (relayState != RelayLiveState.Online) {
-            emptySet()
-        } else {
-            state.workspaces.filter { ws ->
-                val remote = ws.remote ?: return@filter false
-                remote.online &&
-                    graph.remoteTransport.supportsPeerCapability(remote.deviceId, RemoteBotAdminClient.CAP_SESSION_MANAGE)
             }.map { it.id }.toSet()
         }
     }
@@ -498,17 +416,6 @@ internal fun AppShell(
             }.map { it.id }.toSet()
         }
     }
-    val remoteSessionControlsWorkspaceIds = remember(state.workspaces, remoteDevices, relayState) {
-        if (relayState != RelayLiveState.Online) {
-            emptySet()
-        } else {
-            state.workspaces.filter { ws ->
-                val remote = ws.remote ?: return@filter false
-                remote.online &&
-                    graph.remoteTransport.supportsPeerCapability(remote.deviceId, RemoteBotControlClient.CAP_SESSION_CONTROLS)
-            }.map { it.id }.toSet()
-        }
-    }
     val activeWorkspace = remember(state.workspaces, state.currentWorkspaceId) {
         state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }
     }
@@ -519,13 +426,12 @@ internal fun AppShell(
     var remoteCommands by remember { mutableStateOf<List<RemoteSlashCommand>>(emptyList()) }
     var remoteModelsLoading by remember { mutableStateOf(false) }
     var remoteReloading by remember { mutableStateOf(false) }
-    var remoteControlRefreshEpoch by remember { mutableStateOf(0) }
-    var remoteActiveSyncEpoch by remember { mutableStateOf(0) }
+    var remoteControlRefreshEpoch by remember { mutableIntStateOf(0) }
+    var remoteActiveSyncEpoch by remember { mutableIntStateOf(0) }
     var remoteLoadedWorkspaceId by remember { mutableStateOf<String?>(null) }
     var remoteLoadedConversationId by remember { mutableStateOf<String?>(null) }
     val latestWorkspaces by rememberUpdatedState(state.workspaces)
     val latestActiveWorkspace by rememberUpdatedState(activeWorkspace)
-    val latestDrawerOpen by rememberUpdatedState(drawerOpen)
     LaunchedEffect(graph.remoteTransport) {
         graph.remoteTransport.syncEvents.collect { event ->
             val targetWorkspaceIds = latestWorkspaces
@@ -539,25 +445,13 @@ internal fun AppShell(
                 currentRemote != null && currentRemote.deviceId == event.deviceId && currentRemote.botId == event.botId
             when (event.kind) {
                 "bot_activity" -> {
-                    val sessionId = event.sessionId
                     val busy = event.busy
-                    if (sessionId != null && busy != null && targetWorkspaceIds.isNotEmpty()) {
-                        var matchedAny = false
-                        var updated = remoteDrawerStates
-                        targetWorkspaceIds.forEach { wsId ->
-                            val currentState = updated[wsId] ?: return@forEach
-                            if (currentState.sessions.any { it.id == sessionId }) {
-                                matchedAny = true
-                                val nextSessions = currentState.sessions.map { item ->
-                                    if (item.id == sessionId) item.copy(busy = busy) else item
-                                }
-                                updated = updated + (wsId to currentState.copy(sessions = nextSessions))
-                            }
+                    if (busy != null && targetWorkspaceIds.isNotEmpty()) {
+                        remoteBusyWorkspaceIds = if (busy) {
+                            remoteBusyWorkspaceIds + targetWorkspaceIds
+                        } else {
+                            remoteBusyWorkspaceIds - targetWorkspaceIds.toSet()
                         }
-                        remoteDrawerStates = updated
-                        if (!matchedAny && latestDrawerOpen) remoteRefreshEpoch += 1
-                    } else if (latestDrawerOpen) {
-                        remoteRefreshEpoch += 1
                     }
                     if (busy == false && matchesActive) {
                         remoteControlRefreshEpoch += 1
@@ -566,16 +460,15 @@ internal fun AppShell(
                 }
 
                 "model_changed",
-                "capabilities_changed" -> {
+                "capabilities_changed",
+                -> {
                     if (matchesActive) {
                         remoteControlRefreshEpoch += 1
                     }
                 }
 
-                "approval_changed",
                 "sessions_changed" -> {
-                    if (latestDrawerOpen) remoteRefreshEpoch += 1
-                    if (matchesActive && event.kind == "sessions_changed") {
+                    if (matchesActive) {
                         remoteControlRefreshEpoch += 1
                         remoteActiveSyncEpoch += 1
                     }
@@ -681,77 +574,6 @@ internal fun AppShell(
         }
     }
     LaunchedEffect(
-        drawerOpen,
-        expandedWorkspaceIds,
-        remoteBots,
-        state.workspaces,
-        relayState,
-        relayCapabilities,
-        showArchivedRemoteWorkspaces,
-        remoteRefreshEpoch,
-    ) {
-        if (!drawerOpen) return@LaunchedEffect
-        val expandedRemote = state.workspaces.filter { workspace ->
-            workspace.id in expandedWorkspaceIds && workspace.remote?.online == true
-        }
-        if (relayState != RelayLiveState.Online) {
-            if (expandedRemote.isNotEmpty()) {
-                var next = remoteDrawerStates
-                expandedRemote.forEach { ws ->
-                    next = next + (ws.id to RemoteDrawerState(status = RemoteDrawerStatus.Offline))
-                }
-                remoteDrawerStates = next
-            }
-            return@LaunchedEffect
-        }
-        expandedRemote.forEach { workspace ->
-            val remote = workspace.remote ?: return@forEach
-            val existing = remoteDrawerStates[workspace.id]
-            if (existing == null || existing.sessions.isEmpty()) {
-                remoteDrawerStates = remoteDrawerStates + (
-                    workspace.id to RemoteDrawerState(status = RemoteDrawerStatus.Loading)
-                )
-            }
-            launch {
-                val nextState = when (
-                    val outcome = graph.relayLive.listRemoteSessions(
-                        deviceId = remote.deviceId,
-                        botId = remote.botId,
-                        includeArchived = false,
-                    )
-                ) {
-                    is RemoteSessionsOutcome.Ok -> {
-                        val activeSessions = outcome.sessions.filterNot { it.archived }
-                        val prunedIds = withContext(Dispatchers.IO) {
-                            RemoteSessionBrowser.pruneStaleMirrors(
-                                runtime = graph.host,
-                                workspace = workspace,
-                                authoritativePeerSessionIds = activeSessions.mapTo(HashSet()) { it.id },
-                            )
-                        }
-                        if (prunedIds.isNotEmpty()) {
-                            chatViewModel.onRemoteMirrorsPruned(workspace.id, prunedIds)
-                        }
-                        RemoteDrawerState(sessions = activeSessions, status = null)
-                    }
-                    RemoteSessionsOutcome.RelayUpgradeRequired ->
-                        RemoteDrawerState(status = RemoteDrawerStatus.RelayUpgradeRequired)
-
-                    RemoteSessionsOutcome.PeerUpgradeRequired ->
-                        RemoteDrawerState(status = RemoteDrawerStatus.PeerUpgradeRequired)
-
-                    is RemoteSessionsOutcome.Failed -> RemoteDrawerState(
-                        status = RemoteDrawerStatus.Error(
-                            localizeRemoteError(outcome.error.code, remoteLoadFailedMessage),
-                        ),
-                    )
-                }
-                remoteDrawerStates = remoteDrawerStates + (workspace.id to nextState)
-            }
-        }
-    }
-    val remoteSessionDeletedMessage = stringResource(R.string.drawer_remote_session_deleted)
-    LaunchedEffect(
         activeWorkspace?.id,
         activeRemote?.deviceId,
         activeRemote?.botId,
@@ -764,46 +586,57 @@ internal fun AppShell(
         val remote = workspace.remote ?: return@LaunchedEffect
         if (!remote.online || relayState != RelayLiveState.Online) return@LaunchedEffect
         val conversationId = state.conversationId ?: return@LaunchedEffect
-        if (state.sending || state.switchingConversation) return@LaunchedEffect
+        if (state.sending || state.switchingConversation || state.viewingArchive != null) return@LaunchedEffect
         if (conversationId in state.busySessionIds || RemoteSessionRegistry.isPassiveStreaming(conversationId)) {
             return@LaunchedEffect
         }
-        val localSummary = withContext(Dispatchers.IO) {
-            (state.conversations + state.archivedConversations).firstOrNull { it.id == conversationId }
-                ?: graph.host.sessions(workspace.id).firstOrNull { it.id == conversationId }
+        val updated = withContext(Dispatchers.IO) {
+            runCatching { graph.syncRemoteBotHistoryIfNeeded(workspace) }.getOrDefault(false)
         }
-        val peerSid = RemoteSessionRegistry.peerSessionId(conversationId)
-            ?: localSummary?.filePath?.takeIf { it.isNotBlank() }?.let { path ->
-                withContext(Dispatchers.IO) { RemoteSessionBrowser.readPeerSessionId(File(path)) }
-            }
-            ?: return@LaunchedEffect
-        when (val outcome = graph.relayLive.getRemoteHistory(remote.deviceId, remote.botId, peerSid)) {
-            is RemoteHistoryOutcome.Failed -> {
-                if (outcome.error.code == "session_not_found") {
-                    chatViewModel.deleteRemoteMirrorById(conversationId, workspace.id)
-                    remoteRefreshEpoch += 1
-                    Toast.makeText(context, remoteSessionDeletedMessage, Toast.LENGTH_SHORT).show()
-                }
-            }
-            is RemoteHistoryOutcome.Ok -> {
-                val hydrated = withContext(Dispatchers.IO) {
-                    runCatching {
-                        RemoteSessionBrowser.materializeHistoryInPlaceDetailed(
-                            runtime = graph.host,
-                            agentDir = graph.agentDir,
-                            workspace = workspace,
-                            history = outcome.history,
-                            existingSummary = localSummary,
-                        )
-                    }.getOrNull()
-                }
-                if (hydrated?.updated == true) {
-                    chatViewModel.reloadHydratedRemoteSession(conversationId, hydrated.summary.title)
-                }
-            }
-            else -> Unit
+        if (updated) {
+            chatViewModel.reloadBotSessionIfActive(workspace.id)
         }
     }
+
+    fun selectSora() {
+        drawerOpen = false
+        optimisticIsSora = true
+        scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(SORA_CHAT_TARGET) }
+        if (navigator.current != AppDestination.Chat) {
+            navigator.reset(AppDestination.Chat)
+        }
+    }
+
+    fun selectBot(botId: String) {
+        drawerOpen = false
+        optimisticIsSora = false
+        scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(botId) }
+        chatViewModel.closeArchive()
+        chatViewModel.selectBot(botId)
+        if (navigator.current != AppDestination.Chat) {
+            navigator.reset(AppDestination.Chat)
+        }
+    }
+
+    fun openDispatchedBot(botId: String, deviceId: String) {
+        val selfDeviceId = superUiState.hostStatus.selfDeviceId
+        val isLocalDevice = deviceId.isBlank() ||
+            deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID ||
+            deviceId == selfDeviceId
+        val targetWorkspace = state.workspaces.firstOrNull { ws ->
+            if (isLocalDevice) {
+                ws.remote == null && ws.id == botId
+            } else {
+                ws.remote?.deviceId == deviceId && ws.remote?.botId == botId
+            }
+        } ?: state.workspaces.firstOrNull { it.id == botId }
+        if (targetWorkspace != null) {
+            selectBot(targetWorkspace.id)
+        } else {
+            Toast.makeText(context, sessionMissingMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val appResources = LocalResources.current
     val intakeChat = ShellIntakeChatState(
         ready = state.ready,
@@ -812,10 +645,8 @@ internal fun AppShell(
         switchingConversation = state.switchingConversation,
         conversationId = state.conversationId,
         conversationCwd = state.conversationCwd,
-        conversations = state.conversations,
-        archivedConversations = state.archivedConversations,
-        archivedCount = state.archivedCount,
-        superMode = appMode == AppMode.SUPER,
+        workspaces = state.workspaces,
+        isSoraActive = isSoraActive,
         superReady = superUiState.thread.ready,
     )
     ShellIntakeHost(
@@ -828,47 +659,29 @@ internal fun AppShell(
             val latest = chatViewModel.state.value
             val latestSuper = superChatViewModel.state.value
             ShellIntakeChatState(
-                latest.ready, latest.historyLoaded, latest.sending, latest.switchingConversation,
-                latest.conversationId, latest.conversationCwd, latest.conversations,
-                latest.archivedConversations, latest.archivedCount,
-                superMode = uiPreferences.appMode == AppMode.SUPER,
+                ready = latest.ready,
+                historyLoaded = latest.historyLoaded,
+                sending = latest.sending,
+                switchingConversation = latest.switchingConversation,
+                conversationId = latest.conversationId,
+                conversationCwd = latest.conversationCwd,
+                workspaces = latest.workspaces,
+                isSoraActive = uiPreferences.isSoraActive,
                 superReady = latestSuper.thread.ready,
             )
         },
         actions = ShellIntakeActions(
             onOpenSession = { sessionId ->
                 drawerOpen = false
-                scope.launch {
-                    val currentMode = graph.appPreferences.read().appMode
-                    when {
-                        sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> {
-                            if (currentMode != AppMode.SUPER) {
-                                graph.appPreferences.setAppMode(AppMode.SUPER)
-                            }
-                            navigator.reset(AppDestination.Chat)
-                        }
-
-                        sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                            val workerId = sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX).trim()
-                            if (currentMode != AppMode.SUPER) {
-                                graph.appPreferences.setAppMode(AppMode.SUPER)
-                            }
-                            navigator.reset(AppDestination.Chat)
-                            if (workerId.isNotEmpty()) {
-                                navigator.push(AppDestination.WorkerMonitor(workerId))
-                            }
-                        }
-
-                        else -> {
-                            if (currentMode == AppMode.SUPER) {
-                                graph.appPreferences.setAppMode(AppMode.NORMAL)
-                            }
-                            navigator.reset(AppDestination.Chat)
-                            chatViewModel.openConversation(sessionId)
-                        }
-                    }
-                    onOpenSessionConsumed()
+                if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
+                    selectSora()
+                } else {
+                    val botId = graph.host.botIdForSession(sessionId)
+                        ?: AgentRuntime.parseBotSessionId(sessionId)
+                        ?: sessionId
+                    selectBot(botId)
                 }
+                onOpenSessionConsumed()
             },
             onSessionMissing = {
                 Toast.makeText(context, sessionMissingMessage, Toast.LENGTH_SHORT).show()
@@ -888,7 +701,7 @@ internal fun AppShell(
                 onPluginImportConsumed()
             },
             onShareStaged = { payload ->
-                val toSuper = uiPreferences.appMode == AppMode.SUPER
+                val toSuper = uiPreferences.isSoraActive
                 val staged = withContext(Dispatchers.IO) { graph.shareStaging.stage(payload.streams) }
                 staged.files.forEach { stagedFile ->
                     graph.shareStaging.shareUri(stagedFile.file)?.let { uri ->
@@ -931,7 +744,7 @@ internal fun AppShell(
     val goalTitle = stringResource(R.string.chat_cmd_goal)
     val goalDescription = stringResource(R.string.chat_cmd_goal_desc)
     val isRemoteWorkspace = activeRemote != null
-    val canCompactRemote = activeWorkspace != null && activeWorkspace.id in remoteSessionControlsWorkspaceIds
+    val canCompactRemote = activeWorkspace != null && activeWorkspace.id in remoteControlsWorkspaceIds
     val canCompactCommand = !isRemoteWorkspace || canCompactRemote
     val commandItems = remember(
         state.conversationId,
@@ -1019,18 +832,18 @@ internal fun AppShell(
         }
     }
 
-    fun closeDrawer() {
-        drawerOpen = false
-    }
-
     fun openMiniappCreate() {
         drawerOpen = false
-        if (uiPreferences.appMode == AppMode.SUPER) {
+        if (uiPreferences.isSoraActive) {
             superChatViewModel.onInputChange(appResources.getString(R.string.super_miniapp_create_prompt))
+            navigator.reset(AppDestination.Chat)
         } else {
-            chatViewModel.newSession(AgentRuntimeHost.HOME_ID, MINIAPP_SKILL_COMMAND)
+            optimisticIsSora = false
+            scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(AgentRuntimeHost.HOME_ID) }
+            chatViewModel.closeArchive()
+            chatViewModel.selectBot(AgentRuntimeHost.HOME_ID, MINIAPP_SKILL_COMMAND)
+            navigator.reset(AppDestination.Chat)
         }
-        navigator.reset(AppDestination.Chat)
     }
 
     fun openChat() {
@@ -1066,7 +879,7 @@ internal fun AppShell(
         onSwipeStart = { keyboard?.hide() },
     )
     val canSwipeOpenDrawer =
-        (navigator.current == AppDestination.Chat || navigator.current is AppDestination.WorkerMonitor) &&
+        navigator.current == AppDestination.Chat &&
             !drawerOpen &&
             !modelsOpen &&
             !superUiState.draft.modelsOpen &&
@@ -1075,1017 +888,714 @@ internal fun AppShell(
     val motionEnabled = LocalDdMotionEnabled.current
     val drawerParallaxShape = remember { RoundedCornerShape(24.dp) }
     CompositionLocalProvider(LocalHapticsEnabled provides true) {
-    Box(Modifier.fillMaxSize().background(colors.paper)) {
-        val reminderCount = remember(timers, state.conversationId) {
-            timers.count { it.enabled && it.sessionId == state.conversationId }
-        }
-        val runningJobCount = remember(activeJobs) {
-            activeJobs.count { it.status == JobStatus.RUNNING }
-        }
-        AnimatedScreenHost(
-            navigator = navigator,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val p = if (motionEnabled) drawerController.progress.coerceIn(0f, 1f) else 0f
-                    val scale = 1f - 0.035f * p
-                    scaleX = scale
-                    scaleY = scale
-                    if (p > 0.001f) {
-                        clip = true
-                        shape = drawerParallaxShape
-                    } else {
-                        clip = false
+        Box(Modifier.fillMaxSize().background(colors.paper)) {
+            val reminderCount = remember(timers, state.currentWorkspaceId) {
+                timers.count { it.enabled && it.targetBotId == state.currentWorkspaceId }
+            }
+            val runningJobCount = remember(activeJobs) {
+                activeJobs.count { it.status == JobStatus.RUNNING }
+            }
+            AnimatedScreenHost(
+                navigator = navigator,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = if (motionEnabled) drawerController.progress.coerceIn(0f, 1f) else 0f
+                        val scale = 1f - 0.035f * p
+                        scaleX = scale
+                        scaleY = scale
+                        if (p > 0.001f) {
+                            clip = true
+                            shape = drawerParallaxShape
+                        } else {
+                            clip = false
+                        }
                     }
-                }
-                .drawerOpenSwipeGesture(
-                    enabled = canSwipeOpenDrawer,
-                    controller = drawerController,
-                ),
-            predictiveBackEnabled = !drawerOpen,
-            base = { baseFrozen ->
-                val frozenState = rememberFrozenChatState(state, baseFrozen)
-                val remoteWs = activeRemote
-                val effectiveProviders = if (remoteWs != null) {
-                    remoteModelsSnapshot?.providers.orEmpty()
-                } else {
-                    configuredProviderList
-                }
-                val canControlRemoteModel = activeWorkspace != null && activeWorkspace.id in remoteControlsWorkspaceIds
-                val remoteFilesVisible = activeWorkspace != null && activeWorkspace.id in remoteFilesWorkspaceIds
-                val reloadVisible = remoteWs == null || canControlRemoteModel
-                val remotePresentContext = rememberRemotePresentContext(
-                    deviceId = remoteWs?.deviceId,
-                    deviceName = remoteWs?.deviceName.orEmpty(),
-                    botId = remoteWs?.botId,
-                    attachmentRoot = attachmentRoot,
-                    isRemoteOnline = remoteWs?.online == true,
-                    relayState = relayState,
-                    remoteTransport = graph.remoteTransport,
-                    remoteArtifactClient = graph.remoteArtifactClient,
-                )
-                val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
-                val effectiveState = remember(
-                    frozenState,
-                    configuredProviders,
-                    remoteWs,
-                    remoteModelsSnapshot,
-                    remoteCurrentModel,
-                    remoteCurrentThinking,
-                    remoteReloading,
-                ) {
-                    if (remoteWs != null) {
-                        val selectedProviderId = remoteCurrentModel?.providerId
-                            ?: remoteModelsSnapshot?.providers?.firstOrNull()?.id.orEmpty()
-                        val filteredModels = remoteModelsSnapshot?.models
-                            ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
-                            .orEmpty()
-                            .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
-                        val selectedModelId = remoteCurrentModel?.modelId.orEmpty()
-                        val selectedModelLabel = remoteCurrentModel?.name?.takeIf { it.isNotBlank() }
-                            ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
-                            ?: selectedModelId
-                        frozenState.copy(
-                            configured = true,
-                            providerId = selectedProviderId,
-                            modelId = selectedModelId,
-                            modelLabel = selectedModelLabel,
-                            models = filteredModels,
-                            thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
-                            reloading = frozenState.reloading || remoteReloading,
+                    .drawerOpenSwipeGesture(
+                        enabled = canSwipeOpenDrawer,
+                        controller = drawerController,
+                    ),
+                predictiveBackEnabled = !drawerOpen,
+                base = { baseFrozen ->
+                    val frozenState = rememberFrozenChatState(state, baseFrozen)
+                    val remoteWs = activeRemote
+                    val effectiveProviders = if (remoteWs != null) {
+                        remoteModelsSnapshot?.providers.orEmpty()
+                    } else {
+                        configuredProviderList
+                    }
+                    val canControlRemoteModel = activeWorkspace != null && activeWorkspace.id in remoteControlsWorkspaceIds
+                    val remoteFilesVisible = activeWorkspace != null && activeWorkspace.id in remoteFilesWorkspaceIds
+                    val reloadVisible = remoteWs == null || canControlRemoteModel
+                    val remotePresentContext = rememberRemotePresentContext(
+                        deviceId = remoteWs?.deviceId,
+                        deviceName = remoteWs?.deviceName.orEmpty(),
+                        botId = remoteWs?.botId,
+                        attachmentRoot = attachmentRoot,
+                        isRemoteOnline = remoteWs?.online == true,
+                        relayState = relayState,
+                        remoteTransport = graph.remoteTransport,
+                        remoteArtifactClient = graph.remoteArtifactClient,
+                    )
+                    val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
+                    val effectiveState = remember(
+                        frozenState,
+                        configuredProviders,
+                        remoteWs,
+                        remoteModelsSnapshot,
+                        remoteCurrentModel,
+                        remoteCurrentThinking,
+                        remoteReloading,
+                    ) {
+                        if (remoteWs != null) {
+                            val selectedProviderId = remoteCurrentModel?.providerId
+                                ?: remoteModelsSnapshot?.providers?.firstOrNull()?.id.orEmpty()
+                            val filteredModels = remoteModelsSnapshot?.models
+                                ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
+                                .orEmpty()
+                                .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
+                            val selectedModelId = remoteCurrentModel?.modelId.orEmpty()
+                            val selectedModelLabel = remoteCurrentModel?.name?.takeIf { it.isNotBlank() }
+                                ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
+                                ?: selectedModelId
+                            frozenState.copy(
+                                configured = true,
+                                providerId = selectedProviderId,
+                                modelId = selectedModelId,
+                                modelLabel = selectedModelLabel,
+                                models = filteredModels,
+                                thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
+                                reloading = frozenState.reloading || remoteReloading,
+                            )
+                        } else {
+                            frozenState.copy(configured = frozenState.providerId in configuredProviders)
+                        }
+                    }
+                    if (mountedIsSora) {
+                        SuperChatScreen(
+                            viewModel = superChatViewModel,
+                            attachmentStore = graph.attachmentStore,
+                            superDir = superDir,
+                            attachmentRoot = superRouterWorkspace,
+                            configuredProviders = configuredProviderList,
+                            nickname = nickname,
+                            processDetail = uiPreferences.processDetail,
+                            chatFontScale = uiPreferences.chatFontScale,
+                            voiceLanguage = appLanguage,
+                            onOpenDrawer = { drawerOpen = true },
+                            onOpenTeam = { navigator.push(AppDestination.SuperTeam) },
+                            onOpenSettings = { navigator.push(AppDestination.SuperSettings) },
+                            onOpenBot = ::openDispatchedBot,
+                            onManageProviders = ::openProviders,
+                            onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
+                            onOpenPluginPage = { pluginId, pageId ->
+                                navigator.push(AppDestination.PluginPage(pluginId, pageId))
+                            },
+                            compactionTriggerPercent = effectiveCompactionPercent,
                         )
                     } else {
-                        frozenState.copy(configured = frozenState.providerId in configuredProviders)
-                    }
-                }
-                val activeMemoryExcluded = state.conversations
-                    .firstOrNull { it.id == state.conversationId }
-                    ?.memoryExcluded == true
-                val memoryToggleVisible = remoteWs == null && state.conversationId != null
-                if (mountedAppMode == AppMode.SUPER) {
-                    SuperChatScreen(
-                        viewModel = superChatViewModel,
-                        attachmentStore = graph.attachmentStore,
-                        superDir = superDir,
-                        attachmentRoot = superRouterWorkspace,
-                        configuredProviders = configuredProviderList,
-                        nickname = nickname,
-                        processDetail = uiPreferences.processDetail,
-                        chatFontScale = uiPreferences.chatFontScale,
-                        voiceLanguage = appLanguage,
-                        onOpenDrawer = { drawerOpen = true },
-                        onOpenTeam = { navigator.push(AppDestination.SuperTeam) },
-                        onOpenSettings = { navigator.push(AppDestination.SuperSettings) },
-                        onOpenWorkerMonitor = { workerId ->
-                            navigator.push(AppDestination.WorkerMonitor(workerId))
-                        },
-                        onManageProviders = ::openProviders,
-                        onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
-                        onOpenPluginPage = { pluginId, pageId ->
-                            navigator.push(AppDestination.PluginPage(pluginId, pageId))
-                        },
-                        compactionTriggerPercent = effectiveCompactionPercent,
-                    )
-                } else {
-                ChatScreen(
-                    state = effectiveState,
-                    nickname = nickname,
-                    avatar = avatarBitmap,
-                    providers = effectiveProviders,
-                    attachmentRoot = attachmentRoot,
-                    canControlRemoteModel = canControlRemoteModel,
-                    remoteFilesVisible = remoteFilesVisible,
-                    reloadVisible = reloadVisible,
-                    remoteModelsLoading = remoteModelsLoading,
-                    remoteThinkingLevels = remoteModelsSnapshot?.thinkingLevels.orEmpty(),
-                    remotePresentContext = remotePresentContext,
-                    actions = ChatScreenActions(
-                        onInputChange = chatViewModel::onInputChange,
-                        onSend = ::submitChatInput,
-                        onStop = chatViewModel::stop,
-                        onDismissError = chatViewModel::clearError,
-                        onRetryLoad = chatViewModel::retryCurrentSession,
-                        onOpenDrawer = { drawerOpen = true },
-                        onManageProviders = ::openProviders,
-                        onReload = {
-                            if (remoteWs != null) {
-                                if (state.sending) {
-                                    Toast.makeText(context, reloadBusyMessage, Toast.LENGTH_SHORT).show()
-                                } else if (!canControlRemoteModel) {
-                                    Toast.makeText(context, remotePeerUpgradeMessage, Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val peerSid = state.conversationId?.let(RemoteSessionRegistry::peerSessionId)
-                                    remoteReloading = true
-                                    scope.launch {
-                                        val res = graph.remoteBotControlClient.reloadBot(
-                                            remoteWs.deviceId,
-                                            remoteWs.botId,
-                                            peerSid,
-                                        )
-                                        remoteReloading = false
-                                        when (res) {
-                                            is RemoteControlResult.Ok -> {
-                                                remoteControlRefreshEpoch += 1
-                                                remoteRefreshEpoch += 1
-                                                Toast.makeText(context, reloadDoneMessage, Toast.LENGTH_SHORT).show()
-                                            }
-                                            is RemoteControlResult.Error -> {
-                                                Toast.makeText(
-                                                    context,
-                                                    localizeRemoteError(res.code, reloadFailedMessage),
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                scope.launch {
-                                    val result = chatViewModel.reloadSession()
-                                    Toast.makeText(
-                                        context,
-                                        result.exceptionOrNull()?.message ?: reloadDoneMessage,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        },
-                        onModelChange = { modelId ->
-                            if (remoteWs != null) {
-                                val option = effectiveState.models.firstOrNull { it.id == modelId }
-                                    ?: remoteModelsSnapshot?.models?.firstOrNull { it.id == modelId }
-                                if (option != null) {
-                                    val previousModel = remoteCurrentModel
-                                    val previousThinking = remoteCurrentThinking
-                                    val targetProvider = option.providerId.ifBlank { effectiveState.providerId }
-                                    val targetThinking = option.thinkingLevels.resolveThinkingLevel(effectiveState.thinkingLevel)
-                                    val conversationId = state.conversationId
-                                    val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
-                                    remoteCurrentModel = RemoteModelRef(targetProvider, option.id, option.displayName)
-                                    remoteCurrentThinking = targetThinking
-                                    if (peerSid == null && conversationId != null) {
-                                        RemoteSessionRegistry.setPendingModel(
-                                            conversationId,
-                                            targetProvider,
-                                            option.id,
-                                            targetThinking,
-                                        )
-                                    } else {
-                                        val seq = ++remoteControlSeq
-                                        remoteControlJob?.cancel()
-                                        remoteControlJob = scope.launch {
-                                            when (
-                                                val res = graph.remoteBotControlClient.setModel(
+                        ChatScreen(
+                            state = effectiveState,
+                            nickname = nickname,
+                            avatar = avatarBitmap,
+                            providers = effectiveProviders,
+                            attachmentRoot = attachmentRoot,
+                            canControlRemoteModel = canControlRemoteModel,
+                            remoteFilesVisible = remoteFilesVisible,
+                            reloadVisible = reloadVisible,
+                            remoteModelsLoading = remoteModelsLoading,
+                            remoteThinkingLevels = remoteModelsSnapshot?.thinkingLevels.orEmpty(),
+                            remotePresentContext = remotePresentContext,
+                            actions = ChatScreenActions(
+                                onInputChange = chatViewModel::onInputChange,
+                                onSend = ::submitChatInput,
+                                onStop = chatViewModel::stop,
+                                onDismissError = chatViewModel::clearError,
+                                onRetryLoad = chatViewModel::retryCurrentSession,
+                                onOpenDrawer = { drawerOpen = true },
+                                onManageProviders = ::openProviders,
+                                onReload = {
+                                    if (remoteWs != null) {
+                                        if (state.sending) {
+                                            Toast.makeText(context, reloadBusyMessage, Toast.LENGTH_SHORT).show()
+                                        } else if (!canControlRemoteModel) {
+                                            Toast.makeText(context, remotePeerUpgradeMessage, Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val peerSid = state.conversationId?.let(RemoteSessionRegistry::peerSessionId)
+                                            remoteReloading = true
+                                            scope.launch {
+                                                val res = graph.remoteBotControlClient.reloadBot(
                                                     remoteWs.deviceId,
                                                     remoteWs.botId,
+                                                    peerSid,
+                                                )
+                                                remoteReloading = false
+                                                when (res) {
+                                                    is RemoteControlResult.Ok -> {
+                                                        remoteControlRefreshEpoch += 1
+                                                        Toast.makeText(context, reloadDoneMessage, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    is RemoteControlResult.Error -> {
+                                                        Toast.makeText(
+                                                            context,
+                                                            localizeRemoteError(res.code, reloadFailedMessage),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            val result = chatViewModel.reloadSession()
+                                            Toast.makeText(
+                                                context,
+                                                result.exceptionOrNull()?.message ?: reloadDoneMessage,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                onModelChange = { modelId ->
+                                    if (remoteWs != null) {
+                                        val option = effectiveState.models.firstOrNull { it.id == modelId }
+                                            ?: remoteModelsSnapshot?.models?.firstOrNull { it.id == modelId }
+                                        if (option != null) {
+                                            val previousModel = remoteCurrentModel
+                                            val previousThinking = remoteCurrentThinking
+                                            val targetProvider = option.providerId.ifBlank { effectiveState.providerId }
+                                            val targetThinking = option.thinkingLevels.resolveThinkingLevel(effectiveState.thinkingLevel)
+                                            val conversationId = state.conversationId
+                                            val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
+                                            remoteCurrentModel = RemoteModelRef(targetProvider, option.id, option.displayName)
+                                            remoteCurrentThinking = targetThinking
+                                            if (peerSid == null && conversationId != null) {
+                                                RemoteSessionRegistry.setPendingModel(
+                                                    conversationId,
                                                     targetProvider,
                                                     option.id,
-                                                    peerSid,
                                                     targetThinking,
                                                 )
-                                            ) {
-                                                is RemoteControlResult.Ok -> {
-                                                    if (seq != remoteControlSeq) return@launch
-                                                    res.value.first?.let { remoteCurrentModel = it }
-                                                    res.value.second?.let { remoteCurrentThinking = it }
-                                                    remoteControlRefreshEpoch += 1
-                                                }
-                                                is RemoteControlResult.Error -> {
-                                                    if (seq != remoteControlSeq) return@launch
-                                                    remoteCurrentModel = previousModel
-                                                    remoteCurrentThinking = previousThinking
-                                                    Toast.makeText(
-                                                        context,
-                                                        localizeRemoteError(res.code, switchModelFailedMessage),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
+                                            } else {
+                                                val seq = ++remoteControlSeq
+                                                remoteControlJob?.cancel()
+                                                remoteControlJob = scope.launch {
+                                                    when (
+                                                        val res = graph.remoteBotControlClient.setModel(
+                                                            remoteWs.deviceId,
+                                                            remoteWs.botId,
+                                                            targetProvider,
+                                                            option.id,
+                                                            peerSid,
+                                                            targetThinking,
+                                                        )
+                                                    ) {
+                                                        is RemoteControlResult.Ok -> {
+                                                            if (seq != remoteControlSeq) return@launch
+                                                            res.value.first?.let { remoteCurrentModel = it }
+                                                            res.value.second?.let { remoteCurrentThinking = it }
+                                                            remoteControlRefreshEpoch += 1
+                                                        }
+                                                        is RemoteControlResult.Error -> {
+                                                            if (seq != remoteControlSeq) return@launch
+                                                            remoteCurrentModel = previousModel
+                                                            remoteCurrentThinking = previousThinking
+                                                            Toast.makeText(
+                                                                context,
+                                                                localizeRemoteError(res.code, switchModelFailedMessage),
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                }
-                            } else {
-                                chatViewModel.setModel(modelId)
-                            }
-                        },
-                        onProviderChange = { providerId ->
-                            if (remoteWs != null) {
-                                val providerModels = remoteModelsSnapshot?.models
-                                    ?.filter { it.providerId == providerId }
-                                    .orEmpty()
-                                val targetModel = providerModels.firstOrNull { it.id == effectiveState.modelId }
-                                    ?: providerModels.firstOrNull()
-                                if (targetModel != null) {
-                                    val previousModel = remoteCurrentModel
-                                    val previousThinking = remoteCurrentThinking
-                                    val targetThinking = targetModel.thinkingLevels.resolveThinkingLevel(effectiveState.thinkingLevel)
-                                    val conversationId = state.conversationId
-                                    val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
-                                    remoteCurrentModel = RemoteModelRef(providerId, targetModel.id, targetModel.displayName)
-                                    remoteCurrentThinking = targetThinking
-                                    if (peerSid == null && conversationId != null) {
-                                        RemoteSessionRegistry.setPendingModel(
-                                            conversationId,
-                                            providerId,
-                                            targetModel.id,
-                                            targetThinking,
-                                        )
                                     } else {
-                                        val seq = ++remoteControlSeq
-                                        remoteControlJob?.cancel()
-                                        remoteControlJob = scope.launch {
-                                            when (
-                                                val res = graph.remoteBotControlClient.setModel(
-                                                    remoteWs.deviceId,
-                                                    remoteWs.botId,
+                                        chatViewModel.setModel(modelId)
+                                    }
+                                },
+                                onProviderChange = { providerId ->
+                                    if (remoteWs != null) {
+                                        val providerModels = remoteModelsSnapshot?.models
+                                            ?.filter { it.providerId == providerId }
+                                            .orEmpty()
+                                        val targetModel = providerModels.firstOrNull { it.id == effectiveState.modelId }
+                                            ?: providerModels.firstOrNull()
+                                        if (targetModel != null) {
+                                            val previousModel = remoteCurrentModel
+                                            val previousThinking = remoteCurrentThinking
+                                            val targetThinking = targetModel.thinkingLevels.resolveThinkingLevel(effectiveState.thinkingLevel)
+                                            val conversationId = state.conversationId
+                                            val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
+                                            remoteCurrentModel = RemoteModelRef(providerId, targetModel.id, targetModel.displayName)
+                                            remoteCurrentThinking = targetThinking
+                                            if (peerSid == null && conversationId != null) {
+                                                RemoteSessionRegistry.setPendingModel(
+                                                    conversationId,
                                                     providerId,
                                                     targetModel.id,
-                                                    peerSid,
                                                     targetThinking,
                                                 )
-                                            ) {
-                                                is RemoteControlResult.Ok -> {
-                                                    if (seq != remoteControlSeq) return@launch
-                                                    res.value.first?.let { remoteCurrentModel = it }
-                                                    res.value.second?.let { remoteCurrentThinking = it }
-                                                    remoteControlRefreshEpoch += 1
+                                            } else {
+                                                val seq = ++remoteControlSeq
+                                                remoteControlJob?.cancel()
+                                                remoteControlJob = scope.launch {
+                                                    when (
+                                                        val res = graph.remoteBotControlClient.setModel(
+                                                            remoteWs.deviceId,
+                                                            remoteWs.botId,
+                                                            providerId,
+                                                            targetModel.id,
+                                                            peerSid,
+                                                            targetThinking,
+                                                        )
+                                                    ) {
+                                                        is RemoteControlResult.Ok -> {
+                                                            if (seq != remoteControlSeq) return@launch
+                                                            res.value.first?.let { remoteCurrentModel = it }
+                                                            res.value.second?.let { remoteCurrentThinking = it }
+                                                            remoteControlRefreshEpoch += 1
+                                                        }
+                                                        is RemoteControlResult.Error -> {
+                                                            if (seq != remoteControlSeq) return@launch
+                                                            remoteCurrentModel = previousModel
+                                                            remoteCurrentThinking = previousThinking
+                                                            Toast.makeText(
+                                                                context,
+                                                                localizeRemoteError(res.code, switchModelFailedMessage),
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
                                                 }
-                                                is RemoteControlResult.Error -> {
-                                                    if (seq != remoteControlSeq) return@launch
-                                                    remoteCurrentModel = previousModel
-                                                    remoteCurrentThinking = previousThinking
+                                            }
+                                        }
+                                    } else {
+                                        chatViewModel.setProvider(providerId)
+                                    }
+                                },
+                                onThinkingLevelChange = { level ->
+                                    if (remoteWs != null) {
+                                        val previousThinking = remoteCurrentThinking
+                                        val conversationId = state.conversationId
+                                        val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
+                                        remoteCurrentThinking = level
+                                        if (peerSid == null && conversationId != null) {
+                                            RemoteSessionRegistry.setPendingThinking(conversationId, level)
+                                        } else {
+                                            val seq = ++remoteControlSeq
+                                            remoteControlJob?.cancel()
+                                            remoteControlJob = scope.launch {
+                                                when (
+                                                    val res = graph.remoteBotControlClient.setThinkingLevel(
+                                                        remoteWs.deviceId,
+                                                        remoteWs.botId,
+                                                        level,
+                                                        peerSid,
+                                                    )
+                                                ) {
+                                                    is RemoteControlResult.Ok -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        remoteCurrentThinking = res.value
+                                                        remoteControlRefreshEpoch += 1
+                                                    }
+                                                    is RemoteControlResult.Error -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        remoteCurrentThinking = previousThinking
+                                                        Toast.makeText(
+                                                            context,
+                                                            localizeRemoteError(res.code, switchThinkingFailedMessage),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        chatViewModel.setThinkingLevel(level)
+                                    }
+                                },
+                                onToggleStep = chatViewModel::toggleStep,
+                                onQuoteMessage = chatViewModel::quote,
+                                onClearQuote = chatViewModel::clearQuote,
+                                onPickAttachment = { overlays.attachmentSheetOpen = true },
+                                onRemoveAttachment = chatViewModel::removeAttachment,
+                                onOpenAttachment = { attachment ->
+                                    val targetFile = graph.attachmentStore.file(attachment, attachmentRoot)
+                                    val remote = remoteWs
+                                    if (!targetFile.isFile && remote != null && !File(attachment.path).isAbsolute) {
+                                        scope.launch {
+                                            val cached = withContext(Dispatchers.IO) {
+                                                targetFile.parentFile?.mkdirs()
+                                                val tmp = File(targetFile.parentFile ?: attachmentRoot, ".tmp-${targetFile.name}.part")
+                                                val outcome = try {
+                                                    tmp.outputStream().use { out ->
+                                                        graph.remoteFileClient.downloadToStream(
+                                                            deviceId = remote.deviceId,
+                                                            botId = remote.botId,
+                                                            remotePath = attachment.path,
+                                                            outputStream = out,
+                                                        )
+                                                    }
+                                                } catch (e: Exception) {
+                                                    tmp.delete()
+                                                    io.github.sadami3066.sora.remote.RemoteFileResult.Error("io_error", e.message.orEmpty())
+                                                }
+                                                when (outcome) {
+                                                    is io.github.sadami3066.sora.remote.RemoteFileResult.Ok -> {
+                                                        if (!tmp.renameTo(targetFile)) {
+                                                            tmp.copyTo(targetFile, overwrite = true)
+                                                            tmp.delete()
+                                                        }
+                                                        outcome
+                                                    }
+                                                    is io.github.sadami3066.sora.remote.RemoteFileResult.Error -> {
+                                                        tmp.delete()
+                                                        outcome
+                                                    }
+                                                }
+                                            }
+                                            when (cached) {
+                                                is io.github.sadami3066.sora.remote.RemoteFileResult.Ok -> {
+                                                    overlays.previewRoot = attachmentRoot
+                                                    overlays.previewAttachment = attachment
+                                                }
+                                                is io.github.sadami3066.sora.remote.RemoteFileResult.Error -> {
                                                     Toast.makeText(
                                                         context,
-                                                        localizeRemoteError(res.code, switchModelFailedMessage),
+                                                        localizeRemoteError(cached.code, remoteActionFailedMessage),
                                                         Toast.LENGTH_SHORT,
                                                     ).show()
                                                 }
                                             }
                                         }
+                                    } else {
+                                        overlays.previewRoot = attachmentRoot
+                                        overlays.previewAttachment = attachment
                                     }
-                                }
-                            } else {
-                                chatViewModel.setProvider(providerId)
-                            }
-                        },
-                        onThinkingLevelChange = { level ->
-                            if (remoteWs != null) {
-                                val previousThinking = remoteCurrentThinking
-                                val conversationId = state.conversationId
-                                val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
-                                remoteCurrentThinking = level
-                                if (peerSid == null && conversationId != null) {
-                                    RemoteSessionRegistry.setPendingThinking(conversationId, level)
-                                } else {
-                                    val seq = ++remoteControlSeq
-                                    remoteControlJob?.cancel()
-                                    remoteControlJob = scope.launch {
-                                        when (
-                                            val res = graph.remoteBotControlClient.setThinkingLevel(
-                                                remoteWs.deviceId,
-                                                remoteWs.botId,
-                                                level,
-                                                peerSid,
-                                            )
-                                        ) {
-                                            is RemoteControlResult.Ok -> {
-                                                if (seq != remoteControlSeq) return@launch
-                                                remoteCurrentThinking = res.value
-                                                remoteControlRefreshEpoch += 1
-                                            }
-                                            is RemoteControlResult.Error -> {
-                                                if (seq != remoteControlSeq) return@launch
-                                                remoteCurrentThinking = previousThinking
-                                                Toast.makeText(
-                                                    context,
-                                                    localizeRemoteError(res.code, switchThinkingFailedMessage),
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        }
+                                },
+                                onOpenFile = openWorkspaceFile,
+                                onOpenTimers = { navigator.push(AppDestination.Timers) },
+                                onRetry = chatViewModel::retry,
+                                onPickCommand = ::pickCommand,
+                                onPauseGoal = {
+                                    state.conversationId?.let { id -> scope.launch { graph.goalService.pause(id) } }
+                                },
+                                onResumeGoal = {
+                                    state.conversationId?.let { id ->
+                                        scope.launch { graph.host.resumeGoalAndRun(id) }
                                     }
-                                }
-                            } else {
-                                chatViewModel.setThinkingLevel(level)
-                            }
-                        },
-                        onToggleStep = chatViewModel::toggleStep,
-                        onQuoteMessage = chatViewModel::quote,
-                        onClearQuote = chatViewModel::clearQuote,
-                        onPickAttachment = { overlays.attachmentSheetOpen = true },
-                        onRemoveAttachment = chatViewModel::removeAttachment,
-                        onOpenAttachment = { attachment ->
-                            val targetFile = graph.attachmentStore.file(attachment, attachmentRoot)
-                            val remote = remoteWs
-                            if (!targetFile.isFile && remote != null && !File(attachment.path).isAbsolute) {
-                                scope.launch {
-                                    val cached = withContext(Dispatchers.IO) {
-                                        targetFile.parentFile?.mkdirs()
-                                        val tmp = File(targetFile.parentFile ?: attachmentRoot, ".tmp-${targetFile.name}.part")
-                                        val outcome = try {
-                                            tmp.outputStream().use { out ->
-                                                graph.remoteFileClient.downloadToStream(
-                                                    deviceId = remote.deviceId,
-                                                    botId = remote.botId,
-                                                    remotePath = attachment.path,
-                                                    outputStream = out,
-                                                )
-                                            }
-                                        } catch (e: Exception) {
-                                            tmp.delete()
-                                            io.github.sadami3066.sora.remote.RemoteFileResult.Error("io_error", e.message.orEmpty())
-                                        }
-                                        when (outcome) {
-                                            is io.github.sadami3066.sora.remote.RemoteFileResult.Ok -> {
-                                                if (!tmp.renameTo(targetFile)) {
-                                                    tmp.copyTo(targetFile, overwrite = true)
-                                                    tmp.delete()
-                                                }
-                                                outcome
-                                            }
-                                            is io.github.sadami3066.sora.remote.RemoteFileResult.Error -> {
-                                                tmp.delete()
-                                                outcome
-                                            }
-                                        }
+                                },
+                                onExtendGoal = {
+                                    state.conversationId?.let { id ->
+                                        scope.launch { graph.host.resumeGoalAndRun(id, extraRounds = 10) }
                                     }
-                                    when (cached) {
-                                        is io.github.sadami3066.sora.remote.RemoteFileResult.Ok -> {
-                                            overlays.previewRoot = attachmentRoot
-                                            overlays.previewAttachment = attachment
-                                        }
-                                        is io.github.sadami3066.sora.remote.RemoteFileResult.Error -> {
-                                            Toast.makeText(
-                                                context,
-                                                localizeRemoteError(cached.code, remoteActionFailedMessage),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                }
-                            } else {
-                                overlays.previewRoot = attachmentRoot
-                                overlays.previewAttachment = attachment
-                            }
-                        },
-                        onOpenFile = openWorkspaceFile,
-                        onOpenTimers = { navigator.push(AppDestination.Timers) },
-                        onRetry = chatViewModel::retry,
-                        onPickCommand = ::pickCommand,
-                        onPauseGoal = {
-                                                state.conversationId?.let { id -> scope.launch { graph.goalService.pause(id) } }
-                                            },
-                        onResumeGoal = {
-                                                state.conversationId?.let { id ->
-                                                    scope.launch { graph.host.resumeGoalAndRun(id) }
-                                                }
-                                            },
-                        onExtendGoal = {
-                                                state.conversationId?.let { id ->
-                                                    scope.launch { graph.host.resumeGoalAndRun(id, extraRounds = 10) }
-                                                }
-                                            },
-                        onEndGoal = {
-                                                state.conversationId?.let { id -> scope.launch { graph.goalService.clear(id) } }
-                                            },
-                        onOpenJobs = {
-                                                overlays.selectedJobId = null
-                                                overlays.jobOutput = null
-                                                overlays.jobsSheetOpen = true
-                                            },
-                        onModelsOpenChange = { modelsOpen = it },
-                        onOpenUsage = { overlays.usageSheetOpen = true },
-                        onAnswerQuestion = { pending, answers ->
-                                                graph.questionCenter.answer(pending.requestId, answers)
-                                            },
-                        onOpenForeignQuestion = { sessionId ->
-                                                navigator.reset(AppDestination.Chat)
-                                                chatViewModel.openConversationById(sessionId)
-                                            },
-                        onOpenPresentFile = { raw ->
-                                                scope.launch {
-                                                    val resolved = graph.attachmentStore.resolve(raw, attachmentRoot)
-                                                    if (resolved == null) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            attachmentMissingMessage,
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                    } else if (
-                                                        resolved.kind != AttachmentKind.OTHER ||
-                                                        resolved.mime.startsWith("video/")
-                                                    ) {
-                                                        overlays.previewRoot = attachmentRoot
-                                                        overlays.previewAttachment = resolved
-                                                    } else {
-                                                        val intent = graph.attachmentStore.viewIntent(resolved, attachmentRoot)
-                                                        val opened = intent != null && runCatching { context.startActivity(intent) }.isSuccess
-                                                        if (!opened) {
-                                                            Toast.makeText(context, presentOpenFailed, Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
-                                                }
-                                            },
-                        onSharePresentFile = { raw ->
-                                                scope.launch {
-                                                    val resolved = graph.attachmentStore.resolve(raw, attachmentRoot)
-                                                    if (resolved == null) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            attachmentMissingMessage,
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                    } else {
-                                                        val intent = graph.attachmentStore.shareIntent(resolved, attachmentRoot)
-                                                        if (intent != null) {
-                                                            context.startActivity(shareChooser(context, intent, shareChooserTitle))
-                                                        } else {
-                                                            val export = graph.attachmentStore.export(resolved, attachmentRoot)
-                                                            val exportIntent = export?.let {
-                                                                exportShareIntent(context, it, resolved.name, resolved.mime)
-                                                            }
-                                                            if (export != null && exportIntent != null) {
-                                                                val message = if (export is AttachmentExport.SharedStorage) {
-                                                                    String.format(filesExportDonePathFormat, export.file.absolutePath)
-                                                                } else {
-                                                                    filesExportDone
-                                                                }
-                                                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                                                context.startActivity(shareChooser(context, exportIntent, shareChooserTitle))
-                                                            } else {
-                                                                Toast.makeText(context, presentShareFailed, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            },
-                        onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
-                        onOpenPluginPage = { pluginId, pageId -> navigator.push(AppDestination.PluginPage(pluginId, pageId)) },
-                        onOpenFiles = {
-                            val activeWorkspace = state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }
-                            val remote = activeWorkspace?.remote
-                            if (remote != null && remote.online && activeWorkspace.id in remoteFilesWorkspaceIds) {
-                                navigator.push(
-                                    AppDestination.RemoteFiles(
-                                        deviceId = remote.deviceId,
-                                        deviceName = remote.deviceName,
-                                        botId = remote.botId,
-                                        botName = remote.botName,
-                                    ),
-                                )
-                            } else {
-                                navigator.push(AppDestination.Files(attachmentRoot.absolutePath))
-                            }
-                        },
-                        onExportSession = {
-                            val summary = state.conversations.firstOrNull { it.id == state.conversationId }
-                            if (summary == null) {
-                                Toast.makeText(context, R.string.assistant_export_failed, Toast.LENGTH_SHORT).show()
-                            } else {
-                                exportSummary = summary
-                                exportLauncher.launch(
-                                    SessionExporter.suggestedFileName(summary.title, summary.id),
-                                )
-                            }
-                        },
-                        onRemoveQueued = chatViewModel::removeQueuedInput,
-                        onSendQueued = chatViewModel::sendQueuedNow,
-                        onFollowUp = chatViewModel::followUpNow,
-                        onScrollAnchorChange = chatViewModel::updateScrollAnchor,
-                        onOpenBotSettings = { id -> navigator.push(AppDestination.WorkspaceSettings(id)) },
-                        onToggleMemoryExcluded = {
-                            val sid = state.conversationId
-                            if (sid != null && remoteWs == null) {
-                                val nextExcluded = !activeMemoryExcluded
-                                chatViewModel.setSessionMemoryExcluded(sid, nextExcluded)
-                                if (!nextExcluded) {
-                                    Toast.makeText(
-                                        context,
-                                        R.string.memory_session_resumed_toast,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                } else {
+                                },
+                                onEndGoal = {
+                                    state.conversationId?.let { id -> scope.launch { graph.goalService.clear(id) } }
+                                },
+                                onOpenJobs = {
+                                    overlays.selectedJobId = null
+                                    overlays.jobOutput = null
+                                    overlays.jobsSheetOpen = true
+                                },
+                                onModelsOpenChange = { modelsOpen = it },
+                                onOpenUsage = { overlays.usageSheetOpen = true },
+                                onAnswerQuestion = { pending, answers ->
+                                    graph.questionCenter.answer(pending.requestId, answers)
+                                },
+                                onOpenForeignQuestion = { sessionId ->
+                                    val botId = graph.host.botIdForSession(sessionId)
+                                        ?: AgentRuntime.parseBotSessionId(sessionId)
+                                        ?: sessionId
+                                    selectBot(botId)
+                                },
+                                onOpenPresentFile = { raw ->
                                     scope.launch {
-                                        val count = withContext(Dispatchers.IO) {
-                                            runCatching { graph.memory.countEventsBySession(sid) }.getOrDefault(0)
-                                        }
-                                        if (count > 0) {
-                                            excludeConfirmSession = sid to count
-                                        } else {
+                                        val resolved = graph.attachmentStore.resolve(raw, attachmentRoot)
+                                        if (resolved == null) {
                                             Toast.makeText(
                                                 context,
-                                                R.string.memory_session_excluded_toast,
+                                                attachmentMissingMessage,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else if (
+                                            resolved.kind != AttachmentKind.OTHER ||
+                                            resolved.mime.startsWith("video/")
+                                        ) {
+                                            overlays.previewRoot = attachmentRoot
+                                            overlays.previewAttachment = resolved
+                                        } else {
+                                            val intent = graph.attachmentStore.viewIntent(resolved, attachmentRoot)
+                                            val opened = intent != null && runCatching { context.startActivity(intent) }.isSuccess
+                                            if (!opened) {
+                                                Toast.makeText(context, presentOpenFailed, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onSharePresentFile = { raw ->
+                                    scope.launch {
+                                        val resolved = graph.attachmentStore.resolve(raw, attachmentRoot)
+                                        if (resolved == null) {
+                                            Toast.makeText(
+                                                context,
+                                                attachmentMissingMessage,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            val intent = graph.attachmentStore.shareIntent(resolved, attachmentRoot)
+                                            if (intent != null) {
+                                                context.startActivity(shareChooser(context, intent, shareChooserTitle))
+                                            } else {
+                                                val export = graph.attachmentStore.export(resolved, attachmentRoot)
+                                                val exportIntent = export?.let {
+                                                    exportShareIntent(context, it, resolved.name, resolved.mime)
+                                                }
+                                                if (export != null && exportIntent != null) {
+                                                    val message = if (export is AttachmentExport.SharedStorage) {
+                                                        String.format(filesExportDonePathFormat, export.file.absolutePath)
+                                                    } else {
+                                                        filesExportDone
+                                                    }
+                                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                                    context.startActivity(shareChooser(context, exportIntent, shareChooserTitle))
+                                                } else {
+                                                    Toast.makeText(context, presentShareFailed, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
+                                onOpenPluginPage = { pluginId, pageId ->
+                                    navigator.push(AppDestination.PluginPage(pluginId, pageId))
+                                },
+                                onOpenFiles = {
+                                    val workspace = state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }
+                                    val remote = workspace?.remote
+                                    if (remote != null && remote.online && workspace.id in remoteFilesWorkspaceIds) {
+                                        navigator.push(
+                                            AppDestination.RemoteFiles(
+                                                deviceId = remote.deviceId,
+                                                deviceName = remote.deviceName,
+                                                botId = remote.botId,
+                                                botName = remote.botName,
+                                            ),
+                                        )
+                                    } else {
+                                        navigator.push(AppDestination.Files(attachmentRoot.absolutePath))
+                                    }
+                                },
+                                onExportSession = {
+                                    scope.launch {
+                                        val opened = runCatching {
+                                            withContext(Dispatchers.IO) { graph.host.openBotSession(state.currentWorkspaceId) }
+                                        }.getOrNull()
+                                        val path = opened?.filePath?.takeIf { it.isNotBlank() }
+                                        if (path == null) {
+                                            Toast.makeText(context, R.string.assistant_export_failed, Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val title = activeWorkspace?.name ?: state.conversationTitle
+                                            exportTarget = path to opened.sessionId
+                                            exportLauncher.launch(SessionExporter.suggestedFileName(title, opened.sessionId))
+                                        }
+                                    }
+                                },
+                                onRemoveQueued = chatViewModel::removeQueuedInput,
+                                onSendQueued = chatViewModel::sendQueuedNow,
+                                onFollowUp = chatViewModel::followUpNow,
+                                onScrollAnchorChange = chatViewModel::updateScrollAnchor,
+                                onOpenBotSettings = { id -> navigator.push(AppDestination.WorkspaceSettings(id)) },
+                                onRewindMessage = if (remoteWs == null) {
+                                    { messageId ->
+                                        chatViewModel.rewindToUserMessage(messageId) { ok ->
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) R.string.chat_rewind_done else R.string.chat_rewind_failed,
                                                 Toast.LENGTH_SHORT,
                                             ).show()
                                         }
                                     }
-                                }
-                            }
-                        },
-                        onRewindMessage = if (remoteWs == null) {
-                            { messageId ->
-                                chatViewModel.rewindToUserMessage(messageId) { ok ->
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) R.string.chat_rewind_done else R.string.chat_rewind_failed,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        onForkMessage = if (remoteWs == null) {
-                            { messageId ->
-                                chatViewModel.forkFromMessage(messageId, forkSuffix) { ok ->
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) R.string.chat_fork_done else R.string.chat_fork_failed,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        onResumeInterruptedRun = if (remoteWs == null) {
-                            chatViewModel::resumeInterruptedCurrentSession
-                        } else {
-                            null
-                        },
-                        onDismissInterruptedRun = if (remoteWs == null) {
-                            chatViewModel::dismissInterruptedCurrentSession
-                        } else {
-                            null
-                        },
+                                } else {
+                                    null
+                                },
+                                onOpenArchives = { navigator.push(AppDestination.BotArchives(state.currentWorkspaceId)) },
+                                onArchiveAndReset = {
+                                    activeWorkspace?.let {
+                                        overlays.remoteOpSubmitting = false
+                                        overlays.remoteOpError = null
+                                        overlays.botResetTarget = it
+                                    }
+                                },
+                                onCloseArchive = chatViewModel::closeArchive,
+                                onResumeInterruptedRun = if (remoteWs == null) {
+                                    chatViewModel::resumeInterruptedCurrentSession
+                                } else {
+                                    null
+                                },
+                                onDismissInterruptedRun = if (remoteWs == null) {
+                                    chatViewModel::dismissInterruptedCurrentSession
+                                } else {
+                                    null
+                                },
+                            ),
+                            overlay = ChatScreenOverlay(
+                                reminderCount = reminderCount,
+                                reloading = effectiveState.reloading,
+                                compacting = frozenState.compacting,
+                                commandItems = commandItems,
+                                goal = activeGoal,
+                                jobCount = runningJobCount,
+                                modelsOpen = modelsOpen,
+                                pendingQuestions = activeQuestions,
+                                foreignQuestion = foreignQuestion,
+                                memoryExcluded = false,
+                                memoryToggleVisible = false,
+                            ),
+                            scrollAnchorFor = chatViewModel::scrollAnchorFor,
+                            processDetail = uiPreferences.processDetail,
+                            chatFontScale = uiPreferences.chatFontScale,
+                            voiceLanguage = appLanguage,
+                        )
+                    }
+                },
+            ) { destination ->
+                AppRouteContent(
+                    destination = destination,
+                    host = AppRouteHost(
+                        navigator = navigator,
+                        dependencies = graph,
+                        scope = scope,
+                        chatViewModel = chatViewModel,
+                        chat = ChatRouteData(
+                            conversationId = state.conversationId,
+                            currentWorkspaceId = state.currentWorkspaceId,
+                            workspaces = state.workspaces,
+                        ),
+                        ui = ShellRouteUi(
+                            themeLabel = themeState.label,
+                            fontStyle = DdFonts.style,
+                            onFontStyleChange = onFontStyleChange,
+                            nickname = nickname,
+                            avatar = avatarBitmap,
+                            providerName = defaultProvider?.name,
+                            modelLabel = defaultModelLabel,
+                            modelConfig = defaultModelConfig,
+                            configuredProviderIds = configuredProviders,
+                            processDetail = uiPreferences.processDetail,
+                            chatFontScale = uiPreferences.chatFontScale,
+                            voiceLanguage = appLanguage,
+                            isSoraActive = isSoraActive,
+                            compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
+                            conversationStrings = shellConversationStrings,
+                        ),
+                        onOpenChat = ::openChat,
+                        onSelectSora = ::selectSora,
+                        onSelectBot = ::selectBot,
+                        onOpenMiniappCreate = ::openMiniappCreate,
+                        onOpenFile = openWorkspaceFile,
+                        onOpenAssistantSettings = { navigator.push(AppDestination.AndroidSettings) },
+                        pluginImportUri = pluginImportUri,
+                        onPluginImportHandled = { pluginImportUri = null },
                     ),
-                    overlay = ChatScreenOverlay(
-                        reminderCount = reminderCount,
-                        reloading = effectiveState.reloading,
-                        compacting = frozenState.compacting,
-                        commandItems = commandItems,
-                        goal = activeGoal,
-                        jobCount = runningJobCount,
-                        modelsOpen = modelsOpen,
-                        pendingQuestions = activeQuestions,
-                        foreignQuestion = foreignQuestion,
-                        memoryExcluded = activeMemoryExcluded,
-                        memoryToggleVisible = memoryToggleVisible,
-                    ),
-                    scrollAnchorFor = chatViewModel::scrollAnchorFor,
-                    processDetail = uiPreferences.processDetail,
-                    chatFontScale = uiPreferences.chatFontScale,
-                    voiceLanguage = appLanguage,
                 )
-                }
-            },
-        ) { destination ->
-            AppRouteContent(
-                destination = destination,
-                host = AppRouteHost(
-                    navigator = navigator,
-                    dependencies = graph,
-                    scope = scope,
-                    chatViewModel = chatViewModel,
-                    chat = ChatRouteData(
-                        conversationId = state.conversationId,
-                        workspaces = state.workspaces,
-                        archived = state.archivedConversations,
-                        archivedCount = state.archivedCount,
-                    ),
-                    ui = ShellRouteUi(
-                        themeLabel = themeState.label,
-                        fontStyle = DdFonts.style,
-                        onFontStyleChange = onFontStyleChange,
-                        nickname = nickname,
-                        avatar = avatarBitmap,
-                        providerName = defaultProvider?.name,
-                        modelLabel = defaultModelLabel,
-                        modelConfig = defaultModelConfig,
-                        configuredProviderIds = configuredProviders,
-                        processDetail = uiPreferences.processDetail,
-                        chatFontScale = uiPreferences.chatFontScale,
-                        voiceLanguage = appLanguage,
-                        appMode = uiPreferences.appMode,
-                        compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
-                        workerCompactionTriggerPercent = normalizeCompactionTriggerPercent(
-                            if (uiPreferences.superWorkerCompactionOverrideEnabled) {
-                                uiPreferences.superWorkerCompactionPercent
-                            } else {
-                                uiPreferences.compactionTriggerPercent
-                            },
-                        ),
-                        conversationStrings = shellConversationStrings,
-                    ),
-                    onOpenChat = ::openChat,
-                    onOpenMiniappCreate = ::openMiniappCreate,
-                    onOpenFile = openWorkspaceFile,
-                    onOpenAssistantSettings = { navigator.push(AppDestination.AndroidSettings) },
-                    pluginImportUri = pluginImportUri,
-                    onPluginImportHandled = { pluginImportUri = null },
-                ),
+            }
+
+            val drawerState = ShellDrawerState(
+                open = drawerOpen,
+                workspaces = state.workspaces,
+                activeWorkspaceId = state.currentWorkspaceId,
+                isSoraActive = isSoraActive,
+                superBusy = superUiState.thread.busy,
+                activeDispatches = activeDispatches,
+                superBlueprints = superBlueprints,
+                pinnedWorkspaceIds = uiPreferences.pinnedWorkspaceIds,
+                busyBotIds = busyBotIds,
+                timerBotIds = timerBotIds,
+                jobBotIds = jobBotIds,
+                userName = nickname,
+                avatar = avatarBitmap,
+                hasUpdate = updateUi.hasUpdate,
+                relayOnline = relayState == RelayLiveState.Online,
+                remoteBotManageWorkspaceIds = remoteBotManageWorkspaceIds,
+                remoteFilesWorkspaceIds = remoteFilesWorkspaceIds,
+                remoteControlsWorkspaceIds = remoteControlsWorkspaceIds,
+                remoteCapabilitiesWorkspaceIds = remoteCapabilitiesWorkspaceIds,
+                canCreateRemoteBotDeviceIds = remoteTargetsAvailable,
+                userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
             )
-        }
-
-        fun openRemoteSession(workspace: RuntimeWorkspace, sessionId: String, sessionTitle: String) {
-            val remote = workspace.remote ?: return
-            drawerOpen = false
-            chatViewModel.openRemoteMirrorSession(
-                workspace = workspace,
-                sessionTitle = sessionTitle,
-                errorFallback = remoteOpenFailedMessage,
-                loadSession = {
-                    when (val outcome = graph.relayLive.getRemoteHistory(remote.deviceId, remote.botId, sessionId)) {
-                        is RemoteHistoryOutcome.Ok -> {
-                            val summary = RemoteSessionBrowser.materializeHistory(
-                                runtime = graph.host,
-                                agentDir = graph.agentDir,
-                                workspace = workspace,
-                                history = outcome.history,
-                                skipIfUnchanged = false,
-                            ) ?: return@openRemoteMirrorSession RemoteSessionOpenResult.Failure(remoteOpenFailedMessage)
-                            RemoteSessionOpenResult.Success(summary = summary)
-                        }
-
-                        RemoteHistoryOutcome.RelayUpgradeRequired ->
-                            RemoteSessionOpenResult.Failure(remoteRelayUpgradeMessage)
-
-                        RemoteHistoryOutcome.PeerUpgradeRequired ->
-                            RemoteSessionOpenResult.Failure(remotePeerUpgradeMessage)
-
-                        is RemoteHistoryOutcome.Failed ->
-                            RemoteSessionOpenResult.Failure(
-                                localizeRemoteError(outcome.error.code, remoteOpenFailedMessage),
-                            )
-                    }
-                },
-            )
-        }
-        val drawerState = ShellDrawerState(
-            open = drawerOpen,
-            sessions = state.conversations,
-            workspaces = state.workspaces,
-            activeWorkspaceId = state.currentWorkspaceId,
-            activeSessionId = state.conversationId,
-            activeRemoteSessionId = state.conversationId?.let(RemoteSessionRegistry::peerSessionId),
-            pinnedWorkspaceIds = uiPreferences.pinnedWorkspaceIds,
-            expandedWorkspaceIds = expandedWorkspaceIds,
-            busySessionIds = state.busySessionIds,
-            timerSessionIds = timerSessionIds,
-            jobSessionIds = jobSessionIds,
-            userName = nickname,
-            avatar = avatarBitmap,
-            hasUpdate = updateUi.hasUpdate,
-            remoteDrawerStates = remoteDrawerStates,
-            relayOnline = relayState == RelayLiveState.Online,
-            remoteBotManageWorkspaceIds = remoteBotManageWorkspaceIds,
-            remoteSessionManageWorkspaceIds = remoteSessionManageWorkspaceIds,
-            remoteFilesWorkspaceIds = remoteFilesWorkspaceIds,
-            remoteControlsWorkspaceIds = remoteControlsWorkspaceIds,
-            remoteCapabilitiesWorkspaceIds = remoteCapabilitiesWorkspaceIds,
-            remoteShowArchivedWorkspaceIds = showArchivedRemoteWorkspaces,
-            canCreateRemoteBotDeviceIds = canCreateRemoteBotDeviceIds,
-            appMode = appMode,
-            superWorkers = superWorkers,
-            superBlueprints = superBlueprints,
-            superSelfDeviceId = superUiState.hostStatus.selfDeviceId,
-            activeWorkerId = (navigator.current as? AppDestination.WorkerMonitor)?.workerId,
-            userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
-        )
-        val drawerActions = ShellDrawerActions(
-            onNavigate = { destination -> drawerOpen = false; navigator.push(destination) },
-            onDismiss = { drawerOpen = false },
-            onOpen = { drawerOpen = true },
-            onCreateWorkspace = {
-                drawerOpen = false
-                overlays.remoteOpSubmitting = false
-                overlays.remoteOpError = null
-                overlays.workspaceCreateDeviceId = null
-                overlays.workspaceCreateOpen = true
-            },
-            onCreateWorkspaceForDevice = { deviceId ->
-                drawerOpen = false
-                overlays.remoteOpSubmitting = false
-                overlays.remoteOpError = null
-                overlays.workspaceCreateDeviceId = deviceId
-                overlays.workspaceCreateOpen = true
-            },
-            onToggleWorkspaceExpanded = { id ->
-                if (id in expandedWorkspaceIds) {
-                    expandedWorkspaceIds = expandedWorkspaceIds - id
-                    manuallyCollapsedWorkspaceIds = manuallyCollapsedWorkspaceIds + id
-                } else {
-                    expandedWorkspaceIds = expandedWorkspaceIds + id
-                    manuallyCollapsedWorkspaceIds = manuallyCollapsedWorkspaceIds - id
-                }
-            },
-            onToggleWorkspacePinned = { id ->
-                val pinned = id in uiPreferences.pinnedWorkspaceIds
-                scope.launch { graph.appPreferences.setWorkspacePinned(id, !pinned) }
-            },
-            onNewSessionInWorkspace = { id ->
-                drawerOpen = false
-                chatViewModel.newSession(id)
-            },
-            onWorkspaceSettings = { id ->
-                drawerOpen = false
-                navigator.push(AppDestination.WorkspaceSettings(id))
-            },
-            onRenameWorkspace = { id -> drawerOpen = false; overlays.workspaceRenameId = id },
-            onDeleteWorkspace = { id ->
-                drawerOpen = false
-                overlays.remoteOpSubmitting = false
-                overlays.remoteOpError = null
-                state.workspaces.firstOrNull { it.id == id }?.let {
-                    overlays.workspaceDeleteTarget = it
-                    scope.launch {
-                        overlays.workspaceDeleteCount = if (it.remote != null) {
-                            0
-                        } else {
-                            chatViewModel.loadWorkspaceSessionCount(id)
-                        }
-                    }
-                }
-            },
-            onConversation = { id -> drawerOpen = false; chatViewModel.openConversation(id) },
-            onRename = chatViewModel::renameSession,
-            onSetPinned = chatViewModel::setSessionPinned,
-            onSetArchived = chatViewModel::setSessionArchived,
-            onDelete = chatViewModel::deleteSession,
-            onSettings = ::openSettings,
-            onOpenRemoteSession = { workspace, remoteSession ->
-                openRemoteSession(workspace, remoteSession.id, remoteSession.title)
-            },
-            onRetryRemoteSessions = { workspace ->
-                if (relayState != RelayLiveState.Online) {
-                    graph.relayLive.reconnectNow()
-                    remoteDrawerStates = remoteDrawerStates + (
-                        workspace.id to RemoteDrawerState(status = RemoteDrawerStatus.Offline)
-                    )
-                } else {
-                    remoteDrawerStates = remoteDrawerStates + (
-                        workspace.id to RemoteDrawerState(status = RemoteDrawerStatus.Loading)
-                    )
-                    remoteRefreshEpoch += 1
-                }
-            },
-            onOpenRemoteFiles = { workspace ->
-                val remote = workspace.remote
-                if (remote != null) {
+            val drawerActions = ShellDrawerActions(
+                onNavigate = { destination -> drawerOpen = false; navigator.push(destination) },
+                onDismiss = { drawerOpen = false },
+                onOpen = { drawerOpen = true },
+                onSelectSora = ::selectSora,
+                onOpenSuperTeam = {
                     drawerOpen = false
-                    navigator.push(
-                        AppDestination.RemoteFiles(
-                            deviceId = remote.deviceId,
-                            deviceName = remote.deviceName,
-                            botId = remote.botId,
-                            botName = remote.botName,
-                        ),
-                    )
-                }
-            },
-            onToggleRemoteShowArchived = { workspace ->
-                showArchivedRemoteWorkspaces = if (workspace.id in showArchivedRemoteWorkspaces) {
-                    showArchivedRemoteWorkspaces - workspace.id
-                } else {
-                    showArchivedRemoteWorkspaces + workspace.id
-                }
-                remoteRefreshEpoch += 1
-            },
-            onRenameRemoteSession = { workspace, remoteSession, title ->
-                val remote = workspace.remote ?: return@ShellDrawerActions
-                scope.launch {
-                    when (
-                        val res = graph.remoteBotAdminClient.renameSession(
-                            remote.deviceId,
-                            remote.botId,
-                            remoteSession.id,
-                            title,
-                        )
-                    ) {
-                        is RemoteAdminResult.Ok -> {
-                            remoteRefreshEpoch += 1
-                            chatViewModel.renameRemoteMirrorSession(workspace.id, remoteSession.id, res.value)
-                        }
-                        is RemoteAdminResult.Error -> {
-                            Toast.makeText(
-                                context,
-                                localizeRemoteError(res.code, remoteActionFailedMessage),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-            },
-            onSetRemoteSessionPinned = { workspace, remoteSession, pinned ->
-                val remote = workspace.remote ?: return@ShellDrawerActions
-                scope.launch {
-                    when (
-                        val res = graph.remoteBotAdminClient.updateSessionMeta(
-                            remote.deviceId,
-                            remote.botId,
-                            remoteSession.id,
-                            pinned = pinned,
-                        )
-                    ) {
-                        is RemoteAdminResult.Ok -> {
-                            remoteRefreshEpoch += 1
-                            chatViewModel.setRemoteMirrorPinned(workspace.id, remoteSession.id, res.value.pinned)
-                        }
-                        is RemoteAdminResult.Error -> {
-                            Toast.makeText(
-                                context,
-                                localizeRemoteError(res.code, remoteActionFailedMessage),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-            },
-            onSetRemoteSessionArchived = { workspace, remoteSession, archived ->
-                val remote = workspace.remote ?: return@ShellDrawerActions
-                scope.launch {
-                    when (
-                        val res = graph.remoteBotAdminClient.updateSessionMeta(
-                            remote.deviceId,
-                            remote.botId,
-                            remoteSession.id,
-                            archived = archived,
-                        )
-                    ) {
-                        is RemoteAdminResult.Ok -> {
-                            remoteRefreshEpoch += 1
-                            chatViewModel.setRemoteMirrorArchived(workspace.id, remoteSession.id, res.value.archived)
-                        }
-                        is RemoteAdminResult.Error -> {
-                            Toast.makeText(
-                                context,
-                                localizeRemoteError(res.code, remoteActionFailedMessage),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-            },
-            onDeleteRemoteSession = { workspace, remoteSession ->
-                val remote = workspace.remote ?: return@ShellDrawerActions
-                scope.launch {
-                    when (
-                        val res = graph.remoteBotAdminClient.deleteSession(
-                            remote.deviceId,
-                            remote.botId,
-                            remoteSession.id,
-                        )
-                    ) {
-                        is RemoteAdminResult.Ok -> {
-                            remoteRefreshEpoch += 1
-                            chatViewModel.deleteRemoteMirrorSession(workspace.id, remoteSession.id)
-                        }
-                        is RemoteAdminResult.Error -> {
-                            Toast.makeText(
-                                context,
-                                localizeRemoteError(res.code, remoteActionFailedMessage),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-            },
-            onToggleAppMode = {
-                val nextMode = if (appMode == AppMode.SUPER) {
-                    AppMode.NORMAL
-                } else {
-                    AppMode.SUPER
-                }
-                optimisticAppMode = nextMode
-                scope.launch(Dispatchers.IO) { graph.appPreferences.setAppMode(nextMode) }
-                if (navigator.current != AppDestination.Chat) {
-                    navigator.reset(AppDestination.Chat)
-                }
-            },
-            onOpenSuperTeam = {
-                drawerOpen = false
-                navigator.push(AppDestination.SuperTeam)
-            },
-            onOpenWorkerMonitor = { workerId ->
-                drawerOpen = false
-                val current = navigator.current
-                if (current is AppDestination.WorkerMonitor && current.workerId == workerId) {
-                    return@ShellDrawerActions
-                }
-                if (current is AppDestination.WorkerMonitor) {
-                    navigator.reset(AppDestination.Chat)
-                }
-                navigator.push(AppDestination.WorkerMonitor(workerId))
-            },
-            onDeleteWorker = { workerId ->
-                scope.launch {
-                    try {
-                        graph.superRuntime.deleteWorker(workerId)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        Toast.makeText(
-                            context,
-                            err.message?.takeIf { it.isNotBlank() } ?: remoteActionFailedMessage,
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            },
-        )
-        AppOverlays(
-            graph = graph,
-            chatViewModel = chatViewModel,
-            state = state,
-            activeJobs = activeJobs,
-            attachmentRoot = attachmentRoot,
-            drawer = drawerState,
-            drawerActions = drawerActions,
-            overlays = overlays,
-            remoteTargets = remoteTargets,
-            remoteBotNamesByDevice = remoteBotNamesByDevice,
-            drawerController = drawerController,
-            compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
-        )
-
-        excludeConfirmSession?.let { (sid, count) ->
-            DdDialog(
-                onDismissRequest = { excludeConfirmSession = null },
-                title = stringResource(R.string.memory_session_exclude_dialog_title),
-                content = {
-                    DdText(
-                        text = stringResource(R.string.memory_session_exclude_dialog_body, count),
-                        style = DdType.body,
-                        color = colors.inkSecondary,
-                    )
+                    navigator.push(AppDestination.SuperTeam)
                 },
-                actions = {
-                    DdTextAction(
-                        text = stringResource(R.string.memory_session_keep_existing),
-                        onClick = { excludeConfirmSession = null },
-                    )
-                    DdTextAction(
-                        text = stringResource(R.string.memory_session_clear_existing),
-                        color = colors.danger,
-                        onClick = {
-                            excludeConfirmSession = null
-                            scope.launch {
-                                val cleared = withContext(Dispatchers.IO) {
-                                    runCatching { graph.memory.deleteEventsBySession(sid) }.getOrDefault(0)
-                                }
-                                Toast.makeText(
-                                    context,
-                                    appResources.getString(R.string.memory_session_cleared_toast, cleared),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                    )
+                onOpenDispatchedBot = ::openDispatchedBot,
+                onSelectBot = ::selectBot,
+                onResetBot = { id ->
+                    drawerOpen = false
+                    overlays.remoteOpSubmitting = false
+                    overlays.remoteOpError = null
+                    overlays.botResetTarget = state.workspaces.firstOrNull { it.id == id }
                 },
+                onCreateWorkspace = {
+                    drawerOpen = false
+                    navigator.push(AppDestination.BotCreate())
+                },
+                onCreateWorkspaceForDevice = { deviceId ->
+                    drawerOpen = false
+                    navigator.push(AppDestination.BotCreate(deviceId))
+                },
+                onToggleWorkspacePinned = { id ->
+                    val pinned = id in uiPreferences.pinnedWorkspaceIds
+                    scope.launch { graph.appPreferences.setWorkspacePinned(id, !pinned) }
+                },
+                onWorkspaceSettings = { id ->
+                    drawerOpen = false
+                    navigator.push(AppDestination.WorkspaceSettings(id))
+                },
+                onRenameWorkspace = { id -> drawerOpen = false; overlays.workspaceRenameId = id },
+                onDeleteWorkspace = { id ->
+                    drawerOpen = false
+                    overlays.remoteOpSubmitting = false
+                    overlays.remoteOpError = null
+                    state.workspaces.firstOrNull { it.id == id }?.let {
+                        overlays.workspaceDeleteTarget = it
+                    }
+                },
+                onOpenRemoteFiles = { workspace ->
+                    val remote = workspace.remote
+                    if (remote != null) {
+                        drawerOpen = false
+                        navigator.push(
+                            AppDestination.RemoteFiles(
+                                deviceId = remote.deviceId,
+                                deviceName = remote.deviceName,
+                                botId = remote.botId,
+                                botName = remote.botName,
+                            ),
+                        )
+                    }
+                },
+                onSettings = ::openSettings,
+            )
+            AppOverlays(
+                graph = graph,
+                chatViewModel = chatViewModel,
+                state = state,
+                activeJobs = activeJobs,
+                attachmentRoot = attachmentRoot,
+                drawer = drawerState,
+                drawerActions = drawerActions,
+                overlays = overlays,
+                drawerController = drawerController,
+                compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
             )
         }
-
-    }
     }
 }
 

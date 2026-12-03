@@ -12,7 +12,9 @@ class AppRoutesTest {
         AppDestination.Settings,
         AppDestination.Providers,
         AppDestination.ProviderDetail("deepseek"),
-        AppDestination.Archived,
+        AppDestination.BotCreate(),
+        AppDestination.BotCreate("dev-1"),
+        AppDestination.BotArchives("home"),
         AppDestination.Mcp,
         AppDestination.SystemAccess,
         AppDestination.Personalization,
@@ -23,7 +25,6 @@ class AppRoutesTest {
         AppDestination.AgentSettings,
         AppDestination.MemorySettings,
         AppDestination.WebSearch,
-        AppDestination.Search,
         AppDestination.Skills,
         AppDestination.Timers,
         AppDestination.Plugins,
@@ -33,7 +34,6 @@ class AppRoutesTest {
         AppDestination.PluginPage("demo-plugin", "home"),
         AppDestination.WorkspaceSettings("workspace-1"),
         AppDestination.SuperTeam,
-        AppDestination.WorkerMonitor("wrk-1"),
     )
     private val detailDestinations = allDestinations.filter {
         it is AppDestination.PluginPage ||
@@ -117,10 +117,13 @@ class AppRoutesTest {
     }
 
     @Test
-    fun superRoutesRoundTripAndRejectMalformedWorkerMonitorKey() {
+    fun superAndBotRoutesRoundTripCleanly() {
         assertEquals(AppDestination.SuperTeam, AppDestination.fromRouteKey("super/team"))
-        val monitor = AppDestination.WorkerMonitor("wrk-a/b:c")
-        assertEquals(monitor, AppDestination.fromRouteKey(monitor.routeKey))
-        assertNull(AppDestination.fromRouteKey("super/worker/"))
+        assertEquals(AppDestination.BotCreate(), AppDestination.fromRouteKey("bots/create"))
+        val remoteCreate = AppDestination.BotCreate("dev-a/b")
+        assertEquals(remoteCreate, AppDestination.fromRouteKey(remoteCreate.routeKey))
+        val archives = AppDestination.BotArchives("remote:dev-1:bot-1")
+        assertEquals(archives, AppDestination.fromRouteKey(archives.routeKey))
+        assertNull(AppDestination.fromRouteKey("bots//archives"))
     }
 }

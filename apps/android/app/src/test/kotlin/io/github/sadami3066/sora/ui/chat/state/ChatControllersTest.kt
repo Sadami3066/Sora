@@ -1,11 +1,8 @@
 package io.github.sadami3066.sora.ui.chat.state
 
 import io.github.sadami3066.sora.conversation.ConversationState
-import io.github.sadami3066.sora.conversation.ConversationStore
-import io.github.sadami3066.sora.conversation.ConversationStrings
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.ModelOption
@@ -15,68 +12,26 @@ import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.ui.chat.testing.FakeAgentRuntime
-import io.github.sadami3066.sora.ui.chat.testing.HOME_CWD
+import io.github.sadami3066.sora.ui.chat.testing.HOME_ID
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-
-
 class ChatControllersTest {
     private var state = ChatUiState(ready = true)
     private val updates = mutableListOf<ChatUiState>()
-    private val strings = ConversationStrings.fallback()
 
     private fun update(transform: (ChatUiState) -> ChatUiState) {
         state = transform(state)
         updates += state
-    }
-
-    private fun summary(id: String) = ConversationSummary(id, id, 1L, "$id.jsonl", HOME_CWD)
-
-    @Test
-    fun sessionListRefreshProjectsConversations() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(summary("session-1"), summary("session-2"))
-        }
-        val controller = SessionListController(
-            runtime = runtime, admin = runtime, ioDispatcher = dispatcher,
-            state = { state }, update = ::update, strings = { strings },
-            store = ConversationStore(runtime, this),
-        )
-
-        controller.refresh()
-
-        assertEquals(2, state.conversations.size)
-        assertTrue(state.ready)
-    }
-
-    @Test
-    fun sessionListSearchMapsWorkspaceNames() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val runtime = FakeAgentRuntime().apply { sessions = listOf(summary("session-1")) }
-        val controller = SessionListController(
-            runtime = runtime, admin = runtime, ioDispatcher = dispatcher,
-            state = { state }, update = ::update, strings = { strings },
-            store = ConversationStore(runtime, this),
-        )
-
-        controller.refresh()
-        val hits = controller.search()
-
-        assertEquals(1, hits.size)
-        assertEquals("Home", hits.single().workspaceName)
-        assertEquals("session-1", hits.single().conversation.id)
     }
 
     @Test
@@ -85,58 +40,62 @@ class ChatControllersTest {
         val runtime = FakeAgentRuntime()
         var selected: String? = null
         var refreshed = 0
+        var createdCallback = 0
         val controller = WorkspaceController(
             runtime = runtime, queries = runtime, ioDispatcher = dispatcher, scope = this,
             state = { state }, update = ::update,
-            selectWorkspace = { selected = it }, refreshSessions = { refreshed += 1 },
+            selectWorkspace = { selected = it }, refreshWorkspaces = { refreshed += 1 },
             userFacingError = { it }, createWorkspaceFailedText = { "failed" },
         )
 
-        controller.create("Team")
+        controller.create("Team") { createdCallback += 1 }
         advanceUntilIdle()
 
         assertNotNull(selected)
         assertTrue(state.workspaces.any { it.name == "Team" })
         assertEquals(0, refreshed)
-        assertEquals(listOf<String?>(null), runtime.createdWorkspaceDirectories)
+        assertEquals(1, createdCallback)
     }
 
     @Test
-    fun workspaceCreatePassesCustomDirectory() = runTest {
+    fun workspaceCreateAppliesAvatarIntroAndSuperEnabledFlag() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = FakeAgentRuntime()
         val controller = WorkspaceController(
             runtime = runtime, queries = runtime, ioDispatcher = dispatcher, scope = this,
             state = { state }, update = ::update,
-            selectWorkspace = {}, refreshSessions = {},
+            selectWorkspace = {}, refreshWorkspaces = {},
             userFacingError = { it }, createWorkspaceFailedText = { "failed" },
         )
 
-        controller.create("Docs", "/storage/emulated/0/Docs")
+        controller.create(name = "Docs", avatar = "📘", intro = "Docs helper", enabledInSuper = false)
         advanceUntilIdle()
 
-        assertEquals(listOf<String?>("/storage/emulated/0/Docs"), runtime.createdWorkspaceDirectories)
-        assertTrue(state.workspaces.any { it.name == "Docs" && it.cwd == "/storage/emulated/0/Docs" })
+        val created = state.workspaces.firstOrNull { it.name == "Docs" }
+        assertNotNull(created)
+        assertEquals("📘", created!!.avatar)
+        assertEquals("Docs helper", created.intro)
+        assertFalse(created.enabledInSuper)
     }
 
     @Test
     fun workspaceDeleteLastActiveSelectsHome() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = FakeAgentRuntime()
-        val created = runtime.createWorkspace("Team", null)
+        val created = runtime.createWorkspace("Team")
         state = state.copy(currentWorkspaceId = created.id)
         var selected: String? = null
         val controller = WorkspaceController(
             runtime = runtime, queries = runtime, ioDispatcher = dispatcher, scope = this,
             state = { state }, update = ::update,
-            selectWorkspace = { selected = it }, refreshSessions = {},
+            selectWorkspace = { selected = it }, refreshWorkspaces = {},
             userFacingError = { it }, createWorkspaceFailedText = { "failed" },
         )
 
         controller.delete(created.id)
         advanceUntilIdle()
 
-        assertEquals(WorkspaceController.HOME_ID, selected)
+        assertEquals(HOME_ID, selected)
     }
 
     @Test

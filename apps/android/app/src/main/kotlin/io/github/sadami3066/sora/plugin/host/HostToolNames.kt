@@ -36,7 +36,7 @@ internal object HostToolNames {
         "screen_list_apps",
         "screen_launch",
         "screen_batch",
-        "worker",
+        "bot",
     )
 
     private val sdkTools = setOf(

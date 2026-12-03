@@ -839,7 +839,7 @@ class FloatingWindowController(
 
     private fun openSession(sessionId: String) {
         panelOpen.value = false
-        if (sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)) {
+        if (sessionId == io.github.sadami3066.sora.runtime.SuperRuntime.SUPER_THREAD_SESSION_ID) {
             openSessionInApp(sessionId)
             return
         }

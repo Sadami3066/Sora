@@ -3,49 +3,40 @@ package io.github.sadami3066.sora.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.mcp.McpScreen
-import io.github.sadami3066.sora.ui.navigation.routes.AndroidSettingsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.ArchivedRoute
 import io.github.sadami3066.sora.ui.navigation.routes.AgentSettingsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.MemorySettingsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.SuperSettingsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.WebSearchRoute
+import io.github.sadami3066.sora.ui.navigation.routes.AndroidSettingsRoute
+import io.github.sadami3066.sora.ui.navigation.routes.BotArchivesRoute
+import io.github.sadami3066.sora.ui.navigation.routes.BotCreateRoute
 import io.github.sadami3066.sora.ui.navigation.routes.ChatSettingsRoute
+import io.github.sadami3066.sora.ui.navigation.routes.CustomProviderEditorRoute
 import io.github.sadami3066.sora.ui.navigation.routes.FilesRoute
 import io.github.sadami3066.sora.ui.navigation.routes.FontsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.ThemeRoute
+import io.github.sadami3066.sora.ui.navigation.routes.MemoryRoute
+import io.github.sadami3066.sora.ui.navigation.routes.MemorySettingsRoute
+import io.github.sadami3066.sora.ui.navigation.routes.MiniappDetailRoute
+import io.github.sadami3066.sora.ui.navigation.routes.MiniappRoute
 import io.github.sadami3066.sora.ui.navigation.routes.PersonalizationRoute
 import io.github.sadami3066.sora.ui.navigation.routes.PluginPageRoute
 import io.github.sadami3066.sora.ui.navigation.routes.PluginsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.CustomProviderEditorRoute
 import io.github.sadami3066.sora.ui.navigation.routes.ProviderDetailRoute
 import io.github.sadami3066.sora.ui.navigation.routes.ProvidersRoute
 import io.github.sadami3066.sora.ui.navigation.routes.RelayRoute
 import io.github.sadami3066.sora.ui.navigation.routes.RemoteFilesRoute
 import io.github.sadami3066.sora.ui.navigation.routes.ScanSettingsRoute
-import io.github.sadami3066.sora.ui.navigation.routes.SearchRoute
 import io.github.sadami3066.sora.ui.navigation.routes.SettingsRoute
 import io.github.sadami3066.sora.ui.navigation.routes.SoftwareUpdateRoute
+import io.github.sadami3066.sora.ui.navigation.routes.SuperSettingsRoute
 import io.github.sadami3066.sora.ui.navigation.routes.SystemAccessRoute
+import io.github.sadami3066.sora.ui.navigation.routes.ThemeRoute
 import io.github.sadami3066.sora.ui.navigation.routes.TimersRoute
-import io.github.sadami3066.sora.ui.navigation.routes.MiniappDetailRoute
-import io.github.sadami3066.sora.ui.navigation.routes.MemoryRoute
-import io.github.sadami3066.sora.ui.navigation.routes.MiniappRoute
+import io.github.sadami3066.sora.ui.navigation.routes.WebSearchRoute
 import io.github.sadami3066.sora.ui.navigation.routes.WorkspaceSettingsRoute
 import io.github.sadami3066.sora.ui.settings.AgreementScreen
 import io.github.sadami3066.sora.ui.skills.SkillsScreen
 import io.github.sadami3066.sora.ui.superagent.SuperTeamScreen
-import io.github.sadami3066.sora.ui.superagent.WorkerChatViewModel
-import io.github.sadami3066.sora.ui.superagent.WorkerMonitorScreen
-import java.io.File
 
 data class RouteSpec(
     val routeKey: String,
@@ -54,7 +45,6 @@ data class RouteSpec(
 )
 
 private const val PLUGIN_DETAIL_PREFIX = "plugins/"
-private const val PLUGIN_PAGE_MARKER = "/page/"
 private const val MINIAPP_DETAIL_PREFIX = "miniapp/"
 
 fun parentRouteKey(routeKey: String): String? = when {
@@ -100,7 +90,6 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             navigator = host.navigator,
             scope = host.scope,
             ui = host.ui,
-            archivedCount = host.chat.archivedCount,
             onBack = onBack,
         )
 
@@ -141,7 +130,6 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             configuredProviderIds = host.ui.configuredProviderIds,
             onBack = onBack,
         )
-
 
         AppDestination.WebSearch -> WebSearchRoute(dependencies, onBack)
 
@@ -191,14 +179,24 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             onBack = onBack,
         )
 
-        AppDestination.Archived -> ArchivedRoute(
+        is AppDestination.BotCreate -> BotCreateRoute(
+            dependencies = dependencies,
             chatViewModel = host.chatViewModel,
-            archived = host.chat.archived,
-            onOpenChat = host.onOpenChat,
+            workspaces = host.chat.workspaces,
+            initialTargetDeviceId = destination.initialTargetDeviceId,
+            onSelectBot = host.onSelectBot,
             onBack = onBack,
         )
 
-        AppDestination.Search -> SearchRoute(host.chatViewModel, host.navigator, onBack)
+        is AppDestination.BotArchives -> BotArchivesRoute(
+            dependencies = dependencies,
+            chatViewModel = host.chatViewModel,
+            workspaces = host.chat.workspaces,
+            botId = destination.botId,
+            onSelectBot = host.onSelectBot,
+            onOpenChat = host.onOpenChat,
+            onBack = onBack,
+        )
 
         AppDestination.Skills -> SkillsScreen(
             repository = dependencies.skillRepository,
@@ -208,13 +206,13 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
 
         AppDestination.Timers -> TimersRoute(
             dependencies = dependencies,
-            chatViewModel = host.chatViewModel,
-            conversationId = if (host.ui.appMode == AppMode.SUPER) {
-                SuperRuntime.SUPER_THREAD_SESSION_ID
+            initialTargetBotId = if (host.ui.isSoraActive) {
+                SuperRuntime.SORA_TIMER_TARGET
             } else {
-                host.chat.conversationId
+                host.chat.currentWorkspaceId
             },
-            appMode = host.ui.appMode,
+            onSelectSora = host.onSelectSora,
+            onSelectBot = host.onSelectBot,
             navigator = host.navigator,
             onBack = onBack,
         )
@@ -234,6 +232,7 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
         is AppDestination.WorkspaceSettings -> WorkspaceSettingsRoute(
             dependencies = dependencies,
             navigator = host.navigator,
+            chatViewModel = host.chatViewModel,
             workspaces = host.chat.workspaces,
             workspaceId = destination.workspaceId,
             configuredProviderIds = host.ui.configuredProviderIds,
@@ -261,65 +260,5 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             superRuntime = dependencies.superRuntime,
             onBack = onBack,
         )
-
-        is AppDestination.WorkerMonitor -> {
-            val superDir = File(dependencies.agentDir, "super")
-            val routerWorkspaceDir = File(superDir, "router/workspace")
-            val workerScope = rememberCoroutineScope()
-            val configuredProviderList = remember(
-                dependencies.providerCatalog.summaries,
-                host.ui.configuredProviderIds,
-            ) {
-                dependencies.providerCatalog.summaries.filter { it.id in host.ui.configuredProviderIds }
-            }
-            val viewModel = remember(destination.workerId, dependencies, workerScope) {
-                WorkerChatViewModel(
-                    workerId = destination.workerId,
-                    superRuntime = dependencies.superRuntime,
-                    providers = dependencies.providerCatalog,
-                    configuredProviderIds = dependencies::configuredProviderIds,
-                    attachmentStore = dependencies.attachmentStore,
-                    superDir = superDir,
-                    routerWorkspaceDir = routerWorkspaceDir,
-                    scope = workerScope,
-                    strings = host.ui.conversationStrings,
-                )
-            }
-            LaunchedEffect(viewModel, host.ui.conversationStrings) {
-                viewModel.updateStrings(host.ui.conversationStrings)
-            }
-            val workerUi by viewModel.state.collectAsStateWithLifecycle()
-            val relayState by dependencies.relayLive.state.collectAsStateWithLifecycle()
-            val worker = workerUi.worker
-            val isRemoteWorker = worker != null && !worker.isOnDevice(workerUi.selfDeviceId)
-            val remotePresentContext = rememberRemotePresentContext(
-                deviceId = worker?.deviceId?.takeIf { isRemoteWorker },
-                deviceName = worker?.deviceName.orEmpty(),
-                botId = worker?.botId,
-                attachmentRoot = workerUi.attachmentRoot,
-                isRemoteOnline = workerUi.isRemoteOnline,
-                relayState = relayState,
-                remoteTransport = dependencies.remoteTransport,
-                remoteArtifactClient = dependencies.remoteArtifactClient,
-            )
-            WorkerMonitorScreen(
-                workerId = destination.workerId,
-                viewModel = viewModel,
-                attachmentStore = dependencies.attachmentStore,
-                superDir = superDir,
-                configuredProviders = configuredProviderList,
-                processDetail = host.ui.processDetail,
-                chatFontScale = host.ui.chatFontScale,
-                voiceLanguage = host.ui.voiceLanguage,
-                onBack = onBack,
-                onManageProviders = { host.navigator.push(AppDestination.Providers) },
-                onOpenMiniapp = { id -> host.navigator.push(AppDestination.MiniappDetail(id)) },
-                onOpenPluginPage = { pluginId, pageId ->
-                    host.navigator.push(AppDestination.PluginPage(pluginId, pageId))
-                },
-                remotePresentContext = remotePresentContext,
-                compactionTriggerPercent = host.ui.workerCompactionTriggerPercent,
-            )
-        }
     }
 }

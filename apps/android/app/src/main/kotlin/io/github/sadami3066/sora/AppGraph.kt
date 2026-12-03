@@ -127,7 +127,7 @@ class AppGraph(context: Context) : AppDependencies {
     private val serviceGraph by lazy { ServiceGraph(serviceGraphDeps()) }
 
     override val homeDir: File get() = dataGraph.homeDir
-    val workspacesDir: File get() = dataGraph.workspacesDir
+    val botsDir: File get() = dataGraph.botsDir
     override val agentDir: File get() = dataGraph.agentDir
 
     fun linuxBinds(): () -> List<Pair<File, String>> = platformGraph.linuxBinds()
@@ -179,6 +179,7 @@ class AppGraph(context: Context) : AppDependencies {
     override val relayController: io.github.sadami3066.sora.data.relay.RelayController get() = dataGraph.relayController
 
     private val remoteBots = MutableStateFlow<List<io.github.sadami3066.sora.data.relay.RemoteBot>>(emptyList())
+    private val remoteHydrateLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val cachedRelayDeviceId = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val profileAvatarStore by lazy { io.github.sadami3066.sora.data.ProfileAvatarStore(appContext) }
 
@@ -257,7 +258,6 @@ class AppGraph(context: Context) : AppDependencies {
                 }
             },
             expandSkillPrompt = ::expandRemotePromptSkills,
-            localWorkerPool = runtimeGraph.localWorkerPool,
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
         ).also { live ->
             scope.launch {
@@ -489,19 +489,13 @@ class AppGraph(context: Context) : AppDependencies {
         )
     }
 
-    private val remoteWorkerClient: io.github.sadami3066.sora.remote.RemoteWorkerClient by lazy {
-        io.github.sadami3066.sora.remote.RemoteWorkerClient(
+    private val remoteBotDispatchClient: io.github.sadami3066.sora.remote.RemoteBotDispatchClient by lazy {
+        io.github.sadami3066.sora.remote.RemoteBotDispatchClient(
             transport = remoteTransport,
-            taskStore = runtimeGraph.superTaskStore,
-            artifactClient = remoteArtifactClient,
-            remoteCacheRoot = File(agentDir, "super/remote-cache"),
+            remoteFileClient = remoteFileClient,
+            remoteArtifactClient = remoteArtifactClient,
+            artifactCacheDir = File(agentDir, "super/remote-cache"),
             scope = scope,
-            settingsProvider = { runtimeGraph.currentSuperSettings() },
-            selfDeviceIdProvider = {
-                relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                    ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
-                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-            },
         )
     }
 
@@ -534,11 +528,58 @@ class AppGraph(context: Context) : AppDependencies {
     ): io.github.sadami3066.sora.runtime.SuperSwitchHostResult =
         unifiedSuperRuntime.switchSuperHost(targetDeviceId, abortIfBusy)
 
-    val workerJobs: kotlinx.coroutines.flow.StateFlow<List<io.github.sadami3066.sora.runtime.JobSnapshot>>
-        get() = runtimeGraph.workerJobs
-
-    val hasAnyRunningWorkerJobs: Boolean
-        get() = runtimeGraph.hasAnyRunningWorkerJobs()
+    override suspend fun syncRemoteBotHistoryIfNeeded(
+        bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
+    ): Boolean {
+        val remote = bot.remote ?: return false
+        val isOnline = remoteBots.value.any {
+            it.deviceId == remote.deviceId && it.botId == remote.botId && it.online
+        }
+        if (!isOnline) return false
+        val currentSessionId = host.botSessionId(bot.id)
+        if (currentSessionId != null &&
+            (currentSessionId in host.busySessionIds.value ||
+                io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(currentSessionId))
+        ) {
+            return true
+        }
+        val lock = remoteHydrateLocks.computeIfAbsent(bot.id) { Mutex() }
+        return lock.withLock {
+            val activeId = host.botSessionId(bot.id)
+            if (activeId != null &&
+                (activeId in host.busySessionIds.value ||
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(activeId))
+            ) {
+                return@withLock true
+            }
+            val outcome = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                relayLive.getRemoteHistory(remote.deviceId, remote.botId)
+            } ?: return@withLock false
+            when (outcome) {
+                is io.github.sadami3066.sora.data.relay.RemoteHistoryOutcome.Ok -> {
+                    val opened = host.openBotSession(bot.id)
+                    val existingSummary = io.github.sadami3066.sora.runtime.ConversationSummary(
+                        id = opened.sessionId,
+                        title = outcome.history.title.orEmpty(),
+                        updatedAt = System.currentTimeMillis(),
+                        filePath = opened.filePath.orEmpty(),
+                        cwd = opened.cwd,
+                    )
+                    withContext(Dispatchers.IO) {
+                        io.github.sadami3066.sora.remote.RemoteSessionBrowser.materializeHistoryInPlace(
+                            runtime = host,
+                            agentDir = agentDir,
+                            workspace = bot,
+                            history = outcome.history,
+                            existingSummary = existingSummary,
+                        )
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
 
     private val updateInstaller: AndroidUpdateInstaller by lazy { AndroidUpdateInstaller(appContext) }
 
@@ -642,7 +683,14 @@ class AppGraph(context: Context) : AppDependencies {
                             emitCwdChange = false,
                         )
                     }
-                    runCatching { runtimeGraph.removeWorkersForBot(ws.id) }
+                    runCatching { serviceGraph.timerService.deleteByTarget(ws.id) }
+                    val selfId = relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                        ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
+                        ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                    val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
+                    if (runtimeGraph.isBotDispatchTrackerInitialized) {
+                        runCatching { runtimeGraph.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId) }
+                    }
                 }
                 if (relayLiveLazy.isInitialized()) {
                     relayLive.refreshBots()
@@ -663,17 +711,14 @@ class AppGraph(context: Context) : AppDependencies {
                 val policy = dataGraph.workspaceToolPolicies.policyForCwd(changedCwd)
                 if (!policy.isBaseToolEnabled("goal")) {
                     runCatching {
-                        val sessions = if (bot != null) {
-                            host.sessions(bot.id)
-                        } else {
-                            emptyList()
+                        val sessionId = bot?.let { host.botSessionId(it.id) }
+                        if (sessionId != null) {
+                            dataGraph.goalService.pauseSessions(listOf(sessionId))
                         }
-                        dataGraph.goalService.pauseSessions(sessions.map { it.id })
                     }
                 }
-                runCatching { host.reconfigureWorkspace(setOf(normChanged)) }
-                if (bot != null) {
-                    runCatching { runtimeGraph.invalidateWorkerBot(bot.id) }
+                runCatching {
+                    if (bot != null) host.reconfigureBot(bot.id) else host.reconfigure()
                 }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
@@ -695,7 +740,6 @@ class AppGraph(context: Context) : AppDependencies {
         scope.launch {
             dataGraph.mcpConfigStore.changes.drop(1).debounce(300).collect {
                 runCatching { host.reloadMcp() }
-                runCatching { runtimeGraph.invalidateWorkerBot(null) }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
                 }
@@ -730,7 +774,6 @@ class AppGraph(context: Context) : AppDependencies {
                     .map { Unit },
             ).debounce(350).collect {
                 runCatching { host.reconfigure() }
-                runCatching { runtimeGraph.invalidateWorkerBot(null) }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
                 }
@@ -819,10 +862,9 @@ class AppGraph(context: Context) : AppDependencies {
         appContext = appContext,
         scope = scope,
         homeDir = homeDir,
-        workspacesDir = workspacesDir,
+        botsDir = botsDir,
         agentDir = agentDir,
         modelConfigStore = dataGraph.modelConfigStore,
-        sessionCatalog = dataGraph.sessionCatalog,
         workspaceStore = dataGraph.workspaceStore,
         providerCatalog = dataGraph.providerCatalog,
         credentials = dataGraph.credentials,
@@ -865,7 +907,7 @@ class AppGraph(context: Context) : AppDependencies {
         },
         screenTools = { platformGraph.screenToolset.tools() },
         virtualScreenTools = { platformGraph.virtualScreenFeature.tools() },
-        remoteWorkerGateway = { remoteWorkerClient },
+        remoteDispatchGateway = { remoteBotDispatchClient },
         remoteBotsProvider = ::remoteBotBlueprints,
         localDeviceNameProvider = ::localDeviceDisplayName,
         selfDeviceIdProvider = {
@@ -873,7 +915,6 @@ class AppGraph(context: Context) : AppDependencies {
                 ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
                 ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
         },
-        onSuperSettingsChanged = { scope.launch { remoteWorkerClient.onSettingsChanged() } },
         memoryDeviceIdProvider = { cachedRelayDeviceId.get() },
         multiDeviceSuperModeProvider = {
             unifiedSuperRuntimeLazy.isInitialized() && unifiedSuperRuntime.isMultiDeviceMode()
@@ -914,7 +955,7 @@ class AppGraph(context: Context) : AppDependencies {
             deviceName = bot.deviceName,
             online = bot.online,
             capabilities = caps,
-            supportsSuperWorker = remoteTransport.supportsPeerCapability(bot.deviceId, "super-worker"),
+            enabledInSuper = true,
             defaultModel = null,
         )
     }

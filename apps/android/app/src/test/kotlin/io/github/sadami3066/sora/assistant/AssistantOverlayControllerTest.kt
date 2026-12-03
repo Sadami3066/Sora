@@ -11,7 +11,7 @@ import io.github.sadami3066.sora.runtime.ActiveRunSnapshot
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.AssistantStep
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.InputQueueKind
 import io.github.sadami3066.sora.runtime.MessageStatus
@@ -50,12 +50,10 @@ class AssistantOverlayControllerTest {
     private val strings = ConversationStrings.fallback()
     private val providers = FakeProviders()
 
-    private fun session(id: String = "session-1", updatedAt: Long = 10L) = ConversationSummary(
+    private fun bot(id: String) = RuntimeWorkspace(
         id = id,
-        title = "Title",
-        updatedAt = updatedAt,
-        filePath = "$id.jsonl",
-        cwd = HOME_CWD,
+        name = "Bot $id",
+        cwd = "/bots/$id",
     )
 
     private fun controller(
@@ -111,48 +109,48 @@ class AssistantOverlayControllerTest {
     fun startOpensActiveSessionAndSeedsHistory() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
             histories = mapOf(
-                "session-1" to listOf(
+                "bot:home" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "hi"),
                     AssistantMessage(1, AssistantRole.ASSISTANT, "hello"),
                 ),
             )
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
 
         controller.start()
         runCurrent()
 
-        assertEquals("session-1", controller.state.value.sessionId)
+        assertEquals("bot:home", controller.state.value.sessionId)
         assertTrue(controller.state.value.conversation.loaded)
         assertEquals(2, controller.state.value.conversation.messages.size)
         assertEquals("hello", controller.state.value.conversation.messages[1].text)
-        assertTrue(runtime.openCalls.isEmpty())
+        assertEquals(listOf(HOME_ID), runtime.openCalls)
         controller.reset()
     }
 
     @Test
     fun startPrefersSessionWithActiveRun() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
+            extraProjects += bot("bot-2")
             histories = mapOf(
-                "session-2" to listOf(
+                "bot:bot-2" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "running"),
                     AssistantMessage(1, AssistantRole.ASSISTANT, ""),
                 ),
             )
             activeRuns.value = mapOf(
-                "session-2" to ActiveRunSnapshot("run-9", 5L),
-                "session-1" to ActiveRunSnapshot("run-8", 1L),
+                "bot:bot-2" to ActiveRunSnapshot("run-9", 5L),
+                "bot:home" to ActiveRunSnapshot("run-8", 1L),
             )
         }
         val selected = mutableListOf<String>()
-        val controller = controller(runtime, "session-1", this) { selected += it }
+        val controller = controller(runtime, "bot:home", this) { selected += it }
 
         controller.start()
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
-        assertEquals(listOf("session-2"), selected)
+        assertEquals("bot:bot-2", controller.state.value.sessionId)
+        assertEquals(listOf("bot:bot-2"), selected)
         assertTrue(controller.state.value.conversation.sending)
         controller.reset()
     }
@@ -160,28 +158,24 @@ class AssistantOverlayControllerTest {
     @Test
     fun startPrefersExplicitRequestOverActiveRun() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(
-                session("session-1", updatedAt = 10L),
-                session("session-2", updatedAt = 20L),
-                session("session-3", updatedAt = 30L),
-            )
+            extraProjects += listOf(bot("bot-2"), bot("bot-3"))
             histories = mapOf(
-                "session-1" to listOf(AssistantMessage(0, AssistantRole.USER, "requested")),
+                "bot:home" to listOf(AssistantMessage(0, AssistantRole.USER, "requested")),
             )
             activeRuns.value = mapOf(
-                "session-2" to ActiveRunSnapshot("run-9", 50L),
-                "session-3" to ActiveRunSnapshot("run-8", 60L),
+                "bot:bot-2" to ActiveRunSnapshot("run-9", 50L),
+                "bot:bot-3" to ActiveRunSnapshot("run-8", 60L),
             )
         }
         val selected = mutableListOf<String>()
-        val controller = controller(runtime, "session-2", this, requested = "session-1") { selected += it }
+        val controller = controller(runtime, "bot:bot-2", this, requested = "bot:home") { selected += it }
 
         controller.start()
         runCurrent()
 
-        assertEquals("session-1", controller.state.value.sessionId)
+        assertEquals("bot:home", controller.state.value.sessionId)
         assertEquals("requested", controller.state.value.conversation.messages.single().text)
-        assertEquals(listOf("session-1"), selected)
+        assertEquals(listOf("bot:home"), selected)
         assertFalse(controller.state.value.conversation.sending)
         controller.reset()
     }
@@ -189,37 +183,37 @@ class AssistantOverlayControllerTest {
     @Test
     fun startPrefersExplicitRequestOverActiveAppSession() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
+            extraProjects += bot("bot-2")
             histories = mapOf(
-                "session-1" to listOf(AssistantMessage(0, AssistantRole.USER, "requested")),
-                "session-2" to listOf(AssistantMessage(0, AssistantRole.USER, "active")),
+                "bot:home" to listOf(AssistantMessage(0, AssistantRole.USER, "requested")),
+                "bot:bot-2" to listOf(AssistantMessage(0, AssistantRole.USER, "active")),
             )
         }
         val selected = mutableListOf<String>()
-        val controller = controller(runtime, "session-2", this, requested = "session-1") { selected += it }
+        val controller = controller(runtime, "bot:bot-2", this, requested = "bot:home") { selected += it }
 
         controller.start()
         runCurrent()
 
-        assertEquals("session-1", controller.state.value.sessionId)
-        assertEquals(listOf("session-1"), selected)
+        assertEquals("bot:home", controller.state.value.sessionId)
+        assertEquals(listOf("bot:home"), selected)
         controller.reset()
     }
 
     @Test
     fun startFallsBackWhenRequestedSessionIsGone() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
-            activeRuns.value = mapOf("session-2" to ActiveRunSnapshot("run-9", 5L))
+            extraProjects += bot("bot-2")
+            activeRuns.value = mapOf("bot:bot-2" to ActiveRunSnapshot("run-9", 5L))
         }
         val selected = mutableListOf<String>()
-        val controller = controller(runtime, null, this, requested = "session-gone") { selected += it }
+        val controller = controller(runtime, null, this, requested = "bot:missing") { selected += it }
 
         controller.start()
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
-        assertEquals(listOf("session-2"), selected)
+        assertEquals("bot:bot-2", controller.state.value.sessionId)
+        assertEquals(listOf("bot:bot-2"), selected)
         controller.reset()
     }
 
@@ -236,11 +230,10 @@ class AssistantOverlayControllerTest {
     }
 
     @Test
-    fun startAttachesLatestSessionOnColdStart() = runTest(dispatcher) {
+    fun startOpensHomeBotOnColdStart() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
             histories = mapOf(
-                "session-2" to listOf(
+                "bot:home" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "old"),
                     AssistantMessage(1, AssistantRole.ASSISTANT, "answer"),
                 ),
@@ -251,24 +244,10 @@ class AssistantOverlayControllerTest {
         controller.start()
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
-        assertEquals(listOf("session-2.jsonl"), runtime.openCalls)
-        assertEquals(listOf("session-2"), runtime.historyCalls.keys.toList())
+        assertEquals("bot:home", controller.state.value.sessionId)
+        assertEquals(listOf(HOME_ID), runtime.openCalls)
+        assertEquals(listOf("bot:home"), runtime.historyCalls.keys.toList())
         assertEquals(2, controller.state.value.conversation.messages.size)
-        controller.reset()
-    }
-
-    @Test
-    fun startCreatesSessionWhenNoneExists() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, null, this)
-
-        controller.start()
-        runCurrent()
-
-        assertEquals("session-1", controller.state.value.sessionId)
-        assertTrue(controller.state.value.conversation.loaded)
-        assertTrue(runtime.openCalls.isEmpty())
         controller.reset()
     }
 
@@ -277,7 +256,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime().apply {
             queued = listOf(QueuedInput(InputQueueKind.STEER, "queued"))
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
 
         controller.start()
         runCurrent()
@@ -292,7 +271,7 @@ class AssistantOverlayControllerTest {
     @Test
     fun sendBeginsTurnThenSendsOptimistically() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply { onSend = { _, _ -> } }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -319,7 +298,7 @@ class AssistantOverlayControllerTest {
                 emitFor(sessionId, RuntimeEvent.RunFinished("run-1", "world", RunStatus.DONE, 200L))
             }
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -339,7 +318,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime().apply {
             onSend = { sessionId, _ -> emitFor(sessionId, RuntimeEvent.RunStarted("run-1", 100L, prompt = "one")) }
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -363,7 +342,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime().apply {
             onSend = { sessionId, _ -> emitFor(sessionId, RuntimeEvent.RunStarted("run-1", 100L, prompt = "one")) }
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
         controller.send("one")
@@ -380,11 +359,11 @@ class AssistantOverlayControllerTest {
     @Test
     fun sendSteersWhenRuntimeRunsSessionExternally() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
-        runtime.activeRuns.value = mapOf("session-1" to ActiveRunSnapshot("run-9", 0L))
+        runtime.activeRuns.value = mapOf("bot:home" to ActiveRunSnapshot("run-9", 0L))
 
         assertTrue(controller.send("hi"))
         runCurrent()
@@ -397,11 +376,11 @@ class AssistantOverlayControllerTest {
     @Test
     fun externalTurnEventsAppearInConversation() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
-        runtime.emitFor("session-1", RuntimeEvent.RunStarted("run-7", 1_000L, prompt = "from main"))
+        runtime.emitFor("bot:home", RuntimeEvent.RunStarted("run-7", 1_000L, prompt = "from main"))
         runCurrent()
 
         val seeded = controller.state.value.conversation.messages
@@ -410,16 +389,16 @@ class AssistantOverlayControllerTest {
         assertEquals("from main", seeded[0].text)
         assertTrue(seeded[1].streaming)
 
-        runtime.emitFor("session-1", RuntimeEvent.ReasoningDelta("run-7", "plan"))
+        runtime.emitFor("bot:home", RuntimeEvent.ReasoningDelta("run-7", "plan"))
         runtime.emitFor(
-            "session-1",
+            "bot:home",
             RuntimeEvent.ToolStarted("run-7", "call-1", "bash", mapOf("command" to "date"), 1_100L),
         )
         runtime.emitFor(
-            "session-1",
+            "bot:home",
             RuntimeEvent.ToolFinished("run-7", "call-1", "bash", "output", isError = false, durationMs = 20L),
         )
-        runtime.emitFor("session-1", RuntimeEvent.TextDelta("run-7", "working"))
+        runtime.emitFor("bot:home", RuntimeEvent.TextDelta("run-7", "working"))
         runCurrent()
 
         val messages = controller.state.value.conversation.messages
@@ -436,13 +415,13 @@ class AssistantOverlayControllerTest {
     @Test
     fun stopForwardsToRuntime() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
         controller.stop()
 
-        assertEquals(listOf("session-1"), runtime.stopped)
+        assertEquals(listOf("bot:home"), runtime.stopped)
         controller.reset()
     }
 
@@ -450,7 +429,7 @@ class AssistantOverlayControllerTest {
     fun retryOnlyAcceptsFailedTail() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
             histories = mapOf(
-                "session-1" to listOf(
+                "bot:home" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "hi"),
                     AssistantMessage(
                         id = 1,
@@ -464,7 +443,7 @@ class AssistantOverlayControllerTest {
                 ),
             )
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -484,13 +463,13 @@ class AssistantOverlayControllerTest {
     fun retryIgnoresCompletedTail() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
             histories = mapOf(
-                "session-1" to listOf(
+                "bot:home" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "hi"),
                     AssistantMessage(id = 1, role = AssistantRole.ASSISTANT, text = "ok"),
                 ),
             )
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -506,7 +485,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime().apply {
             onSend = { _, _ -> error("boom") }
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -524,7 +503,7 @@ class AssistantOverlayControllerTest {
     fun toggleStepExpandsReasoning() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
             histories = mapOf(
-                "session-1" to listOf(
+                "bot:home" to listOf(
                     AssistantMessage(
                         id = 1,
                         role = AssistantRole.ASSISTANT,
@@ -534,7 +513,7 @@ class AssistantOverlayControllerTest {
                 ),
             )
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -550,80 +529,87 @@ class AssistantOverlayControllerTest {
     @Test
     fun openSessionSwitchesProjectionAndSelection() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
+            extraProjects += bot("bot-2")
             histories = mapOf(
-                "session-1" to emptyList(),
-                "session-2" to listOf(AssistantMessage(0, AssistantRole.USER, "second")),
+                "bot:home" to emptyList(),
+                "bot:bot-2" to listOf(AssistantMessage(0, AssistantRole.USER, "second")),
             )
         }
         val selected = mutableListOf<String>()
-        val controller = controller(runtime, "session-1", this) { selected += it }
+        val controller = controller(runtime, "bot:home", this) { selected += it }
         controller.start()
         runCurrent()
 
-        controller.openSession("session-2")
+        controller.openSession("bot:bot-2")
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
+        assertEquals("bot:bot-2", controller.state.value.sessionId)
         assertEquals("second", controller.state.value.conversation.messages.single().text)
-        assertEquals("session-2", selected.last())
-        assertTrue(runtime.openCalls.contains("session-2.jsonl"))
+        assertEquals("bot:bot-2", selected.last())
+        assertTrue(runtime.openCalls.contains("bot-2"))
         controller.reset()
     }
 
     @Test
-    fun startExposesAllSessionsForSwitcher() = runTest(dispatcher) {
+    fun startExposesAllWorkspacesForSwitcher() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", updatedAt = 10L), session("session-2", updatedAt = 20L))
+            extraProjects += bot("bot-2")
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
         assertEquals(
-            listOf("session-1", "session-2"),
-            controller.state.value.allSessions.map { it.id },
+            listOf(HOME_ID, "bot-2"),
+            controller.state.value.workspaces.map { it.id },
         )
         controller.reset()
     }
 
     @Test
-    fun newSessionUsesRequestedWorkspace() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
+    fun resetBotUsesRequestedBot() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("workspace-x")
+        }
         val controller = controller(runtime, null, this)
         controller.start()
         runCurrent()
 
-        controller.newSession("workspace-x")
+        controller.resetBot("workspace-x")
         runCurrent()
 
-        assertEquals("workspace-x", runtime.newSessionCalls.last())
+        assertEquals("workspace-x", runtime.resetCalls.last())
+        assertEquals("bot:workspace-x", controller.state.value.sessionId)
         controller.reset()
     }
 
     @Test
-    fun newSessionCreatesAndOpensIt() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
+    fun resetBotArchivesAndReopensFreshSession() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            histories = mapOf("bot:home" to listOf(AssistantMessage(0, AssistantRole.USER, "old")))
+        }
         val selected = mutableListOf<String>()
         val controller = controller(runtime, null, this) { selected += it }
         controller.start()
         runCurrent()
 
-        controller.newSession(HOME_ID)
+        controller.resetBot(HOME_ID)
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
-        assertEquals("session-2", selected.last())
-        assertEquals(HOME_ID, runtime.newSessionCalls.last())
+        assertEquals("bot:home", controller.state.value.sessionId)
+        assertEquals("bot:home", selected.last())
+        assertEquals(HOME_ID, runtime.resetCalls.last())
+        assertEquals(1, runtime.archives[HOME_ID]?.size)
+        assertTrue(controller.state.value.conversation.messages.isEmpty())
         controller.reset()
     }
 
     @Test
     fun selectModelCallsRuntimeAndReflectsTruth() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessionModels["session-1"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
+            sessionModels["bot:home"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -637,7 +623,7 @@ class AssistantOverlayControllerTest {
         assertEquals("DeepSeek 2", controller.state.value.modelLabel)
         assertEquals(
             SessionModelSnapshot("deepseek", "model-2", ThinkingLevel.OFF),
-            runtime.sessionModels["session-1"],
+            runtime.sessionModels["bot:home"],
         )
         controller.reset()
     }
@@ -645,9 +631,9 @@ class AssistantOverlayControllerTest {
     @Test
     fun selectThinkingCallsRuntimeAndReflectsTruth() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessionModels["session-1"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
+            sessionModels["bot:home"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -657,7 +643,7 @@ class AssistantOverlayControllerTest {
         assertEquals(ThinkingLevel.HIGH, controller.state.value.thinkingLevel)
         assertEquals(
             SessionModelSnapshot("deepseek", "model", ThinkingLevel.HIGH),
-            runtime.sessionModels["session-1"],
+            runtime.sessionModels["bot:home"],
         )
         controller.reset()
     }
@@ -665,20 +651,20 @@ class AssistantOverlayControllerTest {
     @Test
     fun modelSwitchWorksWhileBusy() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessionModels["session-1"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
+            sessionModels["bot:home"] = SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF)
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
-        runtime.activeRuns.value = mapOf("session-1" to ActiveRunSnapshot("run-9", 0L))
+        runtime.activeRuns.value = mapOf("bot:home" to ActiveRunSnapshot("run-9", 0L))
         controller.selectModel("model-2")
         runCurrent()
 
         assertEquals("model-2", controller.state.value.modelId)
         assertEquals(
             SessionModelSnapshot("deepseek", "model-2", ThinkingLevel.OFF),
-            runtime.sessionModels["session-1"],
+            runtime.sessionModels["bot:home"],
         )
         controller.reset()
     }
@@ -691,7 +677,7 @@ class AssistantOverlayControllerTest {
                 QueuedInput(InputQueueKind.FOLLOW_UP, "f1"),
             )
         }
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
@@ -712,7 +698,7 @@ class AssistantOverlayControllerTest {
     @Test
     fun resetClearsStateWithoutStoppingRun() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
         controller.send("hi")
@@ -727,12 +713,12 @@ class AssistantOverlayControllerTest {
     @Test
     fun importedAttachmentAppendsAndClearsImportingFlag() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
         val pending = CompletableDeferred<AttachmentImport>()
-        controller.importAttachment("session-1", File(HOME_CWD)) { pending.await() }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { pending.await() }
         runCurrent()
         assertTrue(controller.state.value.importingAttachment)
 
@@ -748,19 +734,19 @@ class AssistantOverlayControllerTest {
     @Test
     fun importStopsAtTwentyAttachments() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
         repeat(20) { index ->
-            controller.importAttachment("session-1", File(HOME_CWD)) {
+            controller.importAttachment("bot:home", File(HOME_CWD)) {
                 AttachmentImport.Imported(ref(id = "a$index", name = "file$index.txt", mime = "text/plain", kind = AttachmentKind.TEXT))
             }
         }
         runCurrent()
         assertEquals(20, controller.state.value.attachments.size)
 
-        controller.importAttachment("session-1", File(HOME_CWD)) {
+        controller.importAttachment("bot:home", File(HOME_CWD)) {
             AttachmentImport.Imported(ref(id = "over"))
         }
         runCurrent()
@@ -773,11 +759,11 @@ class AssistantOverlayControllerTest {
     @Test
     fun tooLargeAttachmentReportsTooLarge() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.TooLarge }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.TooLarge }
         runCurrent()
 
         assertEquals(AssistantOverlayError.AttachmentTooLarge, controller.state.value.error)
@@ -788,11 +774,11 @@ class AssistantOverlayControllerTest {
     @Test
     fun failedAttachmentReportsFailed() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
 
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.UnsupportedImage }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.UnsupportedImage }
         runCurrent()
 
         assertEquals(AssistantOverlayError.AttachmentFailed, controller.state.value.error)
@@ -803,10 +789,10 @@ class AssistantOverlayControllerTest {
     @Test
     fun removeAttachmentDropsIt() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
 
         controller.removeAttachment("a1")
@@ -820,13 +806,13 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime().apply { onSend = { _, _ -> } }
         val controller = controller(
             runtime = runtime,
-            active = "session-1",
+            active = "bot:home",
             scope = this,
             normalizeImage = { _, _ -> NormalizedImage("BASE64", "image/jpeg", 1, 1) },
         )
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
 
         assertTrue(controller.send("hello"))
@@ -848,7 +834,7 @@ class AssistantOverlayControllerTest {
         }
         val controller = controller(
             runtime = runtime,
-            active = "session-1",
+            active = "bot:home",
             scope = this,
             normalizeImage = { _, _ -> NormalizedImage("BASE64", "image/jpeg", 1, 1) },
         )
@@ -857,7 +843,7 @@ class AssistantOverlayControllerTest {
         controller.send("one")
         runCurrent()
         assertTrue(controller.state.value.conversation.sending)
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
 
         assertTrue(controller.send("two"))
@@ -873,23 +859,26 @@ class AssistantOverlayControllerTest {
     @Test
     fun switchingSessionDuringImagePreparationKeepsOriginalRecipient() = runTest(dispatcher) {
         val recipients = mutableListOf<String>()
-        val runtime = FakeAgentRuntime().apply { onSend = { sessionId, _ -> recipients += sessionId } }
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("bot-2")
+            onSend = { sessionId, _ -> recipients += sessionId }
+        }
         val image = CompletableDeferred<NormalizedImage?>()
-        val controller = controller(runtime, "session-1", this, normalizeImage = { _, _ -> image.await() })
+        val controller = controller(runtime, "bot:home", this, normalizeImage = { _, _ -> image.await() })
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
         assertTrue(controller.send("photo"))
         runCurrent()
         assertTrue(controller.state.value.conversation.sending)
-        controller.openSession("session-2")
+        controller.openSession("bot:bot-2")
         runCurrent()
         image.complete(NormalizedImage("BASE64", "image/jpeg", 1, 1))
         runCurrent()
 
-        assertEquals(listOf("session-1"), recipients)
-        assertEquals("session-2", controller.state.value.sessionId)
+        assertEquals(listOf("bot:home"), recipients)
+        assertEquals("bot:bot-2", controller.state.value.sessionId)
         assertTrue(controller.state.value.conversation.messages.isEmpty())
         controller.reset()
     }
@@ -898,10 +887,10 @@ class AssistantOverlayControllerTest {
     fun stopDuringImagePreparationPreventsLateSend() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
         val image = CompletableDeferred<NormalizedImage?>()
-        val controller = controller(runtime, "session-1", this, normalizeImage = { _, _ -> image.await() })
+        val controller = controller(runtime, "bot:home", this, normalizeImage = { _, _ -> image.await() })
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
         assertTrue(controller.send("photo"))
         runCurrent()
@@ -912,20 +901,20 @@ class AssistantOverlayControllerTest {
         assertTrue(runtime.sent.isEmpty())
         assertFalse(controller.state.value.conversation.sending)
         assertEquals(MessageStatus.STOPPED, controller.state.value.conversation.messages.last().status)
-        assertEquals(listOf("session-1"), runtime.stopped)
+        assertEquals(listOf("bot:home"), runtime.stopped)
         controller.reset()
     }
 
     @Test
     fun stopDuringQueuedImagePreparationPreventsLateSteer() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            activeRuns.value = mapOf("session-1" to ActiveRunSnapshot("run-live", 1L))
+            activeRuns.value = mapOf("bot:home" to ActiveRunSnapshot("run-live", 1L))
         }
         val image = CompletableDeferred<NormalizedImage?>()
-        val controller = controller(runtime, "session-1", this, normalizeImage = { _, _ -> image.await() })
+        val controller = controller(runtime, "bot:home", this, normalizeImage = { _, _ -> image.await() })
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
         assertTrue(controller.send("photo"))
         runCurrent()
@@ -935,24 +924,26 @@ class AssistantOverlayControllerTest {
 
         assertTrue(runtime.steered.isEmpty())
         assertTrue(runtime.followUps.isEmpty())
-        assertEquals(listOf("session-1"), runtime.stopped)
+        assertEquals(listOf("bot:home"), runtime.stopped)
         controller.reset()
     }
 
     @Test
     fun switchingSessionClearsAttachments() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
-        val controller = controller(runtime, "session-1", this)
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("bot-2")
+        }
+        val controller = controller(runtime, "bot:home", this)
         controller.start()
         runCurrent()
-        controller.importAttachment("session-1", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { AttachmentImport.Imported(ref()) }
         runCurrent()
         assertEquals(1, controller.state.value.attachments.size)
 
-        controller.openSession("session-2")
+        controller.openSession("bot:bot-2")
         runCurrent()
 
-        assertEquals("session-2", controller.state.value.sessionId)
+        assertEquals("bot:bot-2", controller.state.value.sessionId)
         assertTrue(controller.state.value.attachments.isEmpty())
         assertFalse(controller.state.value.importingAttachment)
         controller.reset()
@@ -960,16 +951,18 @@ class AssistantOverlayControllerTest {
 
     @Test
     fun switchingSessionDiscardsLateImport() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("bot-2")
+        }
         val store = FakeAttachmentStore()
-        val controller = controller(runtime, "session-1", this, attachmentStore = store)
+        val controller = controller(runtime, "bot:home", this, attachmentStore = store)
         controller.start()
         runCurrent()
         val pending = CompletableDeferred<AttachmentImport>()
-        controller.importAttachment("session-1", File(HOME_CWD)) { pending.await() }
+        controller.importAttachment("bot:home", File(HOME_CWD)) { pending.await() }
         runCurrent()
 
-        controller.openSession("session-2")
+        controller.openSession("bot:bot-2")
         runCurrent()
         pending.complete(AttachmentImport.Imported(ref()))
         runCurrent()
@@ -984,7 +977,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime()
         val controller = controller(
             runtime = runtime,
-            active = "session-1",
+            active = "bot:home",
             scope = this,
             configuredProviders = { emptySet() },
         )
@@ -1005,7 +998,7 @@ class AssistantOverlayControllerTest {
         val runtime = FakeAgentRuntime()
         val controller = controller(
             runtime = runtime,
-            active = "session-1",
+            active = "bot:home",
             scope = this,
             configuredProviders = { setOf("openai") },
         )
@@ -1022,13 +1015,12 @@ class AssistantOverlayControllerTest {
     @Test
     fun attachBeforeSessionReadyQueuesAndImportsOnceStartCompletes() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            histories = mapOf("session-1" to emptyList())
-            sessions = listOf(session("session-1"))
+            histories = mapOf("bot:home" to emptyList())
         }
         val expectedRef = ref(id = "screen-1", name = "screen.png")
         val controller = controller(
             runtime = runtime,
-            active = "session-1",
+            active = "bot:home",
             scope = CoroutineScope(SupervisorJob() + dispatcher),
         )
 
@@ -1040,7 +1032,7 @@ class AssistantOverlayControllerTest {
         controller.start()
         runCurrent()
 
-        assertEquals("session-1", controller.state.value.sessionId)
+        assertEquals("bot:home", controller.state.value.sessionId)
         assertEquals(listOf(expectedRef), controller.state.value.attachments)
         assertFalse(controller.state.value.importingAttachment)
         controller.reset()

@@ -20,13 +20,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.conversation.ConversationStrings
 import io.github.sadami3066.sora.core.AppDependencies
 import io.github.sadami3066.sora.data.SharePayload
-import io.github.sadami3066.sora.runtime.ConversationSummary
-import io.github.sadami3066.sora.conversation.ConversationStrings
+import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.service.GuiAccessibilityState
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
 import io.github.sadami3066.sora.ui.common.chat.displayToolName
-import io.github.sadami3066.sora.service.GuiAccessibilityState
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppNavigator
 import kotlinx.coroutines.delay
@@ -36,19 +38,25 @@ internal const val SESSION_LOOKUP_GRACE_MS = 1_500L
 internal const val SHARE_IMPORT_TIMEOUT_MS = 8_000L
 
 data class ShellIntakeChatState(
-    val ready: Boolean, val historyLoaded: Boolean, val sending: Boolean,
-    val switchingConversation: Boolean, val conversationId: String?,
-    val conversationCwd: String, val conversations: List<ConversationSummary>,
-    val archivedConversations: List<ConversationSummary>, val archivedCount: Int,
-    val superMode: Boolean = false,
+    val ready: Boolean,
+    val historyLoaded: Boolean,
+    val sending: Boolean,
+    val switchingConversation: Boolean,
+    val conversationId: String?,
+    val conversationCwd: String,
+    val workspaces: List<RuntimeWorkspace>,
+    val isSoraActive: Boolean = false,
     val superReady: Boolean = false,
 )
 
 data class ShellIntakeActions(
-    val onOpenSession: (String) -> Unit, val onSessionMissing: () -> Unit,
-    val onRefreshSessions: () -> Unit, val onApplyDeepLink: (AppDestination) -> Unit,
+    val onOpenSession: (String) -> Unit,
+    val onSessionMissing: () -> Unit,
+    val onRefreshSessions: () -> Unit,
+    val onApplyDeepLink: (AppDestination) -> Unit,
     val onPluginImport: (String) -> Unit,
-    val onShareStaged: suspend (SharePayload) -> Unit, val onShareTimeout: () -> Unit,
+    val onShareStaged: suspend (SharePayload) -> Unit,
+    val onShareTimeout: () -> Unit,
 )
 
 sealed interface SessionIntake {
@@ -83,21 +91,18 @@ sealed interface DeepLinkIntake {
 
 fun resolveSessionIntake(requestedId: String?, chat: ShellIntakeChatState): SessionIntake {
     if (requestedId == null) return SessionIntake.Idle
-    if (requestedId == io.github.sadami3066.sora.runtime.SuperRuntime.SUPER_THREAD_SESSION_ID ||
-        requestedId.startsWith(io.github.sadami3066.sora.service.NotificationCenter.WORKER_TARGET_PREFIX)
-    ) {
+    if (requestedId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
         return SessionIntake.Open(requestedId)
     }
     if (!chat.ready) return SessionIntake.WaitingForReady
-    val found = chat.conversations.any { it.id == requestedId } ||
-        chat.archivedConversations.any { it.id == requestedId }
+    val targetBotId = AgentRuntime.parseBotSessionId(requestedId) ?: requestedId
+    val found = chat.workspaces.any { it.id == targetBotId }
     return if (found) SessionIntake.Open(requestedId) else SessionIntake.LookupFailed(requestedId)
 }
-fun needsSecondSessionGrace(archivedCount: Int, archivedConversations: List<ConversationSummary>): Boolean =
-    archivedCount > 0 && archivedConversations.isEmpty()
+
 fun resolveShareIntake(hasPayload: Boolean, chat: ShellIntakeChatState): ShareIntake = when {
     !hasPayload -> ShareIntake.Idle
-    chat.superMode -> if (!chat.superReady) ShareIntake.WaitingForReady else ShareIntake.Ready
+    chat.isSoraActive -> if (!chat.superReady) ShareIntake.WaitingForReady else ShareIntake.Ready
     !chat.ready -> ShareIntake.WaitingForReady
     chat.conversationId == null -> ShareIntake.WaitingForSession
     !chat.historyLoaded || chat.sending || chat.switchingConversation -> ShareIntake.WaitingForChat
@@ -129,7 +134,7 @@ internal fun ShellIntakeHost(
     LaunchedEffect(
         pendingShare,
         chat.ready,
-        chat.superMode,
+        chat.isSoraActive,
         chat.superReady,
         chat.historyLoaded,
         chat.sending,
@@ -137,7 +142,7 @@ internal fun ShellIntakeHost(
         chat.conversationCwd,
         chat.conversationId,
     ) {
-        when (val intake = resolveShareIntake(pendingShare != null, chat)) {
+        when (resolveShareIntake(pendingShare != null, chat)) {
             ShareIntake.Idle, ShareIntake.WaitingForChat -> shareWaitStartedAt = 0L
             ShareIntake.WaitingForReady -> Unit
             ShareIntake.WaitingForSession -> {
@@ -155,20 +160,16 @@ internal fun ShellIntakeHost(
         }
     }
 
-    LaunchedEffect(openSessionId, chat.ready, chat.conversations, chat.archivedConversations) {
+    LaunchedEffect(openSessionId, chat.ready, chat.workspaces) {
         when (val intake = resolveSessionIntake(openSessionId, chat)) {
             SessionIntake.Idle, SessionIntake.WaitingForReady -> Unit
             is SessionIntake.Open -> actions.onOpenSession(intake.sessionId)
             is SessionIntake.LookupFailed -> {
                 actions.onRefreshSessions()
                 delay(SESSION_LOOKUP_GRACE_MS)
-                var latest = chatSnapshot()
-                if (needsSecondSessionGrace(latest.archivedCount, latest.archivedConversations)) {
-                    delay(SESSION_LOOKUP_GRACE_MS)
-                    latest = chatSnapshot()
-                }
-                val appearsLater = latest.conversations.any { it.id == intake.sessionId } ||
-                    latest.archivedConversations.any { it.id == intake.sessionId }
+                val latest = chatSnapshot()
+                val targetBotId = AgentRuntime.parseBotSessionId(intake.sessionId) ?: intake.sessionId
+                val appearsLater = latest.workspaces.any { it.id == targetBotId }
                 if (!appearsLater) actions.onSessionMissing()
             }
         }
@@ -242,9 +243,12 @@ internal fun rememberShellChatViewModel(dependencies: AppDependencies, uiStrings
         factory = viewModelFactory {
             initializer {
                 ChatViewModel(
-                    dependencies.host, dependencies.conversationStore,
-                    dependencies.providerCatalog, dependencies.modelConfigStore,
-                    dependencies.attachmentStore, dependencies.processRuntime::start,
+                    runtime = dependencies.host,
+                    store = dependencies.conversationStore,
+                    providers = dependencies.providerCatalog,
+                    modelConfigStore = dependencies.modelConfigStore,
+                    attachmentStore = dependencies.attachmentStore,
+                    prepareRuntime = dependencies.processRuntime::start,
                     autoRetry = dependencies.appPreferences.preferences.map { it.autoRetry },
                     uiStrings = uiStrings,
                     skillExpander = dependencies.skillCatalog,
@@ -262,6 +266,7 @@ internal fun rememberShellChatViewModel(dependencies: AppDependencies, uiStrings
                             thinkingLevel = model.thinkingLevel.name.lowercase(),
                         )
                     },
+                    syncRemoteBotHistory = dependencies::syncRemoteBotHistoryIfNeeded,
                 )
             }
         },

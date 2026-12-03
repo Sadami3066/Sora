@@ -109,8 +109,6 @@ fun SettingsScreen(
     onOpenPersonalization: () -> Unit,
     onOpenFonts: () -> Unit,
     onOpenPrivacy: () -> Unit,
-    archivedCount: Int = 0,
-    onOpenArchived: () -> Unit = {},
     onLanguageChange: () -> Unit = {},
     updateVersion: String? = null,
     onOpenUpdate: () -> Unit = {},
@@ -282,19 +280,6 @@ fun SettingsScreen(
             SettingsSectionLabel(stringResource(R.string.settings_group_support))
             DdGroupCard {
                 NotificationRow()
-                DdRowDivider(leadingInset = SettingsDividerInset)
-                DdListRow(
-                    icon = DdIcons.Archive,
-                    title = stringResource(R.string.settings_archived),
-                    value = if (archivedCount > 0) {
-                        stringResource(R.string.settings_archived_count, archivedCount)
-                    } else {
-                        null
-                    },
-                    onClick = onOpenArchived,
-                    showChevron = true,
-                    modifier = Modifier.testTag("settings_archived"),
-                )
                 DdRowDivider(leadingInset = SettingsDividerInset)
                 DdListRow(
                     icon = DdIcons.Download,

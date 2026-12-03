@@ -3,16 +3,11 @@ package io.github.sadami3066.sora.ui.settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -21,38 +16,26 @@ import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_DEFAULT
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_MAX
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_MIN
-import io.github.sadami3066.sora.data.SessionNamingMode
 import io.github.sadami3066.sora.data.normalizeCompactionTriggerPercent
-import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdListRow
 import io.github.sadami3066.sora.design.DdPageScaffold
-import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdSpacing
-import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
-import io.github.sadami3066.sora.runtime.ModelOption
 
 @Composable
 fun AgentSettingsScreen(
     onOpenWebSearch: () -> Unit,
     compactionTriggerPercent: Int = COMPACTION_TRIGGER_DEFAULT,
     onCompactionTriggerPercentChange: (Int) -> Unit = {},
-    metadataMode: SessionNamingMode,
-    metadataModelLabel: String?,
-    metadataModels: List<ModelOption>,
-    onMetadataModeChange: (SessionNamingMode) -> Unit,
-    onMetadataModelChange: (ModelOption) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
-    var modeMenu by remember { mutableStateOf(false) }
-    var modelPicker by remember { mutableStateOf(false) }
     DdPageScaffold(
         topBar = {
             DdIconButton(
@@ -110,89 +93,8 @@ fun AgentSettingsScreen(
                     onChange = onCompactionTriggerPercentChange,
                     sliderTag = "agent_compaction_threshold_slider",
                 )
-                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                SettingsDropdownRow(
-                    title = stringResource(R.string.agent_metadata_title),
-                    subtitle = stringResource(R.string.agent_metadata_summary),
-                    value = stringResource(
-                        when (metadataMode) {
-                            SessionNamingMode.AUTO -> R.string.agent_metadata_auto
-                            SessionNamingMode.MANUAL -> R.string.agent_metadata_manual
-                        },
-                    ),
-                    expanded = modeMenu,
-                    onExpandedChange = { modeMenu = it },
-                    options = listOf(SessionNamingMode.AUTO, SessionNamingMode.MANUAL),
-                    selected = metadataMode,
-                    optionLabel = { mode ->
-                        stringResource(
-                            when (mode) {
-                                SessionNamingMode.AUTO -> R.string.agent_metadata_auto
-                                SessionNamingMode.MANUAL -> R.string.agent_metadata_manual
-                            },
-                        )
-                    },
-                    onSelect = onMetadataModeChange,
-                    rowTag = "agent_metadata_mode",
-                    optionTag = { mode ->
-                        when (mode) {
-                            SessionNamingMode.AUTO -> "agent_metadata_auto"
-                            SessionNamingMode.MANUAL -> "agent_metadata_manual"
-                        }
-                    },
-                )
-                if (metadataMode == SessionNamingMode.MANUAL) {
-                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                    DdListRow(
-                        title = stringResource(R.string.agent_metadata_model),
-                        value = metadataModelLabel ?: stringResource(R.string.agent_metadata_model_pick),
-                        onClick = { modelPicker = true },
-                        showChevron = true,
-                        modifier = Modifier.testTag("agent_metadata_model"),
-                    )
-                }
             }
             Spacer(Modifier.height(DdSpacing.Huge))
         }
-    }
-    if (modelPicker) {
-        DdDialog(
-            onDismissRequest = { modelPicker = false },
-            title = stringResource(R.string.agent_metadata_model),
-            content = {
-                if (metadataModels.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.agent_metadata_model_empty),
-                        style = DdType.body,
-                        color = colors.inkSecondary,
-                    )
-                } else {
-                    Column(
-                        Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        metadataModels.forEach { model ->
-                            DdListRow(
-                                title = model.displayName,
-                                subtitle = model.providerId,
-                                onClick = {
-                                    modelPicker = false
-                                    onMetadataModelChange(model)
-                                },
-                                modifier = Modifier.testTag("agent_metadata_model_${model.providerId}_${model.id}"),
-                            )
-                        }
-                    }
-                }
-            },
-            actions = {
-                DdTextAction(
-                    text = stringResource(R.string.agent_metadata_cancel),
-                    onClick = { modelPicker = false },
-                    color = colors.inkSecondary,
-                )
-            },
-        )
     }
 }

@@ -3,11 +3,9 @@ package io.github.sadami3066.sora.ui.superagent
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.AssistantStep
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
 import io.github.sadami3066.sora.runtime.ToolTrace
-import io.github.sadami3066.sora.runtime.WorkerCardRef
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.ui.common.chat.PresentedCardRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,10 +15,9 @@ import org.junit.Test
 class SuperChatViewModelTest {
     @Test
     fun mergePresentedCardsHandlesSoraPayloadToolTraceAndDbLookup() {
-        val payloadCard = WorkerCardRef(
+        val payloadCard = DispatchedCardRef(
             cardId = "call-payload",
-            workerId = "wrk-1",
-            botRef = "local:home",
+            botRef = "bot:local:home",
             toolName = "weather",
             title = "Forecast",
             argsJson = """{"city":"Tokyo"}""",
@@ -28,10 +25,9 @@ class SuperChatViewModelTest {
             detailsJson = """{"sora.card":{"customType":"weather.card","title":"Tokyo Weather","payload":{"temp":22}}}""",
             createdAt = 100L,
         )
-        val fallbackCard = WorkerCardRef(
+        val fallbackCard = DispatchedCardRef(
             cardId = "call-tool",
-            workerId = "wrk-2",
-            botRef = "local:home",
+            botRef = "bot:local:home",
             toolName = "lookup",
             title = "Lookup Result",
             argsJson = """{"query":"flights","limit":5}""",
@@ -39,10 +35,9 @@ class SuperChatViewModelTest {
             detailsJson = "{}",
             createdAt = 200L,
         )
-        val archivedCard = WorkerCardRef(
+        val archivedCard = DispatchedCardRef(
             cardId = "call-archived",
-            workerId = "wrk-deleted",
-            botRef = "local:home",
+            botRef = "bot:local:home",
             toolName = "search",
             title = "Archived Hit",
             argsJson = """{"q":"notes"}""",
@@ -50,15 +45,10 @@ class SuperChatViewModelTest {
             detailsJson = "{}",
             createdAt = 300L,
         )
-
-        val worker = WorkerRunRecord(
-            workerId = "wrk-1",
-            botRef = "local:home",
-            botId = "home",
-            botName = "PI",
-            title = "Trip",
-            status = WorkerStatus.IDLE,
-            cards = listOf(payloadCard, fallbackCard),
+        val cardsById = mapOf(
+            payloadCard.cardId to payloadCard,
+            fallbackCard.cardId to fallbackCard,
+            archivedCard.cardId to archivedCard,
         )
 
         val presentTrace = ToolTrace(
@@ -66,7 +56,7 @@ class SuperChatViewModelTest {
             name = "present",
             arguments = emptyMap(),
             status = ToolActivityStatus.DONE,
-            output = """{"items":[{"type":"card","id":"call-archived","title":"Archived Hit"}]}""",
+            output = """{"items":[{"type":"card","id":"call-payload"},{"type":"card","id":"call-tool"},{"type":"card","id":"call-archived","title":"Archived Hit"}]}""",
             toolCallId = "present-1",
         )
         val messages = listOf(
@@ -80,8 +70,7 @@ class SuperChatViewModelTest {
 
         val cards = mergePresentedCards(
             messages = messages,
-            workers = listOf(worker),
-            lookupById = { id -> if (id == "call-archived") archivedCard else null },
+            lookupById = { id -> cardsById[id] },
         )
 
         val payload = cards["call-payload"] as PresentedCardRef.Payload
@@ -106,7 +95,7 @@ class SuperChatViewModelTest {
             steps = listOf(
                 AssistantStep.Reasoning(id = 11L, text = "Thinking", expanded = false),
                 AssistantStep.Tool(
-                    ToolTrace(id = 12L, name = "worker", arguments = emptyMap(), expanded = false),
+                    ToolTrace(id = 12L, name = "bot", arguments = emptyMap(), expanded = false),
                 ),
                 AssistantStep.Text(id = 13L, text = "Done"),
             ),

@@ -268,13 +268,9 @@ private fun TeamBlueprintRow(
         if (blueprint.capabilities.browserTools) {
             add(stringResource(R.string.super_team_cap_browser))
         }
-        add(
-            if (blueprint.usedWorkerSlots == 0) {
-                stringResource(R.string.super_team_idle_slots, blueprint.maxWorkerSlots)
-            } else {
-                stringResource(R.string.super_team_slots, blueprint.usedWorkerSlots, blueprint.maxWorkerSlots)
-            },
-        )
+        if (blueprint.busy) {
+            add(stringResource(R.string.super_worker_status_running))
+        }
     }
     Row(
         modifier = Modifier
@@ -309,28 +305,15 @@ private fun TeamBlueprintRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!blueprint.supportsSuperWorker) {
-                Text(
-                    text = stringResource(R.string.super_team_unsupported),
-                    style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                    color = colors.warning,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else if (capabilityTags.isNotEmpty()) {
+            if (capabilityTags.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
                     verticalArrangement = Arrangement.spacedBy(DdSpacing.Xxs),
                 ) {
-                    capabilityTags.forEachIndexed { index, tag ->
-                        val isSlotTag = index == capabilityTags.lastIndex
+                    capabilityTags.forEach { tag ->
                         Text(
                             text = tag,
-                            style = if (isSlotTag) {
-                                DdType.numeric.copy(fontSize = 11.5.sp, lineHeight = 16.sp)
-                            } else {
-                                DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp)
-                            },
+                            style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                             color = colors.inkTertiary,
                             maxLines = 1,
                         )
@@ -341,7 +324,7 @@ private fun TeamBlueprintRow(
         DdSwitch(
             checked = blueprint.enabledInSuper,
             onCheckedChange = onToggle,
-            enabled = switchesEditable && blueprint.supportsSuperWorker,
+            enabled = switchesEditable,
             stateDescription = blueprint.name,
             modifier = Modifier.testTag("team_switch_${blueprint.ref}"),
         )

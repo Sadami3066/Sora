@@ -1,54 +1,78 @@
 package io.github.sadami3066.sora.ui.shell
 
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShellIntakeTest {
-    private fun summary(id: String) = ConversationSummary(id, id, 0L, "$id.jsonl", "/workspace")
+    private fun bot(id: String) = RuntimeWorkspace(id, id, "/bots/$id")
 
     private fun chat(
         ready: Boolean = true,
         historyLoaded: Boolean = true,
         sending: Boolean = false,
-        conversationId: String? = "s1",
-        cwd: String = "/workspace",
-        conversations: List<ConversationSummary> = emptyList(),
-        archived: List<ConversationSummary> = emptyList(),
-        archivedCount: Int = archived.size,
+        conversationId: String? = "bot:home",
+        cwd: String = "/bots/home",
+        workspaces: List<RuntimeWorkspace> = emptyList(),
+        isSoraActive: Boolean = false,
+        superReady: Boolean = false,
     ) = ShellIntakeChatState(
-        ready, historyLoaded, sending, false, conversationId, cwd, conversations, archived, archivedCount,
+        ready = ready,
+        historyLoaded = historyLoaded,
+        sending = sending,
+        switchingConversation = false,
+        conversationId = conversationId,
+        conversationCwd = cwd,
+        workspaces = workspaces,
+        isSoraActive = isSoraActive,
+        superReady = superReady,
     )
 
     @Test
     fun sessionIdleWithoutRequest() {
         assertEquals(SessionIntake.Idle, resolveSessionIntake(null, chat()))
-        assertEquals(SessionIntake.WaitingForReady, resolveSessionIntake("s9", chat(ready = false)))
+        assertEquals(SessionIntake.WaitingForReady, resolveSessionIntake("bot:b9", chat(ready = false)))
     }
 
     @Test
-    fun sessionOpensWhenListed() {
-        assertEquals(SessionIntake.Open("s9"), resolveSessionIntake("s9", chat(conversations = listOf(summary("s9")))))
-        assertEquals(SessionIntake.Open("s9"), resolveSessionIntake("s9", chat(archived = listOf(summary("s9")))))
+    fun superThreadOpensImmediatelyWithoutReady() {
+        assertEquals(
+            SessionIntake.Open(SuperRuntime.SUPER_THREAD_SESSION_ID),
+            resolveSessionIntake(SuperRuntime.SUPER_THREAD_SESSION_ID, chat(ready = false)),
+        )
+    }
+
+    @Test
+    fun sessionOpensWhenBotListed() {
+        assertEquals(
+            SessionIntake.Open("bot:b9"),
+            resolveSessionIntake("bot:b9", chat(workspaces = listOf(bot("b9")))),
+        )
+        assertEquals(
+            SessionIntake.Open("b9"),
+            resolveSessionIntake("b9", chat(workspaces = listOf(bot("b9")))),
+        )
     }
 
     @Test
     fun sessionLookupFailsWhenMissing() {
-        assertEquals(SessionIntake.LookupFailed("s9"), resolveSessionIntake("s9", chat()))
+        assertEquals(SessionIntake.LookupFailed("bot:b9"), resolveSessionIntake("bot:b9", chat()))
     }
-    @Test
-    fun secondGraceRequiredWhenArchivedPending() {
-        assertTrue(needsSecondSessionGrace(3, emptyList()))
-        assertFalse(needsSecondSessionGrace(3, listOf(summary("s1"))))
-        assertFalse(needsSecondSessionGrace(0, emptyList()))
-    }
+
     @Test
     fun shareIdleWithoutPayload() {
         assertEquals(ShareIntake.Idle, resolveShareIntake(hasPayload = false, chat = chat()))
         assertEquals(ShareIntake.WaitingForReady, resolveShareIntake(true, chat(ready = false)))
+        assertEquals(
+            ShareIntake.WaitingForReady,
+            resolveShareIntake(true, chat(isSoraActive = true, superReady = false)),
+        )
+        assertEquals(
+            ShareIntake.Ready,
+            resolveShareIntake(true, chat(isSoraActive = true, superReady = true)),
+        )
     }
 
     @Test

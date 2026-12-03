@@ -2,7 +2,6 @@ package io.github.sadami3066.sora.ui.timers
 
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.runtime.ConversationQueries
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.NewTimer
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperHostMode
@@ -21,13 +20,21 @@ import java.time.LocalTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+internal data class TimerTargetOption(
+    val botId: String,
+    val label: String,
+    val isSora: Boolean = false,
+)
 
 internal data class TimersUiState(
     val loading: Boolean = true,
@@ -39,8 +46,7 @@ internal data class TimersUiState(
     val editorDraft: TimerDraft = TimerDraft(),
     val busy: Boolean = false,
     val errorRes: Int? = null,
-    val conversations: List<ConversationSummary> = emptyList(),
-    val workspaceNames: Map<String, String> = emptyMap(),
+    val targets: List<TimerTargetOption> = emptyList(),
 ) {
     val filtered: List<Timer> get() = filterTimers(items, titles, query)
 
@@ -53,7 +59,7 @@ internal data class TimersUiState(
 }
 
 internal interface TimersDataSource {
-    val timers: StateFlow<List<Timer>>
+    val timers: Flow<List<Timer>>
 
     suspend fun list(): List<Timer>
 
@@ -65,9 +71,7 @@ internal interface TimersDataSource {
 
     suspend fun runNow(id: String): Result<Unit>
 
-    suspend fun sessionTitle(sessionId: String): String?
-
-    suspend fun conversations(): List<ConversationSummary>
+    suspend fun targetTitle(targetBotId: String): String?
 
     suspend fun workspaces(): List<RuntimeWorkspace>
 }
@@ -76,48 +80,57 @@ internal class TimerServiceDataSource(
     private val service: TimerService,
     private val runtime: ConversationQueries,
     private val superRuntime: SuperRuntime? = null,
-    private val superMode: Boolean = false,
 ) : TimersDataSource {
-    private val remoteTimers = MutableStateFlow<List<Timer>>(emptyList())
+    private val remoteSoraTimers = MutableStateFlow<List<Timer>>(emptyList())
 
     private fun isRemoteSuperHost(): Boolean {
-        if (!superMode) return false
         val mode = superRuntime?.hostStatus?.value?.mode ?: return false
         return mode != SuperHostMode.LOCAL_STANDALONE && mode != SuperHostMode.LOCAL_HOST
     }
 
-    override val timers: StateFlow<List<Timer>>
-        get() = if (isRemoteSuperHost()) remoteTimers else service.timers
+    override val timers: Flow<List<Timer>> =
+        combine(service.timers, remoteSoraTimers) { local, remote ->
+            if (isRemoteSuperHost()) {
+                remote + local.filter { it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            } else {
+                local
+            }
+        }
 
     override suspend fun list(): List<Timer> {
-        if (!isRemoteSuperHost()) return service.list()
-        val list = superRuntime!!.listSuperTimers().map { it.toTimer() }
-        remoteTimers.value = list
-        return list
+        val local = service.list()
+        if (!isRemoteSuperHost()) return local
+        val remote = superRuntime!!.listSuperTimers().map { it.toTimer() }
+        remoteSoraTimers.value = remote
+        return remote + local.filter { it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
     }
 
     override suspend fun create(newTimer: NewTimer): Timer {
-        if (!isRemoteSuperHost()) return service.create(newTimer)
-        val req = newTimer.trigger.toSaveRequest(
-            name = newTimer.name,
-            prompt = newTimer.prompt,
-            enabled = newTimer.enabled,
-            sessionId = newTimer.sessionId.ifBlank { SuperRuntime.SUPER_THREAD_SESSION_ID },
-        )
-        val saved = superRuntime!!.saveSuperTimer(null, req)
-            ?: throw IllegalStateException("Failed to create Super timer")
-        val timer = saved.toTimer()
-        remoteTimers.value = (remoteTimers.value.filterNot { it.id == timer.id } + timer)
-        return timer
+        val targetBotId = newTimer.targetBotId.ifBlank { SuperRuntime.SORA_TIMER_TARGET }
+        if (isRemoteSuperHost() && targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+            val req = newTimer.trigger.toSaveRequest(
+                name = newTimer.name,
+                prompt = newTimer.prompt,
+                enabled = newTimer.enabled,
+                targetBotId = targetBotId,
+            )
+            val saved = superRuntime!!.saveSuperTimer(null, req)
+                ?: throw IllegalStateException("Failed to create Sora timer")
+            val timer = saved.toTimer()
+            remoteSoraTimers.value = (remoteSoraTimers.value.filterNot { it.id == timer.id } + timer)
+            return timer
+        }
+        return service.create(newTimer.copy(targetBotId = targetBotId))
     }
 
     override suspend fun update(id: String, patch: TimerPatch): Timer? {
-        if (!isRemoteSuperHost()) return service.update(id, patch)
+        val isRemoteTimer = isRemoteSuperHost() && remoteSoraTimers.value.any { it.id == id }
+        if (!isRemoteTimer) return service.update(id, patch)
         val sr = superRuntime!!
         val saved = if (patch.name == null && patch.prompt == null && patch.trigger == null && patch.enabled != null) {
             sr.toggleSuperTimer(id, patch.enabled!!)
         } else {
-            val existing = remoteTimers.value.firstOrNull { it.id == id }
+            val existing = remoteSoraTimers.value.firstOrNull { it.id == id }
                 ?: runCatching { list().firstOrNull { it.id == id } }.getOrNull()
                 ?: return null
             val mergedTrigger = patch.trigger ?: existing.trigger
@@ -125,85 +138,46 @@ internal class TimerServiceDataSource(
                 name = patch.name ?: existing.name,
                 prompt = patch.prompt ?: existing.prompt,
                 enabled = patch.enabled ?: existing.enabled,
-                sessionId = patch.sessionId ?: existing.sessionId,
+                targetBotId = patch.targetBotId ?: existing.targetBotId,
             )
             sr.saveSuperTimer(id, req)
         } ?: return null
         val timer = saved.toTimer()
-        remoteTimers.value = remoteTimers.value.map { if (it.id == id) timer else it }
+        remoteSoraTimers.value = remoteSoraTimers.value.map { if (it.id == id) timer else it }
         return timer
     }
 
     override suspend fun delete(id: String): Boolean {
-        if (!isRemoteSuperHost()) return service.delete(id)
+        val isRemoteTimer = isRemoteSuperHost() && remoteSoraTimers.value.any { it.id == id }
+        if (!isRemoteTimer) return service.delete(id)
         val deleted = superRuntime!!.deleteSuperTimer(id)
         if (deleted) {
-            remoteTimers.value = remoteTimers.value.filterNot { it.id == id }
+            remoteSoraTimers.value = remoteSoraTimers.value.filterNot { it.id == id }
         }
         return deleted
     }
 
     override suspend fun runNow(id: String): Result<Unit> {
-        if (!isRemoteSuperHost()) return service.runNow(id)
+        val isRemoteTimer = isRemoteSuperHost() && remoteSoraTimers.value.any { it.id == id }
+        if (!isRemoteTimer) return service.runNow(id)
         return runCatching {
             val ok = superRuntime!!.runSuperTimerNow(id)
-            if (!ok) throw IllegalStateException("Super timer run failed")
+            if (!ok) throw IllegalStateException("Sora timer run failed")
         }
     }
 
-    override suspend fun sessionTitle(sessionId: String): String? {
-        if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) return "Orch"
-        val workerId = SuperRuntime.parseWorkerSessionId(sessionId)
-        if (workerId != null) {
-            val worker = superRuntime?.workers?.value?.firstOrNull { it.workerId == workerId }
-            return worker?.let { "${it.botName} · ${it.title}" }
-        }
-        return runtime.sessionTitle(sessionId)
+    override suspend fun targetTitle(targetBotId: String): String? {
+        if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) return "Sora"
+        return runtime.workspaces().firstOrNull { it.id == targetBotId && it.remote == null }?.name
     }
 
-    override suspend fun conversations(): List<ConversationSummary> {
-        if (!superMode) return runtime.allSessions()
-        val router = ConversationSummary(
-            id = SuperRuntime.SUPER_THREAD_SESSION_ID,
-            title = "Orch",
-            updatedAt = Long.MAX_VALUE,
-            filePath = SuperRuntime.SUPER_THREAD_SESSION_ID,
-            cwd = SuperRuntime.SUPER_THREAD_SESSION_ID,
-        )
-        val workerItems = superRuntime?.workers?.value.orEmpty()
-            .sortedByDescending { it.updatedAt }
-            .map { worker ->
-                val sid = SuperRuntime.workerSessionId(worker.workerId)
-                ConversationSummary(
-                    id = sid,
-                    title = worker.title,
-                    updatedAt = worker.updatedAt,
-                    filePath = sid,
-                    cwd = sid,
-                )
-            }
-        return listOf(router) + workerItems
-    }
-
-    override suspend fun workspaces(): List<RuntimeWorkspace> {
-        if (!superMode) return runtime.workspaces()
-        val selfId = superRuntime?.selfDeviceId ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-        return superRuntime?.workers?.value.orEmpty().map { worker ->
-            val remote = !worker.isOnDevice(selfId)
-            RuntimeWorkspace(
-                id = worker.workerId,
-                name = if (remote && worker.deviceName.isNotBlank()) "${worker.botName} · ${worker.deviceName}" else worker.botName,
-                cwd = SuperRuntime.workerSessionId(worker.workerId),
-            )
-        }
-    }
+    override suspend fun workspaces(): List<RuntimeWorkspace> = runtime.workspaces()
 }
 
 internal class TimersStateHolder(
     private val source: TimersDataSource,
     private val scope: CoroutineScope,
-    private val initialConversationId: String? = null,
-    private val superMode: Boolean = false,
+    private val initialTargetBotId: String? = null,
 ) {
     private val _state = MutableStateFlow(TimersUiState())
     val state: StateFlow<TimersUiState> = _state.asStateFlow()
@@ -211,18 +185,11 @@ internal class TimersStateHolder(
     private val refreshLock = Mutex()
     private var observeJob: Job? = null
 
-    private fun matchesMode(timer: Timer): Boolean =
-        if (superMode) {
-            SuperRuntime.isSuperManagedSessionId(timer.sessionId)
-        } else {
-            !SuperRuntime.isSuperManagedSessionId(timer.sessionId)
-        }
-
     fun start() {
         if (observeJob != null) return
         observeJob = scope.launch {
             source.timers.collect { items ->
-                _state.update { it.copy(items = items.filter(::matchesMode)) }
+                _state.update { it.copy(items = items) }
                 resolveTitles()
             }
         }
@@ -232,25 +199,22 @@ internal class TimersStateHolder(
         start()
         _state.update { it.copy(loading = true, errorRes = null) }
         try {
-            val conversations = source.conversations()
             val workspaces = source.workspaces()
-            val remoteCwds = if (superMode) {
-                emptySet()
-            } else {
-                workspaces.filter { workspace -> workspace.remote != null }
-                    .mapTo(mutableSetOf()) { workspace -> workspace.cwd }
+            val localBots = workspaces.filter { it.remote == null }
+            val targets = buildList {
+                add(TimerTargetOption(botId = SuperRuntime.SORA_TIMER_TARGET, label = "Sora", isSora = true))
+                localBots.forEach { bot ->
+                    add(TimerTargetOption(botId = bot.id, label = bot.name))
+                }
             }
-            val items = source.list().filter(::matchesMode)
+            val items = source.list()
+            val initialTitles = targets.associate { it.botId to it.label }
             _state.update {
                 it.copy(
                     loading = false,
                     items = items,
-                    conversations = conversations
-                        .filterNot { conversation -> conversation.archived || conversation.cwd in remoteCwds }
-                        .sortedByDescending { conversation -> conversation.updatedAt },
-                    workspaceNames = workspaces
-                        .filter { workspace -> superMode || workspace.remote == null }
-                        .associate { workspace -> workspace.cwd to workspace.name },
+                    targets = targets,
+                    titles = it.titles + initialTitles,
                 )
             }
             resolveTitles()
@@ -267,7 +231,7 @@ internal class TimersStateHolder(
             return
         }
         try {
-            val items = source.list().filter(::matchesMode)
+            val items = source.list()
             _state.update { it.copy(items = items, errorRes = null) }
             resolveTitles()
         } catch (cancel: CancellationException) {
@@ -288,36 +252,35 @@ internal class TimersStateHolder(
     }
 
     fun openNew() {
-        val preferredId = initialConversationId
-            ?: if (superMode) SuperRuntime.SUPER_THREAD_SESSION_ID else null
-        val conversation = preferredId?.let { id ->
-            _state.value.conversations.firstOrNull { it.id == id }
-        } ?: if (superMode) _state.value.conversations.firstOrNull() else null
+        val current = _state.value
+        val preferred = initialTargetBotId
+            ?.takeIf { id -> current.targets.any { it.botId == id } }
+            ?: SuperRuntime.SORA_TIMER_TARGET
+        val label = current.targets.firstOrNull { it.botId == preferred }?.label
+            ?: if (preferred == SuperRuntime.SORA_TIMER_TARGET) "Sora" else ""
         _state.update {
             it.copy(
                 editorOpen = true,
                 editingId = null,
                 errorRes = null,
                 editorDraft = TimerDraft(
-                    sessionId = conversation?.id.orEmpty(),
-                    sessionFile = conversation?.filePath.orEmpty(),
-                    cwd = conversation?.cwd.orEmpty(),
-                    conversationTitle = conversation?.title.orEmpty(),
+                    targetBotId = preferred,
+                    targetLabel = label,
                 ),
             )
         }
     }
 
     suspend fun openExisting(timer: Timer) {
-        val sessionId = timer.sessionId
-        val knownTitle = _state.value.titles[sessionId]
-        val title = if (sessionId.isNotBlank() && knownTitle == null) {
-            runCatching { source.sessionTitle(sessionId) }.getOrNull()
+        val botId = timer.targetBotId
+        val knownTitle = _state.value.titles[botId]
+        val title = if (botId.isNotBlank() && knownTitle == null) {
+            runCatching { source.targetTitle(botId) }.getOrNull()
         } else {
             knownTitle
         }
-        if (sessionId.isNotBlank() && knownTitle == null) {
-            _state.update { it.copy(titles = it.titles + (sessionId to title)) }
+        if (botId.isNotBlank() && knownTitle == null) {
+            _state.update { it.copy(titles = it.titles + (botId to title)) }
         }
         _state.update {
             it.copy(
@@ -338,26 +301,22 @@ internal class TimersStateHolder(
         if (draft.id == null) {
             source.create(
                 NewTimer(
-                    draft.name,
-                    draft.prompt,
-                    trigger,
-                    draft.enabled,
-                    draft.sessionId,
-                    draft.sessionFile,
-                    draft.cwd,
+                    name = draft.name,
+                    prompt = draft.prompt,
+                    trigger = trigger,
+                    enabled = draft.enabled,
+                    targetBotId = draft.targetBotId,
                 ),
             )
         } else {
             source.update(
                 draft.id,
                 TimerPatch(
-                    draft.name,
-                    draft.prompt,
-                    trigger,
-                    draft.enabled,
-                    draft.sessionId,
-                    draft.sessionFile,
-                    draft.cwd,
+                    name = draft.name,
+                    prompt = draft.prompt,
+                    trigger = trigger,
+                    enabled = draft.enabled,
+                    targetBotId = draft.targetBotId,
                 ),
             )
         }
@@ -419,12 +378,12 @@ internal class TimersStateHolder(
 
     private suspend fun resolveTitles() {
         val missing = _state.value.items.asSequence()
-            .map { it.sessionId }
+            .map { it.targetBotId }
             .filter { it.isNotBlank() }
             .toSet() - _state.value.titles.keys
         if (missing.isEmpty()) return
         val loaded = HashMap<String, String?>(missing.size)
-        for (id in missing) loaded[id] = runCatching { source.sessionTitle(id) }.getOrNull()
+        for (id in missing) loaded[id] = runCatching { source.targetTitle(id) }.getOrNull()
         _state.update { it.copy(titles = it.titles + loaded) }
     }
 }
@@ -449,9 +408,7 @@ private fun SuperTimerItem.toTimer(): Timer {
         prompt = prompt,
         trigger = parsedTrigger,
         enabled = enabled,
-        sessionId = sessionId,
-        sessionFile = sessionFile,
-        cwd = cwd,
+        targetBotId = targetBotId,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.let { raw -> runCatching { TimerError.valueOf(raw) }.getOrNull() },
@@ -464,7 +421,7 @@ private fun TimerTrigger.toSaveRequest(
     name: String,
     prompt: String,
     enabled: Boolean,
-    sessionId: String,
+    targetBotId: String,
 ): SuperTimerSaveRequest = when (this) {
     is TimerTrigger.Once -> SuperTimerSaveRequest(
         name = name,
@@ -473,7 +430,7 @@ private fun TimerTrigger.toSaveRequest(
         date = date.toString(),
         time = time.toString(),
         enabled = enabled,
-        sessionId = sessionId,
+        targetBotId = targetBotId,
     )
     is TimerTrigger.Daily -> SuperTimerSaveRequest(
         name = name,
@@ -481,7 +438,7 @@ private fun TimerTrigger.toSaveRequest(
         triggerType = "daily",
         time = time.toString(),
         enabled = enabled,
-        sessionId = sessionId,
+        targetBotId = targetBotId,
     )
     is TimerTrigger.Weekly -> SuperTimerSaveRequest(
         name = name,
@@ -490,7 +447,7 @@ private fun TimerTrigger.toSaveRequest(
         days = days.map { it.value }.sorted(),
         time = time.toString(),
         enabled = enabled,
-        sessionId = sessionId,
+        targetBotId = targetBotId,
     )
     is TimerTrigger.Cron -> SuperTimerSaveRequest(
         name = name,
@@ -498,6 +455,6 @@ private fun TimerTrigger.toSaveRequest(
         triggerType = "cron",
         cronExpression = expression,
         enabled = enabled,
-        sessionId = sessionId,
+        targetBotId = targetBotId,
     )
 }

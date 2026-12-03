@@ -31,7 +31,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
-import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
 import io.github.sadami3066.sora.design.DdDatePicker
 import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdIcon
@@ -47,7 +46,8 @@ import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdTimePicker
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -59,13 +59,12 @@ internal fun TimerEditor(
     isEditing: Boolean,
     externalError: String?,
     saving: Boolean,
-    conversations: List<ConversationSummary>,
-    workspaceNames: Map<String, String>,
+    targets: List<TimerTargetOption>,
     onDismiss: () -> Unit,
     onSave: (TimerDraft) -> Unit,
     onRunNow: (TimerDraft) -> Unit,
     onDelete: (TimerDraft) -> Unit,
-    onOpenConversation: (String) -> Unit,
+    onOpenTarget: (String) -> Unit,
 ) {
     val colors = soraColors()
     val configuration = LocalConfiguration.current
@@ -78,7 +77,7 @@ internal fun TimerEditor(
     var validationError by remember { mutableStateOf<Int?>(null) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
-    var showConversationPicker by remember { mutableStateOf(false) }
+    var showTargetPicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     fun submit() {
@@ -125,14 +124,14 @@ internal fun TimerEditor(
                     ) { showDatePicker = true }
                     TimeRow(draft.time) { showTimePicker = true }
                 }
-                EditorRow(stringResource(R.string.timers_deliver_to), conversationLabel(draft)) { showConversationPicker = true }
-                if (isEditing && draft.sessionId.isNotBlank()) {
+                EditorRow(stringResource(R.string.timers_deliver_to), targetLabel(draft)) { showTargetPicker = true }
+                if (isEditing && draft.targetBotId.isNotBlank()) {
                     DdTextAction(
                         stringResource(R.string.timers_open_conversation),
-                        { onOpenConversation(draft.sessionId) },
+                        { onOpenTarget(draft.targetBotId) },
                         Modifier.testTag("timer_open_conversation"),
                         colors.inkSecondary,
-                        draft.conversationTitle.isNotBlank() && !saving,
+                        draft.targetLabel.isNotBlank() && !saving,
                     )
                 }
                 EnableRow(draft.enabled) { draft = draft.copy(enabled = it) }
@@ -190,16 +189,19 @@ internal fun TimerEditor(
             nextMonthLabel = stringResource(R.string.timers_next_month),
         )
     }
-    if (showConversationPicker) ConversationPickerSheet(conversations, workspaceNames, draft.sessionId, { session ->
-        draft = draft.copy(
-            sessionId = session.id,
-            sessionFile = session.filePath,
-            cwd = session.cwd,
-            conversationTitle = session.title,
-        )
-        validationError = null
-        showConversationPicker = false
-    }) { showConversationPicker = false }
+    if (showTargetPicker) TargetPickerSheet(
+        targets = targets,
+        selectedBotId = draft.targetBotId,
+        onSelect = { target ->
+            draft = draft.copy(
+                targetBotId = target.botId,
+                targetLabel = target.label,
+            )
+            validationError = null
+            showTargetPicker = false
+        },
+        onDismiss = { showTargetPicker = false },
+    )
     val haptic = rememberHapticFeedback()
     if (showDeleteConfirm) DdDialog(
         onDismissRequest = { showDeleteConfirm = false },
@@ -323,45 +325,46 @@ private fun CronSummaryLine(expression: String) {
 }
 
 @Composable
-private fun conversationLabel(draft: TimerDraft): String = when {
-    draft.conversationTitle.isNotBlank() -> draft.conversationTitle
-    draft.sessionId.isNotBlank() -> stringResource(R.string.timers_conversation_deleted)
+private fun targetLabel(draft: TimerDraft): String = when {
+    draft.targetLabel.isNotBlank() -> draft.targetLabel
+    draft.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
+    draft.targetBotId.isNotBlank() -> stringResource(R.string.timers_conversation_deleted)
     else -> stringResource(R.string.timers_conversation_label)
 }
 
 @Composable
-private fun ConversationPickerSheet(
-    conversations: List<ConversationSummary>,
-    workspaceNames: Map<String, String>,
-    selectedId: String,
-    onSelect: (ConversationSummary) -> Unit,
+private fun TargetPickerSheet(
+    targets: List<TimerTargetOption>,
+    selectedBotId: String,
+    onSelect: (TimerTargetOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = soraColors()
     DdSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).testTag("timer_conversation_picker")) {
             DdSheetHeader(stringResource(R.string.timers_conversation_picker_title), onDismiss)
-            if (conversations.isEmpty()) {
+            if (targets.isEmpty()) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.timers_conversation_empty), style = DdType.bodySmall, color = colors.inkTertiary)
                 }
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = DdSpacing.Xxl)) {
-                    conversations.forEachIndexed { index, session ->
-                        val workspaceName = workspaceNames[session.cwd].orEmpty()
+                    targets.forEachIndexed { index, option ->
                         Row(
-                            Modifier.fillMaxWidth().clickable { onSelect(session) }.heightIn(min = 56.dp).padding(vertical = 10.dp),
+                            Modifier.fillMaxWidth().clickable { onSelect(option) }.heightIn(min = 56.dp).padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(session.title, style = DdType.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (workspaceName.isNotBlank()) {
-                                    Text(workspaceName, style = DdType.bodySmall, color = colors.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (session.id == selectedId) DdIcon(DdIcons.Check, colors.accent, size = 18.dp)
+                            Text(
+                                text = option.label,
+                                modifier = Modifier.weight(1f),
+                                style = DdType.body,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (option.botId == selectedBotId) DdIcon(DdIcons.Check, colors.accent, size = 18.dp)
                         }
-                        if (index != conversations.lastIndex) DdRowDivider()
+                        if (index != targets.lastIndex) DdRowDivider()
                     }
                     Spacer(Modifier.height(DdSpacing.Xxl))
                 }

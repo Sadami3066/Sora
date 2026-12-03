@@ -23,12 +23,11 @@ import io.github.sadami3066.sora.remote.RemoteAgentTransport
 import io.github.sadami3066.sora.remote.RemoteSessionTarget
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SdkCredentialStore
-import io.github.sadami3066.sora.runtime.SessionCatalog
 import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.WorkspaceStore
 import io.github.sadami3066.sora.runtime.host.HostAccessController
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
-import io.github.sadami3066.sora.runtime.superagent.RemoteWorkerGateway
+import io.github.sadami3066.sora.runtime.superagent.RemoteBotDispatchGateway
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 
@@ -36,10 +35,9 @@ internal class RuntimeGraphDeps(
     val appContext: Context,
     val scope: CoroutineScope,
     val homeDir: File,
-    val workspacesDir: File,
+    val botsDir: File,
     val agentDir: File,
     val modelConfigStore: ModelConfigStore,
-    val sessionCatalog: SessionCatalog,
     val workspaceStore: WorkspaceStore,
     val providerCatalog: ProviderCatalog,
     val credentials: SdkCredentialStore,
@@ -48,7 +46,6 @@ internal class RuntimeGraphDeps(
     val personalizationStore: PersonalizationStore,
     val linuxSettings: LinuxSettingsStore,
     val storageMountStore: StorageMountStore,
-
     val workspaceToolPolicies: WorkspaceToolPolicyStore,
     val skillRepository: SkillRepository,
     val mcpConfigStore: McpConfigStore,
@@ -71,11 +68,10 @@ internal class RuntimeGraphDeps(
     val postCustomMessage: suspend (String, String, String, String) -> Boolean,
     val screenTools: () -> List<CodingTool>,
     val virtualScreenTools: () -> List<CodingTool>,
-    val remoteWorkerGateway: () -> RemoteWorkerGateway? = { null },
+    val remoteDispatchGateway: () -> RemoteBotDispatchGateway? = { null },
     val remoteBotsProvider: suspend () -> List<BotBlueprint> = { emptyList() },
     val localDeviceNameProvider: () -> String = { "This phone" },
     val selfDeviceIdProvider: () -> String = { "local" },
-    val onSuperSettingsChanged: () -> Unit = {},
     val memoryDeviceIdProvider: () -> String? = { null },
     val multiDeviceSuperModeProvider: () -> Boolean = { false },
     val activeSuperHostNameProvider: () -> String = { "This phone" },

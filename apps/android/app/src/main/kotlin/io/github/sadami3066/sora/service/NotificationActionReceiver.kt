@@ -22,8 +22,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 when (action) {
-                    ACTION_STOP_SESSION -> handleStopSession(context, graph, intent)
-                    ACTION_REPLY_QUESTION -> handleReplyQuestion(context, graph, intent)
+                    ACTION_STOP_SESSION -> handleStopSession(graph, intent)
+                    ACTION_REPLY_QUESTION -> handleReplyQuestion(graph, intent)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -36,27 +36,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handleStopSession(
-        context: Context,
         graph: io.github.sadami3066.sora.AppGraph,
         intent: Intent,
     ) {
         val sessionId = intent.getStringExtra(NotificationCenter.EXTRA_SESSION_ID)?.trim().orEmpty()
         if (sessionId.isEmpty()) return
-        when {
-            sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> graph.superRuntime.abortSuper()
-            sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                val workerId = sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX).trim()
-                if (workerId.isNotEmpty()) {
-                    graph.superRuntime.stopWorker(workerId)
-                }
+        if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
+            graph.superRuntime.abortSuper()
+        } else {
+            val selfDeviceId = graph.superRuntime.selfDeviceId
+            val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull {
+                it.botRef == sessionId || dispatchTargetSessionId(it, selfDeviceId) == sessionId
             }
-            else -> graph.host.stop(sessionId)
+            if (dispatch != null) {
+                graph.superRuntime.stopDispatchedBot(dispatch.botRef)
+            }
+            if (dispatch == null || dispatch.isOnDevice(selfDeviceId)) {
+                graph.host.stop(sessionId)
+            }
         }
         graph.notificationCenter.clearSessionNotifications(sessionId)
     }
 
     private suspend fun handleReplyQuestion(
-        context: Context,
         graph: io.github.sadami3066.sora.AppGraph,
         intent: Intent,
     ) {
@@ -74,13 +76,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
         when {
             sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ->
                 graph.superRuntime.answerSuperQuestion(requestId, answers)
-            sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                val workerId = sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX).trim()
-                if (workerId.isNotEmpty()) {
-                    graph.superRuntime.answerWorkerQuestion(workerId, requestId, answers)
+            graph.questionCenter.pending.value.any { it.requestId == requestId } ->
+                graph.questionCenter.answer(requestId, answers)
+            else -> {
+                val selfDeviceId = graph.superRuntime.selfDeviceId
+                val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull {
+                    it.pendingQuestion?.requestId == requestId ||
+                        it.botRef == sessionId ||
+                        dispatchTargetSessionId(it, selfDeviceId) == sessionId
+                }
+                if (dispatch != null) {
+                    graph.superRuntime.answerBotQuestion(dispatch.botRef, requestId, answers)
+                } else {
+                    graph.questionCenter.answer(requestId, answers)
                 }
             }
-            else -> graph.questionCenter.answer(requestId, answers)
         }
         graph.notificationCenter.clearQuestionNotification(sessionId)
     }

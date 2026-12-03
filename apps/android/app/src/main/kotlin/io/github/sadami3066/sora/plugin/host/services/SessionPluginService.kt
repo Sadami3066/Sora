@@ -4,8 +4,9 @@ import io.github.sadami3066.sora.plugin.api.MessageRole
 import io.github.sadami3066.sora.plugin.api.PluginMessage
 import io.github.sadami3066.sora.plugin.api.SessionInfo
 import io.github.sadami3066.sora.plugin.api.SessionService
-import io.github.sadami3066.sora.runtime.Maintenance
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ConversationQueries
+import io.github.sadami3066.sora.runtime.Maintenance
 import io.github.sadami3066.sora.runtime.SessionCommands
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +29,7 @@ internal class SessionPluginService(
             id?.let { current ->
                 SessionInfo(
                     id = current,
-                    title = runCatching { runtime.sessionTitle(current) }.getOrNull(),
+                    title = resolveTitle(current),
                     busy = current in busy,
                 )
             }
@@ -36,12 +37,13 @@ internal class SessionPluginService(
 
     override suspend fun list(): List<SessionInfo> {
         val busy = runtime.busySessionIds.value
-        return runtime.allSessions().map { summary ->
+        return runtime.workspaces().map { bot ->
+            val sid = runtime.botSessionId(bot.id) ?: AgentRuntime.botSessionId(bot.id)
             SessionInfo(
-                id = summary.id,
-                title = summary.title,
-                cwd = summary.cwd,
-                busy = summary.id in busy,
+                id = sid,
+                title = bot.name,
+                cwd = bot.cwd,
+                busy = sid in busy,
             )
         }
     }
@@ -73,40 +75,42 @@ internal class SessionPluginService(
 
     override suspend fun create(title: String?): SessionInfo? {
         val sender = commands ?: return null
-        val workspace = runCatching { runtime.workspaces().firstOrNull() }.getOrNull() ?: return null
-        val opened = runCatching { sender.newSession(workspace.id) }.getOrNull() ?: return null
-        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanTitle != null) {
-            maintenance?.let { admin -> runCatching { admin.renameSession(opened.sessionId, cleanTitle) } }
-        }
+        val workspaces = runCatching { runtime.workspaces() }.getOrDefault(emptyList())
+        val bot = workspaces.firstOrNull { it.isHome } ?: workspaces.firstOrNull() ?: return null
+        val opened = runCatching { sender.openBotSession(bot.id) }.getOrNull() ?: return null
         return SessionInfo(
             id = opened.sessionId,
-            title = cleanTitle,
+            title = bot.name,
             cwd = opened.cwd,
-            busy = false,
+            busy = opened.sessionId in runtime.busySessionIds.value,
         )
     }
 
-    override suspend fun rename(sessionId: String, title: String): Boolean = adminCall { admin ->
-        admin.renameSession(sessionId, title)
-    }
+    override suspend fun rename(sessionId: String, title: String): Boolean = false
 
-    override suspend fun delete(sessionId: String): Boolean = adminCall { admin ->
-        admin.deleteSession(sessionId)
-    }
+    override suspend fun delete(sessionId: String): Boolean = false
 
     override suspend fun open(sessionId: String): Boolean {
         val sender = commands ?: return false
-        val summary = runCatching { runtime.allSessions().firstOrNull { it.id == sessionId } }.getOrNull() ?: return false
-        return runCatching { sender.openSession(summary.filePath, summary.cwd) }.isSuccess
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: sessionId
+        val exists = runCatching { runtime.workspaces().any { it.id == botId } }.getOrDefault(false)
+        if (!exists) return false
+        return runCatching { sender.openBotSession(botId) }.isSuccess
     }
 
-    override suspend fun archive(sessionId: String, archived: Boolean): Boolean = adminCall { admin ->
-        admin.setSessionArchived(sessionId, archived)
+    override suspend fun archive(sessionId: String, archived: Boolean): Boolean {
+        if (!archived) return false
+        val sender = commands ?: return false
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: return false
+        return runCatching { sender.archiveAndResetBot(botId) }.isSuccess
     }
 
-    private suspend fun adminCall(block: suspend (Maintenance) -> Unit): Boolean {
-        val admin = maintenance ?: return false
-        return runCatching { block(admin) }.isSuccess
+    private suspend fun resolveTitle(sessionId: String): String? {
+        val botId = runtime.botIdForSession(sessionId) ?: AgentRuntime.parseBotSessionId(sessionId) ?: return null
+        return runCatching { runtime.workspaces().firstOrNull { it.id == botId }?.name }.getOrNull()
     }
 }

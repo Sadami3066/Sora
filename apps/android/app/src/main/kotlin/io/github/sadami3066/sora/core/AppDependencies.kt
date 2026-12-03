@@ -178,6 +178,10 @@ interface FeatureDependencies {
     ): io.github.sadami3066.sora.runtime.SuperSwitchHostResult =
         io.github.sadami3066.sora.runtime.SuperSwitchHostResult.Failed("Not connected")
 
+    suspend fun syncRemoteBotHistoryIfNeeded(
+        bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
+    ): Boolean = false
+
     val updateManager: UpdateManager
 }
 

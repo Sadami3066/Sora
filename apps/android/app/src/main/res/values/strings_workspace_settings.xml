@@ -33,4 +33,7 @@
     <string name="agents_doc_discard_confirm">放弃</string>
     <string name="remote_capabilities_load_failed">无法读取能力设置，请重试</string>
     <string name="remote_capabilities_save_failed">保存失败，请重试</string>
+    <string name="bot_super_dispatch_enabled">允许 Sora 调度</string>
+    <string name="bot_super_dispatch_desc">开启后，Sora 可以直接向此 Bot 投递任务</string>
+    <string name="bot_archives_view">查看归档记录</string>
 </resources>

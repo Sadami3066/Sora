@@ -86,6 +86,10 @@ fun RemoteBotSettingsScreen(
     saveCapabilities: suspend (WorkspaceToolPolicy) -> Result<RemoteBotCapabilitiesSnapshot>,
     loadInstructions: suspend () -> Result<String>,
     saveInstructions: suspend (String) -> Result<String>,
+    onUpdateSuperEnabled: (suspend (Boolean) -> Result<Unit>)? = null,
+    onOpenArchives: (() -> Unit)? = null,
+    onArchiveAndReset: (suspend () -> Result<Unit>)? = null,
+    onDeleteBot: (suspend () -> Result<Unit>)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -107,6 +111,11 @@ fun RemoteBotSettingsScreen(
 
     var profileSaving by remember(workspace.id) { mutableStateOf(false) }
     var profileError by remember(workspace.id) { mutableStateOf<String?>(null) }
+    var superEnabledState by remember(workspace.id, workspace.enabledInSuper) {
+        mutableStateOf(workspace.enabledInSuper)
+    }
+    var actionSubmitting by remember(workspace.id) { mutableStateOf(false) }
+    var actionError by remember(workspace.id) { mutableStateOf<String?>(null) }
 
     var showAvatarSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var cropSource by rememberSaveable(workspace.id) { mutableStateOf<String?>(null) }
@@ -114,6 +123,8 @@ fun RemoteBotSettingsScreen(
     var showIntroDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showAgentsDoc by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showArchiveResetDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var capabilityKind by rememberSaveable(workspace.id) { mutableStateOf<WorkspaceCapabilityKind?>(null) }
 
     val loadFailedFallback = stringResource(R.string.remote_capabilities_load_failed)
@@ -546,6 +557,90 @@ fun RemoteBotSettingsScreen(
                     )
                 }
             }
+            if (supportsBotManage && onUpdateSuperEnabled != null) {
+                Spacer(Modifier.height(20.dp))
+                DdSectionLabel(stringResource(R.string.super_team_title))
+                Spacer(Modifier.height(8.dp))
+                DdGroupCard {
+                    DdListRow(
+                        icon = DdIcons.Sparkles,
+                        title = stringResource(R.string.bot_super_dispatch_enabled),
+                        subtitle = stringResource(R.string.bot_super_dispatch_desc),
+                        enabled = !profileSaving,
+                        onClick = {
+                            val next = !superEnabledState
+                            superEnabledState = next
+                            scope.launch {
+                                onUpdateSuperEnabled(next).onFailure { error ->
+                                    superEnabledState = !next
+                                    profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("remote_bot_settings_super_enabled"),
+                        trailing = {
+                            DdSwitch(
+                                checked = superEnabledState,
+                                enabled = !profileSaving,
+                                onCheckedChange = { next ->
+                                    val prev = superEnabledState
+                                    superEnabledState = next
+                                    scope.launch {
+                                        onUpdateSuperEnabled(next).onFailure { error ->
+                                            superEnabledState = prev
+                                            profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+            if (onOpenArchives != null || (supportsBotManage && onArchiveAndReset != null)) {
+                Spacer(Modifier.height(20.dp))
+                DdSectionLabel(stringResource(R.string.drawer_archived_title))
+                Spacer(Modifier.height(8.dp))
+                DdGroupCard {
+                    var renderedRows = 0
+                    if (onOpenArchives != null) {
+                        DdListRow(
+                            icon = DdIcons.Archive,
+                            title = stringResource(R.string.bot_archives_view),
+                            onClick = onOpenArchives,
+                            showChevron = true,
+                            modifier = Modifier.testTag("remote_bot_settings_archives"),
+                        )
+                        renderedRows += 1
+                    }
+                    if (supportsBotManage && onArchiveAndReset != null) {
+                        if (renderedRows > 0) DdRowDivider(leadingInset = 50.dp)
+                        DdListRow(
+                            icon = DdIcons.Refresh,
+                            title = stringResource(R.string.super_chat_menu_archive),
+                            onClick = {
+                                actionError = null
+                                showArchiveResetDialog = true
+                            },
+                            modifier = Modifier.testTag("remote_bot_settings_archive_reset"),
+                        )
+                    }
+                }
+            }
+            if (supportsBotManage && remote.botId != "home" && onDeleteBot != null) {
+                Spacer(Modifier.height(20.dp))
+                DdGroupCard {
+                    DdListRow(
+                        icon = DdIcons.Trash,
+                        title = stringResource(R.string.workspace_delete_title),
+                        onClick = {
+                            actionError = null
+                            showDeleteDialog = true
+                        },
+                        modifier = Modifier.testTag("remote_bot_settings_delete"),
+                    )
+                }
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -668,6 +763,60 @@ fun RemoteBotSettingsScreen(
                 }
             },
             onDismiss = { showIntroDialog = false },
+        )
+    }
+
+    if (showArchiveResetDialog && onArchiveAndReset != null) {
+        ArchiveAndResetBotDialog(
+            botName = workspace.name,
+            submitting = actionSubmitting,
+            errorMessage = actionError,
+            onConfirm = {
+                if (actionSubmitting) return@ArchiveAndResetBotDialog
+                actionSubmitting = true
+                actionError = null
+                scope.launch {
+                    onArchiveAndReset().fold(
+                        onSuccess = {
+                            actionSubmitting = false
+                            showArchiveResetDialog = false
+                        },
+                        onFailure = { error ->
+                            actionSubmitting = false
+                            actionError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                        },
+                    )
+                }
+            },
+            onDismiss = { if (!actionSubmitting) showArchiveResetDialog = false },
+        )
+    }
+
+    if (showDeleteDialog && onDeleteBot != null) {
+        DeleteWorkspaceDialog(
+            name = workspace.name,
+            isRemote = true,
+            submitting = actionSubmitting,
+            errorMessage = actionError,
+            onConfirm = {
+                if (actionSubmitting) return@DeleteWorkspaceDialog
+                actionSubmitting = true
+                actionError = null
+                scope.launch {
+                    onDeleteBot().fold(
+                        onSuccess = {
+                            actionSubmitting = false
+                            showDeleteDialog = false
+                            onBack()
+                        },
+                        onFailure = { error ->
+                            actionSubmitting = false
+                            actionError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                        },
+                    )
+                }
+            },
+            onDismiss = { if (!actionSubmitting) showDeleteDialog = false },
         )
     }
 }

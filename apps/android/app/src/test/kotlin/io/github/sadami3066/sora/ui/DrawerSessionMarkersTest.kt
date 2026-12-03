@@ -10,37 +10,36 @@ import org.junit.Test
 
 class DrawerSessionMarkersTest {
     @Test
-    fun keepsOnlyEnabledTimersWithSession() {
+    fun keepsOnlyEnabledTimersWithTargetBot() {
         val timers = listOf(
-            timer(id = "a", sessionId = "s1", enabled = true),
-            timer(id = "b", sessionId = "s2", enabled = false),
-            timer(id = "c", sessionId = "", enabled = true),
+            timer(id = "a", targetBotId = "b1", enabled = true),
+            timer(id = "b", targetBotId = "b2", enabled = false),
+            timer(id = "c", targetBotId = "", enabled = true),
+            timer(id = "d", targetBotId = "sora", enabled = true),
         )
 
-        assertEquals(setOf("s1"), sessionIdsWithEnabledTimers(timers))
+        assertEquals(setOf("b1", "sora"), botIdsWithEnabledTimers(timers))
     }
 
     @Test
-    fun keepsOnlyRunningJobsWithSession() {
+    fun keepsOnlyRunningJobsMappedToBotIds() {
         val jobs = listOf(
-            job(id = "a", sessionId = "s1", status = JobStatus.RUNNING),
-            job(id = "b", sessionId = "s1", status = JobStatus.DONE),
-            job(id = "c", sessionId = "s2", status = JobStatus.RUNNING),
+            job(id = "a", sessionId = "bot:b1", status = JobStatus.RUNNING),
+            job(id = "b", sessionId = "bot:b1", status = JobStatus.DONE),
+            job(id = "c", sessionId = "b2", status = JobStatus.RUNNING),
             job(id = "d", sessionId = "", status = JobStatus.RUNNING),
         )
 
-        assertEquals(setOf("s1", "s2"), sessionIdsWithRunningJobs(jobs))
+        assertEquals(setOf("b1", "b2"), botIdsWithRunningJobs(jobs))
     }
 
-    private fun timer(id: String, sessionId: String, enabled: Boolean): Timer = Timer(
+    private fun timer(id: String, targetBotId: String, enabled: Boolean): Timer = Timer(
         id = id,
         name = id,
         prompt = id,
         trigger = TimerTrigger.Daily(LocalTime.NOON),
         enabled = enabled,
-        sessionId = sessionId,
-        sessionFile = "$id.jsonl",
-        cwd = "/tmp",
+        targetBotId = targetBotId,
     )
 
     private fun job(id: String, sessionId: String, status: JobStatus): JobSnapshot = JobSnapshot(

@@ -3,8 +3,6 @@ package io.github.sadami3066.sora.ui.chat.state
 import io.github.sadami3066.sora.conversation.ConversationState
 import io.github.sadami3066.sora.conversation.ConversationStore
 import io.github.sadami3066.sora.runtime.AgentRuntime
-import io.github.sadami3066.sora.runtime.ConversationSummary
-import io.github.sadami3066.sora.runtime.OpenedSession
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
@@ -18,9 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-
-
-
 internal class SessionOpener(
     private val runtime: AgentRuntime,
     private val ioDispatcher: CoroutineDispatcher,
@@ -31,11 +26,10 @@ internal class SessionOpener(
     private val draftFor: (String) -> SessionDraft?,
     private val moveDraft: (String, String) -> Unit,
     private val applySessionModel: (SessionModelSnapshot?) -> Unit,
-    private val localizeTitle: (String) -> String,
-    private val refreshSessions: suspend () -> Unit,
+    private val refreshWorkspaces: suspend () -> Unit,
+    private val syncRemoteBotHistory: suspend (RuntimeWorkspace) -> Boolean = { false },
     private val userFacingError: (String) -> String,
     private val openFailedText: () -> String,
-    private val newChatFailedText: () -> String,
     private val startupFailedText: () -> String,
     private val reloadBusyText: () -> String,
     private val sessionNotReadyText: () -> String,
@@ -53,175 +47,178 @@ internal class SessionOpener(
         jobs[sessionId]?.join()
     }
 
-    fun openConversation(id: String) {
-        val current = state()
-        if (current.conversationId == id && current.historyLoaded) return
-        val summary = (current.conversations + current.archivedConversations).firstOrNull { it.id == id } ?: return
-        switchToSummary(summary)
-    }
-
-    fun openConversationById(id: String) {
-        val known = (state().conversations + state().archivedConversations).firstOrNull { it.id == id }
+    fun selectWorkspace(workspaceId: String, initialInput: String = "") {
+        val known = state().workspaces.firstOrNull { it.id == workspaceId }
         if (known != null) {
-            openConversation(id)
+            switchToBot(known, initialInput)
             return
         }
         scope.launch {
-            val summary = withContext(ioDispatcher) {
-                runtime.allSessions().firstOrNull { it.id == id }
-                    ?: runtime.archivedSessions().firstOrNull { it.id == id }
+            val workspace = withContext(ioDispatcher) {
+                runtime.workspaces().firstOrNull { it.id == workspaceId }
             } ?: return@launch
-            switchToSummary(summary)
+            switchToBot(workspace, initialInput)
         }
     }
 
-    fun newSession(workspaceId: String, initialInput: String = "") {
-        scope.launch {
-            createSession(workspaceId, initialInput)
-        }
+    fun openBotBySessionId(sessionId: String) {
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: return
+        selectWorkspace(botId)
     }
 
-    fun selectWorkspace(workspaceId: String) {
-        scope.launch {
-            val workspaces = withContext(ioDispatcher) { runtime.workspaces() }
-            val workspace = workspaces.firstOrNull { it.id == workspaceId } ?: return@launch
-            update { it.copy(currentWorkspaceId = workspace.id, error = null) }
-            val sessions = withContext(ioDispatcher) { runtime.sessions(workspace.id) }
-            val recent = sessions.firstOrNull()
-            if (recent != null) switchToSummary(recent) else createSession(workspace.id)
-        }
-    }
-
-    fun switchToSummary(summary: ConversationSummary) {
-        latestEpoch += 1
-        val cached = store.peek(summary.id)
-        val draft = draftFor(summary.id)
+    fun switchToBot(workspace: RuntimeWorkspace, initialInput: String = "") {
+        val sessionId = runtime.botSessionId(workspace.id) ?: AgentRuntime.botSessionId(workspace.id)
         val current = state()
-        val workspaceId = current.workspaces.firstOrNull { it.cwd == summary.cwd }?.id ?: current.currentWorkspaceId
-        val title = cached?.title?.takeIf { it.isNotBlank() } ?: localizeTitle(summary.title)
-        onSessionActivated(summary.id)
+        if (
+            current.conversationId == sessionId &&
+            current.currentWorkspaceId == workspace.id &&
+            current.historyLoaded &&
+            current.viewingArchive == null &&
+            initialInput.isEmpty()
+        ) {
+            return
+        }
+        latestEpoch += 1
+        val cached = store.peek(sessionId)
+        val draft = draftFor(sessionId)
+        val title = workspace.name
+        onSessionActivated(sessionId)
         update {
             it.copy(
                 conversation = cached?.copy(
-                    title = if (cached.title.isBlank()) title else cached.title,
+                    title = title,
                     queuedInputs = emptyList(),
                 ) ?: ConversationState(title = title),
-                conversationId = summary.id,
-                conversationCwd = summary.cwd,
-                currentWorkspaceId = workspaceId,
+                conversationId = sessionId,
+                conversationCwd = workspace.cwd,
+                currentWorkspaceId = workspace.id,
+                archivedBotSessions = if (it.currentWorkspaceId == workspace.id) it.archivedBotSessions else emptyList(),
+                viewingArchive = null,
+                viewingArchiveMessages = emptyList(),
                 compacting = false,
                 switchingConversation = cached?.loaded != true,
-                input = draft?.input.orEmpty(),
-                quote = draft?.quote,
-                attachments = draft?.attachments.orEmpty(),
+                input = initialInput.ifEmpty { draft?.input.orEmpty() },
+                quote = if (initialInput.isEmpty()) draft?.quote else null,
+                attachments = if (initialInput.isEmpty()) draft?.attachments.orEmpty() else emptyList(),
                 error = null,
                 importingAttachment = false,
             )
         }
         applySessionModel(cached?.sessionModel)
-        openSession(summary)
+        openBot(workspace, sessionId)
     }
 
-    fun openSession(summary: ConversationSummary) {
-        jobs.remove(summary.id)?.cancel()
+    fun openBot(workspace: RuntimeWorkspace, sessionId: String) {
+        jobs.remove(sessionId)?.cancel()
         val epoch = latestEpoch
         val job = scope.launch {
             try {
-                openMutex.withLock { loadAndApply(summary, epoch) }
+                openMutex.withLock { loadAndApply(workspace, sessionId, epoch) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (state().conversationId == summary.id) {
+                if (state().conversationId == sessionId) {
                     update {
                         it.copy(switchingConversation = false, error = userFacingError(error.message ?: openFailedText()))
                     }
                 }
             } finally {
-                jobs.remove(summary.id)
+                jobs.remove(sessionId)
             }
         }
-        jobs[summary.id] = job
+        jobs[sessionId] = job
     }
 
     suspend fun awaitOpen(sessionId: String) {
         jobs[sessionId]?.join()
     }
 
-    private suspend fun loadAndApply(summary: ConversationSummary, epoch: Int) {
-        withContext(ioDispatcher) { runtime.openSession(summary.filePath, summary.cwd) }
+    private suspend fun loadAndApply(workspace: RuntimeWorkspace, sessionId: String, epoch: Int) {
+        if (workspace.remote != null) {
+            withContext(ioDispatcher) { syncRemoteBotHistory(workspace) }
+        }
+        val opened = withContext(ioDispatcher) { runtime.openBotSession(workspace.id) }
         if (epoch != latestEpoch) return
-        val resolved = store.open(summary.id, localizeTitle(summary.title))
+        val resolved = store.open(opened.sessionId, workspace.name)
+        val archives = withContext(ioDispatcher) {
+            runCatching { runtime.archivedBotSessions(workspace.id) }.getOrDefault(emptyList())
+        }
         if (epoch != latestEpoch) return
-        if (state().conversationId == summary.id) {
+        if (state().currentWorkspaceId == workspace.id) {
             update {
                 it.copy(
                     conversation = resolved,
+                    conversationId = opened.sessionId,
+                    conversationCwd = opened.cwd,
+                    archivedBotSessions = archives,
                     switchingConversation = false,
                     importingAttachment = false,
                 )
             }
             applySessionModel(resolved.sessionModel)
         }
-        refreshSessions()
+        refreshWorkspaces()
     }
 
-    fun createSession(workspaceId: String, initialInput: String = "") {
+    fun resetBot(botId: String, onReset: () -> Unit = {}) {
         scope.launch {
             try {
-                val opened: OpenedSession = withContext(ioDispatcher) { runtime.newSession(workspaceId) }
-                val projectCwd = opened.cwd
-                val resolved = store.open(opened.sessionId)
-                onSessionActivated(opened.sessionId)
-                update {
-                    it.copy(
-                        conversation = resolved,
-                        conversationId = opened.sessionId,
-                        conversationCwd = projectCwd,
-                        currentWorkspaceId = it.workspaces.firstOrNull { workspace -> workspace.cwd == projectCwd }?.id
-                            ?: workspaceId,
-                        compacting = false,
-                        switchingConversation = false,
-                        input = initialInput,
-                        quote = null,
-                        attachments = emptyList(),
-                        error = null,
-                        importingAttachment = false,
-                    )
+                val opened = withContext(ioDispatcher) { runtime.archiveAndResetBot(botId) }
+                val botName = state().workspaces.firstOrNull { it.id == botId }?.name
+                val resolved = store.reopen(opened.sessionId, botName)
+                val archives = withContext(ioDispatcher) {
+                    runCatching { runtime.archivedBotSessions(botId) }.getOrDefault(emptyList())
                 }
-                applySessionModel(resolved.sessionModel)
-                refreshSessions()
+                if (state().currentWorkspaceId == botId) {
+                    onSessionActivated(opened.sessionId)
+                    update {
+                        it.copy(
+                            conversation = resolved,
+                            conversationId = opened.sessionId,
+                            conversationCwd = opened.cwd,
+                            archivedBotSessions = archives,
+                            viewingArchive = null,
+                            viewingArchiveMessages = emptyList(),
+                            input = "",
+                            quote = null,
+                            attachments = emptyList(),
+                            error = null,
+                        )
+                    }
+                    applySessionModel(resolved.sessionModel)
+                }
+                refreshWorkspaces()
+                onReset()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                update { it.copy(error = userFacingError(error.message ?: newChatFailedText())) }
+                update { it.copy(error = userFacingError(error.message ?: openFailedText())) }
             }
         }
     }
 
     suspend fun restoreInitialSession() {
         val workspaces: List<RuntimeWorkspace> = withContext(ioDispatcher) { runtime.workspaces() }
-        val sessions = withContext(ioDispatcher) {
-            workspaces.flatMap { workspace -> runtime.sessions(workspace.id) }
-        }
-        val preferred = preferredSessionId()?.let { id -> sessions.firstOrNull { it.id == id } }
-        val recent = preferred ?: sessions.maxByOrNull { it.updatedAt }
         val home = workspaces.firstOrNull { it.isHome } ?: workspaces.firstOrNull()
         if (home == null) {
             update { it.copy(ready = true, conversation = it.conversation.copy(loaded = true), error = startupFailedText()) }
             return
         }
-        val workspace = recent?.let { summary -> workspaces.firstOrNull { it.cwd == summary.cwd } } ?: home
+        val preferredBotId = preferredSessionId()?.let { id ->
+            runtime.botIdForSession(id) ?: AgentRuntime.parseBotSessionId(id)
+        }
+        val target = preferredBotId?.let { botId -> workspaces.firstOrNull { it.id == botId } } ?: home
         update {
             it.copy(
                 ready = true,
                 workspaces = workspaces,
-                currentWorkspaceId = workspace.id,
-                conversationCwd = recent?.cwd ?: home.cwd,
-                conversations = sessions.map { session -> session.copy(title = localizeTitle(session.title)) },
-                conversation = it.conversation.copy(loaded = recent != null),
+                currentWorkspaceId = target.id,
+                conversationCwd = target.cwd,
             )
         }
-        if (recent != null) switchToSummary(recent) else createSession(workspace.id)
+        switchToBot(target)
     }
 
     suspend fun reloadSession(): Result<Unit> {
@@ -230,6 +227,10 @@ internal class SessionOpener(
         val sessionId = current.conversationId ?: return Result.failure(IllegalStateException(sessionNotReadyText()))
         update { it.copy(reloading = true) }
         return try {
+            val bot = current.workspaces.firstOrNull { it.id == current.currentWorkspaceId }
+            if (bot?.remote != null) {
+                withContext(ioDispatcher) { syncRemoteBotHistory(bot) }
+            }
             val reopenedId = withContext(ioDispatcher) { runtime.reloadSession(sessionId) }
             if (reopenedId != sessionId) {
                 moveDraft(sessionId, reopenedId)
@@ -245,7 +246,7 @@ internal class SessionOpener(
                 }
                 applySessionModel(resolved?.sessionModel)
             } else {
-                val resolved = store.reopen(sessionId)
+                val resolved = store.reopen(sessionId, bot?.name)
                 update {
                     it.copy(
                         conversation = resolved,

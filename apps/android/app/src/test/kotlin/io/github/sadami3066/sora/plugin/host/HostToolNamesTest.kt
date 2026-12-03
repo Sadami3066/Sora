@@ -20,8 +20,8 @@ import io.github.sadami3066.sora.runtime.memory.memoryTools
 import io.github.sadami3066.sora.runtime.miniappDataTool
 import io.github.sadami3066.sora.runtime.miniappTools
 import io.github.sadami3066.sora.runtime.presentTool
-import io.github.sadami3066.sora.runtime.superagent.WorkerOrchestrationGateway
-import io.github.sadami3066.sora.runtime.superagent.workerOrchestrationTool
+import io.github.sadami3066.sora.runtime.superagent.BotOrchestrationGateway
+import io.github.sadami3066.sora.runtime.superagent.botOrchestrationTool
 import io.github.sadami3066.sora.runtime.systemShellTool
 import io.github.sadami3066.sora.runtime.timerTools
 import io.github.sadami3066.sora.runtime.todoWriteTool
@@ -60,7 +60,7 @@ class HostToolNamesTest {
         "web_search", "web_fetch", "calendar", "virtual_screen",
         "screen_status", "screen_observe", "screen_screenshot", "screen_tap", "screen_swipe",
         "screen_scroll", "screen_type", "screen_key", "screen_wait", "screen_list_apps", "screen_launch", "screen_batch",
-        "worker",
+        "bot",
         "tool_search", "tool_execute",
         "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
     )
@@ -123,7 +123,7 @@ class HostToolNamesTest {
                 arrangeTools(noopProxy<ArrangeCalendarGateway>()),
                 screenTools(noopProxy<ScreenController>(), File(root, "shots")),
                 virtualScreenTools(noopProxy<VirtualScreenAccess>()),
-                listOf(workerOrchestrationTool(noopProxy<WorkerOrchestrationGateway>())),
+                listOf(botOrchestrationTool(noopProxy<BotOrchestrationGateway>())),
             ).flatten()
             val context = AppToolContext(
                 questionCenter = QuestionCenter(),

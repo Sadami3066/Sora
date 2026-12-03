@@ -44,7 +44,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.CHAT_FONT_SCALE_MAX
 import io.github.sadami3066.sora.data.CHAT_FONT_SCALE_MIN
 import io.github.sadami3066.sora.data.OverlayEntryMode
@@ -297,11 +296,9 @@ internal fun AppearanceStep(
 
 @Composable
 internal fun ModeStep(
-    appMode: AppMode,
     processDetail: ProcessDetail,
     sendWhileRunning: SendWhileRunning,
     chatFontScale: Float,
-    onSelectAppMode: (AppMode) -> Unit,
     onSelectProcessDetail: (ProcessDetail) -> Unit,
     onSelectSendWhileRunning: (SendWhileRunning) -> Unit,
     onChatFontScaleChange: (Float) -> Unit,
@@ -327,38 +324,10 @@ internal fun ModeStep(
     ) {
         Spacer(Modifier.height(DdSpacing.Sm))
         StepHeading(
-            title = stringResource(R.string.onboarding_mode_title),
+            title = stringResource(R.string.onboarding_chat_prefs_section),
             subtitle = stringResource(R.string.onboarding_mode_subtitle),
         )
         Spacer(Modifier.height(DdSpacing.Xxl))
-        FieldLabel(text = stringResource(R.string.onboarding_mode_section))
-        Spacer(Modifier.height(DdSpacing.Sm))
-        OnboardingCard {
-            val normalSelected = appMode == AppMode.NORMAL
-            DdListRow(
-                title = stringResource(R.string.onboarding_mode_normal_title),
-                subtitle = stringResource(R.string.onboarding_mode_normal_body),
-                subtitleMaxLines = 2,
-                onClick = { onSelectAppMode(AppMode.NORMAL) },
-                modifier = Modifier
-                    .testTag("onboarding_mode_normal")
-                    .semantics { selected = normalSelected },
-                trailing = { RadioMark(checked = normalSelected) },
-            )
-            DdHairline()
-            val superSelected = appMode == AppMode.SUPER
-            DdListRow(
-                title = stringResource(R.string.onboarding_mode_super_title),
-                subtitle = stringResource(R.string.onboarding_mode_super_body),
-                subtitleMaxLines = 2,
-                onClick = { onSelectAppMode(AppMode.SUPER) },
-                modifier = Modifier
-                    .testTag("onboarding_mode_super")
-                    .semantics { selected = superSelected },
-                trailing = { RadioMark(checked = superSelected) },
-            )
-        }
-        Spacer(Modifier.height(DdSpacing.Xl))
         FieldLabel(text = stringResource(R.string.onboarding_chat_prefs_section))
         Spacer(Modifier.height(DdSpacing.Sm))
         OnboardingCard {

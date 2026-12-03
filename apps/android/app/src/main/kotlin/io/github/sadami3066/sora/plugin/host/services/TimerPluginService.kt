@@ -7,7 +7,9 @@ import io.github.sadami3066.sora.plugin.api.TimerTrigger as PluginTrigger
 import io.github.sadami3066.sora.plugin.api.TimerTriggerKind
 import io.github.sadami3066.sora.plugin.api.timerCron
 import io.github.sadami3066.sora.plugin.api.timerOnce
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ConversationQueries
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.Timer
 import io.github.sadami3066.sora.runtime.TimerService as RuntimeTimerService
 import io.github.sadami3066.sora.runtime.TimerTrigger as RuntimeTrigger
@@ -22,18 +24,25 @@ internal class TimerPluginService(
     private val activeSessionId: StateFlow<String?>?,
 ) : TimerService {
     override suspend fun schedule(request: TimerRequest): TimerInfo? {
-        val sessionId = request.sessionId ?: activeSessionId?.value
+        val requested = request.sessionId ?: activeSessionId?.value
             ?: throw IllegalStateException("no active session; pass sessionId explicitly")
-        val summary = sessions?.allSessions()?.firstOrNull { it.id == sessionId }
-            ?: throw IllegalStateException("session not found: $sessionId")
+        val targetBotId = when (requested) {
+            SuperRuntime.SUPER_THREAD_SESSION_ID, SuperRuntime.SORA_TIMER_TARGET -> SuperRuntime.SORA_TIMER_TARGET
+            else -> {
+                val botId = sessions?.botIdForSession(requested)
+                    ?: AgentRuntime.parseBotSessionId(requested)
+                    ?: requested
+                val bot = sessions?.workspaces()?.firstOrNull { it.id == botId && it.remote == null }
+                    ?: throw IllegalStateException("bot not found: $requested")
+                bot.id
+            }
+        }
         val created = timers.create(
             name = request.name,
             prompt = request.prompt,
             trigger = request.trigger.toRuntimeTrigger(),
             enabled = request.enabled,
-            sessionId = sessionId,
-            sessionFile = summary.filePath,
-            cwd = summary.cwd,
+            targetBotId = targetBotId,
         )
         return created.toPluginInfo()
     }
@@ -61,7 +70,11 @@ internal class TimerPluginService(
         name = name,
         prompt = prompt,
         trigger = trigger.toPluginTrigger(),
-        sessionId = sessionId,
+        sessionId = if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+            SuperRuntime.SUPER_THREAD_SESSION_ID
+        } else {
+            AgentRuntime.botSessionId(targetBotId)
+        },
         enabled = enabled,
         nextRunAt = nextRunAt,
         lastError = lastError?.name,

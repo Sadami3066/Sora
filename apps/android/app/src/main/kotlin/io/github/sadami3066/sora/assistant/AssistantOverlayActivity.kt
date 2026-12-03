@@ -25,10 +25,10 @@ import io.github.sadami3066.sora.conversation.ConversationState
 import io.github.sadami3066.sora.core.AssistantEntry
 import io.github.sadami3066.sora.service.Diagnostics
 import io.github.sadami3066.sora.core.resolveAttachmentRoot
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.LanguagePreferences
 import io.github.sadami3066.sora.data.OverlayEntryMode
 import io.github.sadami3066.sora.data.UiPreferences
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
@@ -92,10 +92,8 @@ class AssistantOverlayActivity : ComponentActivity() {
                 initialValue = null,
             )
             val prefs = uiPreferences
-            val isSuperOverlay = prefs?.appMode == AppMode.SUPER &&
-                (requestedSessionId == null ||
-                    requestedSessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ||
-                    requestedSessionId?.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) == true)
+            val isSuperOverlay = requestedSessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ||
+                (requestedSessionId == null && prefs?.isSoraActive == true)
             val controller = remember {
                 AssistantOverlayController(
                     runtime = graph.host,
@@ -173,9 +171,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                         name = superTitle,
                         cwd = superRouterWorkspace.absolutePath,
                     )
-                    val targetSessionId = requestedSessionId?.takeIf {
-                        it.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)
-                    } ?: SuperRuntime.SUPER_THREAD_SESSION_ID
+                    val targetSessionId = SuperRuntime.SUPER_THREAD_SESSION_ID
                     val overlayError = when {
                         !thread.ready && thread.error != null -> AssistantOverlayError.StartFailed
                         superUiState.draft.localError == chatUiStrings.maxAttachments ->
@@ -202,7 +198,6 @@ class AssistantOverlayActivity : ComponentActivity() {
                         conversationCwd = superRouterWorkspace.absolutePath,
                         workspaceId = SuperRuntime.SUPER_THREAD_SESSION_ID,
                         workspaces = listOf(ws),
-                        allSessions = emptyList(),
                         providers = superProviders,
                         modelConfigured = threadConfigured,
                         providerId = if (threadConfigured) thread.providerId else "",
@@ -218,17 +213,15 @@ class AssistantOverlayActivity : ComponentActivity() {
                 }
             }
             val pendingQuestions by graph.questionCenter.pending.collectAsStateWithLifecycle()
-            val sessionQuestions = remember(isSuperOverlay, pendingQuestions, state.sessionId, superUiState) {
+            val pendingBotQuestions by graph.superRuntime.pendingBotQuestions.collectAsStateWithLifecycle()
+            val sessionQuestions = remember(isSuperOverlay, pendingQuestions, pendingBotQuestions, state.sessionId, superUiState) {
                 if (!isSuperOverlay) {
                     pendingQuestions.filter { it.sessionId == state.sessionId }
                 } else {
                     val superQ = superUiState.thread.pendingQuestion?.copy(
                         sessionId = SuperRuntime.SUPER_THREAD_SESSION_ID,
                     )
-                    val workerQs = superUiState.pendingWorkerApprovals.map { (worker, q) ->
-                        q.copy(sessionId = NotificationCenter.workerSessionTarget(worker.workerId))
-                    }
-                    listOfNotNull(superQ) + workerQs
+                    listOfNotNull(superQ) + pendingBotQuestions
                 }
             }
             val context = LocalContext.current
@@ -349,12 +342,26 @@ class AssistantOverlayActivity : ComponentActivity() {
                                     superChatViewModel.answerSuperQuestion(pending.requestId, answers)
                                 }
 
-                                pending.sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                                    val workerId = pending.sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX)
-                                    superChatViewModel.answerWorkerQuestion(workerId, pending.requestId, answers)
+                                pendingQuestions.any { it.requestId == pending.requestId } -> {
+                                    graph.questionCenter.answer(pending.requestId, answers)
                                 }
 
-                                else -> graph.questionCenter.answer(pending.requestId, answers)
+                                else -> {
+                                    val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull {
+                                        it.pendingQuestion?.requestId == pending.requestId ||
+                                            it.botRef == pending.sessionId ||
+                                            AgentRuntime.botSessionId(it.botId) == pending.sessionId
+                                    }
+                                    if (dispatch != null) {
+                                        scope.launch {
+                                            runCatching {
+                                                graph.superRuntime.answerBotQuestion(dispatch.botRef, pending.requestId, answers)
+                                            }
+                                        }
+                                    } else {
+                                        graph.questionCenter.answer(pending.requestId, answers)
+                                    }
+                                }
                             }
                         },
                         onOpenPreview = { attachment ->
@@ -375,8 +382,8 @@ class AssistantOverlayActivity : ComponentActivity() {
                         onOpenFile = openFile,
                         onShareFile = shareFile,
                         onOpenMiniapp = { state.sessionId?.let(::openInApp) },
-                        onOpenSession = controller::openSession,
-                        onNewSessionInWorkspace = { workspaceId -> controller.newSession(workspaceId) },
+                        onSelectBot = controller::selectBot,
+                        onResetBot = controller::resetBot,
                         onRefreshLists = controller::refreshLists,
                         onSelectProvider = { providerId ->
                             if (isSuperOverlay) superChatViewModel.setProvider(providerId) else controller.selectProvider(providerId)
@@ -447,8 +454,7 @@ class AssistantOverlayActivity : ComponentActivity() {
         requestedSessionId = sessionId
         if (sessionId == null) return
         graph.activeSessionId.value = sessionId
-        val isSuperTarget = sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ||
-            sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)
+        val isSuperTarget = sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID
         if (!isSuperTarget) {
             controller?.openSession(sessionId)
         }
@@ -462,8 +468,7 @@ class AssistantOverlayActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         val superSession = requestedSessionId?.takeIf {
-            it == SuperRuntime.SUPER_THREAD_SESSION_ID ||
-                it.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)
+            it == SuperRuntime.SUPER_THREAD_SESSION_ID
         }
         val toSave = superSession ?: controller?.state?.value?.sessionId
         toSave?.let { outState.putString(STATE_SESSION_ID, it) }

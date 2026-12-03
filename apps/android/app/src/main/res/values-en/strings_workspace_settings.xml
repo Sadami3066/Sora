@@ -33,4 +33,7 @@
     <string name="agents_doc_discard_confirm">Discard</string>
     <string name="remote_capabilities_load_failed">Could not load capabilities. Try again.</string>
     <string name="remote_capabilities_save_failed">Save failed. Try again.</string>
+    <string name="bot_super_dispatch_enabled">Allow Sora dispatch</string>
+    <string name="bot_super_dispatch_desc">Allow Sora to dispatch tasks directly to this Bot</string>
+    <string name="bot_archives_view">View archives</string>
 </resources>

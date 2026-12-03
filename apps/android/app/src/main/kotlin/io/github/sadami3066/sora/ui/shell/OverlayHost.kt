@@ -1,8 +1,5 @@
 package io.github.sadami3066.sora.ui.shell
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
@@ -48,62 +45,52 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import io.github.sadami3066.sora.data.AppMode
+import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.data.AttachmentRef
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_DEFAULT
-import io.github.sadami3066.sora.data.relay.RemoteSessionSummaryDto
 import io.github.sadami3066.sora.design.DdMotion
 import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdText
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdMotionEnabled
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.launch
+import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.plugin.api.PluginPagePresentation
 import io.github.sadami3066.sora.plugin.host.services.PluginPageRequest
-import io.github.sadami3066.sora.R
-import io.github.sadami3066.sora.ui.plugins.PluginPageHost
-import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.BotBlueprint
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
 import io.github.sadami3066.sora.runtime.JobSnapshot
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SessionUsage
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.ui.RemoteDrawerState
 import io.github.sadami3066.sora.ui.SoraDrawer
 import io.github.sadami3066.sora.ui.common.chat.AttachmentPreviewDialog
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.chat.UsageSheet
 import io.github.sadami3066.sora.ui.jobs.JobsSheet
 import io.github.sadami3066.sora.ui.navigation.AppDestination
+import io.github.sadami3066.sora.ui.plugins.PluginPageHost
+import io.github.sadami3066.sora.ui.workspaces.ArchiveAndResetBotDialog
 import io.github.sadami3066.sora.ui.workspaces.DeleteWorkspaceDialog
-import io.github.sadami3066.sora.ui.workspaces.RemoteHostTarget
-import io.github.sadami3066.sora.ui.workspaces.WorkspaceCreateDialog
 import io.github.sadami3066.sora.ui.workspaces.WorkspaceNameDialog
 import java.io.File
-
-
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 sealed interface ShellOverlay {
-    data class WorkspaceCreate(
-        val existingNames: List<String>,
-        val privateDirectory: String,
-        val remoteTargets: List<RemoteHostTarget> = emptyList(),
-        val remoteBotNamesByDevice: Map<String, List<String>> = emptyMap(),
-        val initialTargetDeviceId: String? = null,
-        val submitting: Boolean = false,
-        val remoteError: String? = null,
-    ) : ShellOverlay
     data class WorkspaceRename(val workspaceId: String, val initial: String, val existingNames: List<String>) : ShellOverlay
     data class WorkspaceDelete(
         val workspaceId: String,
         val name: String,
-        val sessionCount: Int,
+        val isRemote: Boolean = false,
+        val submitting: Boolean = false,
+        val errorMessage: String? = null,
+    ) : ShellOverlay
+    data class BotReset(
+        val botId: String,
+        val botName: String,
         val isRemote: Boolean = false,
         val submitting: Boolean = false,
         val errorMessage: String? = null,
@@ -119,9 +106,9 @@ sealed interface ShellOverlay {
 
 data class ShellOverlayState(
     val pluginPage: PluginPageRequest? = null,
-    val workspaceCreate: ShellOverlay.WorkspaceCreate? = null,
     val workspaceRename: ShellOverlay.WorkspaceRename? = null,
     val workspaceDelete: ShellOverlay.WorkspaceDelete? = null,
+    val botReset: ShellOverlay.BotReset? = null,
     val attachmentPreview: ShellOverlay.AttachmentPreview? = null,
     val usage: ShellOverlay.Usage? = null,
     val jobs: ShellOverlay.Jobs? = null,
@@ -129,10 +116,9 @@ data class ShellOverlayState(
 
 data class ShellOverlayActions(
     val onDismissPluginPage: () -> Unit,
-    val onConfirmWorkspaceCreate: (String, String?, Bitmap?, String?) -> Unit, val onDismissWorkspaceCreate: () -> Unit,
-    val onConfirmWorkspaceCreateRemote: (RemoteHostTarget, String, Bitmap?, String?) -> Unit = { _, _, _, _ -> },
     val onConfirmWorkspaceRename: (String) -> Unit, val onDismissWorkspaceRename: () -> Unit,
     val onConfirmWorkspaceDelete: () -> Unit, val onDismissWorkspaceDelete: () -> Unit,
+    val onConfirmBotReset: () -> Unit = {}, val onDismissBotReset: () -> Unit = {},
     val onDismissAttachmentPreview: () -> Unit, val onShareAttachmentPreview: () -> Unit,
     val onExportAttachmentPreview: () -> Unit,
     val onDismissUsage: () -> Unit,
@@ -144,65 +130,56 @@ data class ShellOverlayActions(
 
 data class ShellDrawerState(
     val open: Boolean,
-    val sessions: List<ConversationSummary>,
     val workspaces: List<RuntimeWorkspace>,
     val activeWorkspaceId: String,
-    val activeSessionId: String?,
-    val activeRemoteSessionId: String? = null,
-    val pinnedWorkspaceIds: Set<String>, val expandedWorkspaceIds: Set<String>,
-    val busySessionIds: Set<String>,
-    val timerSessionIds: Set<String>,
-    val jobSessionIds: Set<String>,
-    val userName: String,
+    val isSoraActive: Boolean = false,
+    val superBusy: Boolean = false,
+    val activeDispatches: List<BotDispatchRecord> = emptyList(),
+    val superBlueprints: List<BotBlueprint> = emptyList(),
+    val pinnedWorkspaceIds: Set<String> = emptySet(),
+    val busyBotIds: Set<String> = emptySet(),
+    val timerBotIds: Set<String> = emptySet(),
+    val jobBotIds: Set<String> = emptySet(),
+    val userName: String = "",
     val avatar: ImageBitmap? = null,
     val hasUpdate: Boolean = false,
-    val remoteDrawerStates: Map<String, RemoteDrawerState> = emptyMap(),
     val relayOnline: Boolean = true,
     val remoteBotManageWorkspaceIds: Set<String> = emptySet(),
-    val remoteSessionManageWorkspaceIds: Set<String> = emptySet(),
     val remoteFilesWorkspaceIds: Set<String> = emptySet(),
     val remoteControlsWorkspaceIds: Set<String> = emptySet(),
     val remoteCapabilitiesWorkspaceIds: Set<String> = emptySet(),
-    val remoteShowArchivedWorkspaceIds: Set<String> = emptySet(),
     val canCreateRemoteBotDeviceIds: Set<String> = emptySet(),
-    val appMode: AppMode = AppMode.NORMAL,
-    val superWorkers: List<WorkerRunRecord> = emptyList(),
-    val superBlueprints: List<BotBlueprint> = emptyList(),
-    val superSelfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
-    val activeWorkerId: String? = null,
     val userSubtitle: String = "",
 )
+
 data class ShellDrawerActions(
-    val onNavigate: (AppDestination) -> Unit, val onDismiss: () -> Unit, val onOpen: () -> Unit = {},
-    val onCreateWorkspace: () -> Unit, val onCreateWorkspaceForDevice: (String) -> Unit = {},
-    val onToggleWorkspaceExpanded: (String) -> Unit,
-    val onToggleWorkspacePinned: (String) -> Unit, val onNewSessionInWorkspace: (String) -> Unit,
-    val onWorkspaceSettings: (String) -> Unit, val onRenameWorkspace: (String) -> Unit,
-    val onDeleteWorkspace: (String) -> Unit, val onConversation: (String) -> Unit,
-    val onRename: (String, String) -> Unit, val onSetPinned: (String, Boolean) -> Unit,
-    val onSetArchived: (String, Boolean) -> Unit, val onDelete: (String) -> Unit,
-    val onSettings: () -> Unit,
-    val onOpenRemoteSession: (RuntimeWorkspace, RemoteSessionSummaryDto) -> Unit = { _, _ -> },
-    val onRetryRemoteSessions: (RuntimeWorkspace) -> Unit = {},
-    val onOpenRemoteFiles: (RuntimeWorkspace) -> Unit = {},
-    val onToggleRemoteShowArchived: (RuntimeWorkspace) -> Unit = {},
-    val onRenameRemoteSession: (RuntimeWorkspace, RemoteSessionSummaryDto, String) -> Unit = { _, _, _ -> },
-    val onSetRemoteSessionPinned: (RuntimeWorkspace, RemoteSessionSummaryDto, Boolean) -> Unit = { _, _, _ -> },
-    val onSetRemoteSessionArchived: (RuntimeWorkspace, RemoteSessionSummaryDto, Boolean) -> Unit = { _, _, _ -> },
-    val onDeleteRemoteSession: (RuntimeWorkspace, RemoteSessionSummaryDto) -> Unit = { _, _ -> },
-    val onToggleAppMode: () -> Unit = {},
+    val onNavigate: (AppDestination) -> Unit,
+    val onDismiss: () -> Unit,
+    val onOpen: () -> Unit = {},
+    val onSelectSora: () -> Unit = {},
     val onOpenSuperTeam: () -> Unit = {},
-    val onOpenWorkerMonitor: (String) -> Unit = {},
-    val onDeleteWorker: (String) -> Unit = {},
+    val onOpenDispatchedBot: (botId: String, deviceId: String) -> Unit = { _, _ -> },
+    val onSelectBot: (String) -> Unit = {},
+    val onResetBot: (String) -> Unit = {},
+    val onCreateWorkspace: () -> Unit = {},
+    val onCreateWorkspaceForDevice: (String) -> Unit = {},
+    val onToggleWorkspacePinned: (String) -> Unit = {},
+    val onWorkspaceSettings: (String) -> Unit = {},
+    val onRenameWorkspace: (String) -> Unit = {},
+    val onDeleteWorkspace: (String) -> Unit = {},
+    val onOpenRemoteFiles: (RuntimeWorkspace) -> Unit = {},
+    val onSettings: () -> Unit = {},
 )
+
 fun resolveOverlays(state: ShellOverlayState): List<ShellOverlay> = buildList {
-    state.workspaceCreate?.let(::add)
     state.workspaceRename?.let(::add)
     state.workspaceDelete?.let(::add)
+    state.botReset?.let(::add)
     state.attachmentPreview?.let(::add)
     state.usage?.let(::add)
     state.jobs?.let(::add)
 }
+
 fun resolveOverlay(state: ShellOverlayState): ShellOverlay? = resolveOverlays(state).lastOrNull()
 
 @Composable
@@ -222,19 +199,6 @@ internal fun OverlayHost(
     resolveOverlays(overlays).forEach { overlay ->
         key(overlay::class) {
             when (overlay) {
-                is ShellOverlay.WorkspaceCreate -> WorkspaceCreateDialog(
-                    existingNames = overlay.existingNames,
-                    privateDirectory = overlay.privateDirectory,
-                    remoteTargets = overlay.remoteTargets,
-                    remoteBotNamesByDevice = overlay.remoteBotNamesByDevice,
-                    initialTargetDeviceId = overlay.initialTargetDeviceId,
-                    submitting = overlay.submitting,
-                    remoteError = overlay.remoteError,
-                    onConfirm = overlayActions.onConfirmWorkspaceCreate,
-                    onConfirmRemote = overlayActions.onConfirmWorkspaceCreateRemote,
-                    onDismiss = overlayActions.onDismissWorkspaceCreate,
-                )
-
                 is ShellOverlay.WorkspaceRename -> WorkspaceNameDialog(
                     initial = overlay.initial, existingNames = overlay.existingNames,
                     onConfirm = overlayActions.onConfirmWorkspaceRename,
@@ -243,12 +207,19 @@ internal fun OverlayHost(
 
                 is ShellOverlay.WorkspaceDelete -> DeleteWorkspaceDialog(
                     name = overlay.name,
-                    sessionCount = overlay.sessionCount,
                     isRemote = overlay.isRemote,
                     submitting = overlay.submitting,
                     errorMessage = overlay.errorMessage,
                     onConfirm = overlayActions.onConfirmWorkspaceDelete,
                     onDismiss = overlayActions.onDismissWorkspaceDelete,
+                )
+
+                is ShellOverlay.BotReset -> ArchiveAndResetBotDialog(
+                    botName = overlay.botName,
+                    submitting = overlay.submitting,
+                    errorMessage = overlay.errorMessage,
+                    onConfirm = overlayActions.onConfirmBotReset,
+                    onDismiss = overlayActions.onDismissBotReset,
                 )
 
                 is ShellOverlay.AttachmentPreview -> AttachmentPreviewDialog(
@@ -273,7 +244,6 @@ internal fun OverlayHost(
                     onClearSettled = overlayActions.onClearSettledJobs,
                     onDismiss = overlayActions.onDismissJobs,
                 )
-
             }
         }
     }
@@ -554,29 +524,20 @@ private fun ShellDrawerHost(
                 .pointerInput(Unit) { detectTapGestures {} },
         ) {
             SoraDrawer(
-                sessions = state.sessions,
                 workspaces = state.workspaces,
                 activeWorkspaceId = state.activeWorkspaceId,
-                activeSessionId = state.activeSessionId,
-                activeRemoteSessionId = state.activeRemoteSessionId,
+                isSoraActive = state.isSoraActive,
                 pinnedWorkspaceIds = state.pinnedWorkspaceIds,
-                expandedWorkspaceIds = state.expandedWorkspaceIds,
-                busySessionIds = state.busySessionIds,
-                timerSessionIds = state.timerSessionIds,
-                jobSessionIds = state.jobSessionIds,
+                busyBotIds = state.busyBotIds,
+                timerBotIds = state.timerBotIds,
+                jobBotIds = state.jobBotIds,
                 userName = state.userName,
                 avatar = state.avatar,
-                hasUpdate = state.hasUpdate,
-                remoteDrawerStates = state.remoteDrawerStates,
-                relayOnline = state.relayOnline,
-                remoteBotManageWorkspaceIds = state.remoteBotManageWorkspaceIds,
-                remoteSessionManageWorkspaceIds = state.remoteSessionManageWorkspaceIds,
-                remoteFilesWorkspaceIds = state.remoteFilesWorkspaceIds,
-                remoteControlsWorkspaceIds = state.remoteControlsWorkspaceIds,
-                remoteCapabilitiesWorkspaceIds = state.remoteCapabilitiesWorkspaceIds,
-                remoteShowArchivedWorkspaceIds = state.remoteShowArchivedWorkspaceIds,
-                canCreateRemoteBotDeviceIds = state.canCreateRemoteBotDeviceIds,
-                onOpenSearch = { actions.onNavigate(AppDestination.Search) },
+                onSelectSora = actions.onSelectSora,
+                onOpenSuperTeam = actions.onOpenSuperTeam,
+                onOpenDispatchedBot = actions.onOpenDispatchedBot,
+                onSelectBot = actions.onSelectBot,
+                onResetBot = actions.onResetBot,
                 onOpenMiniapp = { actions.onNavigate(AppDestination.Miniapp) },
                 onOpenSkills = { actions.onNavigate(AppDestination.Skills) },
                 onOpenMcp = { actions.onNavigate(AppDestination.Mcp) },
@@ -586,36 +547,23 @@ private fun ShellDrawerHost(
                 onOpenRelay = { actions.onNavigate(AppDestination.Relay) },
                 onCreateWorkspace = actions.onCreateWorkspace,
                 onCreateWorkspaceForDevice = actions.onCreateWorkspaceForDevice,
-                onToggleWorkspaceExpanded = actions.onToggleWorkspaceExpanded,
                 onToggleWorkspacePinned = actions.onToggleWorkspacePinned,
-                onNewSessionInWorkspace = actions.onNewSessionInWorkspace,
                 onWorkspaceSettings = actions.onWorkspaceSettings,
                 onRenameWorkspace = actions.onRenameWorkspace,
                 onDeleteWorkspace = actions.onDeleteWorkspace,
-                onConversation = actions.onConversation,
-                onRename = actions.onRename,
-                onSetPinned = actions.onSetPinned,
-                onSetArchived = actions.onSetArchived,
-                onDelete = actions.onDelete,
                 onSettings = actions.onSettings,
-                onOpenRemoteSession = actions.onOpenRemoteSession,
-                onRetryRemoteSessions = actions.onRetryRemoteSessions,
+                hasUpdate = state.hasUpdate,
+                relayOnline = state.relayOnline,
+                remoteBotManageWorkspaceIds = state.remoteBotManageWorkspaceIds,
+                remoteFilesWorkspaceIds = state.remoteFilesWorkspaceIds,
+                remoteControlsWorkspaceIds = state.remoteControlsWorkspaceIds,
+                remoteCapabilitiesWorkspaceIds = state.remoteCapabilitiesWorkspaceIds,
+                canCreateRemoteBotDeviceIds = state.canCreateRemoteBotDeviceIds,
                 onOpenRemoteFiles = actions.onOpenRemoteFiles,
-                onToggleRemoteShowArchived = actions.onToggleRemoteShowArchived,
-                onRenameRemoteSession = actions.onRenameRemoteSession,
-                onSetRemoteSessionPinned = actions.onSetRemoteSessionPinned,
-                onSetRemoteSessionArchived = actions.onSetRemoteSessionArchived,
-                onDeleteRemoteSession = actions.onDeleteRemoteSession,
-                appMode = state.appMode,
-                superWorkers = state.superWorkers,
+                superBusy = state.superBusy,
+                activeDispatches = state.activeDispatches,
                 superBlueprints = state.superBlueprints,
-                superSelfDeviceId = state.superSelfDeviceId,
-                activeWorkerId = state.activeWorkerId,
                 userSubtitle = state.userSubtitle,
-                onToggleAppMode = actions.onToggleAppMode,
-                onOpenSuperTeam = actions.onOpenSuperTeam,
-                onOpenWorkerMonitor = actions.onOpenWorkerMonitor,
-                onDeleteWorker = actions.onDeleteWorker,
             )
         }
     }

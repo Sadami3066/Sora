@@ -12,9 +12,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayHostTest {
-    private val workspaceCreate = ShellOverlay.WorkspaceCreate(listOf("home"), "/data/workspaces")
     private val workspaceRename = ShellOverlay.WorkspaceRename("w1", "home", listOf("home"))
-    private val workspaceDelete = ShellOverlay.WorkspaceDelete("w1", "home", 2)
+    private val workspaceDelete = ShellOverlay.WorkspaceDelete("w1", "home")
+    private val botReset = ShellOverlay.BotReset("w1", "home")
     private val attachment = ShellOverlay.AttachmentPreview(
         AttachmentRef("a1", "a.png", "image/png", 1L, "a.png", AttachmentKind.IMAGE), File("a.png"),
     )
@@ -23,9 +23,9 @@ class OverlayHostTest {
         listOf(JobSnapshot("j1", "s1", "label", "cmd", JobStatus.RUNNING, 0L)), "j1", "out",
     )
     private val all = ShellOverlayState(
-        workspaceCreate = workspaceCreate,
         workspaceRename = workspaceRename,
         workspaceDelete = workspaceDelete,
+        botReset = botReset,
         attachmentPreview = attachment,
         usage = usage,
         jobs = jobs,
@@ -40,7 +40,7 @@ class OverlayHostTest {
     @Test
     fun allOverlaysResolveInCompositionOrder() {
         val expected = listOf(
-            workspaceCreate, workspaceRename, workspaceDelete,
+            workspaceRename, workspaceDelete, botReset,
             attachment, usage, jobs,
         )
         assertEquals(expected, resolveOverlays(all))
@@ -62,11 +62,11 @@ class OverlayHostTest {
     @Test
     fun lowerPriorityOverlaysStayRenderedUnderTopmost() {
         val state = ShellOverlayState(
-            workspaceCreate = ShellOverlay.WorkspaceCreate(emptyList(), "/data/workspaces"),
+            botReset = botReset,
             usage = usage,
         )
         assertEquals(
-            listOf(ShellOverlay.WorkspaceCreate(emptyList(), "/data/workspaces"), usage),
+            listOf(botReset, usage),
             resolveOverlays(state),
         )
         assertEquals(usage, resolveOverlay(state))

@@ -1,7 +1,5 @@
 package io.github.sadami3066.sora.ui
 
-import io.github.sadami3066.sora.data.relay.RemoteSessionSummaryDto
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import org.junit.Assert.assertEquals
@@ -16,6 +14,7 @@ class RemoteDrawerEntriesTest {
         remote = RemoteBotRef(
             deviceId = "dev-1",
             deviceName = "Backup Phone",
+            devicePlatform = "android",
             botId = "bot-1",
             botName = "Helper Bot",
             online = true,
@@ -23,64 +22,37 @@ class RemoteDrawerEntriesTest {
     )
 
     @Test
-    fun rendersRemoteSessionsUpgradeNoticesAndLoadingState() {
-        val loadingEntries = buildDrawerEntries(
+    fun relayOfflineForcesRemoteGroupsOfflineAndSuppressesCreateButton() {
+        val entries = buildDrawerEntries(
             workspaces = listOf(remoteWorkspace),
-            sessionsByCwd = emptyMap(),
-            expandedWorkspaceIds = setOf(remoteWorkspace.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            remoteDrawerStates = mapOf(remoteWorkspace.id to RemoteDrawerState(status = RemoteDrawerStatus.Loading)),
+            relayOnline = false,
+            canCreateRemoteBotDeviceIds = setOf("dev-1"),
         )
-        assertTrue(loadingEntries.any { it is DrawerEntry.RemoteLoading })
 
-        val upgradeEntries = buildDrawerEntries(
-            workspaces = listOf(remoteWorkspace),
-            sessionsByCwd = emptyMap(),
-            expandedWorkspaceIds = setOf(remoteWorkspace.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            remoteDrawerStates = mapOf(
-                remoteWorkspace.id to RemoteDrawerState(status = RemoteDrawerStatus.RelayUpgradeRequired),
-            ),
-        )
-        val notice = upgradeEntries.filterIsInstance<DrawerEntry.RemoteNotice>().single()
-        assertEquals(RemoteDrawerStatus.RelayUpgradeRequired, notice.status)
-
-        val sessionEntries = buildDrawerEntries(
-            workspaces = listOf(remoteWorkspace),
-            sessionsByCwd = emptyMap(),
-            expandedWorkspaceIds = setOf(remoteWorkspace.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            remoteDrawerStates = mapOf(
-                remoteWorkspace.id to RemoteDrawerState(
-                    sessions = listOf(
-                        RemoteSessionSummaryDto("s-1", "Session 1", 10L),
-                        RemoteSessionSummaryDto("s-2", "Session 2", 20L),
-                    ),
-                ),
-            ),
-        )
-        assertEquals(listOf("s-1", "s-2"), sessionEntries.filterIsInstance<DrawerEntry.RemoteSession>().map { it.session.id })
+        val header = entries.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().single()
+        assertEquals(false, header.online)
+        assertEquals(false, header.expanded)
+        assertEquals(false, header.canCreateBot)
+        assertEquals("android", header.devicePlatform)
+        assertTrue(entries.filterIsInstance<DrawerEntry.WorkspaceEntry>().isEmpty())
     }
 
     @Test
-    fun fallsBackToLocalCachedMirrorSessionsWhenOffline() {
-        val offlineWorkspace = remoteWorkspace.copy(
-            remote = remoteWorkspace.remote!!.copy(online = false),
+    fun expandedOfflineDeviceStillShowsCachedRemoteBotsAndFallsBackBlankDeviceNameToId() {
+        val namelessOffline = remoteWorkspace.copy(
+            remote = remoteWorkspace.remote!!.copy(deviceName = "", online = false),
         )
-        val cached = ConversationSummary("local-1", "Cached Chat", 50L, "/tmp/c.jsonl", offlineWorkspace.cwd)
         val entries = buildDrawerEntries(
-            workspaces = listOf(offlineWorkspace),
-            sessionsByCwd = mapOf(offlineWorkspace.cwd to listOf(cached)),
-            expandedWorkspaceIds = setOf(offlineWorkspace.id),
-            expandedSessionWorkspaceIds = emptySet(),
+            workspaces = listOf(namelessOffline),
+            relayOnline = true,
             expandedOfflineRemoteDeviceIds = setOf("dev-1"),
-            remoteDrawerStates = mapOf(
-                offlineWorkspace.id to RemoteDrawerState(
-                    sessions = listOf(RemoteSessionSummaryDto("stale-1", "Stale", 10L)),
-                ),
-            ),
         )
-        assertEquals(listOf("local-1"), entries.filterIsInstance<DrawerEntry.Session>().map { it.conversation.id })
-        assertTrue(entries.none { it is DrawerEntry.RemoteSession })
+
+        val header = entries.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().single()
+        assertEquals("dev-1", header.deviceName)
+        assertEquals(true, header.expanded)
+        val bots = entries.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf("remote:dev-1:bot-1"), bots.map { it.workspace.id })
+        assertEquals(listOf(true), bots.map { it.first })
     }
 }

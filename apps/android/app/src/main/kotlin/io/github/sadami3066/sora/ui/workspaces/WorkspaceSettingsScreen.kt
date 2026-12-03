@@ -87,6 +87,11 @@ fun WorkspaceSettingsScreen(
     onPresetAvatarPicked: ((String) -> Unit)? = null,
     onIntroChange: (String) -> Unit,
     onUpdateDefaultModel: (ModelConfig?) -> Unit = {},
+    onUpdateSuperEnabled: (Boolean) -> Unit = {},
+    archiveCount: Int = 0,
+    onOpenArchives: (() -> Unit)? = null,
+    onArchiveAndReset: (() -> Unit)? = null,
+    onDeleteBot: (() -> Unit)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -98,6 +103,8 @@ fun WorkspaceSettingsScreen(
     var cropSource by rememberSaveable(workspace.id) { mutableStateOf<String?>(null) }
     var showIntroDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showArchiveResetDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showDefaultModelSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var capabilityKind by rememberSaveable(workspace.id) { mutableStateOf<WorkspaceCapabilityKind?>(null) }
@@ -362,6 +369,63 @@ fun WorkspaceSettingsScreen(
                     )
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            DdSectionLabel(stringResource(R.string.super_team_title))
+            Spacer(Modifier.height(8.dp))
+            DdGroupCard {
+                DdListRow(
+                    icon = DdIcons.Sparkles,
+                    title = stringResource(R.string.bot_super_dispatch_enabled),
+                    subtitle = stringResource(R.string.bot_super_dispatch_desc),
+                    onClick = { onUpdateSuperEnabled(!workspace.enabledInSuper) },
+                    modifier = Modifier.testTag("bot_settings_super_enabled"),
+                    trailing = {
+                        DdSwitch(
+                            checked = workspace.enabledInSuper,
+                            onCheckedChange = onUpdateSuperEnabled,
+                        )
+                    },
+                )
+            }
+            if (onOpenArchives != null || onArchiveAndReset != null) {
+                Spacer(Modifier.height(20.dp))
+                DdSectionLabel(stringResource(R.string.drawer_archived_title))
+                Spacer(Modifier.height(8.dp))
+                DdGroupCard {
+                    var renderedRows = 0
+                    if (onOpenArchives != null) {
+                        DdListRow(
+                            icon = DdIcons.Archive,
+                            title = stringResource(R.string.bot_archives_view),
+                            value = if (archiveCount > 0) "$archiveCount" else null,
+                            onClick = onOpenArchives,
+                            showChevron = true,
+                            modifier = Modifier.testTag("bot_settings_archives"),
+                        )
+                        renderedRows += 1
+                    }
+                    if (onArchiveAndReset != null) {
+                        if (renderedRows > 0) DdRowDivider(leadingInset = 50.dp)
+                        DdListRow(
+                            icon = DdIcons.Refresh,
+                            title = stringResource(R.string.super_chat_menu_archive),
+                            onClick = { showArchiveResetDialog = true },
+                            modifier = Modifier.testTag("bot_settings_archive_reset"),
+                        )
+                    }
+                }
+            }
+            if (!workspace.isHome && onDeleteBot != null) {
+                Spacer(Modifier.height(20.dp))
+                DdGroupCard {
+                    DdListRow(
+                        icon = DdIcons.Trash,
+                        title = stringResource(R.string.workspace_delete_title),
+                        onClick = { showDeleteDialog = true },
+                        modifier = Modifier.testTag("bot_settings_delete"),
+                    )
+                }
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -465,6 +529,29 @@ fun WorkspaceSettingsScreen(
             configuredProviderIds = configuredProviderIds,
             onSelect = onUpdateDefaultModel,
             onDismiss = { showDefaultModelSheet = false },
+        )
+    }
+
+    if (showArchiveResetDialog && onArchiveAndReset != null) {
+        ArchiveAndResetBotDialog(
+            botName = workspace.name,
+            onConfirm = {
+                showArchiveResetDialog = false
+                onArchiveAndReset()
+            },
+            onDismiss = { showArchiveResetDialog = false },
+        )
+    }
+
+    if (showDeleteDialog && onDeleteBot != null) {
+        DeleteWorkspaceDialog(
+            name = workspace.name,
+            isRemote = false,
+            onConfirm = {
+                showDeleteDialog = false
+                onDeleteBot()
+            },
+            onDismiss = { showDeleteDialog = false },
         )
     }
 }

@@ -69,20 +69,18 @@ private val NEXT_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("M
 fun TimerScreen(
     service: TimerService,
     runtime: ConversationQueries,
-    initialConversationId: String?,
+    initialTargetBotId: String?,
     onBack: () -> Unit,
-    onOpenConversation: (String) -> Unit,
+    onOpenTarget: (String) -> Unit,
     modifier: Modifier = Modifier,
     superRuntime: SuperRuntime? = null,
-    superMode: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val holder = remember(service, runtime, initialConversationId, superRuntime, superMode) {
+    val holder = remember(service, runtime, initialTargetBotId, superRuntime) {
         TimersStateHolder(
-            source = TimerServiceDataSource(service, runtime, superRuntime, superMode),
+            source = TimerServiceDataSource(service, runtime, superRuntime),
             scope = scope,
-            initialConversationId = initialConversationId,
-            superMode = superMode,
+            initialTargetBotId = initialTargetBotId,
         )
     }
     LaunchedEffect(holder) { holder.load() }
@@ -100,14 +98,14 @@ fun TimerScreen(
         onSave = { draft -> scope.launch { holder.save(draft) } },
         onRunNow = { draft ->
             scope.launch {
-                if (holder.runNow(draft) && draft.sessionId.isNotBlank()) onOpenConversation(draft.sessionId)
+                if (holder.runNow(draft) && draft.targetBotId.isNotBlank()) onOpenTarget(draft.targetBotId)
             }
         },
         onDelete = { draft ->
             val id = draft.id
             if (id != null) scope.launch { holder.remove(id) }
         },
-        onOpenConversation = onOpenConversation,
+        onOpenTarget = onOpenTarget,
         modifier = modifier,
     )
 }
@@ -125,7 +123,7 @@ internal fun TimersContent(
     onSave: (TimerDraft) -> Unit,
     onRunNow: (TimerDraft) -> Unit,
     onDelete: (TimerDraft) -> Unit,
-    onOpenConversation: (String) -> Unit,
+    onOpenTarget: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
@@ -222,13 +220,12 @@ internal fun TimersContent(
             isEditing = state.editingId != null,
             externalError = state.errorRes?.let { stringResource(it) },
             saving = state.busy,
-            conversations = state.conversations,
-            workspaceNames = state.workspaceNames,
+            targets = state.targets,
             onDismiss = onDismissEditor,
             onSave = onSave,
             onRunNow = onRunNow,
             onDelete = onDelete,
-            onOpenConversation = onOpenConversation,
+            onOpenTarget = onOpenTarget,
         )
     }
 }
@@ -250,12 +247,13 @@ private fun TimerRowItem(
     onOpen: (Timer) -> Unit,
     onToggle: (Timer, Boolean) -> Unit,
 ) {
-    val conversationText = when {
-        timer.sessionId.isBlank() -> null
-        titles.containsKey(timer.sessionId) -> titles[timer.sessionId] ?: stringResource(R.string.timers_conversation_deleted)
+    val targetText = when {
+        timer.targetBotId.isBlank() -> null
+        timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
+        titles.containsKey(timer.targetBotId) -> titles[timer.targetBotId] ?: stringResource(R.string.timers_conversation_deleted)
         else -> null
     }
-    TimerRow(timer, conversationText, { onOpen(timer) }, { onToggle(timer, it) })
+    TimerRow(timer, targetText, { onOpen(timer) }, { onToggle(timer, it) })
 }
 
 @Composable
@@ -404,7 +402,7 @@ internal fun draftErrorRes(error: DraftError): Int = when (error) {
     DraftError.EMPTY_PROMPT -> R.string.timer_error_empty_prompt
     DraftError.PAST_TIME -> R.string.timer_error_past_time
     DraftError.INVALID_CRON -> R.string.timer_error_invalid_cron
-    DraftError.NO_CONVERSATION -> R.string.timer_error_no_conversation
+    DraftError.NO_TARGET -> R.string.timer_error_no_conversation
 }
 
 internal fun filterTimers(
@@ -417,6 +415,6 @@ internal fun filterTimers(
     return timers.filter { timer ->
         timer.name.contains(normalized, ignoreCase = true) ||
             timer.prompt.contains(normalized, ignoreCase = true) ||
-            titles[timer.sessionId]?.contains(normalized, ignoreCase = true) == true
+            titles[timer.targetBotId]?.contains(normalized, ignoreCase = true) == true
     }
 }

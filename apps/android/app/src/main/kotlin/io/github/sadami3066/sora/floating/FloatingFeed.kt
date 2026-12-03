@@ -1,13 +1,16 @@
 package io.github.sadami3066.sora.floating
 
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ConversationQueries
 import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SessionRuntimeEvent
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.data.ProcessDetail
+import io.github.sadami3066.sora.service.NotificationCenter
 import io.github.sadami3066.sora.ui.common.chat.displayToolName
 import io.github.sadami3066.sora.ui.common.chat.parsePresentedItems
 import io.github.sadami3066.sora.ui.common.chat.toolProgressLabel
@@ -186,11 +189,20 @@ class FloatingFeed(
         }
     }
 
-    private suspend fun resolveTitle(sessionId: String): String =
-        mutableState.value.sessionTitles[sessionId]?.takeIf { it.isNotBlank() }
-            ?: activeRuns.value[sessionId]?.title?.takeIf { it.isNotBlank() }
-            ?: runCatching { runtime.sessionTitle(sessionId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    private suspend fun resolveTitle(sessionId: String): String {
+        mutableState.value.sessionTitles[sessionId]?.takeIf { it.isNotBlank() }?.let { return it }
+        activeRuns.value[sessionId]?.title?.takeIf { it.isNotBlank() }?.let { return it }
+        if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) return NotificationCenter.SUPER_DISPLAY_TITLE
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: SuperRuntime.parseCanonicalBotRef(sessionId)?.second
+            ?: return ""
+        return runCatching { runtime.workspaces() }.getOrNull()
+            ?.firstOrNull { it.id == botId }
+            ?.name
+            ?.takeIf { it.isNotBlank() }
             ?: ""
+    }
 
     private fun trackActivity(sessionId: String, activity: RuntimeActivity?) {
         if (mutableState.value.subscription?.sessionId != sessionId) return

@@ -26,25 +26,18 @@ import io.github.sadami3066.sora.MainActivity
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.SoraApplication
 import io.github.sadami3066.sora.conversation.ActiveRunView
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.FloatingWindowPreferences
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.floating.FloatingWindowController
-import io.github.sadami3066.sora.runtime.ConversationQueries
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.runtime.GoalPhase
 import io.github.sadami3066.sora.runtime.JobStatus
-import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SessionRuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.WorkerOutcome
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
-import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.runtime.isActive
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
 import io.github.sadami3066.sora.vscreen.VirtualScreenRuntime
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -62,7 +55,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -130,11 +122,8 @@ class AgentService : Service() {
             combine(
                 graph.host.busySessionIds,
                 graph.superRuntime.threadState.map { it.busy }.distinctUntilChanged(),
-                graph.superRuntime.workers,
-                combine(
-                    graph.workerJobs.map { jobs -> jobs.any { it.status == JobStatus.RUNNING } }.distinctUntilChanged(),
-                    graph.jobRegistry.jobs.map { jobs -> jobs.any { it.status == JobStatus.RUNNING } }.distinctUntilChanged(),
-                ) { workerRunning, sessionRunning -> workerRunning || sessionRunning },
+                graph.superRuntime.activeDispatches.map { list -> list.any { it.status.isActive } }.distinctUntilChanged(),
+                graph.jobRegistry.jobs.map { jobs -> jobs.any { it.status == JobStatus.RUNNING } }.distinctUntilChanged(),
                 graph.goalService.goals.map { goals -> goals.values.any { it.goal.phase == GoalPhase.ACTIVE && it.armed } }.distinctUntilChanged(),
             ) { _, _, _, _, _ -> hasActiveTurns() }
                 .distinctUntilChanged()
@@ -197,29 +186,26 @@ class AgentService : Service() {
             ACTION_STOP_SESSION -> {
                 val sessionId = intent.getStringExtra(NotificationCenter.EXTRA_SESSION_ID)
                 if (!sessionId.isNullOrBlank()) {
-                    when {
-                        sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> graph.superRuntime.abortSuper()
-                        sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                            val workerId = sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX).trim()
-                            if (workerId.isNotEmpty()) {
-                                scope.launch {
-                                    try {
-                                        graph.superRuntime.stopWorker(workerId)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (error: Exception) {
-                                        Diagnostics.log(this@AgentService, "service: stop worker failed", error)
-                                    }
+                    if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
+                        graph.superRuntime.abortSuper()
+                    } else {
+                        scope.launch {
+                            try {
+                                val selfDeviceId = graph.superRuntime.selfDeviceId
+                                val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull {
+                                    it.botRef == sessionId || dispatchTargetSessionId(it, selfDeviceId) == sessionId
                                 }
+                                if (dispatch != null) {
+                                    graph.superRuntime.stopDispatchedBot(dispatch.botRef)
+                                }
+                                if (dispatch == null || dispatch.isOnDevice(selfDeviceId)) {
+                                    graph.host.stop(sessionId)
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Diagnostics.log(this@AgentService, "service: stop session failed", error)
                             }
-                        }
-
-                        else -> try {
-                            graph.host.stop(sessionId)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            Diagnostics.log(this@AgentService, "service: stop session failed", error)
                         }
                     }
                 }
@@ -268,25 +254,23 @@ class AgentService : Service() {
                 .collect { processDetailRef.set(it) }
         }
 
-        val appModeFlow = graph.appPreferences.preferences
-            .map { it.appMode }
-            .distinctUntilChanged()
-            .stateIn(scope, SharingStarted.Eagerly, AppMode.NORMAL)
-
         val superThreadStatusFlow = graph.superRuntime.threadState
             .map { Triple(it.busy, it.activeToolText, it.messages.lastOrNull()?.startedAt) }
             .distinctUntilChanged()
 
-        val modeAwareActiveRuns = combine(
-            appModeFlow,
+        val unifiedActiveRuns = combine(
             graph.conversationStore.activeRuns,
             superThreadStatusFlow,
-            graph.superRuntime.workers,
-        ) { mode, normalRuns, _, superWorkers ->
-            if (mode == AppMode.NORMAL) {
-                normalRuns
-            } else {
-                buildSuperActiveRuns(graph.superRuntime.threadState.value, superWorkers)
+            graph.superRuntime.activeDispatches,
+        ) { botRuns, _, dispatches ->
+            LinkedHashMap<String, ActiveRunView>(botRuns).apply {
+                putAll(
+                    buildSuperActiveRuns(
+                        graph.superRuntime.threadState.value,
+                        dispatches,
+                        graph.superRuntime.selfDeviceId,
+                    ),
+                )
             }
         }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
@@ -294,124 +278,50 @@ class AgentService : Service() {
             .map { it.pendingQuestion }
             .distinctUntilChanged()
 
-        val modeAwareQuestions = combine(
-            appModeFlow,
+        val unifiedQuestions = combine(
             graph.questionCenter.pending,
             superThreadQuestionFlow,
-            graph.superRuntime.workers,
-        ) { mode, normalQuestions, _, superWorkers ->
-            if (mode == AppMode.NORMAL) {
-                normalQuestions
-            } else {
-                buildSuperPendingQuestions(graph.superRuntime.threadState.value, superWorkers)
-            }
+            graph.superRuntime.pendingBotQuestions,
+        ) { localQuestions, _, botQuestions ->
+            val combined = localQuestions + buildSuperPendingQuestions(
+                graph.superRuntime.threadState.value,
+                botQuestions,
+            )
+            val seen = HashSet<String>(combined.size)
+            combined.filter { seen.add(it.requestId) }
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-        val modeAwareEvents = MutableSharedFlow<SessionRuntimeEvent>(extraBufferCapacity = 64)
+        val unifiedEvents = MutableSharedFlow<SessionRuntimeEvent>(extraBufferCapacity = 64)
         scope.launch {
             graph.conversationStore.events.collect { ev ->
-                if (appModeFlow.value == AppMode.NORMAL) {
-                    modeAwareEvents.emit(ev)
-                }
+                unifiedEvents.emit(ev)
             }
         }
         scope.launch {
             graph.superRuntime.superThreadEvents.collect { ev ->
-                if (appModeFlow.value == AppMode.SUPER) {
-                    modeAwareEvents.emit(SessionRuntimeEvent(SuperRuntime.SUPER_THREAD_SESSION_ID, ev))
-                }
+                unifiedEvents.emit(SessionRuntimeEvent(SuperRuntime.SUPER_THREAD_SESSION_ID, ev))
             }
         }
         scope.launch {
-            graph.superRuntime.workerProgress.collect { progress ->
-                if (appModeFlow.value != AppMode.SUPER) return@collect
-                val targetId = NotificationCenter.workerSessionTarget(progress.workerId)
-                val now = System.currentTimeMillis()
-                when (progress) {
-                    is WorkerProgressEvent.StatusChanged -> when (progress.status) {
-                        WorkerStatus.RUNNING -> {
-                            val step = progress.activeStepText?.takeIf { it.isNotBlank() }
-                            val activity = if (step != null) RuntimeActivity.RunningTool(step) else RuntimeActivity.Thinking
-                            modeAwareEvents.emit(SessionRuntimeEvent(targetId, RuntimeEvent.ActivityChanged("wrk", activity)))
-                        }
-                        WorkerStatus.IDLE -> {
-                            val worker = graph.superRuntime.workers.value.firstOrNull { it.workerId == progress.workerId }
-                            val aborted = worker?.lastOutcome == WorkerOutcome.ABORTED
-                            val silent = !aborted && (
-                                worker?.lastTurnSilent == true ||
-                                    LocalWorkerPool.isSilentNoUpdateReply(worker?.lastSummary.orEmpty())
-                                )
-                            if (!silent) {
-                                val runStatus = if (aborted) RunStatus.STOPPED else RunStatus.DONE
-                                modeAwareEvents.emit(
-                                    SessionRuntimeEvent(
-                                        targetId,
-                                        RuntimeEvent.RunFinished("wrk", worker?.lastSummary.orEmpty(), runStatus, now),
-                                    ),
-                                )
-                            }
-                        }
-                        WorkerStatus.FAILED -> {
-                            val worker = graph.superRuntime.workers.value.firstOrNull { it.workerId == progress.workerId }
-                            modeAwareEvents.emit(
-                                SessionRuntimeEvent(
-                                    targetId,
-                                    RuntimeEvent.RunFailed("wrk", worker?.lastError ?: getString(R.string.super_worker_failed_fallback)),
-                                ),
-                            )
-                        }
-                        else -> Unit
-                    }
-                    is WorkerProgressEvent.StepUpdated -> {
-                        if (progress.step.status == ToolActivityStatus.RUNNING) {
-                            val rawArgs = progress.step.argsJson
-                                .takeIf { it.isNotBlank() }
-                                ?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-                            val displayArgs = rawArgs?.toDisplayArguments() ?: emptyMap()
-                            modeAwareEvents.emit(
-                                SessionRuntimeEvent(
-                                    targetId,
-                                    RuntimeEvent.ToolStarted(
-                                        runId = "wrk",
-                                        callId = progress.step.callId,
-                                        name = progress.step.toolName,
-                                        arguments = displayArgs,
-                                        startedAt = progress.step.updatedAt,
-                                        rawArguments = rawArgs,
-                                    ),
-                                ),
-                            )
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        }
-
-        val modeAwareQueries = object : ConversationQueries by graph.host {
-            override suspend fun sessionTitle(sessionId: String): String? {
-                if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
-                    return NotificationCenter.SUPER_DISPLAY_TITLE
-                }
-                if (sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)) {
-                    val workerId = sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX)
-                    val worker = graph.superRuntime.workers.value.firstOrNull { it.workerId == workerId }
-                    if (worker != null) {
-                        return formatSuperWorkerTitle(worker.botName, worker.title)
-                    }
-                    return NotificationCenter.SUPER_DISPLAY_TITLE
-                }
-                return graph.host.sessionTitle(sessionId)
+            graph.superRuntime.dispatchProgress.collect { progress ->
+                if (progress !is BotDispatchProgressEvent.StatusChanged) return@collect
+                val selfId = graph.superRuntime.selfDeviceId
+                val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull { it.botRef == progress.botRef }
+                if (dispatch != null && dispatch.isOnDevice(selfId)) return@collect
+                val targetId = dispatch?.let { dispatchTargetSessionId(it, selfId) } ?: progress.botRef
+                val step = progress.activeStepText?.takeIf { it.isNotBlank() }
+                val activity = if (step != null) RuntimeActivity.RunningTool(step) else RuntimeActivity.Thinking
+                unifiedEvents.emit(SessionRuntimeEvent(targetId, RuntimeEvent.ActivityChanged("dsp", activity)))
             }
         }
 
         val controller = FloatingWindowController(
             context = this,
-            runtime = modeAwareQueries,
-            activeRuns = modeAwareActiveRuns,
-            events = modeAwareEvents,
+            runtime = graph.host,
+            activeRuns = unifiedActiveRuns,
+            events = unifiedEvents,
             questionCenter = graph.questionCenter,
-            pendingQuestions = modeAwareQuestions,
+            pendingQuestions = unifiedQuestions,
             onAnswerQuestion = { pending, answers ->
                 when {
                     pending.sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> {
@@ -426,20 +336,30 @@ class AgentService : Service() {
                         }
                     }
 
-                    pending.sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX) -> {
-                        val workerId = pending.sessionId.removePrefix(NotificationCenter.WORKER_TARGET_PREFIX)
-                        scope.launch {
-                            try {
-                                graph.superRuntime.answerWorkerQuestion(workerId, pending.requestId, answers)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Exception) {
-                                Diagnostics.log(this@AgentService, "service: answer worker question failed", error)
+                    graph.questionCenter.pending.value.any { it.requestId == pending.requestId } ->
+                        graph.questionCenter.answer(pending.requestId, answers)
+
+                    else -> {
+                        val selfId = graph.superRuntime.selfDeviceId
+                        val dispatch = graph.superRuntime.activeDispatches.value.firstOrNull {
+                            it.pendingQuestion?.requestId == pending.requestId ||
+                                it.botRef == pending.sessionId ||
+                                dispatchTargetSessionId(it, selfId) == pending.sessionId
+                        }
+                        if (dispatch != null) {
+                            scope.launch {
+                                try {
+                                    graph.superRuntime.answerBotQuestion(dispatch.botRef, pending.requestId, answers)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Diagnostics.log(this@AgentService, "service: answer bot question failed", error)
+                                }
                             }
+                        } else {
+                            graph.questionCenter.answer(pending.requestId, answers)
                         }
                     }
-
-                    else -> graph.questionCenter.answer(pending.requestId, answers)
                 }
             },
             preferences = FloatingWindowPreferences(this),
@@ -466,8 +386,7 @@ class AgentService : Service() {
     private fun hasActiveTurns(): Boolean =
         graph.host.busySessionIds.value.isNotEmpty() ||
             graph.superRuntime.threadState.value.busy ||
-            graph.superRuntime.workers.value.any { it.status.isActive } ||
-            graph.hasAnyRunningWorkerJobs ||
+            graph.superRuntime.activeDispatches.value.any { it.status.isActive } ||
             graph.jobRegistry.jobs.value.any { it.status == JobStatus.RUNNING } ||
             graph.goalService.goals.value.values.any { it.goal.phase == GoalPhase.ACTIVE && it.armed }
 
@@ -577,10 +496,6 @@ class AgentService : Service() {
         networkCallback = null
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
         runCatching { manager.unregisterNetworkCallback(callback) }
-    }
-
-    private fun JsonObject.toDisplayArguments(): Map<String, String> = entries.associate { (key, value) ->
-        key to ((value as? JsonPrimitive)?.contentOrNull ?: value.toString())
     }
 
     companion object {

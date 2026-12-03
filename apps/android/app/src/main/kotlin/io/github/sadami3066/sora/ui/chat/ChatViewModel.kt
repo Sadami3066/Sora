@@ -1,13 +1,5 @@
 package io.github.sadami3066.sora.ui.chat
 
-import io.github.sadami3066.sora.ui.common.chat.SkillMentions
-
-import io.github.sadami3066.sora.ui.common.chat.extractSkillMentions
-
-import io.github.sadami3066.sora.ui.common.chat.ParsedCommand
-
-import io.github.sadami3066.sora.ui.common.chat.parseChatCommand
-
 import android.content.ComponentCallbacks2
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -23,19 +15,18 @@ import io.github.sadami3066.sora.data.NormalizedImage
 import io.github.sadami3066.sora.data.SendWhileRunning
 import io.github.sadami3066.sora.data.parseAttachmentBlock
 import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.ArchivedSessionSummary
+import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.CompactionOutcome
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.InputQueueKind
-import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.ModelSettings
 import io.github.sadami3066.sora.runtime.ProviderDirectory
-import io.github.sadami3066.sora.remote.RemoteSessionBrowser
+import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
-import io.github.sadami3066.sora.runtime.SessionJsonlHistoryOps
 import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.SkillExpander
@@ -44,15 +35,17 @@ import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.TurnNotice
 import io.github.sadami3066.sora.ui.chat.state.AutoRetryController
 import io.github.sadami3066.sora.ui.chat.state.ModelController
-import io.github.sadami3066.sora.ui.chat.state.SessionListController
 import io.github.sadami3066.sora.ui.chat.state.SessionOpener
 import io.github.sadami3066.sora.ui.chat.state.WorkspaceController
 import io.github.sadami3066.sora.ui.chat.state.chatError
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
+import io.github.sadami3066.sora.ui.common.chat.ParsedCommand
 import io.github.sadami3066.sora.ui.common.chat.ScrollAnchor
+import io.github.sadami3066.sora.ui.common.chat.SkillMentions
+import io.github.sadami3066.sora.ui.common.chat.extractSkillMentions
+import io.github.sadami3066.sora.ui.common.chat.parseChatCommand
 import io.github.sadami3066.sora.ui.common.chat.state.SessionDraftStore
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +80,7 @@ class ChatViewModel(
         ImageNormalizer.normalize(file, mime)
     },
     private val onLocalModelPersisted: ((workspaceId: String, sessionId: String, model: SessionModelSnapshot) -> Unit)? = null,
+    private val syncRemoteBotHistory: suspend (RuntimeWorkspace) -> Boolean = { false },
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = mutableState.asStateFlow()
@@ -94,7 +88,10 @@ class ChatViewModel(
     val availableSkills: StateFlow<List<SkillSummary>> = mutableAvailableSkills.asStateFlow()
 
     private val sessionDrafts = SessionDraftStore(
-        viewModelScope, ioDispatcher, attachmentStore, normalizeImage,
+        viewModelScope,
+        ioDispatcher,
+        attachmentStore,
+        normalizeImage,
         state = { mutableState.value },
         strings = { uiStrings },
         updateState = { transform -> mutableState.update(transform) },
@@ -111,15 +108,6 @@ class ChatViewModel(
         onBegin = ::retryStarted,
         onActiveError = ::applyRunError,
         onFailure = { sessionId, message -> finishRunError(sessionId, message) },
-    )
-    private val sessionList: SessionListController = SessionListController(
-        runtime = runtime,
-        admin = runtime,
-        ioDispatcher = ioDispatcher,
-        state = { mutableState.value },
-        update = { transform -> mutableState.update(transform) },
-        store = store,
-        strings = { uiStrings },
     )
     private val modelController: ModelController = ModelController(
         runtime = runtime,
@@ -154,11 +142,10 @@ class ChatViewModel(
         draftFor = { sessionId -> sessionDrafts.restore(sessionId) },
         moveDraft = { from, to -> sessionDrafts.reopen(from, to) },
         applySessionModel = modelController::applySessionModel,
-        localizeTitle = { title -> sessionList.localizedTitle(title) },
-        refreshSessions = ::refreshSessions,
+        refreshWorkspaces = ::refreshWorkspacesInternal,
+        syncRemoteBotHistory = syncRemoteBotHistory,
         userFacingError = { message -> chatError(uiStrings, message) },
         openFailedText = { uiStrings.openConversationFailed },
-        newChatFailedText = { uiStrings.newChatFailed },
         startupFailedText = { uiStrings.runtimeStartFailed },
         reloadBusyText = { uiStrings.reloadBusy },
         sessionNotReadyText = { uiStrings.sessionNotReady },
@@ -174,16 +161,16 @@ class ChatViewModel(
         state = { mutableState.value },
         update = { transform -> mutableState.update(transform) },
         selectWorkspace = sessionOpener::selectWorkspace,
-        refreshSessions = ::refreshSessions,
+        refreshWorkspaces = ::refreshWorkspacesInternal,
         userFacingError = { message -> chatError(uiStrings, message) },
         createWorkspaceFailedText = { uiStrings.createWorkspaceFailed },
     )
     private var observationJob: Job? = null
     private var observedSessionId: String? = null
-    private var remoteOpenJob: Job? = null
     private var expanding = false
     private val busyPinned = mutableSetOf<String>()
     private val resumingInterruptedSessions = mutableSetOf<String>()
+    private var historyMutationInFlight = false
 
     init {
         store.setRetryGate(retryController::isRetrying)
@@ -209,7 +196,21 @@ class ChatViewModel(
             }
         }
         viewModelScope.launch {
-            store.sessionChanges.collect { refreshSessions() }
+            store.sessionChanges.collect { refreshWorkspacesInternal() }
+        }
+        viewModelScope.launch {
+            store.events.collect { scoped ->
+                val reset = scoped.event as? RuntimeEvent.BotSessionReset ?: return@collect
+                if (reset.botId == mutableState.value.currentWorkspaceId) {
+                    sessionDrafts.clearDraft(reset.newSessionId)
+                    val bot = mutableState.value.workspaces.firstOrNull { it.id == reset.botId }
+                    if (bot != null) {
+                        sessionOpener.openBot(bot, reset.newSessionId)
+                    } else {
+                        refreshWorkspacesInternal()
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             store.runFailures.collect { failure ->
@@ -268,18 +269,18 @@ class ChatViewModel(
         uiStrings = strings
         store.updateStrings(strings)
         if (languageChanged) {
-            viewModelScope.launch { refreshSessions() }
+            viewModelScope.launch { refreshWorkspacesInternal() }
         }
     }
 
     fun requestSessionsRefresh() {
-        viewModelScope.launch { refreshSessions() }
+        viewModelScope.launch { refreshWorkspacesInternal() }
     }
 
     fun refreshModelCatalog() = modelController.refreshModels()
 
     fun refreshWorkspaces() {
-        viewModelScope.launch { refreshSessions() }
+        viewModelScope.launch { refreshWorkspacesInternal() }
     }
 
     fun onInputChange(value: String) = sessionDrafts.updateInput(value)
@@ -314,7 +315,7 @@ class ChatViewModel(
 
     fun send(sendWhileRunning: SendWhileRunning = SendWhileRunning.STEER) {
         val current = mutableState.value
-        if (expanding) return
+        if (expanding || current.viewingArchive != null) return
         if (!current.ready || !current.historyLoaded) {
             mutableState.update { it.copy(error = uiStrings.restoringSession) }
             return
@@ -392,6 +393,7 @@ class ChatViewModel(
 
     private fun submitQueued(kind: InputQueueKind) {
         val current = mutableState.value
+        if (current.viewingArchive != null) return
         if (!current.ready || !current.historyLoaded) {
             mutableState.update { it.copy(error = uiStrings.restoringSession) }
             return
@@ -466,7 +468,7 @@ class ChatViewModel(
         if (!current.ready || sessionId == null) {
             launchRuntimeInit()
         } else {
-            sessionOpener.openConversationById(sessionId)
+            sessionOpener.openBotBySessionId(sessionId)
         }
     }
 
@@ -537,7 +539,6 @@ class ChatViewModel(
 
     private fun startTurn(
         prompt: String,
-        titleSeed: String = prompt,
         imageRefs: List<AttachmentRef> = emptyList(),
     ) {
         val current = mutableState.value
@@ -549,15 +550,12 @@ class ChatViewModel(
         }
         retryController.clear(sessionId)
         dismissInterruptedNotice(sessionId)
-        val title = if (sessionList.isDefaultChatTitle(current.conversationTitle)) {
-            sessionList.titleFrom(titleSeed)
-        } else {
-            current.conversationTitle
-        }
+        val botName = current.workspaces.firstOrNull { it.id == current.currentWorkspaceId }?.name
+            ?: current.conversationTitle.takeIf { it.isNotBlank() }
         val sent = store.send(
             sessionId = sessionId,
             prompt = prompt,
-            title = title,
+            title = botName,
             prepareImages = { sessionDrafts.normalizeImages(sessionId, imageRefs, root) },
         )
         if (!sent) return
@@ -592,7 +590,6 @@ class ChatViewModel(
                 }
                 startTurn(
                     prompt = sessionDrafts.buildPrompt(current.quote, current.attachments, expansion.prompt),
-                    titleSeed = args.trim().ifBlank { expansion.name },
                     imageRefs = sessionDrafts.imageRefs(current.attachments),
                 )
             } finally {
@@ -632,7 +629,6 @@ class ChatViewModel(
                 }
                 startTurn(
                     prompt = sessionDrafts.buildPrompt(current.quote, current.attachments, prompt),
-                    titleSeed = mentions.text.trim().ifBlank { expansions.firstOrNull()?.name.orEmpty() },
                     imageRefs = sessionDrafts.imageRefs(current.attachments),
                 )
             } finally {
@@ -672,8 +668,6 @@ class ChatViewModel(
 
     suspend fun reloadSession(): Result<Unit> = sessionOpener.reloadSession()
 
-    private var historyMutationInFlight = false
-
     fun rewindToUserMessage(messageId: Long, onResult: ((Boolean) -> Unit)? = null) {
         if (historyMutationInFlight) {
             onResult?.invoke(false)
@@ -685,7 +679,7 @@ class ChatViewModel(
             return
         }
         val workspace = current.workspaces.firstOrNull { it.id == current.currentWorkspaceId }
-        if (workspace?.remote != null || current.sending || current.reloading || current.switchingConversation) {
+        if (workspace?.remote != null || current.sending || current.reloading || current.switchingConversation || current.viewingArchive != null) {
             onResult?.invoke(false)
             return
         }
@@ -702,25 +696,10 @@ class ChatViewModel(
         viewModelScope.launch {
             val outcome = try {
                 runCatching {
-                    val summary = withContext(ioDispatcher) {
-                        (current.conversations + current.archivedConversations).firstOrNull { it.id == sessionId }
-                            ?: runtime.allSessions().firstOrNull { it.id == sessionId }
-                            ?: runtime.archivedSessions().firstOrNull { it.id == sessionId }
-                    } ?: return@runCatching false
-                    if (summary.filePath.isBlank()) return@runCatching false
-                    val file = File(summary.filePath)
-                    val truncated = withContext(ioDispatcher) {
-                        if (!SessionJsonlHistoryOps.hasUserTurnAtIndex(file, targetUserTurnIndex)) {
-                            return@withContext false
-                        }
-                        runCatching { runtime.stop(sessionId) }
-                        runCatching { runtime.closeSessionWithoutMemory(sessionId) }
-                        val ok = SessionJsonlHistoryOps.truncateBeforeUserTurn(file, targetUserTurnIndex)
-                        runtime.openSession(file.absolutePath, summary.cwd)
-                        ok
+                    withContext(ioDispatcher) {
+                        runtime.rewindBotSession(current.currentWorkspaceId, targetUserTurnIndex)
                     }
-                    if (!truncated) return@runCatching false
-                    val resolved = store.reopen(sessionId, sessionList.localizedTitle(summary.title))
+                    val resolved = store.reopen(sessionId, workspace?.name)
                     if (mutableState.value.conversationId == sessionId) {
                         mutableState.update {
                             it.copy(
@@ -733,82 +712,7 @@ class ChatViewModel(
                         }
                         modelController.applySessionModel(resolved.sessionModel)
                     }
-                    refreshSessions()
-                    true
-                }.getOrDefault(false)
-            } finally {
-                historyMutationInFlight = false
-            }
-            onResult?.invoke(outcome)
-        }
-    }
-
-    fun forkFromMessage(messageId: Long, forkSuffix: String, onResult: ((Boolean) -> Unit)? = null) {
-        if (historyMutationInFlight) {
-            onResult?.invoke(false)
-            return
-        }
-        val current = mutableState.value
-        val sessionId = current.conversationId ?: run {
-            onResult?.invoke(false)
-            return
-        }
-        val workspace = current.workspaces.firstOrNull { it.id == current.currentWorkspaceId }
-        if (workspace?.remote != null || current.sending || current.reloading || current.switchingConversation) {
-            onResult?.invoke(false)
-            return
-        }
-        val targetPosition = current.messages.indexOfFirst { it.id == messageId }
-        if (targetPosition < 0) {
-            onResult?.invoke(false)
-            return
-        }
-        val userTurnsUpToTarget = current.messages
-            .take(targetPosition + 1)
-            .count { it.role == AssistantRole.USER && it.notice == null && it.summary == null && it.customType == null }
-        val upToUserTurn = (userTurnsUpToTarget - 1).coerceAtLeast(0)
-        historyMutationInFlight = true
-        viewModelScope.launch {
-            val outcome = try {
-                runCatching {
-                    val summary = withContext(ioDispatcher) {
-                        (current.conversations + current.archivedConversations).firstOrNull { it.id == sessionId }
-                            ?: runtime.allSessions().firstOrNull { it.id == sessionId }
-                            ?: runtime.archivedSessions().firstOrNull { it.id == sessionId }
-                    } ?: return@runCatching false
-                    if (summary.filePath.isBlank()) return@runCatching false
-                    val sourceFile = File(summary.filePath)
-                    if (!sourceFile.isFile || sourceFile.parentFile == null) return@runCatching false
-                    val forkId = UUID.randomUUID().toString()
-                    val forkFile = File(sourceFile.parentFile, "$forkId.jsonl")
-                    val baseTitle = sessionList.localizedTitle(summary.title).ifBlank { uiStrings.newChatTitle }
-                    val cleanSuffix = forkSuffix.trim().ifEmpty { "Fork" }
-                    val forkTitle = "$baseTitle ($cleanSuffix)"
-                    val opened = withContext(ioDispatcher) {
-                        val created = SessionJsonlHistoryOps.forkSessionFile(
-                            sourceFile = sourceFile,
-                            targetFile = forkFile,
-                            upToUserTurn = upToUserTurn,
-                            newSessionId = forkId,
-                            cwd = summary.cwd,
-                        )
-                        if (!created) return@withContext null
-                        val session = runtime.openSession(forkFile.absolutePath, summary.cwd)
-                        runCatching { runtime.renameSession(session.sessionId, forkTitle) }
-                        session
-                    } ?: return@runCatching false
-                    refreshSessions()
-                    val forkSummary = (mutableState.value.conversations + mutableState.value.archivedConversations)
-                        .firstOrNull { it.id == opened.sessionId }
-                        ?: ConversationSummary(
-                            id = opened.sessionId,
-                            title = forkTitle,
-                            updatedAt = System.currentTimeMillis(),
-                            filePath = opened.filePath ?: forkFile.absolutePath,
-                            cwd = opened.cwd,
-                        )
-                    rememberDraft()
-                    sessionOpener.switchToSummary(forkSummary)
+                    refreshWorkspacesInternal()
                     true
                 }.getOrDefault(false)
             } finally {
@@ -825,102 +729,94 @@ class ChatViewModel(
         return if (splitAt >= 0) withoutAttachments.substring(splitAt + 2).trim() else withoutAttachments
     }
 
-    fun newSession(workspaceId: String, initialInput: String = "") {
-        cancelRemoteSessionSync()
-        rememberDraft()
-        sessionOpener.newSession(workspaceId, initialInput)
-    }
-
     fun openConversationById(id: String) {
-        cancelRemoteSessionSync()
         rememberDraft()
-        sessionOpener.openConversationById(id)
+        sessionOpener.openBotBySessionId(id)
     }
 
-    fun selectWorkspace(workspaceId: String) {
-        cancelRemoteSessionSync()
+    fun selectWorkspace(workspaceId: String, initialInput: String = "") {
         rememberDraft()
-        sessionOpener.selectWorkspace(workspaceId)
+        sessionOpener.selectWorkspace(workspaceId, initialInput)
     }
 
-    fun openRemoteMirrorSession(
-        workspace: RuntimeWorkspace,
-        sessionTitle: String,
-        errorFallback: String,
-        loadSession: suspend () -> RemoteSessionOpenResult,
+    fun selectBot(botId: String, initialInput: String = "") = selectWorkspace(botId, initialInput)
+
+    fun archiveAndResetBot(
+        botId: String = mutableState.value.currentWorkspaceId,
+        onReset: () -> Unit = {},
     ) {
-        cancelRemoteSessionSync()
-        rememberDraft()
-        val previous = mutableState.value
-        mutableState.update {
-            it.copy(
-                currentWorkspaceId = workspace.id,
-                conversationId = null,
-                conversationCwd = workspace.cwd,
-                conversation = ConversationState(title = sessionTitle.ifBlank { uiStrings.newChatTitle }),
-                switchingConversation = true,
-                input = "",
-                quote = null,
-                attachments = emptyList(),
-                error = null,
-                importingAttachment = false,
-            )
-        }
-        remoteOpenJob = viewModelScope.launch {
-            try {
-                when (val result = withContext(ioDispatcher) { loadSession() }) {
-                    is RemoteSessionOpenResult.Success -> {
-                        sessionOpener.switchToSummary(result.summary)
-                    }
+        val current = mutableState.value
+        if (current.currentWorkspaceId == botId && current.sending) return
+        mutableState.value.conversationId?.let { sessionDrafts.clearDraft(it) }
+        sessionOpener.resetBot(botId, onReset)
+    }
 
-                    is RemoteSessionOpenResult.Failure -> {
-                        mutableState.update {
-                            it.copy(
-                                currentWorkspaceId = previous.currentWorkspaceId,
-                                conversationId = previous.conversationId,
-                                conversationCwd = previous.conversationCwd,
-                                conversation = previous.conversation,
-                                input = previous.input,
-                                quote = previous.quote,
-                                attachments = previous.attachments,
-                                switchingConversation = false,
-                                error = result.message.ifBlank { errorFallback },
-                            )
-                        }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                mutableState.update {
-                    it.copy(
-                        currentWorkspaceId = previous.currentWorkspaceId,
-                        conversationId = previous.conversationId,
-                        conversationCwd = previous.conversationCwd,
-                        conversation = previous.conversation,
-                        input = previous.input,
-                        quote = previous.quote,
-                        attachments = previous.attachments,
-                        switchingConversation = false,
-                        error = chatError(uiStrings, error.message ?: errorFallback),
-                    )
-                }
+    fun refreshArchivedSessions(botId: String = mutableState.value.currentWorkspaceId) {
+        viewModelScope.launch {
+            val archives = withContext(ioDispatcher) {
+                runCatching { runtime.archivedBotSessions(botId) }.getOrDefault(emptyList())
+            }
+            if (mutableState.value.currentWorkspaceId == botId) {
+                mutableState.update { it.copy(archivedBotSessions = archives) }
             }
         }
     }
 
-    private fun cancelRemoteSessionSync() {
-        remoteOpenJob?.cancel()
-        remoteOpenJob = null
+    fun openArchive(archive: ArchivedSessionSummary) {
+        viewModelScope.launch {
+            val bot = mutableState.value.workspaces.firstOrNull { it.id == archive.botId }
+            if (bot != null && mutableState.value.currentWorkspaceId != bot.id) {
+                sessionOpener.switchToBot(bot)
+            }
+            val history = withContext(ioDispatcher) {
+                runCatching { runtime.readArchivedHistory(archive.botId, archive.archiveId) }.getOrDefault(emptyList())
+            }
+            mutableState.update {
+                it.copy(
+                    viewingArchive = archive,
+                    viewingArchiveMessages = history,
+                    error = null,
+                )
+            }
+        }
+    }
+
+    fun openArchiveMessages(
+        botId: String,
+        archive: ArchivedSessionSummary,
+        messages: List<AssistantMessage>,
+    ) {
+        viewModelScope.launch {
+            val bot = mutableState.value.workspaces.firstOrNull { it.id == botId }
+            if (bot != null && mutableState.value.currentWorkspaceId != bot.id) {
+                sessionOpener.switchToBot(bot)
+            }
+            mutableState.update {
+                it.copy(
+                    viewingArchive = archive,
+                    viewingArchiveMessages = messages,
+                    error = null,
+                )
+            }
+        }
+    }
+
+    fun closeArchive() {
+        mutableState.update {
+            it.copy(
+                viewingArchive = null,
+                viewingArchiveMessages = emptyList(),
+            )
+        }
     }
 
     fun createWorkspace(
         name: String,
-        directory: String? = null,
         avatar: String? = null,
         intro: String? = null,
+        enabledInSuper: Boolean = true,
         onCreated: () -> Unit = {},
-    ) = workspaceController.create(name, directory, avatar, intro, onCreated)
+    ) = workspaceController.create(name, avatar, intro, enabledInSuper, onCreated)
 
     fun renameWorkspace(workspaceId: String, name: String) = workspaceController.rename(workspaceId, name)
 
@@ -930,18 +826,11 @@ class ChatViewModel(
     fun updateWorkspaceDefaultModel(workspaceId: String, model: ModelConfig?) =
         workspaceController.updateDefaultModel(workspaceId, model)
 
+    fun updateWorkspaceSuperEnabled(workspaceId: String, enabled: Boolean) =
+        workspaceController.updateSuperEnabled(workspaceId, enabled)
+
     fun deleteWorkspace(workspaceId: String, onDeleted: () -> Unit = {}) =
         workspaceController.delete(workspaceId, onDeleted)
-
-    suspend fun loadWorkspaceSessionCount(workspaceId: String): Int = sessionList.sessionCount(workspaceId)
-
-    suspend fun loadSearchSessions(): List<SessionSearchHit> = sessionList.search()
-
-    fun openConversation(id: String) {
-        cancelRemoteSessionSync()
-        rememberDraft()
-        sessionOpener.openConversation(id)
-    }
 
     fun setModel(modelId: String) = modelController.setModel(modelId)
 
@@ -957,7 +846,7 @@ class ChatViewModel(
 
     fun compactContext() {
         val current = mutableState.value
-        if (!current.ready || !current.historyLoaded) return
+        if (!current.ready || !current.historyLoaded || current.viewingArchive != null) return
         val sessionId = current.conversationId ?: return
         if (current.sending || current.switchingConversation || current.compacting) return
         mutableState.update { it.copy(compacting = true, error = null) }
@@ -973,7 +862,10 @@ class ChatViewModel(
             when (outcome) {
                 is CompactionOutcome.Done -> {
                     try {
-                        store.reopen(sessionId, store.peek(sessionId)?.title)
+                        val botName = mutableState.value.workspaces
+                            .firstOrNull { it.id == mutableState.value.currentWorkspaceId }
+                            ?.name
+                        store.reopen(sessionId, botName ?: store.peek(sessionId)?.title)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -1006,167 +898,30 @@ class ChatViewModel(
         store.toggleStep(sessionId, messageId, stepId)
     }
 
-    fun renameSession(id: String, title: String) {
-        viewModelScope.launch {
-            runCatching { runtime.renameSession(id, title) }
-            refreshSessions()
-        }
-    }
-
-    fun setSessionPinned(id: String, pinned: Boolean) {
-        viewModelScope.launch {
-            runCatching { runtime.setSessionPinned(id, pinned) }
-            refreshSessions()
-        }
-    }
-
-    fun setSessionArchived(id: String, archived: Boolean) {
-        viewModelScope.launch {
-            runCatching { runtime.setSessionArchived(id, archived) }
-            refreshSessions()
-        }
-    }
-
-    fun setSessionMemoryExcluded(id: String, excluded: Boolean) {
-        viewModelScope.launch {
-            runCatching { withContext(ioDispatcher) { runtime.setSessionMemoryExcluded(id, excluded) } }
-            refreshSessions()
-        }
-    }
-
-    fun deleteSession(id: String) {
-        viewModelScope.launch {
-            val wasActive = mutableState.value.conversationId == id
-            if (wasActive) {
-                store.stop(id)
-                store.evict(id)
-            }
-            runCatching { withContext(ioDispatcher) { runtime.deleteSession(id) } }
-            if (wasActive) {
-                val workspaceId = mutableState.value.currentWorkspaceId
-                val sessions = withContext(ioDispatcher) { runtime.sessions(workspaceId) }
-                val next = sessions.firstOrNull()
-                if (next != null) sessionOpener.switchToSummary(next) else sessionOpener.createSession(workspaceId)
-            } else {
-                refreshSessions()
-            }
-        }
-    }
-
-    fun deleteRemoteMirrorSession(workspaceId: String, peerSessionId: String) {
-        viewModelScope.launch {
-            val mirror = withContext(ioDispatcher) {
-                RemoteSessionBrowser.findMirrorByPeerSession(runtime.sessions(workspaceId), peerSessionId)
-            } ?: return@launch
-            val wasActive = mutableState.value.conversationId == mirror.id
-            if (wasActive) {
-                store.stop(mirror.id)
-                store.evict(mirror.id)
-            }
-            runCatching { withContext(ioDispatcher) { runtime.deleteSession(mirror.id) } }
-            if (wasActive) {
-                val next = withContext(ioDispatcher) { runtime.sessions(workspaceId).firstOrNull() }
-                if (next != null) {
-                    sessionOpener.switchToSummary(next)
-                } else {
-                    val workspaces = withContext(ioDispatcher) { runtime.workspaces() }
-                    val fallback = workspaces.firstOrNull { it.isHome } ?: workspaces.firstOrNull { it.remote == null }
-                    if (fallback != null) {
-                        sessionOpener.selectWorkspace(fallback.id)
-                    } else {
-                        refreshSessions()
-                    }
-                }
-            } else {
-                refreshSessions()
-            }
-        }
-    }
-
-    fun renameRemoteMirrorSession(workspaceId: String, peerSessionId: String, title: String) {
-        viewModelScope.launch {
-            val mirror = withContext(ioDispatcher) {
-                RemoteSessionBrowser.findMirrorByPeerSession(runtime.sessions(workspaceId), peerSessionId)
-            } ?: return@launch
-            runCatching { runtime.renameSession(mirror.id, title) }
-            refreshSessions()
-        }
-    }
-
-    fun setRemoteMirrorPinned(workspaceId: String, peerSessionId: String, pinned: Boolean) {
-        viewModelScope.launch {
-            val mirror = withContext(ioDispatcher) {
-                RemoteSessionBrowser.findMirrorByPeerSession(runtime.sessions(workspaceId), peerSessionId)
-            } ?: return@launch
-            runCatching { runtime.setSessionPinned(mirror.id, pinned) }
-            refreshSessions()
-        }
-    }
-
-    fun setRemoteMirrorArchived(workspaceId: String, peerSessionId: String, archived: Boolean) {
-        if (archived) {
-            deleteRemoteMirrorSession(workspaceId, peerSessionId)
-            return
-        }
-        viewModelScope.launch {
-            val mirror = withContext(ioDispatcher) {
-                RemoteSessionBrowser.findMirrorByPeerSession(runtime.sessions(workspaceId), peerSessionId)
-            } ?: return@launch
-            runCatching { runtime.setSessionArchived(mirror.id, false) }
-            refreshSessions()
-        }
-    }
-
-    fun onRemoteMirrorsPruned(workspaceId: String, deletedMirrorIds: List<String>) {
-        if (deletedMirrorIds.isEmpty()) return
-        val deletedSet = deletedMirrorIds.toSet()
-        viewModelScope.launch {
-            val activeId = mutableState.value.conversationId
-            val wasActive = activeId != null && activeId in deletedSet
-            deletedMirrorIds.forEach { id ->
-                if (id == activeId) store.stop(id)
-                store.evict(id)
-            }
-            if (wasActive) {
-                sessionOpener.createSession(workspaceId)
-            }
-            refreshSessions()
-        }
-    }
-
-    fun deleteRemoteMirrorById(mirrorSessionId: String, workspaceId: String) {
-        viewModelScope.launch {
-            val wasActive = mutableState.value.conversationId == mirrorSessionId
-            if (wasActive) {
-                store.stop(mirrorSessionId)
-            }
-            store.evict(mirrorSessionId)
-            runCatching { withContext(ioDispatcher) { runtime.deleteSession(mirrorSessionId) } }
-            if (wasActive) {
-                sessionOpener.createSession(workspaceId)
-            }
-            refreshSessions()
-        }
-    }
-
-    fun reloadHydratedRemoteSession(sessionId: String, title: String?) {
+    fun reloadBotSessionIfActive(botId: String) {
         viewModelScope.launch {
             val current = mutableState.value
-            if (current.conversationId != sessionId || current.sending || current.switchingConversation) return@launch
-            val summary = withContext(ioDispatcher) {
-                (current.conversations + current.archivedConversations).firstOrNull { it.id == sessionId }
-                    ?: runtime.allSessions().firstOrNull { it.id == sessionId }
-            } ?: return@launch
+            if (current.currentWorkspaceId != botId || current.sending || current.switchingConversation) return@launch
+            val sessionId = current.conversationId ?: return@launch
+            val bot = current.workspaces.firstOrNull { it.id == botId }
+            if (bot?.remote != null) {
+                withContext(ioDispatcher) { syncRemoteBotHistory(bot) }
+            }
             withContext(ioDispatcher) {
-                runCatching { runtime.openSession(summary.filePath, summary.cwd) }
+                runCatching { runtime.openBotSession(botId) }
             }
             val resolved = runCatching {
-                store.reopen(sessionId, sessionList.localizedTitle(title ?: summary.title))
+                store.reopen(sessionId, bot?.name)
             }.getOrNull() ?: return@launch
-            if (mutableState.value.conversationId == sessionId) {
-                mutableState.update { it.copy(conversation = resolved, error = null) }
+            val archives = withContext(ioDispatcher) {
+                runCatching { runtime.archivedBotSessions(botId) }.getOrDefault(emptyList())
             }
-            refreshSessions()
+            if (mutableState.value.conversationId == sessionId) {
+                mutableState.update {
+                    it.copy(conversation = resolved, archivedBotSessions = archives, error = null)
+                }
+            }
+            refreshWorkspacesInternal()
         }
     }
 
@@ -1180,14 +935,13 @@ class ChatViewModel(
                     sessionOpener.selectWorkspace(fallback.id)
                 }
             }
-            refreshSessions()
+            refreshWorkspacesInternal()
         }
     }
 
     override fun onCleared() {
         rememberDraft()
         sessionDrafts.flushNow()
-        cancelRemoteSessionSync()
         observationJob?.cancel()
         observedSessionId?.takeIf { it !in busyPinned }?.let(store::unpin)
         observedSessionId = null
@@ -1239,15 +993,31 @@ class ChatViewModel(
         retryController.finishRunError(sessionId, message, uiStrings)
     }
 
-    private suspend fun refreshSessions() = sessionList.refresh()
+    private suspend fun refreshWorkspacesInternal() {
+        val workspaces = withContext(ioDispatcher) { runtime.workspaces() }
+        val activeBotId = mutableState.value.currentWorkspaceId
+        val archives = if (workspaces.any { it.id == activeBotId }) {
+            withContext(ioDispatcher) {
+                runCatching { runtime.archivedBotSessions(activeBotId) }.getOrDefault(emptyList())
+            }
+        } else {
+            emptyList()
+        }
+        val activeBot = workspaces.firstOrNull { it.id == activeBotId }
+        mutableState.update { state ->
+            val updatedTitle = activeBot?.name?.takeIf { it.isNotBlank() } ?: state.conversation.title
+            val updatedConversation = if (state.conversation.title != updatedTitle) {
+                state.conversation.copy(title = updatedTitle)
+            } else {
+                state.conversation
+            }
+            state.copy(
+                workspaces = workspaces,
+                archivedBotSessions = archives,
+                conversation = updatedConversation,
+            )
+        }
+    }
 
     private fun applySessionModel(model: SessionModelSnapshot?) = modelController.applySessionModel(model)
-}
-
-sealed interface RemoteSessionOpenResult {
-    data class Success(
-        val summary: ConversationSummary,
-    ) : RemoteSessionOpenResult
-
-    data class Failure(val message: String) : RemoteSessionOpenResult
 }

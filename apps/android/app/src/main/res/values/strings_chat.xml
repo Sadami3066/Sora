@@ -220,4 +220,9 @@
     <string name="chat_structured_goal_round">持续目标推进</string>
     <string name="chat_structured_reminder">定时提醒</string>
     <string name="chat_structured_job">后台任务汇报</string>
+    <string name="bot_archive_viewer_banner">正在查看历史归档（只读）</string>
+    <string name="bot_archive_viewer_exit">返回当前会话</string>
+    <string name="bot_rewind_confirm_title">回退到此消息</string>
+    <string name="bot_rewind_confirm_body">将从该条消息起截断后续对话内容，并把你的消息放回输入框，此操作不可撤销。</string>
+    <string name="bot_rewind_confirm_action">确认回退</string>
 </resources>

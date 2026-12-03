@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import io.github.sadami3066.sora.data.relay.RelayStore
 import io.github.sadami3066.sora.runtime.TimerStore
-import io.github.sadami3066.sora.runtime.WorkerStatus
-import io.github.sadami3066.sora.runtime.superagent.SuperTaskStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 /**
  * Restores scheduled alarms and conditionally wakes [AgentService] after device reboot or app
  * update — ONLY when the user actually has pending background work (enabled timers, active goals,
- * recoverable Orch workers, or a paired multi-device relay account).
+ * or a paired multi-device relay account).
  */
 class SoraBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -42,9 +40,6 @@ class SoraBootReceiver : BroadcastReceiver() {
 
                     val hasActiveGoals = hasActiveGoalsInFile(File(appContext.filesDir, "state/goals.json"))
 
-                    val superDir = File(appContext.filesDir, "agent/super")
-                    val hasRecoverableWorkers = hasRecoverableWorkersInDir(superDir)
-
                     val hasPairedRelay = runCatching {
                         RelayStore(appContext).read() != null
                     }.getOrDefault(false)
@@ -52,7 +47,6 @@ class SoraBootReceiver : BroadcastReceiver() {
                     if (shouldStartOnBoot(
                             hasEnabledTimers = hasEnabledTimers,
                             hasActiveGoals = hasActiveGoals,
-                            hasRecoverableWorkers = hasRecoverableWorkers,
                             hasPairedRelay = hasPairedRelay,
                         )
                     ) {
@@ -76,9 +70,8 @@ class SoraBootReceiver : BroadcastReceiver() {
         internal fun shouldStartOnBoot(
             hasEnabledTimers: Boolean,
             hasActiveGoals: Boolean,
-            hasRecoverableWorkers: Boolean,
             hasPairedRelay: Boolean,
-        ): Boolean = hasEnabledTimers || hasActiveGoals || hasRecoverableWorkers || hasPairedRelay
+        ): Boolean = hasEnabledTimers || hasActiveGoals || hasPairedRelay
 
         internal fun hasActiveGoalsInFile(file: File): Boolean {
             if (!file.isFile) return false
@@ -90,23 +83,6 @@ class SoraBootReceiver : BroadcastReceiver() {
                     (obj["phase"] as? JsonPrimitive)?.contentOrNull == "ACTIVE"
                 }
             }.getOrDefault(false)
-        }
-
-        internal suspend fun hasRecoverableWorkersInDir(superDir: File): Boolean {
-            val dbFile = File(superDir, "super_tasks.db")
-            if (!dbFile.isFile) return false
-            val store = runCatching { SuperTaskStore(superDir) }.getOrNull() ?: return false
-            return try {
-                store.listWorkers().any { worker ->
-                    worker.status == WorkerStatus.QUEUED ||
-                        worker.status == WorkerStatus.WAITING_INPUT ||
-                        worker.status == WorkerStatus.RUNNING
-                }
-            } catch (_: Throwable) {
-                false
-            } finally {
-                runCatching { store.close() }
-            }
         }
     }
 }

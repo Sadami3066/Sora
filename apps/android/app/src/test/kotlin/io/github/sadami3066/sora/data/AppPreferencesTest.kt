@@ -1,6 +1,8 @@
 package io.github.sadami3066.sora.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppPreferencesTest {
@@ -45,11 +47,9 @@ class AppPreferencesTest {
     }
 
     @Test
-    fun parseAppModeDefaultsToNormalAndRoundTrips() {
-        assertEquals(AppMode.NORMAL, UiPreferences().appMode)
-        assertEquals(AppMode.NORMAL, parseAppMode(null))
-        assertEquals(AppMode.NORMAL, parseAppMode("UNKNOWN"))
-        assertEquals(AppMode.NORMAL, parseAppMode(AppMode.NORMAL.name))
-        assertEquals(AppMode.SUPER, parseAppMode(AppMode.SUPER.name))
+    fun activeChatTargetDefaultsToHomeAndRecognizesSora() {
+        assertEquals(DEFAULT_CHAT_TARGET, UiPreferences().activeChatTarget)
+        assertFalse(UiPreferences().isSoraActive)
+        assertTrue(UiPreferences(activeChatTarget = SORA_CHAT_TARGET).isSoraActive)
     }
 }

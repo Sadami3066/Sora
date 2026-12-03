@@ -52,11 +52,11 @@ import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.SoraColors
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotDispatchStatus
 import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SessionUsage
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerStatus
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
 import io.github.sadami3066.sora.ui.common.chat.ContextMeter
@@ -179,13 +179,13 @@ internal fun SuperTopBar(
 }
 
 @Composable
-internal fun ActiveWorkersStrip(
-    workers: List<WorkerRunRecord>,
+internal fun ActiveDispatchesStrip(
+    dispatches: List<BotDispatchRecord>,
     selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
-    onOpenWorkerMonitor: (String) -> Unit,
+    onOpenBot: (botId: String, deviceId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (workers.isEmpty()) return
+    if (dispatches.isEmpty()) return
     val colors = soraColors()
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -193,33 +193,30 @@ internal fun ActiveWorkersStrip(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(start = DdSpacing.Md, end = DdSpacing.Md, top = DdSpacing.Xs, bottom = DdSpacing.Sm)
-                .testTag("super_active_workers_strip"),
+                .testTag("super_active_dispatches_strip"),
             horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            workers.forEach { worker ->
-                val stepOrStatus = if (worker.linkOffline) {
-                    workerStatusLabel(worker.status, linkOffline = true)
+            dispatches.forEach { dispatch ->
+                val stepOrStatus = if (dispatch.linkOffline) {
+                    dispatchStatusLabel(dispatch.status, linkOffline = true)
                 } else {
-                    worker.activeStepText
+                    dispatch.activeStepText
                         ?.takeIf { it.isNotBlank() }
-                        ?: workerStatusLabel(worker.status)
+                        ?: dispatchStatusLabel(dispatch.status)
                 }
                 val label = buildString {
-                    append(
-                        worker.title.takeIf { it.isNotBlank() && it != worker.workerId }
-                            ?: worker.botName,
-                    )
-                    if (!worker.isOnDevice(selfDeviceId) && worker.deviceName.isNotBlank()) {
+                    append(dispatch.botName)
+                    if (!dispatch.isOnDevice(selfDeviceId) && dispatch.deviceName.isNotBlank()) {
                         append(" · ")
-                        append(worker.deviceName)
+                        append(dispatch.deviceName)
                     }
                 }
                 DdPressable(
-                    onClick = { onOpenWorkerMonitor(worker.workerId) },
+                    onClick = { onOpenBot(dispatch.botId, dispatch.deviceId) },
                     modifier = Modifier
                         .heightIn(min = 44.dp)
-                        .testTag("super_strip_worker_${worker.workerId}"),
+                        .testTag("super_strip_dispatch_${dispatch.botRef}"),
                     shape = CircleShape,
                     background = Color.Transparent,
                     contentDescription = "$label: $stepOrStatus",
@@ -235,11 +232,11 @@ internal fun ActiveWorkersStrip(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         BotAvatar(
-                            name = worker.botName,
-                            avatar = worker.botAvatar,
+                            name = dispatch.botName,
+                            avatar = dispatch.botAvatar,
                             size = 22.dp,
                         )
-                        if (worker.status == WorkerStatus.RUNNING && !worker.linkOffline) {
+                        if (dispatch.status == BotDispatchStatus.RUNNING && !dispatch.linkOffline) {
                             DdSpinner(
                                 color = colors.accent,
                                 size = 11.dp,
@@ -250,7 +247,7 @@ internal fun ActiveWorkersStrip(
                                 Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(workerStatusColor(worker.status, colors, linkOffline = worker.linkOffline)),
+                                    .background(dispatchStatusColor(dispatch.status, colors, linkOffline = dispatch.linkOffline)),
                             )
                         }
                         Text(
@@ -278,21 +275,20 @@ internal fun ActiveWorkersStrip(
 }
 
 @Composable
-internal fun WorkerApprovalBanner(
-    worker: WorkerRunRecord,
-    question: PendingQuestion,
+internal fun PendingBotQuestionBanner(
+    item: PendingBotQuestionView,
     selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
-    onOpenWorkerMonitor: (String) -> Unit,
+    onOpenBot: (botId: String, deviceId: String) -> Unit,
     onAnswer: (List<QuestionAnswer>) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
     val botLabel = buildString {
-        append(worker.botName)
-        if (!worker.isOnDevice(selfDeviceId) && worker.deviceName.isNotBlank()) {
+        append(item.botName)
+        if (item.deviceId != selfDeviceId && item.deviceName.isNotBlank()) {
             append(" · ")
-            append(worker.deviceName)
+            append(item.deviceName)
         }
     }
     Column(
@@ -303,7 +299,7 @@ internal fun WorkerApprovalBanner(
             .background(colors.raised)
             .border(1.dp, colors.hairline.copy(alpha = DdAlpha.Secondary), DdShapes.Card)
             .padding(DdSpacing.Md)
-            .testTag("super_worker_approval_${worker.workerId}"),
+            .testTag("super_bot_question_${item.botRef}"),
         verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
     ) {
         Row(
@@ -312,8 +308,8 @@ internal fun WorkerApprovalBanner(
             horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
         ) {
             BotAvatar(
-                name = worker.botName,
-                avatar = worker.botAvatar,
+                name = item.botName,
+                avatar = item.botAvatar,
                 size = 24.dp,
             )
             Column(Modifier.weight(1f)) {
@@ -324,17 +320,19 @@ internal fun WorkerApprovalBanner(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = worker.title,
-                    style = DdType.bodySmall,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (item.summaryText.isNotBlank()) {
+                    Text(
+                        text = item.summaryText,
+                        style = DdType.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             DdTextAction(
                 text = stringResource(R.string.super_chat_worker_approval_open),
-                onClick = { onOpenWorkerMonitor(worker.workerId) },
+                onClick = { onOpenBot(item.botId, item.deviceId) },
             )
             DdTextAction(
                 text = stringResource(R.string.super_chat_worker_approval_dismiss),
@@ -343,7 +341,7 @@ internal fun WorkerApprovalBanner(
             )
         }
         AskQuestionCard(
-            questions = question.questions,
+            questions = item.question.questions,
             answers = null,
             submitted = false,
             onAnswer = onAnswer,
@@ -352,34 +350,30 @@ internal fun WorkerApprovalBanner(
 }
 
 @Composable
-internal fun workerStatusLabel(status: WorkerStatus, linkOffline: Boolean = false): String =
+internal fun dispatchStatusLabel(status: BotDispatchStatus, linkOffline: Boolean = false): String =
     if (linkOffline) {
         stringResource(R.string.super_worker_status_reconnecting)
     } else {
         stringResource(
             when (status) {
-                WorkerStatus.QUEUED -> R.string.super_worker_status_queued
-                WorkerStatus.RUNNING -> R.string.super_worker_status_running
-                WorkerStatus.WAITING_INPUT -> R.string.super_worker_status_waiting
-                WorkerStatus.STALLED -> R.string.super_worker_status_stalled
-                WorkerStatus.IDLE -> R.string.super_worker_status_idle
-                WorkerStatus.FAILED -> R.string.super_worker_status_failed
+                BotDispatchStatus.QUEUED -> R.string.super_worker_status_queued
+                BotDispatchStatus.RUNNING -> R.string.super_worker_status_running
+                BotDispatchStatus.WAITING_INPUT -> R.string.super_worker_status_waiting
+                BotDispatchStatus.STALLED -> R.string.super_worker_status_stalled
             },
         )
     }
 
-internal fun workerStatusColor(status: WorkerStatus, colors: SoraColors, linkOffline: Boolean = false): Color =
+internal fun dispatchStatusColor(status: BotDispatchStatus, colors: SoraColors, linkOffline: Boolean = false): Color =
     if (linkOffline) {
         colors.warning
     } else {
         when (status) {
-            WorkerStatus.QUEUED,
-            WorkerStatus.RUNNING,
-            WorkerStatus.WAITING_INPUT,
+            BotDispatchStatus.QUEUED,
+            BotDispatchStatus.RUNNING,
+            BotDispatchStatus.WAITING_INPUT,
             -> colors.accent
 
-            WorkerStatus.STALLED -> colors.warning
-            WorkerStatus.FAILED -> colors.danger
-            WorkerStatus.IDLE -> colors.success
+            BotDispatchStatus.STALLED -> colors.warning
         }
     }

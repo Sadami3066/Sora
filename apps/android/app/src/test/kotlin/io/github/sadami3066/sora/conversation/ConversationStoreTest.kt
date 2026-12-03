@@ -3,9 +3,9 @@ package io.github.sadami3066.sora.conversation
 import io.github.sadami3066.sora.runtime.ActiveRunSnapshot
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeEvent
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.ui.chat.testing.FakeAgentRuntime
@@ -121,20 +121,20 @@ class ConversationStoreTest {
     @Test
     fun activeRunSeedsAndCompletes() = runTest {
         val runtime = FakeAgentRuntime()
-        runtime.sessions = listOf(ConversationSummary("s", "Session", 1L, "/s.jsonl"))
-        runtime.activeRuns.value = mapOf("s" to ActiveRunSnapshot("r1", 10L))
+        runtime.extraProjects += RuntimeWorkspace("b1", "Bot B1", "/bots/b1")
+        runtime.activeRuns.value = mapOf("bot:b1" to ActiveRunSnapshot("r1", 10L))
         val store = newStore(runtime)
 
         val completion = async { store.runCompletions.first() }
         advanceUntilIdle()
-        assertEquals("Session", store.activeRuns.value.getValue("s").title)
+        assertEquals("Bot B1", store.activeRuns.value.getValue("bot:b1").title)
 
-        runtime.emitFor("s", RuntimeEvent.RunFinished("r1", "done", RunStatus.DONE, 20L))
+        runtime.emitFor("bot:b1", RuntimeEvent.RunFinished("r1", "done", RunStatus.DONE, 20L))
         val result = completion.await()
 
         assertEquals("done", result.text)
         assertEquals(RunStatus.DONE, result.status)
-        assertFalse(store.activeRuns.value.containsKey("s"))
+        assertFalse(store.activeRuns.value.containsKey("bot:b1"))
     }
 
     @Test
