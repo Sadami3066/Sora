@@ -1,6 +1,9 @@
 package io.github.sadami3066.sora.runtime
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.json.JsonObject
 
 enum class ThinkingLevel {
@@ -44,6 +47,15 @@ data class ConversationSummary(
     val memoryExcluded: Boolean = false,
 )
 
+data class ArchivedSessionSummary(
+    val archiveId: String,
+    val botId: String,
+    val archivedAt: Long,
+    val filePath: String,
+    val messageCount: Int = 0,
+    val preview: String = "",
+)
+
 data class RemoteBotRef(
     val deviceId: String,
     val deviceName: String,
@@ -63,12 +75,62 @@ data class RuntimeWorkspace(
     val intro: String? = null,
     val remote: RemoteBotRef? = null,
     val defaultModel: ModelConfig? = null,
+    val enabledInSuper: Boolean = true,
 )
 
 data class OpenedSession(
     val sessionId: String,
     val filePath: String?,
     val cwd: String,
+    val botId: String? = null,
+)
+
+data class DispatchAccepted(
+    val dispatchId: String,
+    val botId: String,
+    val sessionId: String,
+    val runId: String?,
+    val queued: Boolean,
+)
+
+data class DispatchedArtifactRef(
+    val artifactId: String,
+    val botRef: String,
+    val kind: String,
+    val path: String,
+    val name: String,
+    val title: String? = null,
+    val mimeType: String? = null,
+    val sizeBytes: Long? = null,
+    val remoteDeviceId: String? = null,
+    val remoteBotId: String? = null,
+    val remoteArtifactId: String? = null,
+    val createdAt: Long = 0L,
+)
+
+data class DispatchedCardRef(
+    val cardId: String,
+    val botRef: String,
+    val toolName: String,
+    val title: String? = null,
+    val argsJson: String = "{}",
+    val outputText: String = "",
+    val detailsJson: String = "",
+    val payloadJson: String = "{}",
+    val createdAt: Long = 0L,
+)
+
+data class BotDispatchTurnResult(
+    val dispatchId: String,
+    val botId: String,
+    val sessionId: String,
+    val runId: String,
+    val status: RunStatus,
+    val summaryText: String,
+    val errorMessage: String? = null,
+    val artifacts: List<DispatchedArtifactRef> = emptyList(),
+    val cards: List<DispatchedCardRef> = emptyList(),
+    val finishedAt: Long = System.currentTimeMillis(),
 )
 
 data class SessionRuntimeEvent(
@@ -354,9 +416,10 @@ sealed interface RuntimeEvent {
         override val runId: String = "",
     ) : RuntimeEvent
 
-    data class SessionArchived(
+    data class BotSessionReset(
+        val botId: String,
+        val newSessionId: String,
         override val runId: String = "",
-        val archived: Boolean,
     ) : RuntimeEvent
 
     data class SessionListChanged(
@@ -384,9 +447,18 @@ interface ModelSettings {
 }
 
 interface SessionCommands {
-    suspend fun newSession(workspaceId: String): OpenedSession
+    suspend fun openBotSession(botId: String): OpenedSession
 
-    suspend fun openSession(filePath: String, cwd: String): OpenedSession
+    suspend fun archiveAndResetBot(botId: String): OpenedSession
+
+    suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int)
+
+    suspend fun dispatchToBot(
+        botId: String,
+        dispatchId: String,
+        text: String,
+        images: List<ImagePart> = emptyList(),
+    ): DispatchAccepted
 
     suspend fun closeSession(sessionId: String)
 
@@ -410,45 +482,56 @@ interface SessionCommands {
 
     suspend fun deliverReminder(sessionId: String, text: String, reminder: String?)
 
+    suspend fun deliverReminderForBot(botId: String, text: String, reminder: String?)
+
     suspend fun deliverPluginTurn(sessionId: String, text: String, followUp: Boolean = false): PluginTurnResult
 
     suspend fun activeRunId(sessionId: String): String?
 
     fun stop(sessionId: String): List<String>
+
+    fun stopBot(botId: String, cancelQueuedDispatches: Boolean = false): List<String>
 }
 
 interface ConversationQueries {
     val events: SharedFlow<SessionRuntimeEvent>
 
-    val busySessionIds: kotlinx.coroutines.flow.StateFlow<Set<String>>
+    val dispatchResults: SharedFlow<BotDispatchTurnResult>
+        get() = EMPTY_DISPATCH_RESULTS
 
-    val activeRuns: kotlinx.coroutines.flow.StateFlow<Map<String, ActiveRunSnapshot>>
+    val busySessionIds: StateFlow<Set<String>>
 
-    val interruptedRuns: kotlinx.coroutines.flow.StateFlow<List<InterruptedRun>>
+    val activeRuns: StateFlow<Map<String, ActiveRunSnapshot>>
+
+    val interruptedRuns: StateFlow<List<InterruptedRun>>
 
     suspend fun workspaces(): List<RuntimeWorkspace>
 
-    suspend fun allSessions(): List<ConversationSummary>
+    fun botSessionId(botId: String): String?
 
-    suspend fun sessions(workspaceId: String): List<ConversationSummary>
+    fun botIdForSession(sessionId: String): String?
 
-    suspend fun archivedSessions(): List<ConversationSummary>
+    suspend fun archivedBotSessions(botId: String): List<ArchivedSessionSummary>
+
+    suspend fun readArchivedHistory(botId: String, archiveId: String): List<AssistantMessage>
 
     suspend fun history(sessionId: String): List<AssistantMessage>
 
     suspend fun historySnapshot(sessionId: String): List<AssistantMessage> = history(sessionId)
 
-    suspend fun sessionTitle(sessionId: String): String?
-
     suspend fun sessionModel(sessionId: String): SessionModelSnapshot?
 
     suspend fun usage(sessionId: String): SessionUsage? = null
+
+    private companion object {
+        val EMPTY_DISPATCH_RESULTS: SharedFlow<BotDispatchTurnResult> =
+            MutableSharedFlow<BotDispatchTurnResult>().asSharedFlow()
+    }
 }
 
 interface WorkspaceAdmin {
     suspend fun createWorkspace(
         name: String,
-        directory: String? = null,
         avatar: String? = null,
         intro: String? = null,
     ): RuntimeWorkspace
@@ -459,9 +542,9 @@ interface WorkspaceAdmin {
 
     suspend fun updateWorkspaceDefaultModel(id: String, model: ModelConfig?) = Unit
 
-    suspend fun deleteWorkspace(id: String)
+    suspend fun updateWorkspaceSuperEnabled(id: String, enabled: Boolean) = Unit
 
-    suspend fun workspaceSessionCount(workspaceId: String): Int
+    suspend fun deleteWorkspace(id: String)
 }
 
 interface ModelControl {
@@ -483,15 +566,17 @@ interface Maintenance {
 
     suspend fun compact(sessionId: String): CompactionOutcome = CompactionOutcome.Unavailable
 
-    suspend fun renameSession(id: String, title: String)
-
-    suspend fun setSessionPinned(id: String, pinned: Boolean)
-
-    suspend fun setSessionArchived(id: String, archived: Boolean)
-
     suspend fun setSessionMemoryExcluded(id: String, excluded: Boolean) {}
-
-    suspend fun deleteSession(id: String)
 }
 
-interface AgentRuntime : SessionCommands, ConversationQueries, WorkspaceAdmin, ModelControl, Maintenance
+interface AgentRuntime : SessionCommands, ConversationQueries, WorkspaceAdmin, ModelControl, Maintenance {
+    companion object {
+        const val BOT_SESSION_PREFIX = "bot:"
+
+        fun botSessionId(botId: String): String = "$BOT_SESSION_PREFIX${botId.trim()}"
+
+        fun parseBotSessionId(sessionId: String): String? =
+            sessionId.removePrefix(BOT_SESSION_PREFIX)
+                .takeIf { sessionId.startsWith(BOT_SESSION_PREFIX) && it.isNotBlank() }
+    }
+}

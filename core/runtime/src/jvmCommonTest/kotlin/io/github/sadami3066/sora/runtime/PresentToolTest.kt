@@ -364,15 +364,15 @@ class PresentToolTest {
     }
 
     @Test
-    fun resolvesWorkerArtifactUrisViaArtifactResolverAndRejectsUnknownArtifacts() = runTest {
+    fun resolvesBotArtifactUrisViaArtifactResolverAndRejectsUnknownArtifacts() = runTest {
         val staged = folder.newFile("summary.pdf")
         val resolvedTool = presentTool(
-            artifactResolver = { raw -> if (raw == "worker://wrk-1/art-1") staged else null },
+            artifactResolver = { raw -> if (raw == "bot-artifact://bot:local:home/art-1") staged else null },
             session = { BoundSession("super:router", null, folder.root.absolutePath) },
         )
         val (okResult, okText) = run(
             resolvedTool,
-            itemsArgs(item { put("type", "file"); put("path", "worker://wrk-1/art-1"); put("title", "Report") }),
+            itemsArgs(item { put("type", "file"); put("path", "bot-artifact://bot:local:home/art-1"); put("title", "Report") }),
         )
         assertNull(okResult.isError)
         val presented = outputItems(okText).single()
@@ -381,7 +381,7 @@ class PresentToolTest {
 
         val (errResult, errText) = run(
             resolvedTool,
-            itemsArgs(item { put("type", "file"); put("path", "worker://wrk-1/missing") }),
+            itemsArgs(item { put("type", "file"); put("path", "bot-artifact://bot:local:home/missing") }),
         )
         assertEquals(true, errResult.isError)
         assertTrue(errText.contains("artifact not found"))

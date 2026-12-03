@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -48,6 +49,28 @@ class WorkspaceStore(private val store: KeyValueStore) {
         }
     }
 
+    suspend fun isMemoryExcluded(key: String): Boolean {
+        val raw = store.readAll().stringValue(MEMORY_EXCLUDED_KEY) ?: return false
+        return decodeStringSet(raw).contains(key)
+    }
+
+    suspend fun setMemoryExcluded(key: String, excluded: Boolean) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        store.edit { values ->
+            val current = decodeStringSet(values.stringValue(MEMORY_EXCLUDED_KEY)).toMutableSet()
+            if (excluded) current.add(clean) else current.remove(clean)
+            if (current.isEmpty()) {
+                values.remove(MEMORY_EXCLUDED_KEY)
+            } else {
+                values.putString(
+                    MEMORY_EXCLUDED_KEY,
+                    buildJsonArray { current.sorted().forEach { add(JsonPrimitive(it)) } }.toString(),
+                )
+            }
+        }
+    }
+
     suspend fun add(workspace: RuntimeWorkspace) {
         store.edit { values ->
             val current = decode(values.stringValue(ENTRIES_KEY)).toMutableList()
@@ -72,6 +95,15 @@ class WorkspaceStore(private val store: KeyValueStore) {
         }
     }
 
+    private fun decodeStringSet(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return runCatching {
+            json.parseToJsonElement(raw).jsonArray
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
     private fun decode(raw: String?): List<RuntimeWorkspace> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -92,6 +124,7 @@ class WorkspaceStore(private val store: KeyValueStore) {
                             avatar = item.text("avatar")?.trim()?.takeIf { it.isNotEmpty() },
                             intro = item.text("intro")?.trim()?.takeIf { it.isNotEmpty() },
                             defaultModel = decodeModelConfig(item["defaultModel"] as? JsonObject),
+                            enabledInSuper = (item["enabledInSuper"] as? JsonPrimitive)?.booleanOrNull ?: true,
                         ),
                     )
                 }
@@ -107,6 +140,7 @@ class WorkspaceStore(private val store: KeyValueStore) {
                     put("name", workspace.name)
                     put("cwd", workspace.cwd)
                     put("createdAt", workspace.createdAt)
+                    put("enabledInSuper", workspace.enabledInSuper)
                     workspace.avatar?.let { put("avatar", it) }
                     workspace.intro?.let { put("intro", it) }
                     workspace.defaultModel?.let { put("defaultModel", encodeModelConfig(it)) }
@@ -137,11 +171,18 @@ class WorkspaceStore(private val store: KeyValueStore) {
         val name = obj.text("name")?.trim().orEmpty().ifEmpty { AgentRuntimeHost.HOME_NAME }
         val avatar = obj.text("avatar")?.trim()?.takeIf { it.isNotEmpty() }
         val intro = obj.text("intro")?.trim()?.takeIf { it.isNotEmpty() }
-        return HomeWorkspaceProfile(name = name, avatar = avatar, intro = intro)
+        val enabledInSuper = (obj["enabledInSuper"] as? JsonPrimitive)?.booleanOrNull ?: true
+        return HomeWorkspaceProfile(
+            name = name,
+            avatar = avatar,
+            intro = intro,
+            enabledInSuper = enabledInSuper,
+        )
     }
 
     private fun encodeHomeProfile(profile: HomeWorkspaceProfile): JsonObject = buildJsonObject {
         put("name", profile.name.trim().ifEmpty { AgentRuntimeHost.HOME_NAME })
+        put("enabledInSuper", profile.enabledInSuper)
         profile.avatar?.trim()?.takeIf { it.isNotEmpty() }?.let { put("avatar", it) }
         profile.intro?.trim()?.takeIf { it.isNotEmpty() }?.let { put("intro", it) }
     }
@@ -152,5 +193,6 @@ class WorkspaceStore(private val store: KeyValueStore) {
         const val ENTRIES_KEY = "entries"
         const val HOME_MODEL_KEY = "home_default_model"
         const val HOME_PROFILE_KEY = "home_profile"
+        const val MEMORY_EXCLUDED_KEY = "memory_excluded"
     }
 }

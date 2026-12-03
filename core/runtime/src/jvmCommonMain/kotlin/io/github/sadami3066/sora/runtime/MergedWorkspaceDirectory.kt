@@ -21,4 +21,9 @@ internal class MergedWorkspaceDirectory(
     override suspend fun readHomeProfile(): HomeWorkspaceProfile = local.readHomeProfile()
 
     override suspend fun updateHomeProfile(profile: HomeWorkspaceProfile) = local.updateHomeProfile(profile)
+
+    override suspend fun isMemoryExcluded(sessionId: String): Boolean = local.isMemoryExcluded(sessionId)
+
+    override suspend fun setMemoryExcluded(sessionId: String, excluded: Boolean) =
+        local.setMemoryExcluded(sessionId, excluded)
 }

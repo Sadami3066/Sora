@@ -672,11 +672,11 @@ class HistoryMapperTest {
     )
 
     @Test
-    fun skipsInternalWorkerUpdateUserMessagesWhilePreservingAssistantReply() {
+    fun skipsInternalBotUpdateUserMessagesWhilePreservingAssistantReply() {
         val entries = listOf(
             user("帮我看一下文件", 10L),
             assistant(listOf(TextContent("已安排处理。")), timestamp = 20L),
-            user("  [Worker update] wrk-1 finished", 30L),
+            user("  [Bot update] disp-1 finished", 30L),
             assistant(listOf(TextContent("结果已整理完毕。")), timestamp = 40L),
         )
 
@@ -688,6 +688,20 @@ class HistoryMapperTest {
         assertEquals("已安排处理。", mapped[1].text)
         assertEquals(AssistantRole.ASSISTANT, mapped[2].role)
         assertEquals("结果已整理完毕。", mapped[2].text)
+    }
+
+    @Test
+    fun mapsFromSoraWirePrefixToSoraDispatchTurnSource() {
+        val entries = listOf(
+            user("[From Sora]\nRun build and test", 10L),
+            assistant(listOf(TextContent("All green.")), timestamp = 20L),
+        )
+
+        val mapped = HistoryMapper.mapEntries(entries)
+        assertEquals(2, mapped.size)
+        assertEquals(AssistantRole.USER, mapped[0].role)
+        assertEquals("Run build and test", mapped[0].text)
+        assertEquals(TurnSource.SORA_DISPATCH, mapped[0].injectedSource)
     }
 
     @Test

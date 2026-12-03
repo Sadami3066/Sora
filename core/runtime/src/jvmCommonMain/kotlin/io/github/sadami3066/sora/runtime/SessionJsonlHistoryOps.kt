@@ -4,24 +4,27 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 
 /**
- * Shared JSONL history operations used by both the desktop Host server and Android local sessions
- * for turn rewind (truncating before a 0-based user turn) and conversation branching/forking.
+ * Shared JSONL history operations used for single-session turn rewind (truncating before a
+ * 0-based user turn) and summarizing archived JSONL session files.
  */
 object SessionJsonlHistoryOps {
-    private const val WORKER_UPDATE_PREFIX = "[Worker update]"
+    internal const val SORA_DISPATCH_PREFIX = "[From Sora]"
+    internal const val BOT_UPDATE_PREFIX = "[Bot update]"
     private val lineJson = Json { ignoreUnknownKeys = true }
+
+    data class ArchiveDigest(
+        val messageCount: Int,
+        val preview: String,
+    )
 
     private fun parseLineObject(line: String): JsonObject? =
         runCatching { lineJson.parseToJsonElement(line).jsonObject }.getOrNull()
@@ -42,15 +45,9 @@ object SessionJsonlHistoryOps {
         return omitted
     }
 
-    private fun isVisibleUserMessage(obj: JsonObject?, omittedEntryIds: Set<String>): Boolean {
-        if (obj == null) return false
-        if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "message") return false
-        val entryId = (obj["id"] as? JsonPrimitive)?.contentOrNull
-        if (entryId != null && entryId in omittedEntryIds) return false
-        val msg = obj["message"] as? JsonObject ?: return false
-        if ((msg["role"] as? JsonPrimitive)?.contentOrNull != "user") return false
-        val content = msg["content"] ?: return false
-        val text = when (content) {
+    private fun extractUserMessageText(msg: JsonObject): String {
+        val content = msg["content"] ?: return ""
+        return when (content) {
             is JsonPrimitive -> content.contentOrNull.orEmpty()
             is JsonArray -> content.mapNotNull { block ->
                 val bObj = block as? JsonObject ?: return@mapNotNull null
@@ -62,7 +59,18 @@ object SessionJsonlHistoryOps {
             }.joinToString("\n")
             else -> ""
         }
-        if (text.trimStart().startsWith(WORKER_UPDATE_PREFIX)) return false
+    }
+
+    private fun isVisibleUserMessage(obj: JsonObject?, omittedEntryIds: Set<String>): Boolean {
+        if (obj == null) return false
+        if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "message") return false
+        val entryId = (obj["id"] as? JsonPrimitive)?.contentOrNull
+        if (entryId != null && entryId in omittedEntryIds) return false
+        val msg = obj["message"] as? JsonObject ?: return false
+        if ((msg["role"] as? JsonPrimitive)?.contentOrNull != "user") return false
+        val content = msg["content"] ?: return false
+        val text = extractUserMessageText(msg)
+        if (text.trimStart().startsWith(BOT_UPDATE_PREFIX)) return false
         val hasBlocks = (content as? JsonArray)?.isNotEmpty() == true
         return text.isNotBlank() || hasBlocks
     }
@@ -83,6 +91,41 @@ object SessionJsonlHistoryOps {
             }
         }
         return false
+    }
+
+    fun summarizeArchiveFile(file: File): ArchiveDigest {
+        if (!file.isFile) return ArchiveDigest(0, "")
+        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+        if (lines.isEmpty()) return ArchiveDigest(0, "")
+        val parsed = lines.asSequence().filter { it.isNotBlank() }.map(::parseLineObject).toList()
+        val omitted = collectOmittedEntryIds(parsed)
+        var count = 0
+        var preview = ""
+        for (obj in parsed) {
+            if (obj == null) continue
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "message") continue
+            val entryId = (obj["id"] as? JsonPrimitive)?.contentOrNull
+            if (entryId != null && entryId in omitted) continue
+            val msg = obj["message"] as? JsonObject ?: continue
+            val role = (msg["role"] as? JsonPrimitive)?.contentOrNull
+            if (role == "user") {
+                val rawText = extractUserMessageText(msg).trim()
+                if (rawText.startsWith(BOT_UPDATE_PREFIX)) continue
+                count++
+                if (preview.isEmpty()) {
+                    val clean = rawText
+                        .removePrefix(SORA_DISPATCH_PREFIX)
+                        .trim()
+                        .replace(Regex("\\s+"), " ")
+                    if (clean.isNotEmpty()) {
+                        preview = if (clean.length <= 64) clean else clean.take(64) + "…"
+                    }
+                }
+            } else if (role == "assistant") {
+                count++
+            }
+        }
+        return ArchiveDigest(messageCount = count, preview = preview)
     }
 
     /**
@@ -132,69 +175,6 @@ object SessionJsonlHistoryOps {
         } finally {
             runCatching { Files.deleteIfExists(tmp) }
         }
-        return true
-    }
-
-    /**
-     * Returns JSONL lines representing a forked session up to and including 0-based user turn
-     * [upToUserTurn] (or the full conversation when [upToUserTurn] is null), rewriting the
-     * session header id to [newSessionId].
-     */
-    fun sliceLinesForFork(
-        lines: List<String>,
-        upToUserTurn: Int?,
-        newSessionId: String,
-        cwd: String,
-    ): List<String> {
-        val nonBlank = lines.filter { it.isNotBlank() }
-        val parsed = nonBlank.map(::parseLineObject)
-        val omitted = collectOmittedEntryIds(parsed)
-        val out = ArrayList<String>(nonBlank.size + 1)
-        var seenUsers = 0
-        var wroteHeader = false
-        for (i in nonBlank.indices) {
-            val line = nonBlank[i]
-            val obj = parsed[i]
-            if (obj != null && (obj["type"] as? JsonPrimitive)?.contentOrNull == "session") {
-                val rewritten = buildJsonObject {
-                    for ((k, v) in obj) {
-                        if (k == "id") put("id", newSessionId) else put(k, v)
-                    }
-                }
-                out.add(rewritten.toString())
-                wroteHeader = true
-                continue
-            }
-            if (upToUserTurn != null && isVisibleUserMessage(obj, omitted)) {
-                if (seenUsers > upToUserTurn) break
-                seenUsers++
-            }
-            out.add(line)
-        }
-        if (!wroteHeader) {
-            val headerObj = buildJsonObject {
-                put("type", "session")
-                put("version", 3)
-                put("id", newSessionId)
-                put("timestamp", Instant.now().toString())
-                put("cwd", cwd)
-            }
-            out.add(0, headerObj.toString())
-        }
-        return out
-    }
-
-    fun forkSessionFile(
-        sourceFile: File,
-        targetFile: File,
-        upToUserTurn: Int?,
-        newSessionId: String,
-        cwd: String,
-    ): Boolean {
-        if (!sourceFile.isFile) return false
-        val sourceLines = sourceFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
-        val kept = sliceLinesForFork(sourceLines, upToUserTurn, newSessionId, cwd)
-        AtomicFileIo.writeTextAtomicallySync(targetFile, kept.joinToString("\n") + "\n")
         return true
     }
 }

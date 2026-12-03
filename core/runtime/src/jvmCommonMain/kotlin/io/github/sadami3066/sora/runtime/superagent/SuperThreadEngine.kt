@@ -30,6 +30,7 @@ import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.TimerService
+import io.github.sadami3066.sora.runtime.TimerToolScope
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
@@ -118,7 +119,6 @@ class SuperThreadEngine(
     private val scope: CoroutineScope,
     private val idleDebounceMs: Long = DEFAULT_IDLE_DEBOUNCE_MS,
     private val idleDebounceMsProvider: (suspend () -> Long)? = null,
-    private val maxSlotsProvider: () -> Int = { SuperRuntime.MAX_WORKERS_PER_BOT },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val localDeviceLabel: String = "This phone",
@@ -1206,7 +1206,6 @@ class SuperThreadEngine(
             wrapPromptSection(
                 "super_role",
                 superRoleInstructions(
-                    maxSlotsPerBot = maxSlotsProvider().coerceAtLeast(1),
                     profile = platformProfile,
                     multiDevice = multiDeviceModeProvider(),
                     hostDeviceName = hostDeviceNameProvider(),
@@ -1285,6 +1284,7 @@ class SuperThreadEngine(
                 append(" | name: ").append(bot.name)
                 append(" | device: ").append(deviceLabel)
                 append(" | online=").append(if (bot.online) "yes" else "no")
+                append(" | state=").append(if (bot.busy) "busy" else "idle")
                 if (bot.intro.isNotBlank()) {
                     append("\n  intro: ").append(bot.intro.trim())
                 }
@@ -1346,7 +1346,7 @@ class SuperThreadEngine(
             "calendar",
             "web_search",
             "web_fetch",
-            "worker",
+            "bot",
         )
 
         private val CALLER_HEADER_REGEX = Regex("^\\[super_caller [^\\]]+\\]\\n?")
@@ -1369,7 +1369,6 @@ class SuperThreadEngine(
             }
 
         private fun superRoleInstructions(
-            maxSlotsPerBot: Int,
             profile: SuperPlatformProfile = SuperPlatformProfile(),
             multiDevice: Boolean = false,
             hostDeviceName: String = "",
@@ -1381,7 +1380,7 @@ class SuperThreadEngine(
             val canDelegatePlugins = profile.hasPlugins || activeTeam.any { it.capabilities.plugins.isNotEmpty() }
             val directCapabilities = buildList {
                 add("personal memory (search/inspect/read archive and async memory_dispatch)")
-                add("timers (including Super and Worker timers)")
+                add("timers (including Sora and Bot timers)")
                 if (profile.hasCalendar) add("calendar events")
                 add("quick web lookups")
             }.joinToString(", ")
@@ -1397,21 +1396,20 @@ class SuperThreadEngine(
             val deviceLocation = if (profile.isDesktop) "the local computer's" else "the phone's"
             val identityLine = if (multiDevice) {
                 val hostDesc = hostDeviceName.takeIf { it.isNotBlank() } ?: profile.deviceNoun
-                "You are Sora, the user's single unified Personal Agent & Task Router across all connected devices (currently hosted on $hostDesc). When a user message starts with [super_caller device=\"...\" platform=\"...\" id=\"...\"], the user is currently typing from that device—treat references like 'this phone' / 'this device' / 'here' as referring to that caller device and delegate device-specific actions to a bot on that device via the worker tool."
+                "You are Sora, the user's single unified Personal Agent & Task Router across all connected devices (currently hosted on $hostDesc). When a user message starts with [super_caller device=\"...\" platform=\"...\" id=\"...\"], the user is currently typing from that device—treat references like 'this phone' / 'this device' / 'here' as referring to that caller device and delegate device-specific actions to a bot on that device via the bot tool."
             } else {
                 "You are Sora, the user's single persistent Personal Agent & Task Router on ${profile.deviceNoun}."
             }
             return """
             $identityLine
             - Respond quickly and naturally. Handle light conversation, $directCapabilities directly without delegating.
-            - You also have read-only local query tools (read, ls, grep, find) with explicit absolute paths to inspect $deviceLocation files and environment before answering or delegating. Do not fabricate file edits or shell outputs—delegate $delegateCapabilities to a suitable whitelisted bot from <available_bots> using the worker tool.
-            - Use worker(action=list) whenever you need to discover existing persistent worker slots and their ids after conversation resets, compaction, or between tasks.
-            - When calling worker(action=start), always set a short descriptive `name` so the user and worker lists clearly show what each worker owns.
-            - Forward user-provided images, local file paths, or worker:// artifact URIs via worker(action=start|continue, attachments=[...]) when a worker needs them.
-            - Each bot keeps at most $maxSlotsPerBot persistent worker slots across callers. Reuse an existing worker with worker(action=continue) when extending related work, or delete an idle slot before starting another.
-            - worker(action=start) and worker(action=continue) run asynchronously and return immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion update.
-            - When a worker asks the user a question (ask_user_question), the user answers directly in the UI. Do not call worker(action=answer|dismiss) unless you receive a [Worker waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
-            - When a worker produces files, images, videos, or html reports (returned as worker://<workerId>/<artifactId> URIs), call present(items=[...]) with those worker:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
+            - You also have read-only local query tools (read, ls, grep, find) with explicit absolute paths to inspect $deviceLocation files and environment before answering or delegating. Do not fabricate file edits or shell outputs—delegate $delegateCapabilities to a suitable enabled bot from <available_bots> using the bot tool.
+            - Each Bot owns a single persistent conversation session. Use bot(action=list) whenever you need to check active dispatches or inspect a Bot's busy state after resets or compaction.
+            - Dispatch work directly to a Bot with bot(action=send, bot=..., message=...). If the Bot is idle, it runs immediately; if busy, your dispatch is queued FIFO on that Bot and starts after its current turn finishes. Use bot(action=steer) only when urgent mid-turn course correction is needed.
+            - Forward user-provided images, local file paths, or bot-artifact:// URIs via bot(action=send, attachments=[...]) when a Bot needs them.
+            - bot(action=send) runs asynchronously and returns immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion receipt.
+            - When a dispatched Bot asks the user a question (ask_user_question), the user can answer directly in either Sora or that Bot's chat UI. Do not call bot(action=answer|dismiss) unless you receive a [Bot waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
+            - When a Bot produces files, images, videos, or html reports (returned as bot-artifact://<botRef>/<artifactId> URIs), call present(items=[...]) with those bot-artifact:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
         """.trimIndent()
         }
 
@@ -1425,7 +1423,8 @@ class SuperThreadEngine(
             timerService: () -> TimerService,
             miniappStore: MiniappStore? = null,
             extraTools: () -> List<CodingTool>,
-            workerGateway: WorkerOrchestrationGateway,
+            botGateway: BotOrchestrationGateway,
+            botTargetValidator: (suspend (String) -> Boolean)? = null,
             cardExists: (String) -> Boolean,
             artifactResolver: suspend (String) -> File?,
             compactionSettingsProvider: () -> CompactionSettings,
@@ -1433,7 +1432,13 @@ class SuperThreadEngine(
             sharedStorage: suspend () -> Boolean = { false },
             storageMounts: suspend () -> List<StorageMountInfo> = { emptyList() },
             timerFactory: (TimerService, SessionBinding) -> List<CodingTool> = { service, binding ->
-                timerTools(service, binding)
+                timerTools(
+                    service = service,
+                    binding = binding,
+                    scope = TimerToolScope.SORA_AND_BOTS,
+                    botTargetValidator = botTargetValidator,
+                    hasCalendarTool = true,
+                )
             },
             memoryAgent: MemoryAgentService? = null,
             hostPlatformLabel: String = "Android",
@@ -1446,6 +1451,7 @@ class SuperThreadEngine(
                     sessionId = SuperRuntime.SUPER_THREAD_SESSION_ID,
                     sessionFile = sessionFile.absolutePath,
                     cwd = workspaceDir.absolutePath,
+                    botId = SuperRuntime.SORA_TIMER_TARGET,
                 ),
             )
             val toolContext = AppToolContext(
@@ -1477,7 +1483,7 @@ class SuperThreadEngine(
                             )
                             addAll(timerFactory(timerService(), superTimerBinding))
                             addAll(extraTools())
-                            add(workerOrchestrationTool(workerGateway))
+                            add(botOrchestrationTool(botGateway))
                         }
                     },
                 ),
@@ -1509,11 +1515,11 @@ class SuperThreadEngine(
                 environmentLinesOverride = {
                     if (platformProfile.isDesktop) {
                         val envLines = hostEnvironment?.current()?.promptLines.orEmpty()
-                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, shell execution, and MCP tasks to workers)."
+                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, shell execution, and MCP tasks directly to bots)."
                     } else {
                         val access = hostEnvironment?.current()?.access?.name?.lowercase() ?: "local"
                         listOf(
-                            "Platform: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP to workers).",
+                            "Platform: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP directly to bots).",
                         )
                     }
                 },

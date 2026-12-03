@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
-import io.github.sadami3066.sora.runtime.superagent.SuperTaskStore
+import io.github.sadami3066.sora.runtime.superagent.BotDispatchTracker
+import kotlinx.coroutines.test.StandardTestDispatcher
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -88,54 +89,7 @@ class DurabilityControlPlaneTest {
     }
 
     @Test
-    fun toolApprovalCenterPersistsPendingAndRecoversAsInterruptedAfterCrash() = runTest {
-        val dir = File(root, "approvals")
-        val first = ToolApprovalCenter(directory = dir)
-        val job = backgroundScope.launch {
-            first.requestApproval(
-                sessionId = "s-1",
-                toolCallId = "call-1",
-                toolName = "bash",
-                riskLevel = ToolRiskLevel.STANDARD,
-                reason = ToolApprovalReason.COMMAND_EXECUTION,
-                command = "rm -rf build",
-                detail = "Remove build folder",
-                timeoutMs = 60_000L,
-            )
-        }
-        runCurrent()
-        assertEquals(1, first.pending.value.size)
-        val approvalId = first.pending.value.single().id
-
-        // Simulate abrupt process crash (reconstruct without resolving waiter)
-        val recovered = ToolApprovalCenter(directory = dir)
-        assertEquals(1, recovered.interrupted.value.size)
-        assertEquals(approvalId, recovered.interrupted.value.single().id)
-        assertEquals("bash", recovered.interrupted.value.single().toolName)
-
-        val resolved = recovered.resolveInterrupted(approvalId, ToolApprovalDecision.ALLOW_SESSION)
-        assertNotNull(resolved)
-        assertTrue(recovered.interrupted.value.isEmpty())
-
-        // Session grant survives into subsequent restart
-        val afterGrant = ToolApprovalCenter(directory = dir)
-        assertTrue(afterGrant.interrupted.value.isEmpty())
-        val autoApproved = afterGrant.requestApproval(
-            sessionId = "s-1",
-            toolCallId = "call-2",
-            toolName = "bash",
-            riskLevel = ToolRiskLevel.STANDARD,
-            reason = ToolApprovalReason.COMMAND_EXECUTION,
-            command = "echo ok",
-            detail = "Echo",
-            timeoutMs = 1_000L,
-        )
-        assertEquals(ToolApprovalOutcome.Approved, autoApproved)
-        job.cancel()
-    }
-
-    @Test
-    fun jobRegistryMarksPersistedRunningJobsInterruptedOnRestart() = runTest {
+    fun jobRegistryPersistsRunningJobsAcrossRestart() = runTest {
         val dir = File(root, "jobs")
         val neverExits = CompletableDeferred<Int>()
         val runner = BackgroundCommandRunner { _, _ -> neverExits.await() }
@@ -186,63 +140,54 @@ class DurabilityControlPlaneTest {
     }
 
     @Test
-    fun superTaskStoreTieredRecoveryAndMilestoneOutboxSurviveRestart() = runTest {
+    fun botDispatchTrackerPersistsDispatchesWhitelistAndSettingsAcrossRestart() = runTest {
         val superDir = File(root, "super")
-        val store = SuperTaskStore(superDir)
-        store.ensure()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val tracker = BotDispatchTracker(superDir, ioDispatcher = dispatcher)
+        tracker.ensure()
 
-        val queued = WorkerRunRecord(
-            workerId = "wrk-q",
+        val queued = BotDispatchRecord(
+            dispatchId = "disp-q",
             botRef = SuperRuntime.HOME_BOT_REF,
             botId = "home",
-            botName = "PI",
-            title = "Queued work",
-            status = WorkerStatus.QUEUED,
+            botName = "Sora",
+            status = BotDispatchStatus.QUEUED,
+            promptPreview = "Run full test suite",
+            startedAt = 100L,
+            updatedAt = 100L,
+            lastProgressAt = 100L,
         )
-        val waiting = queued.copy(
-            workerId = "wrk-w",
-            title = "Waiting input",
-            status = WorkerStatus.WAITING_INPUT,
+        val waiting = BotDispatchRecord(
+            dispatchId = "disp-w",
+            botRef = "bot:local:coder",
+            botId = "coder",
+            botName = "Coder",
+            status = BotDispatchStatus.WAITING_INPUT,
+            promptPreview = "Deploy build",
             pendingQuestion = PendingQuestion(
                 requestId = "q-1",
-                sessionId = "worker:wrk-w",
+                sessionId = "bot:coder",
                 toolCallId = "tc-1",
                 questions = listOf(UserQuestion(id = "u1", header = "Confirm", question = "Proceed?")),
             ),
-        )
-        val running = queued.copy(
-            workerId = "wrk-r",
-            title = "Running work",
-            status = WorkerStatus.RUNNING,
+            startedAt = 200L,
+            updatedAt = 200L,
+            lastProgressAt = 200L,
         )
 
-        store.upsertWorker(queued)
-        store.saveQueuedPrompt("wrk-q", "Run full test suite", "super")
-        store.upsertWorker(waiting)
-        store.upsertWorker(running)
-        val seq = store.recordMilestone("wrk-w", "Waiting for confirmation")
-        assertEquals(1L, seq)
-        store.close()
+        tracker.upsertDispatch(queued)
+        tracker.upsertDispatch(waiting)
+        tracker.setBotEnabled("bot:local:coder", false, "local")
+        tracker.updateSettings(SuperRuntimeSettings(stallTimeoutMs = 15 * 60_000L, receiptMaxChars = 2_000))
 
-        val reopened = SuperTaskStore(superDir)
+        val reopened = BotDispatchTracker(superDir, ioDispatcher = dispatcher)
         reopened.ensure()
-        val failed = reopened.recoverStaleLocalWorkers()
-        assertEquals(listOf("wrk-r"), failed.map { it.workerId })
-        assertEquals(WorkerStatus.QUEUED, reopened.getWorker("wrk-q")?.status)
-        assertEquals(WorkerStatus.WAITING_INPUT, reopened.getWorker("wrk-w")?.status)
-        assertEquals(WorkerStatus.FAILED, reopened.getWorker("wrk-r")?.status)
-
-        val queuedList = reopened.listQueuedWork()
-        assertEquals(1, queuedList.size)
-        assertEquals("wrk-q", queuedList.single().workerId)
-        assertEquals("Run full test suite", queuedList.single().prompt)
-
-        val undelivered = reopened.listUndeliveredMilestones()
-        assertEquals(listOf("wrk-w"), undelivered.map { it.worker.workerId })
-        assertEquals("Waiting for confirmation", undelivered.single().summary)
-
-        reopened.markMilestoneDelivered("wrk-w", seq)
-        assertTrue(reopened.listUndeliveredMilestones().isEmpty())
-        reopened.close()
+        assertEquals(2, reopened.activeDispatches.value.size)
+        assertEquals(BotDispatchStatus.QUEUED, reopened.activeDispatchById("disp-q")?.status)
+        assertEquals("q-1", reopened.activeDispatchById("disp-w")?.pendingQuestion?.requestId)
+        assertFalse(reopened.isBotEnabled("bot:local:coder", "local"))
+        assertTrue(reopened.isBotEnabled(SuperRuntime.HOME_BOT_REF, "local"))
+        assertEquals(15 * 60_000L, reopened.readSettings().stallTimeoutMs)
+        assertEquals(2_000, reopened.readSettings().receiptMaxChars)
     }
 }

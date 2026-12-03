@@ -18,6 +18,16 @@ internal class RuntimeEventTranslator(
     private val emitUsage: suspend (RuntimeHandle, String) -> Unit,
     private val admitQueuedInput: (RuntimeHandle, String, AgentMessage) -> Unit,
     private val onRunProgress: (RuntimeHandle, String, String, String?) -> Unit = { _, _, _, _ -> },
+    private val onToolFinished: (
+        handle: RuntimeHandle,
+        runId: String,
+        callId: String,
+        toolName: String,
+        rawArgsJson: String,
+        resultText: String,
+        isError: Boolean,
+        details: JsonObject?,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
 ) {
     suspend fun onSessionEvent(handle: RuntimeHandle, event: SessionEvent) {
         sdkEvents.tryEmit(SessionSdkEvent(handle.session.sessionId, event))
@@ -149,6 +159,16 @@ internal class RuntimeEventTranslator(
                     payload = payload,
                     details = details,
                 )
+                onToolFinished(
+                    handle,
+                    runId,
+                    event.toolCallId,
+                    event.toolName,
+                    "{}",
+                    resultText,
+                    event.isError,
+                    details,
+                )
                 onRunProgress(handle, runId, "thinking", event.toolName)
                 emit(
                     handle,
@@ -170,5 +190,4 @@ internal class RuntimeEventTranslator(
             else -> Unit
         }
     }
-
 }

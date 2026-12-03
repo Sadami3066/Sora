@@ -12,10 +12,12 @@ import kotlinx.coroutines.withContext
 internal class RuntimePool(
     private val mutex: Mutex,
     private val handles: ConcurrentHashMap<String, RuntimeHandle>,
+    private val botSessionIds: ConcurrentHashMap<String, String>,
     private val commands: SessionCommandPlane,
-    private val catalog: SessionDirectory,
-    private val visibleCwds: suspend () -> List<String>,
-    private val engineFactory: suspend (File) -> SessionEngine,
+    private val workspaceOrNull: suspend (String) -> RuntimeWorkspace?,
+    private val botSessionFileFor: (String) -> File,
+    private val botArchiveDirFor: (String) -> File,
+    private val engineFactory: suspend (File, String?) -> SessionEngine,
     private val modelSettings: ModelSettings,
     private val keepHandleAlive: (String) -> Boolean,
     private val translator: RuntimeEventTranslator,
@@ -24,46 +26,180 @@ internal class RuntimePool(
     private val publishActiveRun: (RuntimeHandle) -> Unit,
     private val clearActiveRun: (String) -> Unit,
     private val emitListChanged: suspend () -> Unit,
+    private val emitBotReset: suspend (String, String) -> Unit,
     private val onSessionClosed: (String, SessionCloseReason) -> Unit,
+    private val onSessionArchived: ((String) -> Unit)? = null,
+    private val onBeforeRewind: ((String) -> Unit)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val resolveDefaultModel: suspend (String) -> ModelConfig = { modelSettings.read() },
+    private val resolveDefaultModel: suspend (String?, String) -> ModelConfig = { _, _ -> modelSettings.read() },
     private val pendingInputsStore: PendingInputsStore? = null,
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val closingFiles = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val maintenanceSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val sessionIdToBotId = ConcurrentHashMap<String, String>()
     private var lastOpenedSessionId: String? = null
+
     @Volatile
     private var lastCustomProviderIds: Set<String> = emptySet()
 
-    suspend fun newSession(cwd: String): OpenedSession {
+    fun botSessionId(botId: String): String? = botSessionIds[botId]
+
+    fun botIdForSession(sessionId: String): String? {
+        handles[sessionId]?.botId?.let { return it }
+        sessionIdToBotId[sessionId]?.let { return it }
+        return botSessionIds.entries.firstOrNull { it.value == sessionId }?.key
+    }
+
+    suspend fun openBotSession(botId: String): OpenedSession {
+        val workspace = workspaceOrNull(botId)
+            ?: throw NoSuchElementException("Bot not found: $botId")
         val opened = mutex.withLock {
-            val handle = attach(cwd, null)
+            val existingId = botSessionIds[workspace.id]
+            val existingHandle = existingId?.let { handles[it] }
+            if (existingHandle != null) {
+                existingHandle.touch(clock())
+                lastOpenedSessionId = existingHandle.session.sessionId
+                return@withLock OpenedSession(
+                    sessionId = existingHandle.session.sessionId,
+                    filePath = existingHandle.session.sessionFile,
+                    cwd = existingHandle.cwd,
+                    botId = workspace.id,
+                )
+            }
+            val sessionFile = if (workspace.remote == null) {
+                File(workspace.cwd).mkdirs()
+                val file = botSessionFileFor(workspace.id)
+                file.parentFile?.mkdirs()
+                closingFiles[file.absolutePath]?.await()
+                file.absolutePath
+            } else {
+                null
+            }
+            val handle = attach(workspace.cwd, sessionFile, workspace.id)
             handle.touch(clock())
             lastOpenedSessionId = handle.session.sessionId
-            emitListChanged()
-            OpenedSession(handle.session.sessionId, handle.session.sessionFile, cwd)
+            OpenedSession(
+                sessionId = handle.session.sessionId,
+                filePath = handle.session.sessionFile,
+                cwd = handle.cwd,
+                botId = workspace.id,
+            )
         }
         sweepIdleHandles()
         return opened
     }
 
-    suspend fun openSession(filePath: String, cwd: String): OpenedSession {
+    suspend fun openAdhocDirectorySession(cwd: File, sessionFile: File? = null): OpenedSession {
+        val path = cwd.absolutePath
         val opened = mutex.withLock {
-            closingFiles[filePath]?.await()
-            handles.values.firstOrNull { it.session.sessionFile == filePath }?.let { existing ->
-                existing.touch(clock())
-                lastOpenedSessionId = existing.session.sessionId
-                OpenedSession(existing.session.sessionId, filePath, existing.cwd)
-            } ?: run {
-                val handle = attach(cwd, filePath)
-                handle.touch(clock())
-                lastOpenedSessionId = handle.session.sessionId
-                OpenedSession(handle.session.sessionId, handle.session.sessionFile, cwd)
-            }
+            sessionFile?.let { closingFiles[it.absolutePath]?.await() }
+            val handle = attach(path, sessionFile?.absolutePath, botId = null)
+            handle.touch(clock())
+            lastOpenedSessionId = handle.session.sessionId
+            OpenedSession(
+                sessionId = handle.session.sessionId,
+                filePath = handle.session.sessionFile,
+                cwd = handle.cwd,
+                botId = null,
+            )
         }
         sweepIdleHandles()
         return opened
+    }
+
+    suspend fun archiveAndResetBot(botId: String): OpenedSession {
+        val workspace = workspaceOrNull(botId)
+            ?: throw NoSuchElementException("Bot not found: $botId")
+        if (workspace.remote != null) {
+            throw UnsupportedOperationException("Archive and reset must be invoked on the bot's host device")
+        }
+        val activeSessionId = botSessionIds[workspace.id]
+        if (activeSessionId != null) {
+            awaitLifecycle(activeSessionId)
+            val token = commands.claimMaintenance(activeSessionId)
+            if (token == 0L) {
+                val resident = mutex.withLock { handles[activeSessionId] }
+                if (resident != null && resident.state.busy) {
+                    throw IllegalStateException("Cannot archive and reset while bot is busy")
+                }
+            }
+            try {
+                mutex.withLock {
+                    val handle = handles[activeSessionId]
+                    if (handle != null) {
+                        check(!handle.state.busy) { "Cannot archive and reset while bot is busy" }
+                        detach(activeSessionId, forget = true, reason = SessionCloseReason.Closed, captureMemory = true)
+                    }
+                }
+                onSessionArchived?.invoke(activeSessionId)
+                pendingInputsStore?.consume(activeSessionId)
+            } finally {
+                if (token != 0L) commands.releaseMaintenance(activeSessionId, token)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            val currentFile = botSessionFileFor(workspace.id)
+            if (currentFile.isFile && currentFile.length() > 0L) {
+                val archiveDir = botArchiveDirFor(workspace.id).apply { mkdirs() }
+                val suffix = (activeSessionId ?: "session").replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val target = File(archiveDir, "${clock()}-$suffix.jsonl")
+                if (!currentFile.renameTo(target)) {
+                    currentFile.copyTo(target, overwrite = true)
+                    currentFile.delete()
+                }
+            } else if (currentFile.exists()) {
+                currentFile.delete()
+            }
+        }
+        val opened = openBotSession(workspace.id)
+        emitBotReset(workspace.id, opened.sessionId)
+        emitListChanged()
+        return opened
+    }
+
+    suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int) {
+        val workspace = workspaceOrNull(botId)
+            ?: throw NoSuchElementException("Bot not found: $botId")
+        if (workspace.remote != null) {
+            throw UnsupportedOperationException("Rewind must be invoked on the bot's host device")
+        }
+        val sessionFile = botSessionFileFor(workspace.id)
+        if (!sessionFile.isFile || !SessionJsonlHistoryOps.hasUserTurnAtIndex(sessionFile, beforeUserTurnIndex)) {
+            throw IllegalArgumentException("User turn $beforeUserTurnIndex was not found")
+        }
+        val activeSessionId = botSessionIds[workspace.id]
+        if (activeSessionId != null) {
+            awaitLifecycle(activeSessionId)
+            val token = commands.claimMaintenance(activeSessionId)
+            if (token == 0L) {
+                val resident = mutex.withLock { handles[activeSessionId] }
+                if (resident != null && resident.state.busy) {
+                    throw IllegalStateException("Cannot rewind while bot is busy")
+                }
+            }
+            try {
+                mutex.withLock {
+                    val handle = handles[activeSessionId]
+                    if (handle != null) {
+                        check(!handle.state.busy) { "Cannot rewind while bot is busy" }
+                        detach(activeSessionId, forget = true, reason = SessionCloseReason.Reload, captureMemory = false)
+                    }
+                }
+                onBeforeRewind?.invoke(activeSessionId)
+                pendingInputsStore?.consume(activeSessionId)
+            } finally {
+                if (token != 0L) commands.releaseMaintenance(activeSessionId, token)
+            }
+        }
+        val truncated = withContext(Dispatchers.IO) {
+            SessionJsonlHistoryOps.truncateBeforeUserTurn(sessionFile, beforeUserTurnIndex)
+        }
+        if (!truncated) {
+            throw IllegalArgumentException("User turn $beforeUserTurnIndex was not found")
+        }
+        openBotSession(workspace.id)
+        emitListChanged()
     }
 
     suspend fun close(sessionId: String, captureMemory: Boolean = true) {
@@ -74,6 +210,14 @@ internal class RuntimePool(
                 captureMemory = captureMemory,
             )
         }
+    }
+
+    suspend fun detachBot(botId: String): String? = mutex.withLock {
+        val sessionId = botSessionIds.remove(botId)
+            ?: handles.values.firstOrNull { it.botId == botId }?.session?.sessionId
+            ?: return@withLock null
+        detach(sessionId, forget = true, reason = SessionCloseReason.Deleted, captureMemory = false)
+        sessionId
     }
 
     suspend fun detachForget(sessionId: String) {
@@ -100,10 +244,11 @@ internal class RuntimePool(
                         check(!handle.state.busy) { "Agent session is busy" }
                         val file = handle.session.sessionFile ?: return handle.session.sessionId
                         val cwd = handle.cwd
+                        val botId = handle.botId
                         val selected = lastOpenedSessionId == sessionId
                         val lastActiveAt = handle.lastActiveAt
                         detach(sessionId, reason = SessionCloseReason.Reload)
-                        val reopened = attach(cwd, file)
+                        val reopened = attach(cwd, file, botId)
                         reopened.lastActiveAt = lastActiveAt
                         if (selected) lastOpenedSessionId = reopened.session.sessionId
                         emitListChanged()
@@ -162,10 +307,11 @@ internal class RuntimePool(
                         }
                         val cwd = handle.cwd
                         val file = handle.session.sessionFile
+                        val botId = handle.botId
                         val selected = lastOpenedSessionId == sessionId
                         val lastActiveAt = handle.lastActiveAt
                         detach(sessionId, keepReconfigure = true, reason = SessionCloseReason.Reconfigure)
-                        val reopened = attach(cwd, file)
+                        val reopened = attach(cwd, file, botId)
                         reopened.lastActiveAt = lastActiveAt
                         if (selected) lastOpenedSessionId = reopened.session.sessionId
                         reattached = true
@@ -194,21 +340,13 @@ internal class RuntimePool(
         emitListChanged()
     }
 
-    suspend fun reconfigureWorkspace(cwds: Set<String>) = withContext(Dispatchers.IO) {
-        if (cwds.isEmpty()) return@withContext
-        val normalizedTargets = cwds.mapTo(mutableSetOf()) { canonicalPath(it) }
-        val sessionIds = mutex.withLock {
-            handles.entries
-                .filter { (_, handle) -> canonicalPath(handle.cwd) in normalizedTargets }
-                .map { it.key }
-        }
-        for (sessionId in sessionIds) {
-            runCatching { reconfigureSession(sessionId) }
-                .onFailure { logError(TAG, "reconfigureWorkspace failed session=$sessionId", it) }
-        }
-        if (sessionIds.isNotEmpty()) {
-            emitListChanged()
-        }
+    suspend fun reconfigureBot(botId: String) = withContext(Dispatchers.IO) {
+        val sessionId = mutex.withLock {
+            botSessionIds[botId] ?: handles.values.firstOrNull { it.botId == botId }?.session?.sessionId
+        } ?: return@withContext
+        runCatching { reconfigureSession(sessionId) }
+            .onFailure { logError(TAG, "reconfigureBot failed bot=$botId session=$sessionId", it) }
+        emitListChanged()
     }
 
     suspend fun syncCustomProviders(providers: List<Provider>) = withContext(Dispatchers.IO) {
@@ -226,9 +364,6 @@ internal class RuntimePool(
         }
     }
 
-    private fun canonicalPath(raw: String): String =
-        runCatching { File(raw).canonicalPath }.getOrDefault(File(raw).absolutePath)
-
     private suspend fun awaitLifecycle(sessionId: String) {
         while (true) {
             val closing = closingSessions[sessionId]
@@ -243,11 +378,11 @@ internal class RuntimePool(
         mutex.withLock { handles[sessionId] }
 
     private suspend fun reconnect(sessionId: String): RuntimeHandle? {
-        val summary = HandleBudget.reconnectTarget(catalog.listAll(visibleCwds()), sessionId)
+        val targetBotId = botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
             ?: return null
-        return mutex.withLock {
-            handles[sessionId] ?: attach(summary.cwd, summary.filePath)
-        }
+        val opened = runCatching { openBotSession(targetBotId) }.getOrNull() ?: return null
+        return mutex.withLock { handles[opened.sessionId] }
     }
 
     internal suspend fun sweepIdleHandles() {
@@ -275,11 +410,21 @@ internal class RuntimePool(
         }
     }
 
-    private suspend fun attach(cwd: String, file: String?): RuntimeHandle {
-        val existing = handles.values.firstOrNull { it.cwd == cwd && it.session.sessionFile == file }
-        if (existing != null && file != null) return existing
-        val engine = engineFactory(File(cwd))
-        val config = resolveDefaultModel(cwd)
+    private suspend fun attach(cwd: String, file: String?, botId: String?): RuntimeHandle {
+        if (botId != null) {
+            botSessionIds[botId]?.let { existingId ->
+                handles[existingId]?.let { return it }
+            }
+        }
+        val existing = if (file != null) {
+            handles.values.firstOrNull { it.cwd == cwd && it.session.sessionFile == file }
+        } else {
+            null
+        }
+        if (existing != null) return existing
+
+        val engine = engineFactory(File(cwd), botId)
+        val config = resolveDefaultModel(botId, cwd)
         val session = engine.create(file, config)
         val sessionId = session.sessionId
         val handle = RuntimeHandle(
@@ -287,12 +432,17 @@ internal class RuntimePool(
             session = session,
             cwd = cwd,
             state = commands.attach(sessionId),
+            botId = botId,
             onPendingChange = pendingInputsStore?.let { store -> { snap -> store.save(sessionId, snap) } },
         )
         pendingInputsStore?.get(sessionId)?.let { restored ->
             handle.pending.restore(restored)
         }
         handles[sessionId] = handle
+        if (botId != null) {
+            botSessionIds[botId] = sessionId
+            sessionIdToBotId[sessionId] = botId
+        }
         handle.unsubscribe = session.subscribe { event -> translator.onSessionEvent(handle, event) }
         mcp.logState(handle, "attach")
         return handle
@@ -319,6 +469,12 @@ internal class RuntimePool(
     ): RuntimeHandle? {
         if (lastOpenedSessionId == sessionId) lastOpenedSessionId = null
         val handle = handles.remove(sessionId)
+        if (forget) {
+            if (handle?.botId != null) {
+                botSessionIds.remove(handle.botId, sessionId)
+            }
+            sessionIdToBotId.remove(sessionId)
+        }
         commands.detach(sessionId, keepReconfigure)
         if (forget) commands.forget(sessionId)
         return handle

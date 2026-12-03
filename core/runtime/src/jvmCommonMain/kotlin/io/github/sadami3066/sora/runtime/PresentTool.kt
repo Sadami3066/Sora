@@ -238,7 +238,7 @@ private suspend fun fileItem(
 ): JsonObject {
     val rawPath = item.argumentString("path")
         ?: throw IllegalArgumentException("items[$index].path is required")
-    val file = if (rawPath.startsWith(SuperRuntime.WORKER_ARTIFACT_SCHEME)) {
+    val file = if (rawPath.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME)) {
         artifactResolver?.invoke(rawPath)
             ?: throw IllegalArgumentException("artifact not found: $rawPath")
     } else {

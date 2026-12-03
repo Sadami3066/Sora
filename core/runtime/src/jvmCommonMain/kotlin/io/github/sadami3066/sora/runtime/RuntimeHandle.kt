@@ -7,6 +7,7 @@ internal class RuntimeHandle(
     val session: SessionHandle,
     val cwd: String,
     val state: SessionCommandPlane.SessionState,
+    val botId: String? = null,
     onPendingChange: ((PendingInputs.Snapshot) -> Unit)? = null,
 ) {
     val pending = PendingInputs(onPendingChange)
@@ -22,6 +23,9 @@ internal class RuntimeHandle(
     @Volatile
     var lastTerminalError: String? = null
 
+    @Volatile
+    var lastTerminalStatus: RunStatus? = null
+
     private val streamLock = Any()
     private val liveText = StringBuilder()
     private val liveReasoning = StringBuilder()
@@ -34,6 +38,7 @@ internal class RuntimeHandle(
 
     fun resetLiveStream() {
         lastTerminalError = null
+        lastTerminalStatus = null
         synchronized(streamLock) {
             liveText.setLength(0)
             liveReasoning.setLength(0)

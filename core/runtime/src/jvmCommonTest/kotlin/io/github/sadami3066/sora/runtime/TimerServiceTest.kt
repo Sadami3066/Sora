@@ -12,10 +12,8 @@ import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,27 +31,28 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TimerServiceTest {
     @Test
-    fun deliversDueReminderIntoTheSameConversation() = runTest {
+    fun deliversDueReminderIntoTargetBotConversation() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
             val created = fixture.timer(
                 name = "写周报",
                 prompt = "提交本周周报",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
 
             assertEquals(1, fixture.runtime.deliveries.size)
             val delivery = fixture.runtime.deliveries.single()
-            assertEquals("session-1", delivery.sessionId)
+            assertEquals("bot-1", delivery.botId)
+            assertEquals("bot:bot-1", delivery.sessionId)
             assertEquals("写周报", delivery.reminder)
             assertEquals(
                 "[Reminder] 写周报\nThis is a reminder you set; it is due now.\n\n提交本周周报",
                 delivery.text,
             )
-            assertEquals(listOf(fixture.runtimeFile("session-1")), fixture.runtime.openedFiles)
+            assertEquals(listOf("bot-1"), fixture.runtime.openedBots)
 
             val updated = fixture.store.list().single()
             assertEquals(fixture.clock.millis(), updated.lastDeliveredAt)
@@ -68,20 +67,20 @@ class TimerServiceTest {
     }
 
     @Test
-    fun batchesDueRemindersForTheSameConversation() = runTest {
+    fun batchesDueRemindersForTheSameTargetBot() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
             fixture.timer(
                 name = "甲",
                 prompt = "a",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.timer(
                 name = "乙",
                 prompt = "b",
                 trigger = TimerTrigger.Daily(LocalTime.of(10, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
@@ -103,28 +102,28 @@ class TimerServiceTest {
     }
 
     @Test
-    fun groupsDueRemindersByConversation() = runTest {
+    fun groupsDueRemindersByTargetBot() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
             fixture.timer(
                 name = "One",
                 prompt = "first",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.timer(
                 name = "Two",
                 prompt = "second",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-2",
+                targetBotId = "bot-2",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
 
             assertEquals(2, fixture.runtime.deliveries.size)
             assertEquals(
-                setOf("session-1", "session-2"),
-                fixture.runtime.deliveries.map { it.sessionId }.toSet(),
+                setOf("bot-1", "bot-2"),
+                fixture.runtime.deliveries.map { it.botId }.toSet(),
             )
             assertTrue(fixture.runtime.deliveries.none { it.text.contains("reminders") })
         } finally {
@@ -140,14 +139,14 @@ class TimerServiceTest {
                 name = "Paused",
                 prompt = "paused",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
                 enabled = false,
             )
             fixture.timer(
                 name = "Active",
                 prompt = "active",
                 trigger = TimerTrigger.Daily(LocalTime.of(10, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
@@ -163,16 +162,16 @@ class TimerServiceTest {
     }
 
     @Test
-    fun missingConversationRecordsSessionMissingAndAdvances() = runTest {
+    fun missingBotRecordsSessionMissingAndAdvances() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
-            val missingFile = File(fixture.directory, "gone.jsonl").absolutePath
+            fixture.registerBot("bot-existing")
             val created = fixture.timer(
                 name = "Missing",
                 prompt = "x",
                 trigger = TimerTrigger.Once(LocalDate.of(2026, 10, 24), LocalTime.of(9, 0)),
-                sessionId = "session-gone",
-                sessionFile = missingFile,
+                targetBotId = "bot-gone",
+                registerWorkspace = false,
             )
             fixture.clock.advance(Duration.ofDays(2))
             fixture.service.deliverDue()
@@ -196,14 +195,14 @@ class TimerServiceTest {
                 name = "Open fails",
                 prompt = "x",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
-            fixture.runtime.openFailure = IllegalStateException("boom")
+            fixture.runtime.openFailure = NoSuchElementException("bot not found")
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
 
             val updated = fixture.store.list().single()
-            assertEquals(TimerError.OPEN_FAILED, updated.lastError)
+            assertEquals(TimerError.SESSION_MISSING, updated.lastError)
             assertEquals(fixture.epoch(2026, 10, 25, 9, 0), updated.nextRunAt)
             assertTrue(fixture.runtime.deliveries.isEmpty())
         } finally {
@@ -219,7 +218,7 @@ class TimerServiceTest {
                 name = "Delivery fails",
                 prompt = "x",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.runtime.deliveryFailure = IllegalStateException("boom")
             fixture.clock.advance(Duration.ofDays(1))
@@ -242,7 +241,7 @@ class TimerServiceTest {
                 name = "Once transient",
                 prompt = "retry me",
                 trigger = TimerTrigger.Once(LocalDate.of(2026, 10, 24), LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.runtime.deliveryFailure = IllegalStateException("temporary failure")
             fixture.clock.advance(Duration.ofDays(1))
@@ -277,9 +276,9 @@ class TimerServiceTest {
                 name = "Once exhaust",
                 prompt = "give up eventually",
                 trigger = TimerTrigger.Once(LocalDate.of(2026, 10, 24), LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
-            fixture.runtime.openFailure = IllegalStateException("still broken")
+            fixture.runtime.deliveryFailure = IllegalStateException("still broken")
             fixture.clock.advance(Duration.ofDays(1))
 
             fixture.service.deliverDue()
@@ -304,7 +303,7 @@ class TimerServiceTest {
             val exhausted = fixture.store.list().single()
             assertFalse(exhausted.enabled)
             assertNull(exhausted.nextRunAt)
-            assertEquals(TimerError.OPEN_FAILED, exhausted.lastError)
+            assertEquals(TimerError.DELIVERY_FAILED, exhausted.lastError)
         } finally {
             fixture.close()
         }
@@ -318,7 +317,7 @@ class TimerServiceTest {
                 name = "Manual",
                 prompt = "do it",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             val result = fixture.service.runNow(created.id)
             assertTrue(result.isSuccess)
@@ -341,12 +340,13 @@ class TimerServiceTest {
     fun runNowReturnsErrorCodeWithoutTouchingNextRunAt() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
+            fixture.registerBot("bot-existing")
             val created = fixture.timer(
                 name = "Manual",
                 prompt = "do it",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-gone",
-                sessionFile = File(fixture.directory, "gone.jsonl").absolutePath,
+                targetBotId = "bot-gone",
+                registerWorkspace = false,
             )
             val result = fixture.service.runNow(created.id)
             assertTrue(result.isFailure)
@@ -373,183 +373,52 @@ class TimerServiceTest {
     }
 
     @Test
-    fun sessionRemovedDeletesBoundTimers() = runTest {
-        val fixture = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
-        try {
-            fixture.timer(
-                name = "Keep",
-                prompt = "keep",
-                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-2",
-            )
-            fixture.timer(
-                name = "Remove",
-                prompt = "remove",
-                trigger = TimerTrigger.Daily(LocalTime.of(10, 0)),
-                sessionId = "session-1",
-            )
-            fixture.service.start()
-            runCurrent()
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionRemoved()),
-            )
-            runCurrent()
-            assertEquals(listOf("Keep"), fixture.store.list().map { it.name })
-            assertEquals(listOf("Keep"), fixture.service.timers.value.map { it.name })
-        } finally {
-            fixture.close()
-        }
-    }
-
-    @Test
-    fun sessionArchivedDisablesBoundTimers() = runTest {
+    fun routesSoraTargetToExternalReminderHandlerAndSurvivesBotReset() = runTest {
         val fixture = Fixture(backgroundScope)
         try {
-            val created = fixture.timer(
-                name = "Archive me",
-                prompt = "x",
+            val externalCalls = mutableListOf<Triple<String, String, String?>>()
+            fixture.service.externalReminderHandler = { targetBotId, text, reminder ->
+                externalCalls += Triple(targetBotId, text, reminder)
+                true
+            }
+            fixture.timer(
+                name = "Sora brief",
+                prompt = "morning check",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                registerWorkspace = false,
             )
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionArchived(archived = true)),
+            fixture.timer(
+                name = "Bot brief",
+                prompt = "bot check",
+                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
+                targetBotId = "bot-1",
             )
-            val archived = fixture.store.list().single()
-            assertFalse(archived.enabled)
-            assertNull(archived.nextRunAt)
+            fixture.runtime.archiveAndResetBot("bot-1")
+            val resetSessionId = fixture.runtime.botSessionId("bot-1")!!
 
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionArchived(archived = false)),
-            )
-            val unarchived = fixture.store.list().single()
-            assertFalse(unarchived.enabled)
-            assertNull(unarchived.nextRunAt)
-            assertEquals(created.id, unarchived.id)
+            fixture.clock.advance(Duration.ofDays(1))
+            fixture.service.deliverDue()
+
+            assertEquals(1, externalCalls.size)
+            assertEquals(SuperRuntime.SORA_TIMER_TARGET, externalCalls.single().first)
+            assertEquals(1, fixture.runtime.deliveries.size)
+            assertEquals(resetSessionId, fixture.runtime.deliveries.single().sessionId)
+            assertEquals("bot-1", fixture.runtime.deliveries.single().botId)
         } finally {
             fixture.close()
         }
     }
 
     @Test
-    fun textDeltasDoNotReadTimers() = runTest {
-        val fixture = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+    fun deleteByTargetRemovesAllTimersForBot() = runTest {
+        val fixture = Fixture(backgroundScope)
         try {
-            fixture.timer(
-                name = "Keep",
-                prompt = "keep",
-                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
-            )
-            fixture.service.start()
-            runCurrent()
-            assertEquals(1, fixture.runtime.events.subscriptionCount.value)
-            val baseline = fixture.store.loadCount.get()
-            assertTrue(baseline > 0)
-
-            emitRuntimeEvents(fixture.runtime.events, count = 10) { index ->
-                SessionRuntimeEvent("session-1", RuntimeEvent.TextDelta(runId = "run-1", text = "token $index"))
-            }
-            assertEquals(baseline, fixture.store.loadCount.get())
-
-            emitRuntimeEvents(fixture.runtime.events, count = 50) { index ->
-                SessionRuntimeEvent("session-1", RuntimeEvent.TextDelta(runId = "run-1", text = "after $index"))
-            }
-            assertEquals(baseline, fixture.store.loadCount.get())
-
-            fixture.runtime.events.tryEmit(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionRemoved()),
-            )
-            runCurrent()
-            assertTrue(fixture.store.loadCount.get() > baseline)
-        } finally {
-            fixture.close()
-        }
-    }
-
-    @Test
-    fun nonLifecycleRuntimeEventsDoNotReadTimers() = runTest {
-        val fixture = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
-        try {
-            fixture.timer(
-                name = "Keep",
-                prompt = "keep",
-                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
-            )
-            fixture.service.start()
-            runCurrent()
-            val baseline = fixture.store.loadCount.get()
-
-            listOf<RuntimeEvent>(
-                RuntimeEvent.RunStarted(runId = "run-1", startedAt = 0),
-                RuntimeEvent.ActivityChanged(runId = "run-1", activity = null),
-                RuntimeEvent.TextDelta(runId = "run-1", text = "a"),
-                RuntimeEvent.ReasoningDelta(runId = "run-1", text = "b"),
-                RuntimeEvent.ToolStarted(
-                    runId = "run-1",
-                    callId = "call-1",
-                    name = "tool",
-                    arguments = emptyMap(),
-                    startedAt = 0,
-                ),
-                RuntimeEvent.ToolFinished(
-                    runId = "run-1",
-                    callId = "call-1",
-                    name = "tool",
-                    result = "{}",
-                    isError = false,
-                    durationMs = 1,
-                ),
-                RuntimeEvent.RunFinished(runId = "run-1", text = "done", status = RunStatus.DONE, finishedAt = 1),
-                RuntimeEvent.RunFailed(runId = "run-1", message = "boom"),
-                RuntimeEvent.SessionListChanged(),
-            ).forEach { event ->
-                assertTrue(fixture.runtime.events.tryEmit(SessionRuntimeEvent("session-1", event)))
-                runCurrent()
-            }
-            assertEquals(baseline, fixture.store.loadCount.get())
-
-            fixture.runtime.events.tryEmit(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionRemoved()),
-            )
-            runCurrent()
-            assertTrue(fixture.store.loadCount.get() > baseline)
-        } finally {
-            fixture.close()
-        }
-    }
-
-    @Test
-    fun sessionLifecycleEventsReadTimers() = runTest {
-        val fixture = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
-        try {
-            fixture.timer(
-                name = "Keep",
-                prompt = "keep",
-                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
-            )
-            val before = fixture.store.loadCount.get()
-
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.TextDelta(runId = "run-1", text = "token")),
-            )
-            assertEquals(before, fixture.store.loadCount.get())
-
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionArchived(archived = false)),
-            )
-            assertEquals(before, fixture.store.loadCount.get())
-
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionArchived(archived = true)),
-            )
-            assertEquals(before + 1, fixture.store.loadCount.get())
-
-            fixture.service.handleRuntimeEvent(
-                SessionRuntimeEvent("session-1", RuntimeEvent.SessionRemoved()),
-            )
-            assertEquals(before + 2, fixture.store.loadCount.get())
+            fixture.timer("One", "a", TimerTrigger.Daily(LocalTime.of(9, 0)), targetBotId = "bot-1")
+            fixture.timer("Two", "b", TimerTrigger.Daily(LocalTime.of(9, 0)), targetBotId = "bot-2")
+            assertTrue(fixture.service.deleteByTarget("bot-1"))
+            assertEquals(listOf("Two"), fixture.service.list().map { it.name })
+            assertEquals(listOf("Two"), fixture.service.timers.value.map { it.name })
         } finally {
             fixture.close()
         }
@@ -564,9 +433,7 @@ class TimerServiceTest {
                     name = "Draft",
                     prompt = "draft",
                     trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                    sessionId = "session-1",
-                    sessionFile = fixture.fileFor("session-1"),
-                    cwd = fixture.directory.absolutePath,
+                    targetBotId = "bot-1",
                 ),
             )
             assertEquals(created, fixture.service.timers.value.single())
@@ -588,7 +455,7 @@ class TimerServiceTest {
                 name = "Catch up",
                 prompt = "late",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.start()
@@ -614,7 +481,7 @@ class TimerServiceTest {
             fixture.service.start()
             awaitStoreIo {
                 File(fixture.directory, "timers.json.corrupt").isFile &&
-                    file.readText().contains("\"schemaVersion\":3")
+                    file.readText().contains("\"schemaVersion\":4")
             }
             fixture.service.stop()
 
@@ -634,7 +501,7 @@ class TimerServiceTest {
                 name = "Recover",
                 prompt = "resume",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.writeIntent(created, fixture.clock.millis())
@@ -668,7 +535,7 @@ class TimerServiceTest {
                 name = "No duplicate",
                 prompt = "once",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.service.deliverDue()
@@ -701,7 +568,7 @@ class TimerServiceTest {
                 name = "Idempotent",
                 prompt = "once",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofDays(1))
             fixture.writeIntent(created, fixture.clock.millis())
@@ -732,7 +599,7 @@ class TimerServiceTest {
                 name = "Corrupt",
                 prompt = "x",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.intentsFile.writeText("{not json")
 
@@ -743,7 +610,7 @@ class TimerServiceTest {
             assertTrue(fixture.runtime.deliveries.isEmpty())
             assertEquals(0, fixture.pendingIntentCount())
             val root = Json.parseToJsonElement(fixture.intentsFile.readText()) as JsonObject
-            assertEquals("2", root["schemaVersion"].toString())
+            assertEquals("3", root["schemaVersion"].toString())
             assertEquals(JsonArray(emptyList()), root["intents"])
         } finally {
             fixture.close()
@@ -758,7 +625,7 @@ class TimerServiceTest {
                 name = "Morning",
                 prompt = "standup",
                 trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
-                sessionId = "session-1",
+                targetBotId = "bot-1",
             )
             fixture.clock.advance(Duration.ofHours(22))
             val traveledZone = ZoneId.of("America/New_York")
@@ -800,19 +667,6 @@ class TimerServiceTest {
         if (!condition()) error("awaitStoreIo 超时：条件在 3000ms 内未成立")
     }
 
-    private fun kotlinx.coroutines.test.TestScope.emitRuntimeEvents(
-        events: MutableSharedFlow<SessionRuntimeEvent>,
-        count: Int,
-        event: (Int) -> SessionRuntimeEvent,
-    ) {
-        repeat(count) { index ->
-            while (!events.tryEmit(event(index))) {
-                runCurrent()
-            }
-            runCurrent()
-        }
-    }
-
     private class Fixture(
         private val scope: CoroutineScope,
         private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -827,14 +681,24 @@ class TimerServiceTest {
 
         fun restarted(): TimerService = TimerService(runtime, store, scope, clock, intentsFile, ioDispatcher)
 
+        fun registerBot(botId: String) {
+            if (runtime.workspaceList.none { it.id == botId }) {
+                runtime.workspaceList += RuntimeWorkspace(
+                    id = botId,
+                    name = botId,
+                    cwd = File(directory, botId).absolutePath,
+                )
+            }
+        }
+
         fun writeIntent(timer: Timer, createdAt: Long) {
             val root = buildJsonObject {
-                put("schemaVersion", 2)
+                put("schemaVersion", 3)
                 putJsonArray("intents") {
                     add(buildJsonObject {
                         put("dedupeKey", "${timer.id}@${timer.nextRunAt ?: "run-now-$createdAt"}")
                         put("timerId", timer.id)
-                        put("sessionId", timer.sessionId)
+                        put("targetBotId", timer.targetBotId)
                         put("createdAt", createdAt)
                     })
                 }
@@ -848,11 +712,6 @@ class TimerServiceTest {
             return (root["intents"] as? JsonArray)?.size ?: 0
         }
 
-        fun fileFor(name: String): String =
-            File(directory, "$name.jsonl").apply { writeText("{}") }.absolutePath
-
-        fun runtimeFile(name: String): String = fileFor(name)
-
         fun epoch(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
             ZonedDateTime.of(year, month, day, hour, minute, 0, 0, zone).toInstant().toEpochMilli()
 
@@ -860,20 +719,23 @@ class TimerServiceTest {
             name: String,
             prompt: String,
             trigger: TimerTrigger,
-            sessionId: String,
-            sessionFile: String? = null,
+            targetBotId: String,
             enabled: Boolean = true,
-        ): Timer = store.create(
-            NewTimer(
-                name = name,
-                prompt = prompt,
-                trigger = trigger,
-                enabled = enabled,
-                sessionId = sessionId,
-                sessionFile = sessionFile ?: fileFor(sessionId),
-                cwd = directory.absolutePath,
-            ),
-        )
+            registerWorkspace: Boolean = true,
+        ): Timer {
+            if (registerWorkspace && targetBotId != SuperRuntime.SORA_TIMER_TARGET) {
+                registerBot(targetBotId)
+            }
+            return store.create(
+                NewTimer(
+                    name = name,
+                    prompt = prompt,
+                    trigger = trigger,
+                    enabled = enabled,
+                    targetBotId = targetBotId,
+                ),
+            )
+        }
 
         fun close() {
             service.stop()

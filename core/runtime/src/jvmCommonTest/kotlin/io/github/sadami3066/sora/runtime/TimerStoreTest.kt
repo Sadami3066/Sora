@@ -62,17 +62,13 @@ class TimerStoreTest {
         name: String = "Morning brief",
         trigger: TimerTrigger = TimerTrigger.Daily(LocalTime.of(8, 0)),
         enabled: Boolean = true,
-        sessionId: String = "session-1",
-        sessionFile: String = this.sessionFile,
-        cwd: String = "/tmp",
+        targetBotId: String = "home",
     ): NewTimer = NewTimer(
         name = name,
         prompt = "Summarize my day",
         trigger = trigger,
         enabled = enabled,
-        sessionId = sessionId,
-        sessionFile = sessionFile,
-        cwd = cwd,
+        targetBotId = targetBotId,
     )
 
     private fun epoch(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
@@ -88,17 +84,15 @@ class TimerStoreTest {
         assertEquals("Morning brief", created.name)
         assertEquals("Summarize my day", created.prompt)
         assertEquals(TimerTrigger.Daily(LocalTime.of(8, 0)), created.trigger)
-        assertEquals("session-1", created.sessionId)
-        assertEquals(sessionFile, created.sessionFile)
-        assertEquals("/tmp", created.cwd)
+        assertEquals("home", created.targetBotId)
         assertEquals(epoch(2026, 10, 24, 8, 0), created.nextRunAt)
         assertEquals(clock.millis(), created.createdAt)
         assertEquals(clock.millis(), created.updatedAt)
 
         val file = File(directory, "timers.json")
         assertTrue(file.exists())
-        assertTrue(file.readText().contains("\"schemaVersion\":3"))
-        assertTrue(file.readText().contains("\"sessionId\":\"session-1\""))
+        assertTrue(file.readText().contains("\"schemaVersion\":4"))
+        assertTrue(file.readText().contains("\"targetBotId\":\"home\""))
         assertFalse(file.readText().contains("workspaceId"))
         assertFalse(File(directory, "timers.json.tmp").exists())
 
@@ -163,7 +157,7 @@ class TimerStoreTest {
         )
         assertEquals("Evening brief", updated?.name)
         assertEquals(created.prompt, updated?.prompt)
-        assertEquals("session-1", updated?.sessionId)
+        assertEquals("home", updated?.targetBotId)
         assertEquals(false, updated?.enabled)
         assertEquals(
             TimerTrigger.Weekly(setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), LocalTime.of(19, 30)),
@@ -313,30 +307,30 @@ class TimerStoreTest {
     }
 
     @Test
-    fun deleteBySessionRemovesOnlyThatConversation() = runTest {
+    fun deleteByTargetRemovesOnlyThatBot() = runTest {
         val store = store()
-        val first = store.create(newTimer(sessionId = "session-1"))
-        val second = store.create(newTimer(name = "Other", sessionId = "session-2"))
+        val first = store.create(newTimer(targetBotId = "bot-1"))
+        val second = store.create(newTimer(name = "Other", targetBotId = "bot-2"))
 
-        assertTrue(store.deleteBySession("session-1"))
+        assertTrue(store.deleteByTarget("bot-1"))
         assertEquals(listOf(second), store.list())
-        assertFalse(store.deleteBySession("session-1"))
+        assertFalse(store.deleteByTarget("bot-1"))
         assertFalse(store.list().any { it.id == first.id })
     }
 
     @Test
-    fun disableBySessionSkipsOtherConversations() = runTest {
+    fun disableByTargetSkipsOtherBots() = runTest {
         val store = store()
-        val first = store.create(newTimer(sessionId = "session-1"))
-        val second = store.create(newTimer(name = "Other", sessionId = "session-2"))
+        val first = store.create(newTimer(targetBotId = "bot-1"))
+        val second = store.create(newTimer(name = "Other", targetBotId = "bot-2"))
 
-        assertTrue(store.disableBySession("session-1"))
+        assertTrue(store.disableByTarget("bot-1"))
         val updated = store.list()
         val disabled = updated.first { it.id == first.id }
         assertFalse(disabled.enabled)
         assertNull(disabled.nextRunAt)
         assertTrue(updated.first { it.id == second.id }.enabled)
-        assertFalse(store.disableBySession("session-1"))
+        assertFalse(store.disableByTarget("bot-1"))
     }
 
     @Test
@@ -413,7 +407,7 @@ class TimerStoreTest {
 
         assertTrue(store.list().isEmpty())
         assertEquals(corrupt, File(directory, "timers.json.corrupt").readText())
-        assertTrue(file.readText().contains("\"schemaVersion\":3"))
+        assertTrue(file.readText().contains("\"schemaVersion\":4"))
         assertTrue(file.readText().contains("\"timers\":[]"))
 
         val created = store.create(newTimer())
@@ -441,7 +435,7 @@ class TimerStoreTest {
 
         assertTrue(store().list().isEmpty())
         assertEquals(versionZero, File(directory, "timers.json.corrupt").readText())
-        assertTrue(file.readText().contains("\"schemaVersion\":3"))
+        assertTrue(file.readText().contains("\"schemaVersion\":4"))
     }
 
     @Test
@@ -484,18 +478,18 @@ class TimerStoreTest {
     @Test
     fun futureSchemaIsBackedUpAndResetAsCorrupt() = runTest {
         val file = File(directory, "timers.json")
-        val future = "{\"schemaVersion\":4,\"timers\":[]}"
+        val future = "{\"schemaVersion\":5,\"timers\":[]}"
         file.writeText(future)
 
         assertTrue(store().list().isEmpty())
         assertEquals(future, File(directory, "timers.json.corrupt").readText())
-        assertTrue(file.readText().contains("\"schemaVersion\":3"))
+        assertTrue(file.readText().contains("\"schemaVersion\":4"))
     }
 
     @Test
     fun corruptEntryIsBackedUpAndReplaced() = runTest {
         val file = File(directory, "timers.json")
-        val corruptEntry = "{\"schemaVersion\":3,\"timers\":[{\"id\":\"x\"}]}"
+        val corruptEntry = "{\"schemaVersion\":4,\"timers\":[{\"id\":\"x\"}]}"
         file.writeText(corruptEntry)
 
         assertTrue(store().list().isEmpty())
