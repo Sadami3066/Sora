@@ -2,12 +2,12 @@ package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.runtime.BackgroundTurnStarted
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.runtime.NoticeEvent
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.UsageChanged
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +15,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -27,7 +26,7 @@ internal val LOW_PRIORITY_SSE_EVENTS = setOf(
     "reasoning_delta",
     "activity_changed",
     "usage_changed",
-    "worker_progress",
+    "dispatch_progress",
     "super_text_delta",
     "super_reasoning_delta",
     "super_activity_changed",
@@ -196,8 +195,8 @@ internal class SseEventHub(
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            controller.workerProgressFlow.collect { evt ->
-                val mapped = mapWorkerProgressEventToSse(evt)
+            controller.dispatchProgressFlow.collect { evt ->
+                val mapped = mapDispatchProgressEventToSse(evt)
                 publish(mapped.type, mapped)
             }
         }
@@ -206,19 +205,6 @@ internal class SseEventHub(
                 publish(
                     "questions_changed",
                     SseEventPayload(type = "questions_changed", status = list.size.toString()),
-                )
-            }
-        }
-        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(
-                controller.toolApprovalCenter.pending,
-                controller.toolApprovalCenter.interrupted,
-            ) { local, interrupted ->
-                (local + interrupted).distinctBy { it.id }
-            }.drop(1).collect { list ->
-                publish(
-                    "approvals_changed",
-                    SseEventPayload(type = "approvals_changed", status = list.size.toString()),
                 )
             }
         }
@@ -317,32 +303,26 @@ internal class SseEventHub(
     }
 }
 
-internal fun mapWorkerProgressEventToSse(event: WorkerProgressEvent): SseEventPayload = when (event) {
-    is WorkerProgressEvent.StatusChanged -> SseEventPayload(
-        type = "worker_progress",
-        workerId = event.workerId,
+internal fun mapDispatchProgressEventToSse(event: BotDispatchProgressEvent): SseEventPayload = when (event) {
+    is BotDispatchProgressEvent.StatusChanged -> SseEventPayload(
+        type = "dispatch_progress",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         status = event.status.name.lowercase(),
         text = event.activeStepText,
     )
-    is WorkerProgressEvent.StepUpdated -> SseEventPayload(
-        type = "worker_progress",
-        workerId = event.workerId,
-        callId = event.step.callId,
-        toolName = event.step.toolName,
-        status = event.step.status.name.lowercase(),
-        output = event.step.outputPreview,
-        isError = event.step.isError,
-    )
-    is WorkerProgressEvent.ApprovalRequested -> SseEventPayload(
-        type = "worker_approval",
-        workerId = event.workerId,
+    is BotDispatchProgressEvent.ApprovalRequested -> SseEventPayload(
+        type = "dispatch_question",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         sessionId = event.question.sessionId,
         status = "requested",
         text = event.question.requestId,
     )
-    is WorkerProgressEvent.ApprovalResolved -> SseEventPayload(
-        type = "worker_approval",
-        workerId = event.workerId,
+    is BotDispatchProgressEvent.ApprovalResolved -> SseEventPayload(
+        type = "dispatch_question",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         status = "resolved",
         text = event.requestId,
     )
@@ -454,10 +434,10 @@ internal fun mapRuntimeEventToSse(
         type = "${prefix}session_removed",
         sessionId = sessionId,
     )
-    is RuntimeEvent.SessionArchived -> SseEventPayload(
-        type = "${prefix}session_archived",
-        sessionId = sessionId,
-        archived = event.archived,
+    is RuntimeEvent.BotSessionReset -> SseEventPayload(
+        type = "${prefix}bot_session_reset",
+        sessionId = event.newSessionId,
+        botId = event.botId,
     )
     is RuntimeEvent.SessionListChanged -> SseEventPayload(
         type = "${prefix}session_list_changed",

@@ -8,16 +8,12 @@ import io.github.sadami3066.sora.remote.RemoteSuperCallException
 import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperSettingsPatch
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.WorkerNotFoundException
-import io.ktor.http.CacheControl
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
-import io.ktor.server.response.cacheControl
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytesWriter
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -25,30 +21,13 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
-import io.ktor.utils.io.ClosedWriteChannelException
-import io.ktor.utils.io.writeStringUtf8
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
-
-private val workerStreamJson = Json {
-    encodeDefaults = true
-    ignoreUnknownKeys = true
-}
 
 internal fun Route.installSuperMemoryAndSettingsRoutes(
     controller: SoraController,
@@ -58,8 +37,10 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
     get("/v1/super/state") {
         controller.superOrchestrator.ensureStarted()
         val state = controller.superOrchestrator.threadState.value
-        val workers = controller.superOrchestrator.workers.value
+        val activeDispatches = controller.superOrchestrator.activeDispatches.value
+        val pendingBotQuestions = controller.superOrchestrator.pendingBotQuestions.value
         val triggerPct = controller.settingsStore.current().compactionTriggerPercent
+        val selfId = controller.currentSelfDeviceId()
         call.respond(
             SuperStateResponse(
                 busy = state.busy,
@@ -75,7 +56,8 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 error = state.error,
                 pendingQuestion = state.pendingQuestion?.toDto(),
                 messages = state.messages.map { it.toDto() },
-                workers = workers.map { it.toDto(controller.currentSelfDeviceId()) },
+                activeDispatches = activeDispatches.map { it.toDto(selfId) },
+                pendingBotQuestions = pendingBotQuestions.map { it.toDto() },
                 hostStatus = controller.superOrchestrator.hostStatus.value.toDto(),
             ),
         )
@@ -422,16 +404,10 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         }
         if (mode == SuperHostMode.REMOTE_CLIENT) {
             val patch = SuperSettingsPatch(
-                maxConcurrentWorkers = req.maxConcurrentWorkers?.coerceIn(1, 10),
-                maxSlotsPerBot = req.workerMaxSlotsPerBot?.coerceIn(1, 16),
-                idleEvictMs = req.workerIdleCleanupMinutes?.coerceIn(5, 1440)?.toLong()?.times(60_000L),
-                stallTimeoutMs = req.workerStallTimeoutMinutes?.coerceIn(0, 60)?.toLong()?.times(60_000L),
+                stallTimeoutMs = req.stallTimeoutMinutes?.coerceIn(0, 60)?.toLong()?.times(60_000L),
                 questionTimeoutMs = req.questionTimeoutMinutes?.coerceIn(0, 180)?.toLong()?.times(60_000L),
                 coalesceWindowMs = req.coalesceWindowMs?.coerceIn(0L, 10_000L),
                 receiptMaxChars = req.receiptMaxChars?.coerceIn(500, 10_000),
-                workerJobWake = req.workerJobWake,
-                workerCompactionOverrideEnabled = req.workerCompactionOverrideEnabled,
-                workerCompactionTriggerPercent = req.workerCompactionTriggerPercent?.coerceIn(50, 95),
             )
             if (!patch.hasAnyField()) {
                 call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("No settings fields provided"))
@@ -457,24 +433,12 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
             val sm = cur.superMode
             cur.copy(
                 superMode = sm.copy(
-                    maxConcurrentWorkers = req.maxConcurrentWorkers?.coerceIn(1, 10) ?: sm.maxConcurrentWorkers,
-                    workerMaxSlotsPerBot = req.workerMaxSlotsPerBot?.coerceIn(1, 16) ?: sm.workerMaxSlotsPerBot,
-                    workerIdleCleanupMinutes = req.workerIdleCleanupMinutes?.coerceIn(5, 1440) ?: sm.workerIdleCleanupMinutes,
-                    workerStallTimeoutMinutes = req.workerStallTimeoutMinutes?.coerceIn(0, 60) ?: sm.workerStallTimeoutMinutes,
+                    stallTimeoutMinutes = req.stallTimeoutMinutes?.coerceIn(0, 60) ?: sm.stallTimeoutMinutes,
                     questionTimeoutMinutes = req.questionTimeoutMinutes?.coerceIn(0, 180) ?: sm.questionTimeoutMinutes,
                     coalesceWindowMs = req.coalesceWindowMs?.coerceIn(0L, 10_000L) ?: sm.coalesceWindowMs,
                     receiptMaxChars = req.receiptMaxChars?.coerceIn(500, 10_000) ?: sm.receiptMaxChars,
-                    workerJobWake = req.workerJobWake ?: sm.workerJobWake,
-                    workerCompactionOverrideEnabled = req.workerCompactionOverrideEnabled ?: sm.workerCompactionOverrideEnabled,
-                    workerCompactionTriggerPercent = req.workerCompactionTriggerPercent?.coerceIn(50, 95) ?: sm.workerCompactionTriggerPercent,
                 ),
             )
-        }
-        if (controller.isLocalWorkerPoolInitialized) {
-            runCatching { controller.localWorkerPool.onSettingsChanged() }
-        }
-        if (controller.isRemoteWorkerClientInitialized) {
-            runCatching { controller.remoteWorkerClient.onSettingsChanged() }
         }
         if (controller.isSuperOrchestratorInitialized) {
             runCatching { controller.superOrchestrator.refreshBlueprints() }
@@ -591,256 +555,101 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         call.respond(HealthResponse(ok = true))
     }
 
-    get("/v1/super/workers/{workerId}/stream") {
-        val workerId = call.parameters["workerId"].orEmpty().trim()
-        controller.superOrchestrator.ensureStarted()
-        val existingWorker = controller.superOrchestrator.workers.value.firstOrNull { it.workerId == workerId }
-        if (existingWorker == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Worker not found: $workerId"))
-            return@get
+    // ── Direct Dispatched Bot Controls ───────────────────────────────────────
+    post("/v1/super/bots/{botRef}/stop") {
+        val botRef = call.parameters["botRef"].orEmpty().trim()
+        if (botRef.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing botRef"))
+            return@post
         }
-        runCatching { controller.superOrchestrator.loadWorkerSession(workerId) }
-        call.response.cacheControl(CacheControl.NoCache(null))
-        call.response.header(HttpHeaders.Connection, "keep-alive")
-        call.response.header("X-Accel-Buffering", "no")
-        call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
-            val outbound = Channel<String>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-            try {
-                coroutineScope {
-                    val parentJob = coroutineContext[Job]
-                    val shutdownWatcher = serverScope.coroutineContext[Job]?.invokeOnCompletion {
-                        outbound.close()
-                        parentJob?.cancel()
-                    }
-                    try {
-                        val writerJob = launch {
-                            for (frame in outbound) {
-                                writeStringUtf8(frame)
-                                flush()
-                            }
-                        }
-                        val heartbeatJob = launch {
-                            while (isActive) {
-                                delay(15_000L)
-                                outbound.trySend(": heartbeat\n\n")
-                            }
-                        }
-                        val collectorJob = launch {
-                            var lastEncoded: String? = null
-                            val workerFlow = controller.superOrchestrator.workers.map { list ->
-                                list.firstOrNull { it.workerId == workerId }
-                            }
-                            combine(
-                                controller.superOrchestrator.observeWorkerSession(workerId),
-                                workerFlow,
-                            ) { snapshot, currentWorker ->
-                                snapshot to currentWorker
-                            }.collect { (snapshot, currentWorker) ->
-                                if (currentWorker == null) {
-                                    outbound.trySend("event: worker_deleted\ndata: {}\n\n")
-                                    heartbeatJob.cancel()
-                                    outbound.close()
-                                    throw CancellationException("Worker deleted")
-                                }
-                                val triggerPct = controller.settingsStore.current().let {
-                                    if (it.superMode.workerCompactionOverrideEnabled) it.superMode.workerCompactionTriggerPercent
-                                    else it.compactionTriggerPercent
-                                }
-                                val dto = WorkerDetailDto(
-                                    worker = currentWorker.toDto(controller.currentSelfDeviceId()),
-                                    messages = snapshot.messages.map { it.toDto() },
-                                    streaming = snapshot.streaming,
-                                    activeToolText = snapshot.activeToolText,
-                                    providerId = snapshot.providerId,
-                                    modelId = snapshot.modelId,
-                                    modelLabel = snapshot.modelLabel,
-                                    thinkingLevel = snapshot.thinkingLevel.name,
-                                    thinkingLevels = snapshot.thinkingLevels.map { it.name },
-                                    usage = snapshot.usage?.toDto(triggerPct),
-                                    loaded = snapshot.loaded,
-                                    error = snapshot.error,
-                                )
-                                val encoded = workerStreamJson.encodeToString(WorkerDetailDto.serializer(), dto)
-                                if (encoded != lastEncoded) {
-                                    lastEncoded = encoded
-                                    outbound.trySend("event: worker_snapshot\ndata: $encoded\n\n")
-                                }
-                                if (snapshot.streaming) {
-                                    delay(110L)
-                                }
-                            }
-                        }
-                        writerJob.join()
-                        collectorJob.cancel()
-                        heartbeatJob.cancel()
-                    } finally {
-                        shutdownWatcher?.dispose()
-                        outbound.close()
-                    }
-                }
-            } catch (_: ClosedWriteChannelException) {
-                // Normal client disconnect
-            } catch (_: IOException) {
-                // Normal client disconnect
-            } catch (cancelled: CancellationException) {
-                if (cancelled.message != "Worker deleted") throw cancelled
-            }
-        }
-    }
-
-    get("/v1/super/workers/{workerId}") {
-        val workerId = call.parameters["workerId"].orEmpty().trim()
-        controller.superOrchestrator.ensureStarted()
-        val worker = controller.superOrchestrator.workers.value.firstOrNull { it.workerId == workerId }
-        if (worker == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Worker not found: $workerId"))
-            return@get
-        }
-        runCatching { controller.superOrchestrator.loadWorkerSession(workerId) }
-        val snapshot = controller.superOrchestrator.observeWorkerSession(workerId).value
-        val triggerPct = controller.settingsStore.current().let {
-            if (it.superMode.workerCompactionOverrideEnabled) it.superMode.workerCompactionTriggerPercent
-            else it.compactionTriggerPercent
-        }
-        call.respond(
-            WorkerDetailDto(
-                worker = worker.toDto(controller.currentSelfDeviceId()),
-                messages = snapshot.messages.map { it.toDto() },
-                streaming = snapshot.streaming,
-                activeToolText = snapshot.activeToolText,
-                providerId = snapshot.providerId,
-                modelId = snapshot.modelId,
-                modelLabel = snapshot.modelLabel,
-                thinkingLevel = snapshot.thinkingLevel.name,
-                thinkingLevels = snapshot.thinkingLevels.map { it.name },
-                usage = snapshot.usage?.toDto(triggerPct),
-                loaded = snapshot.loaded,
-                error = snapshot.error,
-            ),
-        )
-    }
-
-    post("/v1/super/workers/{workerId}/prompt") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        val req = call.receive<PromptRequest>()
-        val images = try {
-            req.images.toImageParts()
+        try {
+            controller.superOrchestrator.ensureStarted()
+            controller.superOrchestrator.stopDispatchedBot(botRef)
+            call.respond(HealthResponse(ok = true))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (err: IllegalArgumentException) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid image attachment"))
-            return@post
-        }
-        if (req.text.isBlank() && images.isEmpty()) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Message or image is required"))
-            return@post
-        }
-        try {
-            controller.superOrchestrator.sendToWorker(workerId, req.text.trim(), images)
-            call.respond(HttpStatusCode.Accepted, HealthResponse(ok = true))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Failed to message worker"))
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Bot not found: $botRef"))
+        } catch (err: RemoteSuperCallException) {
+            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
+        } catch (err: IllegalStateException) {
+            call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
         }
     }
 
-    put("/v1/super/workers/{workerId}/model") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        val req = call.receive<SetModelRequest>()
-        val thinking = ThinkingLevel.entries.firstOrNull {
-            it.name.equals(req.thinkingLevel.trim(), ignoreCase = true)
-        } ?: ThinkingLevel.OFF
-        try {
-            controller.superOrchestrator.changeWorkerModel(
-                workerId = workerId,
-                providerId = req.providerId.trim(),
-                modelId = req.modelId.trim(),
-                thinkingLevel = thinking,
-            )
-            call.respond(HealthResponse(ok = true))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Failed to update worker model"))
-        }
-    }
-
-    post("/v1/super/workers/{workerId}/compact") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        try {
-            controller.superOrchestrator.compactWorker(workerId)
-            call.respond(CompactResponse(ok = true, status = "done"))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(
-                HttpStatusCode.InternalServerError,
-                CompactResponse(ok = false, status = "failed", message = err.message ?: "Worker compaction failed"),
-            )
-        }
-    }
-
-    post("/v1/super/workers/{workerId}/question/{requestId}/answer") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        val requestId = call.parameters["requestId"].orEmpty()
+    post("/v1/super/bots/{botRef}/question/{requestId}/answer") {
+        val botRef = call.parameters["botRef"].orEmpty().trim()
+        val requestId = call.parameters["requestId"].orEmpty().trim()
         val req = call.receive<AnswerQuestionRequest>()
+        if (botRef.isEmpty() || requestId.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing botRef or requestId"))
+            return@post
+        }
         try {
-            controller.superOrchestrator.answerWorkerQuestion(workerId, requestId, req.answers.map { it.toDomain() })
+            controller.superOrchestrator.ensureStarted()
+            controller.superOrchestrator.answerBotQuestion(botRef, requestId, req.answers.map { it.toDomain() })
             call.respond(HealthResponse(ok = true))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Failed to answer worker question"))
+        } catch (err: IllegalArgumentException) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Bot or question not found"))
+        } catch (err: RemoteSuperCallException) {
+            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
+        } catch (err: IllegalStateException) {
+            call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
         }
     }
 
-    post("/v1/super/workers/{workerId}/question/{requestId}/dismiss") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        val requestId = call.parameters["requestId"].orEmpty()
+    post("/v1/super/bots/{botRef}/question/{requestId}/dismiss") {
+        val botRef = call.parameters["botRef"].orEmpty().trim()
+        val requestId = call.parameters["requestId"].orEmpty().trim()
+        if (botRef.isEmpty() || requestId.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing botRef or requestId"))
+            return@post
+        }
         try {
-            controller.superOrchestrator.dismissWorkerQuestion(workerId, requestId)
+            controller.superOrchestrator.ensureStarted()
+            controller.superOrchestrator.dismissBotQuestion(botRef, requestId)
             call.respond(HealthResponse(ok = true))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Failed to dismiss worker question"))
+        } catch (err: IllegalArgumentException) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Bot or question not found"))
+        } catch (err: RemoteSuperCallException) {
+            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
+        } catch (err: IllegalStateException) {
+            call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
         }
     }
 
-    post("/v1/super/workers/{workerId}/stop") {
-        val workerId = call.parameters["workerId"].orEmpty()
-        try {
-            controller.superOrchestrator.stopWorker(workerId)
-            call.respond(HealthResponse(ok = true))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Failed to stop worker"))
+    get("/v1/super/bots/{botRef}/inspect") {
+        val botRef = call.parameters["botRef"].orEmpty().trim()
+        if (botRef.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing botRef"))
+            return@get
         }
-    }
-
-    delete("/v1/super/workers/{workerId}") {
-        val workerId = call.parameters["workerId"].orEmpty()
+        val tail = call.request.queryParameters["tail"]?.toIntOrNull()?.coerceIn(1, 200) ?: 20
         try {
-            controller.superOrchestrator.deleteWorker(workerId)
-            call.respond(HealthResponse(ok = true))
+            controller.superOrchestrator.ensureStarted()
+            val result = controller.superOrchestrator.inspectBot(botRef, tail)
+            if (result == null) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botRef"))
+                return@get
+            }
+            call.respond(
+                result.toDto(
+                    selfDeviceId = controller.currentSelfDeviceId(),
+                    compactionTriggerPercent = controller.settingsStore.current().compactionTriggerPercent,
+                ),
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (err: WorkerNotFoundException) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Worker not found"))
-        } catch (err: Exception) {
-            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Failed to delete worker"))
+        } catch (err: IllegalArgumentException) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse(err.message ?: "Bot not found: $botRef"))
+        } catch (err: RemoteSuperCallException) {
+            call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
+        } catch (err: IllegalStateException) {
+            call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
         }
     }
 
@@ -862,8 +671,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 processDetail = s.processDetail,
                 autoRetry = s.autoRetry,
                 backgroundJobWake = s.backgroundJobWake,
-                autoSessionTitle = s.autoSessionTitle,
-                sessionTitleModel = s.sessionTitleModel,
                 userNickname = s.userNickname,
                 userAvatar = s.userAvatar,
                 customSystemInstruction = s.customSystemInstruction,
@@ -921,8 +728,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 processDetail = req.processDetail?.trim()?.takeIf { it.isNotEmpty() } ?: cur.processDetail,
                 autoRetry = req.autoRetry ?: cur.autoRetry,
                 backgroundJobWake = req.backgroundJobWake ?: cur.backgroundJobWake,
-                autoSessionTitle = req.autoSessionTitle ?: cur.autoSessionTitle,
-                sessionTitleModel = req.sessionTitleModel?.trim()?.take(128) ?: cur.sessionTitleModel,
                 userNickname = nextNickname,
                 userAvatar = nextAvatar,
                 userProfileUpdatedAt = nextProfileUpdatedAt,
@@ -979,8 +784,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 processDetail = updated.processDetail,
                 autoRetry = updated.autoRetry,
                 backgroundJobWake = updated.backgroundJobWake,
-                autoSessionTitle = updated.autoSessionTitle,
-                sessionTitleModel = updated.sessionTitleModel,
                 userNickname = updated.userNickname,
                 userAvatar = updated.userAvatar,
                 customSystemInstruction = updated.customSystemInstruction,
@@ -1129,7 +932,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         val configured = controller.configuredProviderIds()
         val settings = controller.settingsStore.current()
         val bots = controller.botRegistry.listAllBots()
-        val worktrees = controller.worktreeManager.listAll()
         val mcpCfg = runCatching { controller.mcpConfigStore.load() }.getOrNull()
         val timers = runCatching { controller.timerService.timers.value }.getOrDefault(emptyList())
         val relayEnrolled = controller.relayStore.read() != null
@@ -1142,7 +944,7 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
             appendLine("- Version: ${io.github.sadami3066.sora.host.brand.AppBrand.VERSION}")
             appendLine("- Platform: ${controller.platform.profile.osName} (${controller.platform.profile.arch}), shell=${controller.platform.profile.shellName}")
             appendLine("- Default Model: `${settings.defaultProvider}/${settings.defaultModel}` (thinking=${settings.defaultThinkingLevel})")
-            appendLine("- Bots: ${bots.size}, Active Worktrees: ${worktrees.size}, Timers: ${timers.size} (${timers.count { it.enabled }} enabled)")
+            appendLine("- Bots: ${bots.size}, Timers: ${timers.size} (${timers.count { it.enabled }} enabled)")
             appendLine("- Relay: enrolled=$relayEnrolled, state=$relayState")
             appendLine("- Configured Providers (IDs only, secrets omitted): ${configured.sorted().joinToString(", ").ifEmpty { "(none)" }}")
             appendLine("- MCP Servers (metadata only, headers/env omitted):")

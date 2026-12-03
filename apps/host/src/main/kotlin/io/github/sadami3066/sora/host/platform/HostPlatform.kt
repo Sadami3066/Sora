@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.host.platform
 
 import io.github.sadami3066.sora.host.brand.AppBrand
+import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.DetailedShellExecutor
 import io.github.sadami3066.sora.runtime.SecretStore
 import io.github.sadami3066.sora.runtime.host.HostEnvironment
@@ -55,15 +56,14 @@ class PathLayout(
     val customProvidersFile: File get() = File(homeDir, "models.json")
     val mcpConfigFile: File get() = File(homeDir, "mcp.json")
     val mcpAuthFile: File get() = File(homeDir, "mcp-auth.json")
-    val sessionMetaFile: File get() = File(homeDir, "session-meta.json")
     val memoryPreferencesFile: File get() = File(homeDir, "memory-preferences.json")
     val relayFile: File get() = File(homeDir, "relay.json")
     val secretsFile: File get() = File(homeDir, "secrets.enc")
     val secretKeyFile: File get() = File(homeDir, "master.key")
     val memoryDir: File get() = File(homeDir, "memory")
     val sessionsDir: File get() = File(homeDir, "sessions")
-    val workspacesDir: File get() = File(homeDir, "workspaces")
-    val defaultWorkspaceDir: File get() = File(workspacesDir, "default")
+    val botsDir: File get() = File(homeDir, "bots")
+    val defaultWorkspaceDir: File get() = File(File(botsDir, AgentRuntimeHost.HOME_ID), "workspace")
     val skillsRepoDir: File get() = File(homeDir, "skills-repo")
     val skillsDir: File get() = File(homeDir, "skills")
     val promptsDir: File get() = File(homeDir, "prompts")
@@ -71,7 +71,6 @@ class PathLayout(
     val timersDir: File get() = File(homeDir, "timers")
     val tasksDir: File get() = File(homeDir, "tasks")
     val superDir: File get() = File(homeDir, "super")
-    val superWorkersDir: File get() = File(superDir, "workers")
     val botAvatarsDir: File get() = File(homeDir, "bot-avatars")
     val cacheDir: File get() = File(homeDir, "cache")
     val shellLogsDir: File get() = File(cacheDir, "shell-logs")
@@ -85,7 +84,7 @@ class PathLayout(
             homeDir,
             memoryDir,
             sessionsDir,
-            workspacesDir,
+            botsDir,
             defaultWorkspaceDir,
             skillsRepoDir,
             skillsDir,
@@ -94,7 +93,6 @@ class PathLayout(
             timersDir,
             tasksDir,
             superDir,
-            superWorkersDir,
             botAvatarsDir,
             cacheDir,
             shellLogsDir,

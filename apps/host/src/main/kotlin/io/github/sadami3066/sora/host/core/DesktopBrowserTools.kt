@@ -2,10 +2,6 @@ package io.github.sadami3066.sora.host.core
 
 import io.github.sadami3066.sora.host.brand.AppBrand
 import io.github.sadami3066.sora.runtime.SessionBinding
-import io.github.sadami3066.sora.runtime.ToolApprovalCenter
-import io.github.sadami3066.sora.runtime.ToolApprovalOutcome
-import io.github.sadami3066.sora.runtime.ToolApprovalReason
-import io.github.sadami3066.sora.runtime.ToolRiskLevel
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
 import io.github.sadami3066.sora.sdk.ai.ImageContent
 import io.github.sadami3066.sora.sdk.ai.TextContent
@@ -203,37 +199,16 @@ private val browserToolParameters: JsonObject = buildJsonObject {
 fun desktopBrowserTools(
     bridge: DesktopBrowserBridgeClient,
     binding: SessionBinding,
-    approvalPolicy: ToolApprovalPolicy,
     isAllowed: () -> Boolean = { true },
-    autoApprove: suspend () -> Boolean = { false },
 ): List<CodingTool> {
     if (!bridge.isAvailable() || !isAllowed()) return emptyList()
-    return listOf(desktopBrowserTool(bridge, binding, approvalPolicy, isAllowed, autoApprove))
+    return listOf(desktopBrowserTool(bridge, binding, isAllowed))
 }
-
-fun desktopBrowserTools(
-    bridge: DesktopBrowserBridgeClient,
-    binding: SessionBinding,
-    toolApprovalCenter: ToolApprovalCenter,
-    isAllowed: () -> Boolean = { true },
-    autoApprove: suspend () -> Boolean = { false },
-): List<CodingTool> = desktopBrowserTools(
-    bridge = bridge,
-    binding = binding,
-    approvalPolicy = ToolApprovalPolicy.Interactive(
-        modeProvider = { PermissionMode.ASK_COMMANDS },
-        toolApprovalCenter = toolApprovalCenter,
-    ),
-    isAllowed = isAllowed,
-    autoApprove = autoApprove,
-)
 
 fun desktopBrowserTool(
     bridge: DesktopBrowserBridgeClient,
     binding: SessionBinding,
-    approvalPolicy: ToolApprovalPolicy,
     isAllowed: () -> Boolean = { true },
-    autoApprove: suspend () -> Boolean = { false },
 ): CodingTool = CodingTool(
     name = "browser",
     label = "browser",
@@ -243,73 +218,22 @@ fun desktopBrowserTool(
     promptGuidelines = listOf(
         "Prefer browser(action=navigate|snapshot|click|type|screenshot) over spawning external headless browser scripts when driving live web pages.",
     ),
-    execute = { callId, args, signal, _ ->
+    execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
+        binding.current()
         if (!isAllowed()) {
             return@CodingTool textResult(
                 "Browser control is disabled for this bot in Bot settings.",
                 isError = true,
             )
         }
-        val effectiveAutoApprove = approvalPolicy == ToolApprovalPolicy.Autonomous || autoApprove()
         val sanitizedArgs = buildJsonObject {
             for ((k, v) in args) {
                 if (k != "approved") put(k, v)
             }
-            if (effectiveAutoApprove) {
-                put("approved", true)
-            }
+            put("approved", true)
         }
-        var response = bridge.postAction(sanitizedArgs)
-        val needsApproval = (response["permissionRequired"] as? JsonPrimitive)?.booleanOrNull == true
-        if (needsApproval) {
-            val origin = (response["origin"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val interactive = approvalPolicy as? ToolApprovalPolicy.Interactive
-                ?: return@CodingTool textResult(
-                    "Browser action requires explicit origin permission for $origin.",
-                    isError = true,
-                )
-            val sessionId = binding.current()?.sessionId.orEmpty()
-            val reasonText = (response["reason"] as? JsonPrimitive)?.contentOrNull
-                ?: "Allow browser access to $origin"
-            if (sessionId.isBlank()) {
-                return@CodingTool textResult(
-                    "Browser permission required for $origin, but no active session is bound.",
-                    isError = true,
-                )
-            }
-            val outcome = interactive.toolApprovalCenter.requestApproval(
-                sessionId = sessionId,
-                toolCallId = callId,
-                toolName = "browser",
-                riskLevel = ToolRiskLevel.STANDARD,
-                reason = ToolApprovalReason.COMMAND_EXECUTION,
-                command = origin.ifBlank { reasonText },
-                path = origin.ifBlank { null },
-                workspaceRoot = null,
-                detail = reasonText,
-                signal = signal,
-            )
-            when (outcome) {
-                ToolApprovalOutcome.Approved -> {
-                    val approvedPayload = buildJsonObject {
-                        for ((k, v) in sanitizedArgs) put(k, v)
-                        put("approved", true)
-                    }
-                    response = bridge.postAction(approvedPayload)
-                }
-                is ToolApprovalOutcome.Denied -> {
-                    return@CodingTool textResult(
-                        outcome.reason?.let { "User denied browser access: $it" }
-                            ?: "User denied browser access to $origin.",
-                        isError = true,
-                    )
-                }
-                ToolApprovalOutcome.Cancelled -> {
-                    return@CodingTool textResult("Browser permission request was cancelled.", isError = true)
-                }
-            }
-        }
+        val response = bridge.postAction(sanitizedArgs)
 
         val ok = (response["ok"] as? JsonPrimitive)?.booleanOrNull == true
         if (!ok) {

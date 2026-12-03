@@ -14,20 +14,19 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class InboxItem(
     val id: String,
-    val source: String, // "timer" | "worker" | "goal"
+    val source: String, // "timer" | "dispatch" | "goal"
     val title: String,
     val summary: String,
     val botId: String? = null,
     val sessionId: String? = null,
-    val workerId: String? = null,
-    val worktreeId: String? = null,
+    val dispatchId: String? = null,
     val status: String = "unread", // "unread" | "approved" | "dismissed"
     val createdAt: Long = System.currentTimeMillis(),
 )
 
 /**
  * Persisted Review Inbox capturing outcomes of unattended background tasks
- * (scheduled timers, Super workers, and long-running goals) under `~/.sora/inbox.json`.
+ * (scheduled timers, Sora dispatches, and long-running goals) under `~/.sora/inbox.json`.
  */
 class AutomationInboxStore(
     private val file: File,
@@ -52,8 +51,7 @@ class AutomationInboxStore(
         summary: String,
         botId: String? = null,
         sessionId: String? = null,
-        workerId: String? = null,
-        worktreeId: String? = null,
+        dispatchId: String? = null,
     ): InboxItem = synchronized(lock) {
         val cleanTitle = title.trim().ifEmpty { source }
         val cleanSummary = summary.trim().take(400)
@@ -64,8 +62,7 @@ class AutomationInboxStore(
             summary = cleanSummary,
             botId = botId?.trim()?.takeIf { it.isNotEmpty() },
             sessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() },
-            workerId = workerId?.trim()?.takeIf { it.isNotEmpty() },
-            worktreeId = worktreeId?.trim()?.takeIf { it.isNotEmpty() },
+            dispatchId = dispatchId?.trim()?.takeIf { it.isNotEmpty() },
             status = "unread",
             createdAt = System.currentTimeMillis(),
         )

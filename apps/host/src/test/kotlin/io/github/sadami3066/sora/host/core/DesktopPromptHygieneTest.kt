@@ -44,14 +44,13 @@ class DesktopPromptHygieneTest {
             assertFalse("Desktop env must not mention /storage/emulated/0", envText.contains("/storage/emulated/0"))
             assertTrue("Desktop env preserves shell description", envText.isNotBlank())
 
-            val opened = controller.runtimeHost.newSession("home")
-            val sessions = controller.runtimeHost.sessions("home")
-            assertFalse(
-                "Empty newly created session must stay hidden from sessions(botId) until first message",
-                sessions.any { it.id == opened.sessionId },
+            val opened = controller.runtimeHost.openBotSession("home")
+            assertTrue(opened.sessionId.isNotBlank())
+            assertTrue(
+                "openBotSession must bind active session ID for home bot",
+                controller.runtimeHost.botSessionId("home") == opened.sessionId,
             )
             val homeBot = controller.botRegistry.listAllBots().first { it.id == "home" }
-            assertTrue(opened.sessionId.isNotBlank())
             assertTrue(
                 "Desktop host homeDir should match detected home",
                 controller.paths.homeDir.absolutePath == home.absolutePath,

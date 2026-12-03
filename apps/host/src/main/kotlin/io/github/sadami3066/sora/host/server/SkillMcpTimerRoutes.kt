@@ -103,8 +103,7 @@ data class TimerDto(
     val days: List<Int> = emptyList(),
     val cronExpression: String? = null,
     val enabled: Boolean,
-    val sessionId: String,
-    val cwd: String,
+    val targetBotId: String,
     val nextRunAt: Long? = null,
     val lastDeliveredAt: Long? = null,
     val lastError: String? = null,
@@ -120,8 +119,7 @@ data class SaveTimerRequest(
     val days: List<Int> = emptyList(),
     val cronExpression: String? = null,
     val enabled: Boolean = true,
-    val botId: String? = null,
-    val sessionId: String? = null,
+    val targetBotId: String? = null,
 )
 
 @Serializable
@@ -716,9 +714,9 @@ internal fun Route.installSkillMcpTimerRoutes(
         val localList = controller.timerService.list()
             .filter { timer ->
                 when (scopeParam) {
-                    "super" -> SuperRuntime.isSuperManagedSessionId(timer.sessionId)
-                    "pi" -> !SuperRuntime.isSuperManagedSessionId(timer.sessionId)
-                    else -> !isRemoteSuper || !SuperRuntime.isSuperManagedSessionId(timer.sessionId)
+                    "super" -> isSoraTimerTarget(timer.targetBotId)
+                    "pi" -> !isSoraTimerTarget(timer.targetBotId)
+                    else -> !isRemoteSuper || !isSoraTimerTarget(timer.targetBotId)
                 }
             }
             .map { it.toDto() }
@@ -752,12 +750,13 @@ internal fun Route.installSkillMcpTimerRoutes(
                 return@post
             }
         }
-        val reqSessionId = req.sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        val rawTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() } ?: SuperRuntime.SORA_TIMER_TARGET
+        val resolvedTarget = if (isSoraTimerTarget(rawTarget)) SuperRuntime.SORA_TIMER_TARGET else rawTarget
         val hostMode = controller.superOrchestrator.hostStatus.value.mode
         val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
             hostMode == SuperHostMode.REMOTE_OFFLINE ||
             hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (reqSessionId != null && SuperRuntime.isSuperManagedSessionId(reqSessionId) && isRemoteSuper) {
+        if (resolvedTarget == SuperRuntime.SORA_TIMER_TARGET && isRemoteSuper) {
             if (hostMode != SuperHostMode.REMOTE_CLIENT) {
                 call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
                 return@post
@@ -765,9 +764,9 @@ internal fun Route.installSkillMcpTimerRoutes(
             try {
                 val created = controller.superOrchestrator.saveSuperTimer(
                     id = null,
-                    request = req.toSuperTimerSaveRequest(reqSessionId),
+                    request = req.toSuperTimerSaveRequest(SuperRuntime.SORA_TIMER_TARGET),
                 ) ?: run {
-                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target Super session not found"))
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target Sora session not found"))
                     return@post
                 }
                 call.respond(HttpStatusCode.Created, created.toTimerDto())
@@ -782,20 +781,19 @@ internal fun Route.installSkillMcpTimerRoutes(
             }
             return@post
         }
-        val (sessionId, sessionFile, cwd) = resolveTimerTargetSession(controller, req.botId, req.sessionId)
-            ?: run {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot or session not found"))
-                return@post
-            }
+        if (resolvedTarget != SuperRuntime.SORA_TIMER_TARGET &&
+            controller.botRegistry.findBotById(resolvedTarget) == null
+        ) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot not found: $resolvedTarget"))
+            return@post
+        }
         try {
             val created = controller.timerService.create(
                 name = name,
                 prompt = prompt,
                 trigger = trigger,
                 enabled = req.enabled,
-                sessionId = sessionId,
-                sessionFile = sessionFile,
-                cwd = cwd,
+                targetBotId = resolvedTarget,
             )
             call.respond(HttpStatusCode.Created, created.toDto())
         } catch (err: IllegalArgumentException) {
@@ -817,19 +815,19 @@ internal fun Route.installSkillMcpTimerRoutes(
                 return@put
             }
         }
-        val reqSessionId = req.sessionId?.trim()?.takeIf { it.isNotEmpty() }
-        val localPiMatch = controller.timerService.list().any {
-            it.id == id && !SuperRuntime.isSuperManagedSessionId(it.sessionId)
+        val requestedTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { if (isSoraTimerTarget(it)) SuperRuntime.SORA_TIMER_TARGET else it }
+        val localBotMatch = controller.timerService.list().any {
+            it.id == id && !isSoraTimerTarget(it.targetBotId)
         }
         val hostMode = controller.superOrchestrator.hostStatus.value.mode
         val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
             hostMode == SuperHostMode.REMOTE_OFFLINE ||
             hostMode == SuperHostMode.HANDOVER_SWITCHING
         val targetsRemoteSuper = isRemoteSuper && (
-            (reqSessionId != null && SuperRuntime.isSuperManagedSessionId(reqSessionId)) ||
-                !localPiMatch
+            requestedTarget == SuperRuntime.SORA_TIMER_TARGET || !localBotMatch
             )
-        if (targetsRemoteSuper && (!localPiMatch || reqSessionId != null)) {
+        if (targetsRemoteSuper && (!localBotMatch || requestedTarget != null)) {
             if (hostMode != SuperHostMode.REMOTE_CLIENT) {
                 call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
                 return@put
@@ -837,7 +835,7 @@ internal fun Route.installSkillMcpTimerRoutes(
             try {
                 val updated = controller.superOrchestrator.saveSuperTimer(
                     id = id,
-                    request = req.toSuperTimerSaveRequest(reqSessionId ?: SuperRuntime.SUPER_THREAD_SESSION_ID),
+                    request = req.toSuperTimerSaveRequest(requestedTarget ?: SuperRuntime.SORA_TIMER_TARGET),
                 )
                 if (updated == null) {
                     call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
@@ -859,14 +857,12 @@ internal fun Route.installSkillMcpTimerRoutes(
             }
             return@put
         }
-        val rebindRequested = !req.sessionId.isNullOrBlank() || !req.botId.isNullOrBlank()
-        val reboundTarget = if (rebindRequested) {
-            resolveTimerTargetSession(controller, req.botId, req.sessionId) ?: run {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot or session not found"))
-                return@put
-            }
-        } else {
-            null
+        if (requestedTarget != null &&
+            requestedTarget != SuperRuntime.SORA_TIMER_TARGET &&
+            controller.botRegistry.findBotById(requestedTarget) == null
+        ) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot not found: $requestedTarget"))
+            return@put
         }
         try {
             val updated = controller.timerService.update(
@@ -876,9 +872,7 @@ internal fun Route.installSkillMcpTimerRoutes(
                     prompt = req.prompt.trim().takeIf { it.isNotEmpty() },
                     trigger = trigger,
                     enabled = req.enabled,
-                    sessionId = reboundTarget?.first,
-                    sessionFile = reboundTarget?.second,
-                    cwd = reboundTarget?.third,
+                    targetBotId = requestedTarget,
                 ),
             )
             if (updated == null) {
@@ -894,14 +888,14 @@ internal fun Route.installSkillMcpTimerRoutes(
     post("/v1/timers/{id}/toggle") {
         val id = call.parameters["id"].orEmpty().trim()
         val req = call.receive<ToggleTimerRequest>()
-        val localPiMatch = controller.timerService.list().any {
-            it.id == id && !SuperRuntime.isSuperManagedSessionId(it.sessionId)
+        val localBotMatch = controller.timerService.list().any {
+            it.id == id && !isSoraTimerTarget(it.targetBotId)
         }
         val hostMode = controller.superOrchestrator.hostStatus.value.mode
         val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
             hostMode == SuperHostMode.REMOTE_OFFLINE ||
             hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localPiMatch && isRemoteSuper) {
+        if (!localBotMatch && isRemoteSuper) {
             if (hostMode != SuperHostMode.REMOTE_CLIENT) {
                 call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
                 return@post
@@ -940,14 +934,14 @@ internal fun Route.installSkillMcpTimerRoutes(
 
     post("/v1/timers/{id}/run-now") {
         val id = call.parameters["id"].orEmpty().trim()
-        val localPiMatch = controller.timerService.list().any {
-            it.id == id && !SuperRuntime.isSuperManagedSessionId(it.sessionId)
+        val localBotMatch = controller.timerService.list().any {
+            it.id == id && !isSoraTimerTarget(it.targetBotId)
         }
         val hostMode = controller.superOrchestrator.hostStatus.value.mode
         val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
             hostMode == SuperHostMode.REMOTE_OFFLINE ||
             hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localPiMatch && isRemoteSuper) {
+        if (!localBotMatch && isRemoteSuper) {
             if (hostMode != SuperHostMode.REMOTE_CLIENT) {
                 call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
                 return@post
@@ -980,14 +974,14 @@ internal fun Route.installSkillMcpTimerRoutes(
 
     delete("/v1/timers/{id}") {
         val id = call.parameters["id"].orEmpty().trim()
-        val localPiMatch = controller.timerService.list().any {
-            it.id == id && !SuperRuntime.isSuperManagedSessionId(it.sessionId)
+        val localBotMatch = controller.timerService.list().any {
+            it.id == id && !isSoraTimerTarget(it.targetBotId)
         }
         val hostMode = controller.superOrchestrator.hostStatus.value.mode
         val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
             hostMode == SuperHostMode.REMOTE_OFFLINE ||
             hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localPiMatch && isRemoteSuper) {
+        if (!localBotMatch && isRemoteSuper) {
             if (hostMode != SuperHostMode.REMOTE_CLIENT) {
                 call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
                 return@delete
@@ -1131,48 +1125,11 @@ private fun parseTimerTrigger(req: SaveTimerRequest): TimerTrigger? = runCatchin
     }
 }.getOrNull()
 
-private suspend fun resolveTimerTargetSession(
-    controller: SoraController,
-    botId: String?,
-    sessionId: String?,
-): Triple<String, String, String>? {
-    val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
-    if (cleanSessionId != null) {
-        if (SuperRuntime.isSuperManagedSessionId(cleanSessionId)) {
-            return controller.resolveSuperTimerTarget(cleanSessionId)
-        }
-        val existing = controller.runtimeHost.allSessions().firstOrNull { it.id == cleanSessionId }
-            ?: return null
-        if (controller.isRemoteCwd(existing.cwd)) return null
-        ensureSessionFileInitialized(existing.id, existing.filePath, existing.cwd)
-        return Triple(existing.id, existing.filePath, existing.cwd)
-    }
-    val cleanBotId = botId?.trim()?.takeIf { it.isNotEmpty() }
-    val bot = if (cleanBotId != null) {
-        controller.botRegistry.findBotById(cleanBotId) ?: return null
-    } else {
-        controller.botRegistry.homeBot()
-    }
-    val existing = controller.runtimeHost.sessions(bot.id).firstOrNull()
-    if (existing != null) {
-        val cwd = existing.cwd.ifBlank { bot.cwd }
-        ensureSessionFileInitialized(existing.id, existing.filePath, cwd)
-        return Triple(existing.id, existing.filePath, cwd)
-    }
-    val created = controller.runtimeHost.newSessionInDirectory(bot.cwd)
-    val filePath = created.filePath?.takeIf { it.isNotBlank() } ?: return null
-    ensureSessionFileInitialized(created.sessionId, filePath, created.cwd)
-    return Triple(created.sessionId, filePath, created.cwd)
-}
-
-private fun ensureSessionFileInitialized(sessionId: String, filePath: String, cwd: String) {
-    if (filePath.isBlank()) return
-    val file = java.io.File(filePath)
-    if (file.isFile && file.length() > 0L) return
-    file.parentFile?.mkdirs()
-    val escapedCwd = cwd.replace("\\", "\\\\").replace("\"", "\\\"")
-    val header = """{"type":"session","version":3,"id":"$sessionId","timestamp":"${java.time.Instant.now()}","cwd":"$escapedCwd"}"""
-    file.writeText(header + "\n", Charsets.UTF_8)
+private fun isSoraTimerTarget(targetBotId: String?): Boolean {
+    val clean = targetBotId?.trim().orEmpty()
+    return clean.isEmpty() ||
+        clean.equals(SuperRuntime.SORA_TIMER_TARGET, ignoreCase = true) ||
+        clean == SuperRuntime.SUPER_THREAD_SESSION_ID
 }
 
 private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
@@ -1184,8 +1141,7 @@ private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
         date = tr.date.toString(),
         time = tr.time.toString(),
         enabled = enabled,
-        sessionId = sessionId,
-        cwd = cwd,
+        targetBotId = targetBotId,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -1197,8 +1153,7 @@ private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
         triggerType = "daily",
         time = tr.time.toString(),
         enabled = enabled,
-        sessionId = sessionId,
-        cwd = cwd,
+        targetBotId = targetBotId,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -1211,8 +1166,7 @@ private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
         time = tr.time.toString(),
         days = tr.days.map { it.value }.sorted(),
         enabled = enabled,
-        sessionId = sessionId,
-        cwd = cwd,
+        targetBotId = targetBotId,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -1224,8 +1178,7 @@ private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
         triggerType = "cron",
         cronExpression = tr.expression,
         enabled = enabled,
-        sessionId = sessionId,
-        cwd = cwd,
+        targetBotId = targetBotId,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -1242,14 +1195,13 @@ private fun SuperTimerItem.toTimerDto(): TimerDto = TimerDto(
     days = days,
     cronExpression = cronExpression,
     enabled = enabled,
-    sessionId = sessionId,
-    cwd = cwd,
+    targetBotId = targetBotId,
     nextRunAt = nextRunAt,
     lastDeliveredAt = lastDeliveredAt,
     lastError = lastError,
 )
 
-private fun SaveTimerRequest.toSuperTimerSaveRequest(resolvedSessionId: String): SuperTimerSaveRequest =
+private fun SaveTimerRequest.toSuperTimerSaveRequest(resolvedTargetBotId: String): SuperTimerSaveRequest =
     SuperTimerSaveRequest(
         name = name.trim(),
         prompt = prompt.trim(),
@@ -1259,5 +1211,5 @@ private fun SaveTimerRequest.toSuperTimerSaveRequest(resolvedSessionId: String):
         days = days,
         cronExpression = cronExpression?.trim()?.takeIf { it.isNotEmpty() },
         enabled = enabled,
-        sessionId = resolvedSessionId,
+        targetBotId = resolvedTargetBotId,
     )

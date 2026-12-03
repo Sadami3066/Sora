@@ -25,28 +25,16 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class HostSuperSettings(
-    val maxConcurrentWorkers: Int = 5,
-    val workerMaxSlotsPerBot: Int = SuperRuntime.MAX_WORKERS_PER_BOT,
-    val workerIdleCleanupMinutes: Int = 5,
-    val workerStallTimeoutMinutes: Int = 10,
+    val stallTimeoutMinutes: Int = 10,
     val questionTimeoutMinutes: Int = 3,
     val coalesceWindowMs: Long = 1_500L,
     val receiptMaxChars: Int = 1_500,
-    val workerJobWake: Boolean = true,
-    val workerCompactionOverrideEnabled: Boolean = false,
-    val workerCompactionTriggerPercent: Int = 75,
 ) {
     fun toRuntime(): SuperRuntimeSettings = SuperRuntimeSettings(
-        maxConcurrentWorkers = maxConcurrentWorkers,
-        maxSlotsPerBot = workerMaxSlotsPerBot,
-        idleEvictMs = workerIdleCleanupMinutes * 60_000L,
-        stallTimeoutMs = workerStallTimeoutMinutes * 60_000L,
+        stallTimeoutMs = stallTimeoutMinutes * 60_000L,
         questionTimeoutMs = questionTimeoutMinutes * 60_000L,
         coalesceWindowMs = coalesceWindowMs,
         receiptMaxChars = receiptMaxChars,
-        workerJobWake = workerJobWake,
-        workerCompactionOverrideEnabled = workerCompactionOverrideEnabled,
-        workerCompactionTriggerPercent = workerCompactionTriggerPercent,
     ).normalized()
 }
 
@@ -66,13 +54,10 @@ data class HostSettings(
     val processDetail: String = "detailed",
     val autoRetry: Boolean = true,
     val backgroundJobWake: Boolean = true,
-    val autoSessionTitle: Boolean = true,
-    val sessionTitleModel: String = "",
     val userNickname: String = "",
     val userAvatar: String = "",
     val userProfileUpdatedAt: Long = 0L,
     val customSystemInstruction: String = "",
-    val botPermissionModes: Map<String, String> = emptyMap(),
     val superMode: HostSuperSettings = HostSuperSettings(),
     val disabledExtensions: List<String> = emptyList(),
 ) {
@@ -189,7 +174,6 @@ class HostSettingsStore(
         sendWhileRunning = if (value.sendWhileRunning.trim().equals("queue", ignoreCase = true)) "queue" else "steer",
         chatFontScale = value.chatFontScale.coerceIn(85, 140),
         processDetail = if (value.processDetail.trim().equals("compact", ignoreCase = true)) "compact" else "detailed",
-        sessionTitleModel = value.sessionTitleModel.trim().take(128),
         userNickname = value.userNickname.trim().take(64),
         userAvatar = value.userAvatar.trim().take(262_144),
         userProfileUpdatedAt = value.userProfileUpdatedAt.coerceAtLeast(0L),

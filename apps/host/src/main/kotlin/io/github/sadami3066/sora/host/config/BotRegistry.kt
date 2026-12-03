@@ -27,10 +27,10 @@ data class ResolvedBotContext(
 )
 
 /**
- * Unifies Sora's Bot paradigm across CLI, Relay, and local Web/Tauri:
- * - Always provides a default Home bot (~/.sora/workspaces/default).
- * - Registered bots bind arbitrary local project directories in bots.json + bot-policies.json.
- * - Unregistered ephemeral directories run cleanly without mutating bots.json.
+ * Unifies Sora's sandboxed Bot registry across CLI, Relay, and local Web/Tauri:
+ * - Always provides a default Home bot (~/.sora/bots/home/workspace).
+ * - Custom bots live under ~/.sora/bots/<id>/workspace/ (decoupled from external project folders).
+ * - Unregistered ephemeral directories run via ad-hoc CLI/RPC sessions without mutating bots.json.
  */
 class BotRegistry(
     private val paths: PathLayout,
@@ -71,6 +71,7 @@ class BotRegistry(
             isHome = true,
             avatar = profile.avatar,
             intro = profile.intro,
+            enabledInSuper = profile.enabledInSuper,
             defaultModel = homeModel,
         )
     }
@@ -107,19 +108,17 @@ class BotRegistry(
     }
 
     suspend fun addBot(
-        directory: File?,
-        name: String? = null,
+        name: String,
         defaultModel: ModelConfig? = null,
         intro: String? = null,
         avatar: String? = null,
+        enabledInSuper: Boolean = true,
     ): RuntimeWorkspace = mutationMutex.withLock {
         val cleanAvatar = avatar?.trim()?.takeIf { it.isNotEmpty() }?.also {
             require(it.length <= MAX_AVATAR_CHARS) { "Avatar exceeds maximum size." }
         }
         val existing = workspaceStore.read()
-        val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() }
-            ?: directory?.name?.ifBlank { null }
-            ?: "Bot"
+        val resolvedName = name.trim().ifEmpty { "Bot" }
         require(resolvedName.length <= 40) { "Bot name must be at most 40 characters." }
 
         val baseId = sanitizeBotId(resolvedName)
@@ -131,20 +130,8 @@ class BotRegistry(
             suffix++
         }
 
-        val targetDir = if (directory != null) {
-            require(directory.isDirectory) { "Directory does not exist: ${directory.absolutePath}" }
-            directory
-        } else {
-            File(paths.workspacesDir, id).apply { mkdirs() }
-        }
-
+        val targetDir = File(File(paths.botsDir, id), "workspace").apply { mkdirs() }
         val canonical = paths.normalizePath(targetDir.absolutePath)
-        val homeCanonical = paths.normalizePath(paths.defaultWorkspaceDir.absolutePath)
-        require(canonical != homeCanonical) { "The default Home workspace is already registered." }
-
-        existing.firstOrNull { paths.normalizePath(it.cwd) == canonical }?.let { dup ->
-            throw IllegalArgumentException("Directory is already registered as bot '${dup.name}' (${dup.id}).")
-        }
 
         val workspace = RuntimeWorkspace(
             id = id,
@@ -154,6 +141,7 @@ class BotRegistry(
             isHome = false,
             avatar = cleanAvatar,
             intro = intro?.trim()?.take(200)?.takeIf { it.isNotEmpty() },
+            enabledInSuper = enabledInSuper,
             defaultModel = defaultModel,
         )
         workspaceStore.add(workspace)
@@ -171,6 +159,7 @@ class BotRegistry(
         clearAvatar: Boolean = false,
         defaultModel: ModelConfig? = null,
         updateDefaultModel: Boolean = false,
+        enabledInSuper: Boolean? = null,
         byIdOnly: Boolean = false,
     ): RuntimeWorkspace? = mutationMutex.withLock {
         val target = (if (byIdOnly) findBotById(idOrName) else findBot(idOrName)) ?: return@withLock null
@@ -189,12 +178,14 @@ class BotRegistry(
             }
             else -> target.avatar
         }
+        val nextEnabledInSuper = enabledInSuper ?: target.enabledInSuper
         if (target.isHome) {
             workspaceStore.updateHomeProfile(
                 HomeWorkspaceProfile(
                     name = nextName,
                     avatar = nextAvatar,
                     intro = nextIntro,
+                    enabledInSuper = nextEnabledInSuper,
                 ),
             )
             if (updateDefaultModel) {
@@ -206,6 +197,7 @@ class BotRegistry(
             name = nextName,
             intro = nextIntro,
             avatar = nextAvatar,
+            enabledInSuper = nextEnabledInSuper,
             defaultModel = if (updateDefaultModel) defaultModel else target.defaultModel,
         )
         workspaceStore.add(updated)
@@ -218,6 +210,7 @@ class BotRegistry(
         require(!target.isHome) { "The default Home bot cannot be removed." }
         workspaceStore.remove(target.id)
         policyStore.update(target.cwd, WorkspaceToolPolicy())
+        runCatching { File(paths.botsDir, target.id).deleteRecursively() }
         listAllBots()
         target
     }
@@ -339,8 +332,8 @@ class BotRegistry(
         val DEFAULT_HOME_AGENTS_MD = """
             # Default Sora Home Bot
 
-            This is the default Home bot workspace for `sora` on this machine.
-            Use `sora bot add <dir>` to mount any local repository or folder as a dedicated bot.
+            This is the default Home bot sandbox for `sora` on this machine.
+            Use `sora bot add <name>` to create another independent single-session bot.
         """.trimIndent() + "\n"
     }
 }

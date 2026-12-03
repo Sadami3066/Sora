@@ -76,7 +76,7 @@ object HeadlessRunner {
             )
         }
 
-        val opened = openTargetSession(controller, workDir, options)
+        val opened = openTargetSession(controller, workDir, options, botId = resolvedBot.workspace?.id)
         val sessionId = opened.sessionId
 
         return@coroutineScope try {
@@ -123,7 +123,7 @@ object HeadlessRunner {
         } finally {
             if (options.noSession) {
                 runCatching { controller.runtimeHost.closeSession(sessionId) }
-                opened.filePath?.let { path -> runCatching { controller.sessionCatalog.delete(path) } }
+                opened.filePath?.let { path -> runCatching { File(path).delete() } }
             }
         }
     }
@@ -301,26 +301,19 @@ object HeadlessRunner {
         controller: SoraController,
         workDir: File,
         options: SessionLaunchOptions,
+        botId: String? = null,
     ) = when {
+        options.noSession -> controller.runtimeHost.openAdhocDirectorySession(workDir)
         !options.resumeSessionId.isNullOrBlank() -> {
-            val all = controller.sessionCatalog.listAllExisting()
-            val target = all.firstOrNull { it.id == options.resumeSessionId || it.id.startsWith(options.resumeSessionId) }
-                ?: throw IllegalArgumentException("Session not found: ${options.resumeSessionId}")
-            controller.runtimeHost.openSession(target.filePath, target.cwd.ifBlank { workDir.absolutePath })
+            val targetBot = controller.botRegistry.findBot(options.resumeSessionId)
+                ?: controller.botRegistry.listAllBots().firstOrNull {
+                    controller.runtimeHost.botSessionId(it.id)?.startsWith(options.resumeSessionId) == true
+                }
+                ?: throw IllegalArgumentException("Session or bot not found: ${options.resumeSessionId}")
+            controller.runtimeHost.openBotSession(targetBot.id)
         }
-
-        options.continueLast -> {
-            val match = controller.sessionCatalog.list(workDir.absolutePath)
-                .filter { !it.archived }
-                .maxByOrNull { it.updatedAt }
-            if (match != null) {
-                controller.runtimeHost.openSession(match.filePath, workDir.absolutePath)
-            } else {
-                controller.runtimeHost.newSessionInDirectory(workDir.absolutePath)
-            }
-        }
-
-        else -> controller.runtimeHost.newSessionInDirectory(workDir.absolutePath)
+        botId != null -> controller.runtimeHost.openBotSession(botId)
+        else -> controller.runtimeHost.openAdhocDirectorySession(workDir)
     }
 
     internal suspend fun applyModelOverride(

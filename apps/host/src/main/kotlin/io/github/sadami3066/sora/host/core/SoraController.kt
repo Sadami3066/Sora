@@ -21,27 +21,24 @@ import io.github.sadami3066.sora.remote.RemoteAgentTransport
 import io.github.sadami3066.sora.remote.RemoteArtifactClient
 import io.github.sadami3066.sora.remote.RemoteBotAdminClient
 import io.github.sadami3066.sora.remote.RemoteBotControlClient
+import io.github.sadami3066.sora.remote.RemoteBotDispatchClient
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteSessionEngine
 import io.github.sadami3066.sora.remote.RemoteSessionTarget
-import io.github.sadami3066.sora.remote.RemoteWorkerClient
 import io.github.sadami3066.sora.host.brand.AppBrand
 import io.github.sadami3066.sora.host.config.BotRegistry
 import io.github.sadami3066.sora.host.config.HostSettingsStore
 import io.github.sadami3066.sora.host.extensions.ExtensionRegistry
 import io.github.sadami3066.sora.host.market.HostMarketService
 import io.github.sadami3066.sora.host.platform.HostPlatform
-import io.github.sadami3066.sora.runtime.WorkerOutcome
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
-import io.github.sadami3066.sora.runtime.WorkerStatus
-import io.github.sadami3066.sora.runtime.isActive
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.host.platform.HostSecretEnv
 import io.github.sadami3066.sora.host.platform.PathLayout
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.AnswerCardPayload
 import io.github.sadami3066.sora.runtime.ApiKeyStore
 import io.github.sadami3066.sora.runtime.AppToolContext
-import io.github.sadami3066.sora.runtime.BoundSession
+import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.EncryptedFileSecretStore
 import io.github.sadami3066.sora.runtime.GoalPhase
 import io.github.sadami3066.sora.runtime.GoalService
@@ -68,9 +65,6 @@ import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.RuntimeHooks
 import io.github.sadami3066.sora.runtime.SdkCredentialStore
 import io.github.sadami3066.sora.runtime.SessionBinding
-import io.github.sadami3066.sora.runtime.SessionCatalog
-import io.github.sadami3066.sora.runtime.SessionCloseReason
-import io.github.sadami3066.sora.runtime.SessionMetaStore
 import io.github.sadami3066.sora.runtime.SkillCatalog
 import io.github.sadami3066.sora.runtime.SkillSourceDir
 import io.github.sadami3066.sora.runtime.SuperRuntime
@@ -79,16 +73,12 @@ import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.TimerStore
 import io.github.sadami3066.sora.runtime.TimerToolScope
-import io.github.sadami3066.sora.runtime.ToolApprovalCenter
 import io.github.sadami3066.sora.runtime.TurnSource
-import io.github.sadami3066.sora.runtime.WorkerJobSummary
-import io.github.sadami3066.sora.runtime.WorkerTimerSummary
 import io.github.sadami3066.sora.runtime.defaultExternalSkillDirs
 import io.github.sadami3066.sora.runtime.goalTools
 import io.github.sadami3066.sora.runtime.host.HostEnvironment
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
 import io.github.sadami3066.sora.runtime.jobTools
-import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.memory.CatalogMemoryAgentGateway
 import io.github.sadami3066.sora.runtime.memory.ConsolidationLeaseResult
 import io.github.sadami3066.sora.runtime.memory.MemoryAgentService
@@ -96,16 +86,14 @@ import io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator
 import io.github.sadami3066.sora.runtime.memory.MemoryModelRouter
 import io.github.sadami3066.sora.runtime.memory.MemoryPreferencesStore
 import io.github.sadami3066.sora.runtime.memory.MemoryStore
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import io.github.sadami3066.sora.runtime.memory.memoryTools
 import io.github.sadami3066.sora.runtime.miniappLookup
 import io.github.sadami3066.sora.runtime.presentTool
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerBotSpec
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
+import io.github.sadami3066.sora.runtime.superagent.BotDispatchTracker
 import io.github.sadami3066.sora.runtime.superagent.SuperOrchestrator
-import io.github.sadami3066.sora.runtime.superagent.SuperTaskStore
 import io.github.sadami3066.sora.runtime.superagent.SuperThreadEngine
-import io.github.sadami3066.sora.runtime.superagent.WorkerInspectExtras
 import io.github.sadami3066.sora.runtime.timerTools
 import io.github.sadami3066.sora.runtime.todoWriteTool
 import io.github.sadami3066.sora.sdk.ai.http.defaultClient
@@ -219,7 +207,7 @@ class SoraController(
         repoDir = paths.skillsRepoDir,
         agentDir = paths.homeDir,
         homeDir = paths.defaultWorkspaceDir,
-        workspacesDir = paths.workspacesDir,
+        workspacesDir = paths.botsDir,
     )
     val extensionRegistry = ExtensionRegistry(
         paths = paths,
@@ -238,15 +226,9 @@ class SoraController(
         )
     }
 
-    private val sessionMetaKvStore = JsonFileKeyValueStore(paths.sessionMetaFile)
-    val sessionMetaStore = SessionMetaStore(sessionMetaKvStore)
-    val sessionCatalog = SessionCatalog(paths.homeDir, sessionMetaStore)
     private val stateDir: File = File(paths.homeDir, "state")
     val questionCenter = QuestionCenter(QuestionPersistence(paths.homeDir))
-    val toolApprovalCenter = ToolApprovalCenter(directory = stateDir)
     val goalService = GoalService(directory = stateDir)
-    val worktreeManager = WorktreeManager(File(paths.homeDir, "worktrees"))
-    val checkpointStore = ShadowCheckpointStore(File(paths.homeDir, "checkpoints"))
     val ptySessionManager = PtySessionManager()
     val miniappStore = MiniappStore(File(paths.homeDir, "miniapps"))
     val inboxStore = AutomationInboxStore(File(paths.homeDir, "inbox.json"))
@@ -310,8 +292,8 @@ class SoraController(
     private val _superThreadEventsBridge = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 256)
     val superThreadEventsFlow: SharedFlow<RuntimeEvent> = _superThreadEventsBridge.asSharedFlow()
 
-    private val _workerProgressBridge = MutableSharedFlow<io.github.sadami3066.sora.runtime.WorkerProgressEvent>(extraBufferCapacity = 256)
-    val workerProgressFlow: SharedFlow<io.github.sadami3066.sora.runtime.WorkerProgressEvent> = _workerProgressBridge.asSharedFlow()
+    private val _dispatchProgressBridge = MutableSharedFlow<BotDispatchProgressEvent>(extraBufferCapacity = 256)
+    val dispatchProgressFlow: SharedFlow<BotDispatchProgressEvent> = _dispatchProgressBridge.asSharedFlow()
 
     private val _relayDevicesChangedBridge = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val relayDevicesChangedFlow: SharedFlow<String> = _relayDevicesChangedBridge.asSharedFlow()
@@ -475,30 +457,29 @@ class SoraController(
             cacheRootForEviction = remoteWorkspaceRoot,
         )
     }
-    private val remoteWorkerClientLazy = lazy {
-        RemoteWorkerClient(
+    private val remoteBotDispatchClientLazy = lazy {
+        RemoteBotDispatchClient(
             transport = remoteTransport,
-            taskStore = superTaskStore,
-            artifactClient = remoteArtifactClient,
-            remoteCacheRoot = File(paths.superDir, "remote-cache"),
+            remoteFileClient = remoteFileClient,
+            remoteArtifactClient = remoteArtifactClient,
+            artifactCacheDir = File(paths.superDir, "remote-cache"),
             scope = scope,
-            settingsProvider = { settingsStore.current().superMode.toRuntime() },
-            selfDeviceIdProvider = ::currentSelfDeviceId,
         )
     }
-    val remoteWorkerClient: RemoteWorkerClient by remoteWorkerClientLazy
+    val remoteBotDispatchClient: RemoteBotDispatchClient by remoteBotDispatchClientLazy
 
-    private val superTaskStoreLazy = lazy {
-        SuperTaskStore(paths.superDir)
+    private val botDispatchTrackerLazy = lazy {
+        BotDispatchTracker(paths.superDir)
     }
-    val superTaskStore: SuperTaskStore by superTaskStoreLazy
+    val botDispatchTracker: BotDispatchTracker by botDispatchTrackerLazy
 
     private val runtimeHostLazy = lazy {
         AgentRuntimeHost(
-            homeDir = paths.defaultWorkspaceDir,
-            workspacesDir = paths.workspacesDir,
-            engineFactory = { cwd ->
-                val remoteTarget = remoteTargetFor(cwd.absolutePath)
+            homeDir = paths.homeDir,
+            botsDir = paths.botsDir,
+            engineFactory = { cwd, botId ->
+                val remoteTarget = botId?.let { findRemoteBotByWorkspaceId(it) }?.let(::toRemoteSessionTarget)
+                    ?: remoteTargetFor(cwd.absolutePath)
                 if (remoteTarget != null) {
                     RemoteSessionEngine(
                         workspace = cwd,
@@ -512,41 +493,34 @@ class SoraController(
                 } else if (isRemoteCwd(cwd.absolutePath)) {
                     throw IllegalStateException("Remote bot is currently offline or unavailable.")
                 } else {
-                    buildLocalEngine(cwd)
+                    buildLocalEngine(cwd, botId)
                 }
             },
             modelConfigStore = settingsStore,
-            catalog = sessionCatalog,
             workspaceStore = botRegistry.workspaceStore,
             providers = providerCatalog,
             backgroundScope = scope,
             goalDriver = goalService,
-            titleNamer = PcSessionTitleNamer(
-                catalog = providerCatalog,
-                configuredProviders = ::configuredProviderIds,
-                isEnabled = { settingsStore.current().autoSessionTitle },
-                preferredModelSpec = { settingsStore.current().sessionTitleModel },
-            ),
             sessionCleaner = { sessionId ->
-                toolApprovalCenter.cancelForSession(sessionId)
-                toolApprovalCenter.clearSessionGrants(sessionId)
                 if (jobRegistryLazy.isInitialized()) jobRegistry.clearSession(sessionId)
                 scope.launch { goalService.clearSession(sessionId) }
-                scope.launch { worktreeManager.clearSessionId(sessionId) }
             },
             sessionArchived = { sessionId ->
-                toolApprovalCenter.cancelForSession(sessionId)
-                toolApprovalCenter.clearSessionGrants(sessionId)
                 if (jobRegistryLazy.isInitialized()) jobRegistry.clearSession(sessionId)
                 scope.launch { goalService.pauseOnStop(sessionId) }
             },
             runLedger = RunLedger(paths.tasksDir),
             keepHandleAlive = { sessionId ->
-                (timerServiceLazy.isInitialized() && timerService.timers.value.any { it.sessionId == sessionId && it.enabled && it.nextRunAt != null }) ||
+                val hasTimer = timerServiceLazy.isInitialized() && timerService.timers.value.any { t ->
+                    t.enabled &&
+                        t.nextRunAt != null &&
+                        t.targetBotId != SuperRuntime.SORA_TIMER_TARGET &&
+                        runtimeHost.botSessionId(t.targetBotId) == sessionId
+                }
+                hasTimer ||
                     goalService.goals.value[sessionId]?.goal?.phase == GoalPhase.ACTIVE ||
                     (jobRegistryLazy.isInitialized() && jobRegistry.jobs.value.any { it.sessionId == sessionId && it.status == JobStatus.RUNNING }) ||
                     questionCenter.pending.value.any { it.sessionId == sessionId } ||
-                    toolApprovalCenter.pending.value.any { it.sessionId == sessionId } ||
                     io.github.sadami3066.sora.remote.RemoteSessionRegistry.isWatching(sessionId)
             },
             remoteWorkspaces = {
@@ -563,9 +537,6 @@ class SoraController(
                     )
                 }
             },
-            extraVisibleCwds = {
-                worktreeManager.listAll().map { it.worktreePath }
-            },
             hasRunningWakeableJobs = { sessionId ->
                 jobRegistryLazy.isInitialized() && jobRegistry.hasRunningWakeableJobs(sessionId)
             },
@@ -574,6 +545,7 @@ class SoraController(
                     !message.isNullOrBlank() &&
                     HostAutoRetryController.isTransientFailure(message)
             },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
         )
     }
     val runtimeHost: AgentRuntimeHost by runtimeHostLazy
@@ -593,22 +565,6 @@ class SoraController(
         )
     }
     val jobRegistry: JobRegistry by jobRegistryLazy
-
-    private val workerJobRegistryLazy = lazy {
-        JobRegistry(
-            scope = scope,
-            notifier = { sessionId, _, prompt ->
-                scope.launch {
-                    localWorkerPool.deliverJobCompletion(sessionId, prompt)
-                }
-            },
-            wakeEnabled = { settingsStore.current().superMode.workerJobWake },
-            runnerFactory = { cwd -> PcJobRunner(hostEnvironmentProvider, cwd) },
-            maxRunningPerSession = { 6 },
-            directory = File(stateDir, "worker-jobs"),
-        )
-    }
-    private val workerJobRegistry: JobRegistry by workerJobRegistryLazy
 
     private val timerServiceLazy = lazy {
         TimerService(
@@ -633,147 +589,39 @@ class SoraController(
         )
     }
 
-    private val localWorkerPoolLazy = lazy {
-        LocalWorkerPool(
-            workersRoot = paths.superWorkersDir,
-            taskStore = superTaskStore,
-            sessionFactory = { spec, workerId, workerWorkspaceDir, sessionFile, approvalCenter ->
-                val resolved = botRegistry.resolveForCwd(spec.cwd)
-                val disabledExt = settingsStore.current().disabledExtensions.toSet()
-                val workerMemoryScope = if (resolved.policy.effectiveMemoryScope() == MemoryAccessScope.OFF) {
-                    MemoryAccessScope.OFF
-                } else {
-                    MemoryAccessScope.WORK_ONLY
-                }
-                val toolContext = workerToolContext(
-                    botCwd = spec.cwd.absolutePath,
-                    workerMemoryKey = "worker:${spec.botId}:$workerId",
-                    approvalCenter = approvalCenter,
-                    workerId = workerId,
-                    workerSessionFile = sessionFile,
-                    memoryScope = workerMemoryScope,
-                    disabledExtensions = disabledExt,
-                )
-                val exclusions = exclusionsForCwd(spec.cwd.absolutePath, resolved.policy, disabledExt)
-                val engine = PiSessionEngine(
-                    workspace = workerWorkspaceDir,
-                    agentDir = paths.homeDir,
-                    credentials = credentials,
-                    transport = httpTransport,
-                    hostEnvironment = hostEnvironmentProvider,
-                    providers = providerCatalog,
-                    personalization = { currentPersonalization() },
-                    sharedStorage = { false },
-                    excludedSkills = exclusions.skills,
-                    excludedMcpServers = exclusions.mcpServers,
-                    excludedSkillsProvider = {
-                        val latestPolicy = resolvePolicyForCwdSync(spec.cwd.absolutePath).first
-                        exclusionsForCwd(
-                            spec.cwd.absolutePath,
-                            latestPolicy,
-                            settingsStore.current().disabledExtensions.toSet(),
-                        ).skills
-                    },
-                    excludedMcpServersProvider = {
-                        val latestPolicy = resolvePolicyForCwdSync(spec.cwd.absolutePath).first
-                        exclusionsForCwd(
-                            spec.cwd.absolutePath,
-                            latestPolicy,
-                            settingsStore.current().disabledExtensions.toSet(),
-                        ).mcpServers
-                    },
-                    toolContext = toolContext,
-                    supportsChatDelivery = true,
-                    memory = memoryStore,
-                    promptAppDataDir = paths.homeDir,
-                    memoryScope = {
-                        val latestScope = resolvePolicyForCwdSync(spec.cwd.absolutePath).first.effectiveMemoryScope()
-                        if (latestScope == MemoryAccessScope.OFF) MemoryAccessScope.OFF else MemoryAccessScope.WORK_ONLY
-                    },
-                    compactionSettingsProvider = { currentWorkerCompactionSettings() },
-                    promptResourceCwd = spec.cwd.absolutePath.toPath(),
-                    captureMemoryOnClose = false,
-                    enableReadOnlyQueryTools = true,
-                    extraSkillDirs = externalSkillDirs,
-                    toolInterceptor = ToolPermissionGuard.createInterceptor(
-                        policy = ToolApprovalPolicy.Autonomous,
-                        workspaceRoot = workerWorkspaceDir,
-                    ),
-                )
-                engine.create(file = sessionFile.absolutePath, config = spec.defaultModel)
-            },
-            resolveBotSpec = { botId ->
-                val workspace = botRegistry.listAllBots().firstOrNull { it.id == botId } ?: return@LocalWorkerPool null
-                val defaultModel = workspace.defaultModel ?: settingsStore.read()
-                LocalWorkerBotSpec(
-                    botId = workspace.id,
-                    name = workspace.name,
-                    avatar = workspace.avatar,
-                    cwd = File(workspace.cwd),
-                    defaultModel = defaultModel,
-                )
-            },
-            providers = providerCatalog,
-            onWorkerSessionCleanup = { sessionId ->
-                if (workerJobRegistryLazy.isInitialized()) workerJobRegistry.clearSession(sessionId)
-            },
-            settingsProvider = { settingsStore.current().superMode.toRuntime() },
-            hasRunningJobs = { sid ->
-                workerJobRegistryLazy.isInitialized() &&
-                    workerJobRegistry.jobs.value.any { it.sessionId == sid && it.status == JobStatus.RUNNING }
-            },
-            onWorkerDeleted = { wid ->
-                scope.launch { runCatching { timerService.deleteBySession(SuperRuntime.workerSessionId(wid)) } }
-            },
-            inspectExtrasProvider = ::buildWorkerInspectExtras,
-            scope = scope,
-            deviceNameProvider = { settingsStore.current().deviceName },
-            deviceIdProvider = ::currentSelfDeviceId,
-        )
-    }
-    val localWorkerPool: LocalWorkerPool by localWorkerPoolLazy
-    val isLocalWorkerPoolInitialized: Boolean get() = localWorkerPoolLazy.isInitialized()
-
     private val localSuperOrchestratorLazy: Lazy<SuperOrchestrator> = lazy {
         SuperOrchestrator(
-            taskStore = superTaskStore,
-            localWorkerPool = localWorkerPool,
-            remoteWorkerGateway = remoteWorkerClient,
+            dispatchTracker = botDispatchTracker,
+            runtimeHost = runtimeHost,
+            localQuestionCenter = questionCenter,
+            localBotWorkspaceDirProvider = { botId ->
+                runCatching { File(File(paths.botsDir, botId), "workspace") }.getOrNull()
+                    ?: paths.defaultWorkspaceDir
+            },
+            remoteDispatchGateway = remoteBotDispatchClient,
             localBotsProvider = ::buildLocalBlueprints,
             remoteBotsProvider = ::buildRemoteBlueprints,
             timerService = { timerService },
             imageNormalizer = ::normalizeImageFile,
             scope = scope,
-            selfDeviceIdProvider = ::currentSelfDeviceId,
             settingsProvider = { settingsStore.current().superMode.toRuntime() },
             settingsUpdater = { next ->
                 val normalized = next.normalized()
                 val updated = settingsStore.update { cur ->
                     cur.copy(
                         superMode = cur.superMode.copy(
-                            maxConcurrentWorkers = normalized.maxConcurrentWorkers,
-                            workerMaxSlotsPerBot = normalized.maxSlotsPerBot,
-                            workerIdleCleanupMinutes = (normalized.idleEvictMs / 60_000L).toInt(),
-                            workerStallTimeoutMinutes = (normalized.stallTimeoutMs / 60_000L).toInt(),
+                            stallTimeoutMinutes = (normalized.stallTimeoutMs / 60_000L).toInt(),
                             questionTimeoutMinutes = (normalized.questionTimeoutMs / 60_000L).toInt(),
                             coalesceWindowMs = normalized.coalesceWindowMs,
                             receiptMaxChars = normalized.receiptMaxChars,
-                            workerJobWake = normalized.workerJobWake,
-                            workerCompactionOverrideEnabled = normalized.workerCompactionOverrideEnabled,
-                            workerCompactionTriggerPercent = normalized.workerCompactionTriggerPercent,
                         ),
                     )
-                }
-                if (localWorkerPoolLazy.isInitialized()) {
-                    runCatching { localWorkerPool.onSettingsChanged() }
-                }
-                if (remoteWorkerClientLazy.isInitialized()) {
-                    runCatching { remoteWorkerClient.onSettingsChanged() }
                 }
                 updated.superMode.toRuntime()
             },
             providerDirectory = providerCatalog,
             configuredProviderIdsProvider = ::configuredProviderIds,
+            selfDeviceIdProvider = ::currentSelfDeviceId,
             threadEngineFactory = { gateway, cardExists, artifactResolver ->
                 SuperThreadEngine(
                     superDir = paths.superDir,
@@ -792,7 +640,10 @@ class SoraController(
                             val disabled = settingsStore.current().disabledExtensions.toSet()
                             if ("builtin:web" in disabled) emptyList() else webTools(webProvider)
                         },
-                        workerGateway = gateway,
+                        botGateway = gateway,
+                        botTargetValidator = { targetBotId ->
+                            botRegistry.findBotById(targetBotId) != null
+                        },
                         cardExists = cardExists,
                         artifactResolver = artifactResolver,
                         compactionSettingsProvider = {
@@ -811,19 +662,11 @@ class SoraController(
                                 timerTools(
                                     service = service,
                                     binding = binding,
-                                    scope = TimerToolScope.SUPER_AND_WORKERS,
-                                    hasCalendarTool = false,
-                                    targetResolver = { targetWorkerId ->
-                                        val rec = superTaskStore.currentWorker(targetWorkerId) ?: return@timerTools null
-                                        val file = localWorkerPool.workerSessionFile(rec.botId, rec.workerId)
-                                        val cwd = localWorkerPool.workerWorkspaceDirFor(rec.workerId)?.absolutePath
-                                            ?: File(paths.superDir, "router/workspace").absolutePath
-                                        BoundSession(
-                                            sessionId = SuperRuntime.workerSessionId(rec.workerId),
-                                            sessionFile = file.absolutePath,
-                                            cwd = cwd,
-                                        )
+                                    scope = TimerToolScope.SORA_AND_BOTS,
+                                    botTargetValidator = { targetBotId ->
+                                        botRegistry.findBotById(targetBotId) != null
                                     },
+                                    hasCalendarTool = false,
                                 )
                             }
                         },
@@ -838,7 +681,6 @@ class SoraController(
                     idleDebounceMsProvider = {
                         memoryPreferencesStore.read().hotIdleDebounceSeconds.coerceIn(15, 600) * 1_000L
                     },
-                    maxSlotsProvider = { settingsStore.current().superMode.workerMaxSlotsPerBot.coerceIn(1, 16) },
                     localDeviceLabel = settingsStore.current().deviceName,
                     platformProfile = DESKTOP_SUPER_PLATFORM_PROFILE,
                     multiDeviceModeProvider = {
@@ -881,50 +723,38 @@ class SoraController(
                 }
             }
             scope.launch {
-                orch.workers.collect { list ->
-                    _superStateChangedBridge.tryEmit("workers:${list.size}:${list.maxOfOrNull { it.updatedAt } ?: 0L}")
+                orch.activeDispatches.collect { list ->
+                    _superStateChangedBridge.tryEmit("dispatches:${list.size}:${list.maxOfOrNull { it.updatedAt } ?: 0L}")
                 }
             }
             scope.launch {
                 orch.blueprints.collect { list ->
-                    _superStateChangedBridge.tryEmit("team:${list.size}:${list.count { it.enabledInSuper }}")
+                    _superStateChangedBridge.tryEmit("bots:${list.size}:${list.count { it.enabledInSuper }}")
                 }
             }
             scope.launch {
-                orch.workerProgress.collect { evt ->
-                    _workerProgressBridge.emit(evt)
+                orch.pendingBotQuestions.collect { list ->
+                    _superQuestionChangedBridge.emit("bots:${list.size}")
                 }
             }
             scope.launch {
-                val lastRecordedWorkerTurn = ConcurrentHashMap<String, Long>()
-                orch.workers.value.forEach { rec ->
-                    if ((rec.status == WorkerStatus.IDLE && rec.lastOutcome == WorkerOutcome.SUCCEEDED) ||
-                        rec.status == WorkerStatus.FAILED
-                    ) {
-                        lastRecordedWorkerTurn[rec.workerId] = rec.updatedAt
-                    }
+                orch.dispatchProgress.collect { evt ->
+                    _dispatchProgressBridge.emit(evt)
                 }
-                orch.workers.collect { list ->
-                    for (rec in list) {
-                        val isTerminalSuccess =
-                            rec.status == WorkerStatus.IDLE && rec.lastOutcome == WorkerOutcome.SUCCEEDED
-                        val isTerminalFailure = rec.status == WorkerStatus.FAILED
-                        if (!isTerminalSuccess && !isTerminalFailure) continue
-                        val stamp = rec.updatedAt
-                        val prev = lastRecordedWorkerTurn.put(rec.workerId, stamp)
-                        if (prev != stamp) {
-                            inboxStore.record(
-                                source = "worker",
-                                title = rec.title.ifBlank { rec.botName },
-                                summary = rec.lastSummary?.takeIf { it.isNotBlank() }
-                                    ?: rec.lastError?.takeIf { it.isNotBlank() }
-                                    ?: rec.activeStepText?.takeIf { it.isNotBlank() }
-                                    ?: rec.status.name.lowercase(),
-                                botId = rec.botId,
-                                workerId = rec.workerId,
-                            )
-                        }
-                    }
+            }
+            scope.launch {
+                runtimeHost.dispatchResults.collect { res ->
+                    val botName = botRegistry.findBotById(res.botId)?.name ?: res.botId
+                    inboxStore.record(
+                        source = "dispatch",
+                        title = botName,
+                        summary = res.errorMessage?.takeIf { it.isNotBlank() }
+                            ?: res.summaryText.takeIf { it.isNotBlank() }
+                            ?: res.status.name.lowercase(),
+                        botId = res.botId,
+                        sessionId = res.sessionId,
+                        dispatchId = res.dispatchId,
+                    )
                 }
             }
             scope.launch {
@@ -941,7 +771,7 @@ class SoraController(
     }
     val superOrchestrator: io.github.sadami3066.sora.remote.UnifiedSuperRuntime by superOrchestratorLazy
     val isSuperOrchestratorInitialized: Boolean get() = superOrchestratorLazy.isInitialized()
-    val isRemoteWorkerClientInitialized: Boolean get() = remoteWorkerClientLazy.isInitialized()
+    val isBotDispatchTrackerInitialized: Boolean get() = botDispatchTrackerLazy.isInitialized()
 
     private val relayMemorySyncLazy = lazy {
         val client = RelayMemoryClient(tokenProvider = relayStore::token)
@@ -1012,7 +842,6 @@ class SoraController(
                 }
             },
             expandSkillPrompt = ::expandPromptCommand,
-            localWorkerPool = localWorkerPool,
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
             platform = AppBrand.RELAY_PLATFORM_CLI,
             osTag = platform.profile.os.id,
@@ -1121,10 +950,6 @@ class SoraController(
                 previousLocalBots = currentBots.associateBy { it.id }
                 for (ws in removed) {
                     runCatching { botRegistry.policyStore.update(ws.cwd, WorkspaceToolPolicy(), emitCwdChange = false) }
-                    runCatching { worktreeManager.removeAllForBot(ws.id) }
-                    if (localWorkerPoolLazy.isInitialized()) {
-                        runCatching { localWorkerPool.removeAllForBot(ws.id) }
-                    }
                     if (superOrchestratorLazy.isInitialized()) {
                         runCatching {
                             superOrchestrator.setBotEnabledInSuper(
@@ -1187,7 +1012,8 @@ class SoraController(
                             source = "timer",
                             title = t.name,
                             summary = t.prompt.take(240),
-                            sessionId = t.sessionId,
+                            botId = t.targetBotId,
+                            sessionId = runtimeHost.botSessionId(t.targetBotId),
                         )
                     }
                 }
@@ -1213,12 +1039,8 @@ class SoraController(
         relayMemorySync.start()
         scope.launch {
             runCatching {
-                superTaskStore.ensure()
-                val selfId = currentSelfDeviceId()
-                val hasActiveRemoteOrUndelivered =
-                    superTaskStore.workers.value.any { !it.isOnDevice(selfId) && it.status.isActive } ||
-                        superTaskStore.listUndeliveredMilestones(selfId).isNotEmpty()
-                if (hasActiveRemoteOrUndelivered) {
+                botDispatchTracker.ensure()
+                if (botDispatchTracker.activeDispatches.value.isNotEmpty()) {
                     superOrchestrator.ensureStarted()
                 }
             }
@@ -1251,7 +1073,6 @@ class SoraController(
         settingsStore.reload()
         botRegistry.reload()
         relayKvStore.reload()
-        sessionMetaKvStore.reload()
         memoryPrefsKvStore.reload()
         (secretStore as? EncryptedFileSecretStore)?.reload()
         customProviderStore.reload()
@@ -1266,10 +1087,6 @@ class SoraController(
         if (runtimeHostLazy.isInitialized()) {
             runtimeHost.syncCustomProviders(customProviders)
             runtimeHost.reconfigure()
-        }
-        if (localWorkerPoolLazy.isInitialized()) {
-            localWorkerPool.syncCustomProviders(customProviders)
-            localWorkerPool.invalidateBot(null)
         }
         localSuperThreadEngine?.let { engine ->
             engine.syncCustomProviders(customProviders)
@@ -1334,9 +1151,6 @@ class SoraController(
         if (jobRegistryLazy.isInitialized()) {
             runCatching { jobRegistry.stopAllRunning() }
         }
-        if (workerJobRegistryLazy.isInitialized()) {
-            runCatching { workerJobRegistry.stopAllRunning() }
-        }
         if (superOrchestratorLazy.isInitialized()) {
             runCatching { superOrchestrator.abortSuper() }
         }
@@ -1350,7 +1164,6 @@ class SoraController(
         platform.cleanupAllChildProcesses()
         scope.cancel()
         runCatching { memoryStore.close() }
-        if (superTaskStoreLazy.isInitialized()) runCatching { superTaskStore.close() }
         runCatching {
             httpClient.dispatcher.executorService.shutdownNow()
             httpClient.connectionPool.evictAll()
@@ -1373,18 +1186,10 @@ class SoraController(
 
     fun superRouterWorkspaceDir(): File = File(paths.superDir, "router/workspace")
 
-    fun permissionModeForBot(botId: String?): PermissionMode {
-        val raw = botId?.let { settingsStore.current().botPermissionModes[it] }
-        return PermissionMode.fromWire(raw)
-    }
-
-    private suspend fun buildLocalEngine(cwd: File): PiSessionEngine {
-        val ownerCwd = resolveOwnerCwd(cwd.absolutePath) ?: cwd.absolutePath
+    private suspend fun buildLocalEngine(cwd: File, botId: String? = null): PiSessionEngine {
+        val explicitBot = botId?.let { botRegistry.findBotById(it) }
+        val ownerCwd = explicitBot?.cwd ?: (resolveOwnerCwd(cwd.absolutePath) ?: cwd.absolutePath)
         val resolved = botRegistry.resolveForCwd(File(ownerCwd))
-        val botIdForPermission = resolved.workspace?.id
-            ?: worktreeManager.listAll()
-                .firstOrNull { paths.normalizePath(it.worktreePath) == paths.normalizePath(cwd.absolutePath) }
-                ?.botId
         val disabledExt = settingsStore.current().disabledExtensions.toSet()
         val exclusions = exclusionsForCwd(ownerCwd, resolved.policy, disabledExt)
         return PiSessionEngine(
@@ -1430,29 +1235,7 @@ class SoraController(
             },
             promptAppDataDir = paths.homeDir,
             promptResourceCwd = cwd.absolutePath.toPath(),
-            environmentLinesOverride = {
-                val base = hostEnvironmentProvider.current().promptLines
-                val accessLine = when (permissionModeForBot(botIdForPermission)) {
-                    PermissionMode.READ_ONLY -> "Tool access: read-only mode (file edits and shell commands are disabled)."
-                    PermissionMode.ASK_COMMANDS -> "Tool access: shell commands and writes outside the workspace ask for user approval."
-                    PermissionMode.WORKSPACE_AUTO -> "Tool access: workspace auto-approve (destructive commands and writes outside the workspace ask for approval)."
-                    PermissionMode.FULL_AUTO -> null
-                }
-                if (accessLine != null) base + accessLine else base
-            },
             extraSkillDirs = externalSkillDirs,
-            toolInterceptor = ToolPermissionGuard.createInterceptor(
-                policy = ToolApprovalPolicy.Interactive(
-                    modeProvider = { permissionModeForBot(botIdForPermission) },
-                    toolApprovalCenter = toolApprovalCenter,
-                    canPromptInteractively = { sid ->
-                        !(relayLiveLazy.isInitialized() &&
-                            relayLive.isRemoteControlledSession(sid) &&
-                            !activeSseSubscriberCheck())
-                    },
-                ),
-                workspaceRoot = cwd,
-            ),
         )
     }
 
@@ -1465,36 +1248,11 @@ class SoraController(
         return policy.effectiveBrowserTools(defaultEnabled = true)
     }
 
-    fun resolveOwnerCwd(cwd: String?): String? {
-        val clean = cwd?.takeIf { it.isNotBlank() } ?: return null
-        val norm = runCatching { paths.normalizePath(clean) }.getOrDefault(clean)
-        val wt = worktreeManager.listCached()
-            .firstOrNull { runCatching { paths.normalizePath(it.worktreePath) }.getOrNull() == norm }
-        if (wt != null) {
-            return botRegistry.findCachedBotById(wt.botId)?.cwd ?: clean
-        }
-        return clean
-    }
+    fun resolveOwnerCwd(cwd: String?): String? =
+        cwd?.takeIf { it.isNotBlank() }?.let { paths.normalizePath(it) }
 
     fun resolvePolicyForCwdSync(cwd: String?): Pair<WorkspaceToolPolicy, Boolean> =
         botRegistry.resolvePolicySync(resolveOwnerCwd(cwd))
-
-    fun cwdsForLocalBot(bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace): Set<String> = buildSet {
-        add(paths.normalizePath(bot.cwd))
-        worktreeManager.listCached()
-            .filter { it.botId == bot.id }
-            .forEach { wt -> add(paths.normalizePath(wt.worktreePath)) }
-    }
-
-    private suspend fun isBrowserAutoApproveForCwd(cwd: String?): Boolean {
-        val clean = cwd?.takeIf { it.isNotBlank() } ?: return false
-        val botId = botRegistry.resolveForCwd(File(clean)).workspace?.id
-            ?: worktreeManager.listAll()
-                .firstOrNull { paths.normalizePath(it.worktreePath) == paths.normalizePath(clean) }
-                ?.botId
-        val mode = permissionModeForBot(botId)
-        return mode == PermissionMode.WORKSPACE_AUTO || mode == PermissionMode.FULL_AUTO
-    }
 
     private fun builtInTools(binding: SessionBinding): List<CodingTool> = buildList {
         val (policy, _) = resolvePolicyForCwdSync(binding.current()?.cwd)
@@ -1525,12 +1283,7 @@ class SoraController(
                 desktopBrowserTools(
                     bridge = desktopBrowserBridge,
                     binding = binding,
-                    approvalPolicy = ToolApprovalPolicy.Interactive(
-                        modeProvider = { PermissionMode.ASK_COMMANDS },
-                        toolApprovalCenter = toolApprovalCenter,
-                    ),
                     isAllowed = { isBrowserToolAllowedForCwd(binding.current()?.cwd) },
-                    autoApprove = { isBrowserAutoApproveForCwd(binding.current()?.cwd) },
                 ),
             )
         }
@@ -1572,332 +1325,83 @@ class SoraController(
         }
     }
 
-    private fun workerToolContext(
-        botCwd: String,
-        workerMemoryKey: String,
-        approvalCenter: QuestionCenter,
-        workerId: String,
-        workerSessionFile: File,
-        memoryScope: MemoryAccessScope,
-        disabledExtensions: Set<String>,
-    ): AppToolContext {
-        val workerTimerBinding = SessionBinding(supportsChatDelivery = true).apply {
-            bind(
-                BoundSession(
-                    sessionId = SuperRuntime.workerSessionId(workerId),
-                    sessionFile = workerSessionFile.absolutePath,
-                    cwd = botCwd,
-                ),
-            )
-        }
-        return AppToolContext(
-            questionCenter = approvalCenter,
-            jobRegistryProvider = { workerJobRegistry },
-            isBaseToolEnabled = { _, toolName ->
-                resolvePolicyForCwdSync(botCwd).first.isBaseToolEnabled(toolName)
-            },
-            supportsPlugins = false,
-            extraToolFactories = listOf(
-                { _, binding ->
-                    val (policy, _) = resolvePolicyForCwdSync(botCwd)
-                    buildList {
-                        if (policy.isBaseToolEnabled("present")) {
-                            add(
-                                presentTool(
-                                    miniappLookup = miniappLookup(miniappStore),
-                                    miniappsEnabled = false,
-                                    session = { binding.current() },
-                                    cardExists = { cardId -> binding.hasCardToolResult(cardId) },
-                                ),
-                            )
-                        }
-                        if (policy.isBaseToolEnabled("todo_write")) {
-                            add(
-                                todoWriteTool(
-                                    sessionId = { binding.current()?.sessionId },
-                                    post = { sid, type, payload, text ->
-                                        localWorkerPool.postCustomMessage(sid, type, payload, text)
-                                    },
-                                ),
-                            )
-                        }
-                        if ("builtin:planning" !in disabledExtensions) {
-                            if (policy.isBaseToolEnabled("timer")) {
-                                addAll(timerTools(timerService, workerTimerBinding, hasCalendarTool = false))
-                            }
-                            if (policy.isBaseToolEnabled("job")) {
-                                addAll(jobTools(binding, workerJobRegistry))
-                            }
-                        }
-                        if ("builtin:web" !in disabledExtensions) {
-                            addAll(webTools(webProvider).filter { policy.isBaseToolEnabled(it.name) })
-                            addAll(
-                                desktopBrowserTools(
-                                    bridge = desktopBrowserBridge,
-                                    binding = binding,
-                                    approvalPolicy = ToolApprovalPolicy.Autonomous,
-                                    isAllowed = { isBrowserToolAllowedForCwd(botCwd) },
-                                ),
-                            )
-                        }
-                        if ("builtin:memory" !in disabledExtensions && memoryScope != MemoryAccessScope.OFF) {
-                            addAll(
-                                memoryTools(
-                                    store = memoryStore,
-                                    agentService = null,
-                                    scope = { memoryScope },
-                                    allowDispatch = { false },
-                                    sessionId = { workerMemoryKey },
-                                    isSessionExcluded = { false },
-                                ),
-                            )
-                        }
-                    }
-                },
-            ),
-        )
-    }
-
     fun findRemoteBotByWorkspaceId(workspaceId: String): RemoteBot? =
         _remoteBots.value.firstOrNull { RemoteWorkspaces.workspaceId(it) == workspaceId }
 
     suspend fun listMergedBots(): List<io.github.sadami3066.sora.runtime.RuntimeWorkspace> =
         botRegistry.listAllBots() + RemoteWorkspaces.workspaces(remoteWorkspaceRoot, _remoteBots.value)
 
-    data class RemoteMirrorRef(
-        val workspace: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
-        val peerSessionId: String,
-        val filePath: String,
-    )
+    private val remoteHydrateLocks = ConcurrentHashMap<String, Mutex>()
 
-    private val remoteMirrorRefs = java.util.concurrent.ConcurrentHashMap<String, RemoteMirrorRef>()
-    private val remoteHydrateLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
-    private val remoteBotListLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
-
-    fun forgetRemoteMirrorRef(sessionId: String) {
-        remoteMirrorRefs.remove(sessionId)
-        remoteHydrateLocks.remove(sessionId)
-    }
-
-    suspend fun resolveRemoteMirrorRef(sessionId: String): RemoteMirrorRef? {
-        remoteMirrorRefs[sessionId]?.let { cached ->
-            val currentWs = RemoteWorkspaces.workspaces(remoteWorkspaceRoot, _remoteBots.value)
-                .firstOrNull { it.id == cached.workspace.id }
-                ?: cached.workspace
-            return cached.copy(workspace = currentWs)
-        }
-        val remoteWorkspaces = RemoteWorkspaces.workspaces(remoteWorkspaceRoot, _remoteBots.value)
-        for (ws in remoteWorkspaces) {
-            val summary = runCatching { runtimeHost.sessions(ws.id) }
-                .getOrDefault(emptyList())
-                .firstOrNull { it.id == sessionId }
-                ?: continue
-            val peerId = withContext(Dispatchers.IO) {
-                io.github.sadami3066.sora.remote.RemoteSessionBrowser.readPeerSessionId(File(summary.filePath))
-            } ?: io.github.sadami3066.sora.remote.RemoteSessionRegistry.peerSessionId(sessionId)
-                ?: return null
-            val ref = RemoteMirrorRef(ws, peerId, summary.filePath)
-            remoteMirrorRefs[sessionId] = ref
-            return ref
-        }
-        return null
-    }
-
-    suspend fun listRemoteBotSessions(
-        workspace: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
-    ): List<io.github.sadami3066.sora.host.server.SessionSummaryDto> =
-        remoteBotListLocks.computeIfAbsent(workspace.id) { kotlinx.coroutines.sync.Mutex() }.withLock {
-            listRemoteBotSessionsLocked(workspace)
-        }
-
-    private suspend fun listRemoteBotSessionsLocked(
-        workspace: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
-    ): List<io.github.sadami3066.sora.host.server.SessionSummaryDto> {
-        val remote = workspace.remote ?: return emptyList()
-        val busyIds = runtimeHost.busySessionIds.value
-        val localSummaries = runCatching { runtimeHost.sessions(workspace.id) }.getOrDefault(emptyList())
-        val peerToLocal = HashMap<String, io.github.sadami3066.sora.runtime.ConversationSummary>()
-        withContext(Dispatchers.IO) {
-            for (s in localSummaries) {
-                val peerId = io.github.sadami3066.sora.remote.RemoteSessionBrowser.readPeerSessionId(File(s.filePath))
-                    ?: io.github.sadami3066.sora.remote.RemoteSessionRegistry.peerSessionId(s.id)
-                if (!peerId.isNullOrBlank()) {
-                    peerToLocal.putIfAbsent(peerId, s)
-                    remoteMirrorRefs[s.id] = RemoteMirrorRef(workspace, peerId, s.filePath)
-                }
-            }
-        }
-        if (remote.online) {
-            val outcome = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                relayLive.listRemoteSessions(remote.deviceId, remote.botId, includeArchived = false)
-            }
-            if (outcome is io.github.sadami3066.sora.data.relay.RemoteSessionsOutcome.Ok) {
-                val activePeerSessions = outcome.sessions.filterNot { it.archived }
-                val authoritativePeerIds = activePeerSessions.mapTo(HashSet()) { it.id }
-                val prunedIds = withContext(Dispatchers.IO) {
-                    io.github.sadami3066.sora.remote.RemoteSessionBrowser.pruneStaleMirrors(
-                        runtime = runtimeHost,
-                        workspace = workspace,
-                        authoritativePeerSessionIds = authoritativePeerIds,
-                    )
-                }
-                prunedIds.forEach { prunedId -> forgetRemoteMirrorRef(prunedId) }
-                val prunedSet = prunedIds.toSet()
-
-                val matchedLocalIds = HashSet<String>()
-                val merged = ArrayList<io.github.sadami3066.sora.host.server.SessionSummaryDto>(activePeerSessions.size)
-                for (peer in activePeerSessions) {
-                    val existingLocal = peerToLocal[peer.id]?.takeUnless { it.id in prunedSet }
-                    val local = existingLocal ?: withContext(Dispatchers.IO) {
-                        io.github.sadami3066.sora.remote.RemoteSessionBrowser.ensureStubMirror(
-                            runtime = runtimeHost,
-                            agentDir = paths.homeDir,
-                            workspace = workspace,
-                            peerSessionId = peer.id,
-                            title = peer.title,
-                            updatedAt = peer.updatedAt,
-                            pinned = peer.pinned,
-                            archived = false,
-                        )
-                    }
-                    matchedLocalIds.add(local.id)
-                    remoteMirrorRefs[local.id] = RemoteMirrorRef(workspace, peer.id, local.filePath)
-                    merged.add(
-                        io.github.sadami3066.sora.host.server.SessionSummaryDto(
-                            id = local.id,
-                            title = peer.title.takeIf { it.isNotBlank() && it != "Untitled" }
-                                ?: local.title.ifBlank { peer.title },
-                            updatedAt = peer.updatedAt.takeIf { it > 0L } ?: local.updatedAt,
-                            filePath = local.filePath,
-                            cwd = local.cwd.ifBlank { workspace.cwd },
-                            pinned = peer.pinned,
-                            archived = false,
-                            memoryExcluded = local.memoryExcluded,
-                            busy = peer.busy || local.id in busyIds,
-                        ),
-                    )
-                }
-                // Keep locally active/busy mirrors that may not yet have appeared in peer's session list
-                for (s in localSummaries) {
-                    if (s.id !in matchedLocalIds && s.id !in prunedSet && !s.archived && s.id in busyIds) {
-                        merged.add(
-                            io.github.sadami3066.sora.host.server.SessionSummaryDto(
-                                id = s.id,
-                                title = s.title,
-                                updatedAt = s.updatedAt,
-                                filePath = s.filePath,
-                                cwd = s.cwd.ifBlank { workspace.cwd },
-                                pinned = s.pinned,
-                                archived = false,
-                                memoryExcluded = s.memoryExcluded,
-                                busy = true,
-                            ),
-                        )
-                    }
-                }
-                return merged.sortedWith(
-                    compareByDescending<io.github.sadami3066.sora.host.server.SessionSummaryDto> { it.pinned }
-                        .thenByDescending { it.updatedAt },
-                )
-            }
-        }
-        return localSummaries
-            .filterNot { it.archived }
-            .sortedWith(
-                compareByDescending<io.github.sadami3066.sora.runtime.ConversationSummary> { it.pinned }
-                    .thenByDescending { it.updatedAt },
-            )
-            .map { s ->
-                io.github.sadami3066.sora.host.server.SessionSummaryDto(
-                    id = s.id,
-                    title = s.title,
-                    updatedAt = s.updatedAt,
-                    filePath = s.filePath,
-                    cwd = s.cwd.ifBlank { workspace.cwd },
-                    pinned = s.pinned,
-                    archived = false,
-                    memoryExcluded = s.memoryExcluded,
-                    busy = s.id in busyIds,
-                )
-            }
-    }
-
-    enum class RemoteSessionSyncResult { Ok, Deleted, Skipped }
-
-    suspend fun syncRemoteSessionHistoryIfNeeded(sessionId: String): RemoteSessionSyncResult {
-        val ref = resolveRemoteMirrorRef(sessionId) ?: return RemoteSessionSyncResult.Skipped
-        val remote = ref.workspace.remote ?: return RemoteSessionSyncResult.Skipped
+    suspend fun syncRemoteBotHistoryIfNeeded(bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace): Boolean {
+        val remote = bot.remote ?: return false
         val isOnline = _remoteBots.value.any {
             it.deviceId == remote.deviceId && it.botId == remote.botId && it.online
         }
-        if (!isOnline) return RemoteSessionSyncResult.Skipped
-        if (sessionId in runtimeHost.busySessionIds.value ||
-            io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(sessionId)
+        if (!isOnline) return false
+        val currentSessionId = runtimeHost.botSessionId(bot.id)
+        if (currentSessionId != null &&
+            (currentSessionId in runtimeHost.busySessionIds.value ||
+                io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(currentSessionId))
         ) {
-            return RemoteSessionSyncResult.Skipped
+            return true
         }
-        val lock = remoteHydrateLocks.computeIfAbsent(sessionId) { kotlinx.coroutines.sync.Mutex() }
+        val lock = remoteHydrateLocks.computeIfAbsent(bot.id) { Mutex() }
         return lock.withLock {
-            if (sessionId in runtimeHost.busySessionIds.value ||
-                io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(sessionId)
+            val activeId = runtimeHost.botSessionId(bot.id)
+            if (activeId != null &&
+                (activeId in runtimeHost.busySessionIds.value ||
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(activeId))
             ) {
-                return@withLock RemoteSessionSyncResult.Skipped
+                return@withLock true
             }
             val outcome = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                relayLive.getRemoteHistory(remote.deviceId, remote.botId, ref.peerSessionId)
-            } ?: return@withLock RemoteSessionSyncResult.Skipped
+                relayLive.getRemoteHistory(remote.deviceId, remote.botId)
+            } ?: return@withLock false
             when (outcome) {
-                is io.github.sadami3066.sora.data.relay.RemoteHistoryOutcome.Failed -> {
-                    if (outcome.error.code == "session_not_found") {
-                        forgetRemoteMirrorRef(sessionId)
-                        runCatching { runtimeHost.deleteSession(sessionId) }
-                        return@withLock RemoteSessionSyncResult.Deleted
-                    }
-                    RemoteSessionSyncResult.Skipped
-                }
                 is io.github.sadami3066.sora.data.relay.RemoteHistoryOutcome.Ok -> {
-                    val existingSummary = runCatching { runtimeHost.sessions(ref.workspace.id) }
-                        .getOrDefault(emptyList())
-                        .firstOrNull { it.id == sessionId }
-                        ?: io.github.sadami3066.sora.runtime.ConversationSummary(
-                            id = sessionId,
-                            title = outcome.history.title.orEmpty(),
-                            updatedAt = System.currentTimeMillis(),
-                            filePath = ref.filePath,
-                            cwd = ref.workspace.cwd,
-                        )
+                    val opened = runtimeHost.openBotSession(bot.id)
+                    val existingSummary = ConversationSummary(
+                        id = opened.sessionId,
+                        title = outcome.history.title.orEmpty(),
+                        updatedAt = System.currentTimeMillis(),
+                        filePath = opened.filePath.orEmpty(),
+                        cwd = opened.cwd,
+                    )
                     withContext(Dispatchers.IO) {
                         io.github.sadami3066.sora.remote.RemoteSessionBrowser.materializeHistoryInPlace(
                             runtime = runtimeHost,
                             agentDir = paths.homeDir,
-                            workspace = ref.workspace,
+                            workspace = bot,
                             history = outcome.history,
                             existingSummary = existingSummary,
                         )
                     }
-                    RemoteSessionSyncResult.Ok
+                    true
                 }
-                else -> RemoteSessionSyncResult.Skipped
+                else -> false
             }
         }
     }
+
+    private fun toRemoteSessionTarget(bot: RemoteBot): RemoteSessionTarget = RemoteSessionTarget(
+        deviceId = bot.deviceId,
+        deviceName = bot.deviceName,
+        botId = bot.botId,
+        botName = bot.botName,
+        isOnline = {
+            _remoteBots.value.any { cur ->
+                cur.deviceId == bot.deviceId && cur.botId == bot.botId && cur.online
+            }
+        },
+    )
 
     private fun remoteTargetFor(cwd: String): RemoteSessionTarget? {
         val normCwd = paths.normalizePath(cwd)
         val bot = _remoteBots.value.firstOrNull { candidate ->
             paths.normalizePath(RemoteWorkspaces.directory(remoteWorkspaceRoot, candidate).absolutePath) == normCwd
         } ?: return null
-        return RemoteSessionTarget(
-            deviceId = bot.deviceId,
-            deviceName = bot.deviceName,
-            botId = bot.botId,
-            botName = bot.botName,
-            isOnline = {
-                _remoteBots.value.any { cur ->
-                    cur.deviceId == bot.deviceId && cur.botId == bot.botId && cur.online
-                }
-            },
-        )
+        return toRemoteSessionTarget(bot)
     }
 
     private suspend fun normalizeImageFile(file: File): ImagePart? = withContext(Dispatchers.IO) {
@@ -1918,12 +1422,13 @@ class SoraController(
     }
 
     private suspend fun buildRemoteBlueprints(): List<io.github.sadami3066.sora.runtime.BotBlueprint> {
-        superTaskStore.ensure()
+        botDispatchTracker.ensure()
         val selfId = currentSelfDeviceId()
         return _remoteBots.value.map { rb ->
             val caps = rb.botCapabilities
-            val supportsWorker = "super-worker" in rb.capabilities
             val canonicalRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId)
+            val enabled = botDispatchTracker.isBotEnabled(canonicalRef, selfId)
+            val busy = botDispatchTracker.activeDispatchForBot(canonicalRef) != null
             io.github.sadami3066.sora.runtime.BotBlueprint(
                 ref = canonicalRef,
                 botId = rb.botId,
@@ -1945,14 +1450,14 @@ class SoraController(
                         ?: MemoryAccessScope.PERSONAL,
                     disabledBaseTools = caps?.disabledBaseTools.orEmpty(),
                 ),
-                supportsSuperWorker = supportsWorker,
-                enabledInSuper = superTaskStore.isBotEnabled(canonicalRef, selfId),
+                enabledInSuper = enabled,
+                busy = busy,
             )
         }
     }
 
     private suspend fun buildLocalBlueprints(): List<io.github.sadami3066.sora.runtime.BotBlueprint> {
-        superTaskStore.ensure()
+        botDispatchTracker.ensure()
         val selfId = currentSelfDeviceId()
         val bots = botRegistry.listAllBots()
         val deviceName = settingsStore.current().deviceName
@@ -1964,6 +1469,10 @@ class SoraController(
             val allMcp = ext.mcp.servers.filterValues { it.enabled }.keys.sorted()
             val exclusions = exclusionsForCwd(ws.cwd, resolved.policy, disabledExt)
             val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
+            val enabled = ws.enabledInSuper && botDispatchTracker.isBotEnabled(canonicalRef, selfId)
+            val activeSessionId = if (runtimeHostLazy.isInitialized()) runtimeHost.botSessionId(ws.id) else null
+            val busy = (activeSessionId != null && activeSessionId in runtimeHost.busySessionIds.value) ||
+                botDispatchTracker.activeDispatchForBot(canonicalRef) != null
             io.github.sadami3066.sora.runtime.BotBlueprint(
                 ref = canonicalRef,
                 botId = ws.id,
@@ -1985,55 +1494,11 @@ class SoraController(
                     memoryScope = resolved.policy.effectiveMemoryScope(),
                     disabledBaseTools = resolved.policy.disabledBaseTools.sorted(),
                 ),
-                supportsSuperWorker = true,
-                enabledInSuper = superTaskStore.isBotEnabled(canonicalRef, selfId),
+                enabledInSuper = enabled,
                 defaultModel = ws.defaultModel ?: settingsStore.read(),
+                busy = busy,
             )
         }
-    }
-
-    fun resolveSuperTimerTarget(rawSessionId: String): Triple<String, String, String>? {
-        val clean = rawSessionId.trim()
-        if (clean == SuperRuntime.SUPER_THREAD_SESSION_ID) {
-            val routerDir = File(paths.superDir, "router")
-            val workspaceDir = File(routerDir, "workspace").apply { mkdirs() }
-            val sessionFile = File(routerDir, "session.jsonl")
-            return Triple(SuperRuntime.SUPER_THREAD_SESSION_ID, sessionFile.absolutePath, workspaceDir.absolutePath)
-        }
-        val workerId = SuperRuntime.parseWorkerSessionId(clean) ?: return null
-        val rec = superTaskStore.currentWorker(workerId) ?: return null
-        val sessionFile = localWorkerPool.workerSessionFile(rec.botId, rec.workerId)
-        val workspaceDir = localWorkerPool.workerWorkspaceDirFor(rec.workerId)
-            ?: File(paths.superDir, "router/workspace").apply { mkdirs() }
-        return Triple(
-            SuperRuntime.workerSessionId(rec.workerId),
-            sessionFile.absolutePath,
-            workspaceDir.absolutePath,
-        )
-    }
-
-    private suspend fun buildWorkerInspectExtras(workerId: String, sdkSessionId: String?): WorkerInspectExtras {
-        val targetTimerSessionId = SuperRuntime.workerSessionId(workerId)
-        val activeTimers = runCatching {
-            timerService.list()
-                .filter { it.sessionId == targetTimerSessionId }
-                .map { timer ->
-                    WorkerTimerSummary(
-                        id = timer.id,
-                        name = timer.name,
-                        enabled = timer.enabled,
-                        nextRunAt = timer.nextRunAt,
-                    )
-                }
-        }.getOrDefault(emptyList())
-        val runningJobs = if (!sdkSessionId.isNullOrBlank()) {
-            workerJobRegistry.jobs.value
-                .filter { it.sessionId == sdkSessionId && it.status == JobStatus.RUNNING }
-                .map { job -> WorkerJobSummary(jobId = job.id, command = job.command, status = job.status) }
-        } else {
-            emptyList()
-        }
-        return WorkerInspectExtras(activeTimers = activeTimers, runningJobs = runningJobs)
     }
 
     private data class ResolvedExclusions(
@@ -2056,20 +1521,8 @@ class SoraController(
         )
     }
 
-    private fun currentWorkerCompactionSettings(): CompactionSettings {
-        val superCfg = settingsStore.current().superMode
-        val ratio = if (superCfg.workerCompactionOverrideEnabled) {
-            superCfg.workerCompactionTriggerPercent
-        } else {
-            settingsStore.current().compactionTriggerPercent
-        }
-        return CompactionSettings(enabled = true, triggerRatio = ratio / 100.0)
-    }
-
     private suspend fun isSessionMemoryDisabled(sessionId: String): Boolean {
-        if (sessionId.startsWith(SuperRuntime.SUPER_THREAD_SESSION_ID) ||
-            sessionId.startsWith(SuperRuntime.WORKER_SESSION_PREFIX)
-        ) {
+        if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID || sessionId == "super-main" || sessionId == "__super__") {
             return false
         }
         if (runtimeHost.isSessionMemoryExcluded(sessionId)) return true
@@ -2083,21 +1536,16 @@ class SoraController(
         val bot = botRegistry.listAllBots().firstOrNull {
             runCatching { paths.normalizePath(it.cwd) }.getOrDefault(it.cwd) == normChanged
         }
-        val botCwds = bot?.let { cwdsForLocalBot(it) } ?: setOf(normChanged)
         val policy = resolvePolicyForCwdSync(changedCwd).first
-        if (!policy.isBaseToolEnabled("goal")) {
+        if (!policy.isBaseToolEnabled("goal") && bot != null && runtimeHostLazy.isInitialized()) {
             runCatching {
-                val botSessionIds = runtimeHost.allSessions()
-                    .filter { s -> runCatching { paths.normalizePath(s.cwd) }.getOrNull() in botCwds }
-                    .map { it.id }
-                goalService.pauseSessions(botSessionIds)
+                runtimeHost.botSessionId(bot.id)?.let { sid ->
+                    goalService.pauseSessions(listOf(sid))
+                }
             }
         }
-        if (runtimeHostLazy.isInitialized()) {
-            runCatching { runtimeHost.reconfigureWorkspace(botCwds) }
-        }
-        if (localWorkerPoolLazy.isInitialized() && bot != null) {
-            runCatching { localWorkerPool.invalidateBot(bot.id) }
+        if (runtimeHostLazy.isInitialized() && bot != null) {
+            runCatching { runtimeHost.reconfigureBot(bot.id) }
         }
         if (superOrchestratorLazy.isInitialized()) {
             runCatching { superOrchestrator.refreshBlueprints() }

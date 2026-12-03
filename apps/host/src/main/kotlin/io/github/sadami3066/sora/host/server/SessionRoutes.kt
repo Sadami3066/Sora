@@ -11,12 +11,12 @@ import io.github.sadami3066.sora.runtime.InputQueueKind
 import io.github.sadami3066.sora.runtime.JobSnapshot
 import io.github.sadami3066.sora.runtime.JobStatus
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.ktor.http.CacheControl
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.response.cacheControl
 import io.ktor.server.response.header
@@ -26,7 +26,6 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
-import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.utils.io.ClosedWriteChannelException
@@ -51,7 +50,6 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal class SseTicketStore(
     private val ttlMs: Long = 30_000L,
@@ -219,138 +217,234 @@ internal fun Route.installSessionRoutes(
         call.respond(SseTicketResponse(ticket = ticket, expiresInSeconds = 30))
     }
 
-    get("/v1/bots/{id}/sessions") {
-        val botId = call.parameters["id"].orEmpty()
+    // ── Single-Session Bot Endpoints ─────────────────────────────────────────
+    get("/v1/bots/{id}/session") {
+        val botId = call.parameters["id"].orEmpty().trim()
         val bot = findLocalOrRemoteBot(controller, botId)
         if (bot == null) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
             return@get
         }
         if (bot.remote != null) {
-            call.respond(controller.listRemoteBotSessions(bot))
-            return@get
-        }
-        val busyIds = controller.runtimeHost.busySessionIds.value
-        val botWorktrees = controller.worktreeManager.listForBot(bot.id)
-        val wtBySessionId = botWorktrees.mapNotNull { wt -> wt.sessionId?.let { it to wt } }.toMap()
-        val wtByPath = botWorktrees.associateBy { controller.paths.normalizePath(it.worktreePath) }
-        val baseSessions = controller.runtimeHost.sessions(bot.id)
-        val seenIds = baseSessions.mapTo(HashSet()) { it.id }
-        val wtExtraSessions = if (botWorktrees.isNotEmpty()) {
-            controller.runtimeHost.allSessions().filter { s ->
-                s.id !in seenIds &&
-                    (s.id in wtBySessionId || runCatching { controller.paths.normalizePath(s.cwd) }.getOrNull() in wtByPath)
-            }
+            controller.syncRemoteBotHistoryIfNeeded(bot)
         } else {
-            emptyList()
+            controller.ensureConfiguredDefaultModel()
         }
-        val list = (baseSessions + wtExtraSessions)
-            .sortedByDescending { it.updatedAt }
-            .map { s ->
-                val wt = wtBySessionId[s.id]
-                    ?: runCatching { controller.paths.normalizePath(s.cwd) }.getOrNull()?.let { wtByPath[it] }
-                SessionSummaryDto(
-                    id = s.id,
-                    title = s.title,
-                    updatedAt = s.updatedAt,
-                    filePath = s.filePath,
-                    cwd = s.cwd.ifBlank { bot.cwd },
-                    pinned = s.pinned,
-                    archived = s.archived,
-                    memoryExcluded = s.memoryExcluded,
-                    busy = s.id in busyIds,
-                    worktreeId = wt?.id,
-                    worktreeBranch = wt?.branch,
-                )
-            }
-        call.respond(list)
-    }
-
-    post("/v1/bots/{id}/sessions") {
-        val botId = call.parameters["id"].orEmpty()
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            val opened = controller.runtimeHost.newSession(botId)
-            call.respond(
-                HttpStatusCode.Created,
-                CreateSessionResponse(
-                    sessionId = opened.sessionId,
-                    filePath = opened.filePath,
-                    cwd = opened.cwd,
-                ),
-            )
-            return@post
-        }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@post
-        }
-        val req = runCatching { call.receive<CreateSessionRequest>() }.getOrNull()
-        controller.ensureConfiguredDefaultModel()
-        if (req?.useWorktree == true) {
-            var createdWtId: String? = null
-            try {
-                val wt = controller.worktreeManager.create(
-                    botId = bot.id,
-                    repoDir = File(bot.cwd),
-                    label = req.label?.trim()?.takeIf { it.isNotEmpty() } ?: "${bot.name}-chat",
-                )
-                createdWtId = wt.id
-                val opened = controller.runtimeHost.newSessionInDirectory(wt.worktreePath)
-                controller.worktreeManager.bindSession(wt.id, opened.sessionId)
-                call.respond(
-                    HttpStatusCode.Created,
-                    CreateSessionResponse(
-                        sessionId = opened.sessionId,
-                        filePath = opened.filePath,
-                        cwd = opened.cwd,
-                        worktreeId = wt.id,
-                        worktreeBranch = wt.branch,
-                    ),
-                )
-                return@post
-            } catch (err: Exception) {
-                if (createdWtId != null) {
-                    runCatching { controller.worktreeManager.remove(createdWtId, deleteBranch = true) }
-                }
-                if (err is CancellationException) throw err
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    ApiErrorResponse(err.message ?: "Failed to create worktree session"),
-                )
-                return@post
-            }
-        }
-        val opened = controller.runtimeHost.newSessionInDirectory(bot.cwd)
+        val opened = controller.runtimeHost.openBotSession(bot.id)
+        val (limitParam, beforeParam) = call.parseHistoryPageParams()
         call.respond(
-            HttpStatusCode.Created,
-            CreateSessionResponse(
+            buildSessionDetailDto(
+                controller = controller,
                 sessionId = opened.sessionId,
-                filePath = opened.filePath,
-                cwd = opened.cwd,
+                botId = bot.id,
+                limitParam = limitParam,
+                beforeParam = beforeParam,
             ),
         )
     }
 
-    get("/v1/sessions/archived") {
-        val busyIds = controller.runtimeHost.busySessionIds.value
-        val archived = controller.runtimeHost.archivedSessions()
-            .filterNot { controller.isRemoteCwd(it.cwd) }
-            .map { s ->
-                SessionSummaryDto(
-                    id = s.id,
-                    title = s.title,
-                    updatedAt = s.updatedAt,
-                    filePath = s.filePath,
-                    cwd = s.cwd,
-                    pinned = s.pinned,
-                    archived = true,
-                    memoryExcluded = s.memoryExcluded,
-                    busy = s.id in busyIds,
-                )
+    post("/v1/bots/{id}/reset") {
+        val botId = call.parameters["id"].orEmpty().trim()
+        val bot = findLocalOrRemoteBot(controller, botId)
+        if (bot == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+            return@post
+        }
+        val remote = bot.remote
+        if (remote != null) {
+            when (val res = controller.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
+                is RemoteAdminResult.Error -> {
+                    val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
+                        HttpStatusCode.Conflict
+                    } else {
+                        HttpStatusCode.BadGateway
+                    }
+                    call.respond(status, ApiErrorResponse(res.message))
+                }
+                is RemoteAdminResult.Ok -> {
+                    runCatching { controller.runtimeHost.archiveAndResetBot(bot.id) }
+                    call.respond(
+                        ResetBotSessionResponse(
+                            botId = bot.id,
+                            newSessionId = res.value.newSessionId,
+                            archivedId = res.value.archivedId,
+                        ),
+                    )
+                }
             }
-        call.respond(archived)
+            return@post
+        }
+        val curSid = controller.runtimeHost.botSessionId(bot.id)
+        if (curSid != null && curSid in controller.runtimeHost.busySessionIds.value) {
+            call.respond(
+                HttpStatusCode.Conflict,
+                ApiErrorResponse("Cannot reset while response is still generating"),
+            )
+            return@post
+        }
+        if (curSid != null) controller.autoRetryController.cancel(curSid)
+        val beforeArchiveIds = runCatching {
+            controller.runtimeHost.archivedBotSessions(bot.id).mapTo(HashSet()) { it.archiveId }
+        }.getOrDefault(emptySet())
+        val opened = controller.runtimeHost.archiveAndResetBot(bot.id)
+        val archivedId = runCatching {
+            controller.runtimeHost.archivedBotSessions(bot.id)
+                .firstOrNull { it.archiveId !in beforeArchiveIds }
+                ?.archiveId
+        }.getOrNull()
+        call.respond(
+            ResetBotSessionResponse(
+                botId = bot.id,
+                newSessionId = opened.sessionId,
+                archivedId = archivedId,
+            ),
+        )
+    }
+
+    get("/v1/bots/{id}/archives") {
+        val botId = call.parameters["id"].orEmpty().trim()
+        val bot = findLocalOrRemoteBot(controller, botId)
+        if (bot == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+            return@get
+        }
+        val remote = bot.remote
+        if (remote != null) {
+            when (val res = controller.remoteBotAdminClient.listArchives(remote.deviceId, remote.botId)) {
+                is RemoteAdminResult.Error -> {
+                    val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
+                        HttpStatusCode.Conflict
+                    } else {
+                        HttpStatusCode.BadGateway
+                    }
+                    call.respond(status, ApiErrorResponse(res.message))
+                }
+                is RemoteAdminResult.Ok -> {
+                    call.respond(
+                        res.value.map { item ->
+                            ArchivedSessionSummaryDto(
+                                archiveId = item.archiveId,
+                                botId = bot.id,
+                                archivedAt = item.archivedAt,
+                                messageCount = item.messageCount,
+                                preview = item.preview,
+                            )
+                        },
+                    )
+                }
+            }
+            return@get
+        }
+        val archives = controller.runtimeHost.archivedBotSessions(bot.id).map { item ->
+            ArchivedSessionSummaryDto(
+                archiveId = item.archiveId,
+                botId = item.botId,
+                archivedAt = item.archivedAt,
+                messageCount = item.messageCount,
+                preview = item.preview,
+            )
+        }
+        call.respond(archives)
+    }
+
+    get("/v1/bots/{id}/archives/{archiveId}") {
+        val botId = call.parameters["id"].orEmpty().trim()
+        val archiveId = call.parameters["archiveId"].orEmpty().trim()
+        if (archiveId.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing archiveId"))
+            return@get
+        }
+        val bot = findLocalOrRemoteBot(controller, botId)
+        if (bot == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+            return@get
+        }
+        val remote = bot.remote
+        if (remote != null) {
+            when (val res = controller.remoteBotAdminClient.readArchiveHistory(remote.deviceId, remote.botId, archiveId)) {
+                is RemoteAdminResult.Error -> {
+                    val status = if (res.code == "not_found") {
+                        HttpStatusCode.NotFound
+                    } else if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
+                        HttpStatusCode.Conflict
+                    } else {
+                        HttpStatusCode.BadGateway
+                    }
+                    call.respond(status, ApiErrorResponse(res.message))
+                }
+                is RemoteAdminResult.Ok -> {
+                    call.respond(
+                        ArchivedSessionDetailDto(
+                            archiveId = archiveId,
+                            botId = bot.id,
+                            messages = res.value.map { it.toDto() },
+                        ),
+                    )
+                }
+            }
+            return@get
+        }
+        val exists = controller.runtimeHost.archivedBotSessions(bot.id).any { it.archiveId == archiveId }
+        if (!exists) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Archive not found: $archiveId"))
+            return@get
+        }
+        val messages = controller.runtimeHost.readArchivedHistory(bot.id, archiveId)
+        call.respond(
+            ArchivedSessionDetailDto(
+                archiveId = archiveId,
+                botId = bot.id,
+                messages = messages.map { it.toDto() },
+            ),
+        )
+    }
+
+    post("/v1/bots/{id}/rewind") {
+        val botId = call.parameters["id"].orEmpty().trim()
+        val bot = findLocalOrRemoteBot(controller, botId)
+        if (bot == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+            return@post
+        }
+        val req = call.receive<RewindBotRequest>()
+        if (req.beforeUserTurnIndex < 0) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("beforeUserTurnIndex must be non-negative"))
+            return@post
+        }
+        val remote = bot.remote
+        if (remote != null) {
+            when (val res = controller.remoteBotAdminClient.rewind(remote.deviceId, remote.botId, req.beforeUserTurnIndex)) {
+                is RemoteAdminResult.Error -> {
+                    val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
+                        HttpStatusCode.Conflict
+                    } else {
+                        HttpStatusCode.BadGateway
+                    }
+                    call.respond(status, ApiErrorResponse(res.message))
+                }
+                is RemoteAdminResult.Ok -> {
+                    controller.syncRemoteBotHistoryIfNeeded(bot)
+                    call.respond(HealthResponse(ok = true))
+                }
+            }
+            return@post
+        }
+        val curSid = controller.runtimeHost.botSessionId(bot.id)
+        if (curSid != null && curSid in controller.runtimeHost.busySessionIds.value) {
+            call.respond(
+                HttpStatusCode.Conflict,
+                ApiErrorResponse("Cannot rewind while response is still generating"),
+            )
+            return@post
+        }
+        try {
+            controller.runtimeHost.rewindBotSession(bot.id, req.beforeUserTurnIndex)
+            call.respond(HealthResponse(ok = true))
+        } catch (err: IllegalArgumentException) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid rewind index"))
+        } catch (err: IllegalStateException) {
+            call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Unable to rewind session"))
+        }
     }
 
     get("/v1/sessions/{sessionId}") {
@@ -359,180 +453,26 @@ internal fun Route.installSessionRoutes(
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing sessionId"))
             return@get
         }
-        if (controller.syncRemoteSessionHistoryIfNeeded(sessionId) == SoraController.RemoteSessionSyncResult.Deleted) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Remote session was deleted: $sessionId"))
-            return@get
+        val resolvedBotId = controller.runtimeHost.botIdForSession(sessionId)
+        val bot = resolvedBotId?.let { findLocalOrRemoteBot(controller, it) }
+        if (bot?.remote != null) {
+            controller.syncRemoteBotHistoryIfNeeded(bot)
         }
         val opened = ensureSessionOpen(controller, sessionId)
         if (!opened) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Session not found: $sessionId"))
             return@get
         }
-        val history = runCatching { controller.runtimeHost.historySnapshot(sessionId) }.getOrDefault(emptyList())
-        val limitParam = call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 5_000)
-        val beforeParam = call.request.queryParameters["before"]?.toIntOrNull()
-        val total = history.size
-        val sliceEnd = if (limitParam == null && beforeParam == null) total else (beforeParam ?: total).coerceIn(0, total)
-        val sliceStart = if (limitParam == null && beforeParam == null) {
-            0
-        } else {
-            (sliceEnd - (limitParam ?: 40)).coerceAtLeast(0)
-        }
-        val page = history.subList(sliceStart, sliceEnd)
-        val userTurnOffset = history.subList(0, sliceStart).count {
-            it.role == AssistantRole.USER && it.summary == null
-        }
-        val model = runCatching { controller.runtimeHost.sessionModel(sessionId) }.getOrNull()
-        val usage = runCatching { controller.runtimeHost.usage(sessionId) }.getOrNull()
-        val title = runCatching { controller.runtimeHost.sessionTitle(sessionId) }.getOrNull()
-        val cwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
-        val triggerPct = controller.settingsStore.current().compactionTriggerPercent
-        val queued = runCatching { controller.runtimeHost.queuedInputs(sessionId).map { it.toDto() } }
-            .getOrDefault(emptyList())
-        val pendingQuestion = controller.questionCenter.pending.value
-            .firstOrNull { it.sessionId == sessionId }
-            ?.toDto()
-        val pendingApprovals = controller.toolApprovalCenter.pending.value
-            .filter { it.sessionId == sessionId }
-            .map { it.toDto() }
-        val interruptedApprovals = controller.toolApprovalCenter.interrupted.value
-            .filter { it.sessionId == sessionId }
-            .map { it.toDto() }
-        val activeRunSnapshot = runCatching { controller.runtimeHost.liveRunSnapshot(sessionId)?.toDto() }.getOrNull()
-        val interruptedRun = controller.runtimeHost.interruptedRuns.value
-            .firstOrNull { it.sessionId == sessionId }
-            ?.toDto()
-        val boundWorktree = controller.worktreeManager.findBySessionId(sessionId)
+        val (limitParam, beforeParam) = call.parseHistoryPageParams()
         call.respond(
-            SessionDetailDto(
+            buildSessionDetailDto(
+                controller = controller,
                 sessionId = sessionId,
-                title = title,
-                cwd = cwd,
-                busy = sessionId in controller.runtimeHost.busySessionIds.value,
-                model = model?.let {
-                    SessionModelDto(it.providerId, it.modelId, it.thinkingLevel.name)
-                },
-                usage = usage?.toDto(triggerPct),
-                messages = page.map { it.toDto() },
-                totalMessages = total,
-                hasMore = sliceStart > 0,
-                nextBefore = if (sliceStart > 0) sliceStart else null,
-                userTurnOffset = userTurnOffset,
-                queuedInputs = queued,
-                pendingQuestion = pendingQuestion,
-                pendingApprovals = pendingApprovals,
-                worktreeId = boundWorktree?.id,
-                worktreeBranch = boundWorktree?.branch,
-                worktreeBaseBranch = boundWorktree?.baseBranch,
-                activeRunSnapshot = activeRunSnapshot,
-                interruptedRun = interruptedRun,
-                interruptedApprovals = interruptedApprovals,
+                botId = controller.runtimeHost.botIdForSession(sessionId),
+                limitParam = limitParam,
+                beforeParam = beforeParam,
             ),
         )
-    }
-
-    patch("/v1/sessions/{sessionId}") {
-        val sessionId = call.parameters["sessionId"].orEmpty()
-        val req = call.receive<UpdateSessionRequest>()
-        val remoteRef = controller.resolveRemoteMirrorRef(sessionId)
-        val remote = remoteRef?.workspace?.remote
-        req.title?.trim()?.takeIf { it.isNotEmpty() }?.let { newTitle ->
-            if (remote != null) {
-                when (
-                    val res = controller.remoteBotAdminClient.renameSession(
-                        remote.deviceId,
-                        remote.botId,
-                        remoteRef.peerSessionId,
-                        newTitle,
-                    )
-                ) {
-                    is RemoteAdminResult.Error -> {
-                        val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
-                            HttpStatusCode.Conflict
-                        } else {
-                            HttpStatusCode.BadGateway
-                        }
-                        call.respond(status, ApiErrorResponse(res.message))
-                        return@patch
-                    }
-                    is RemoteAdminResult.Ok -> Unit
-                }
-            }
-            controller.runtimeHost.renameSession(sessionId, newTitle)
-        }
-        if (remote != null && (req.pinned != null || req.archived != null)) {
-            when (
-                val res = controller.remoteBotAdminClient.updateSessionMeta(
-                    deviceId = remote.deviceId,
-                    botId = remote.botId,
-                    sessionId = remoteRef.peerSessionId,
-                    pinned = req.pinned,
-                    archived = req.archived,
-                )
-            ) {
-                is RemoteAdminResult.Error -> {
-                    val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
-                        HttpStatusCode.Conflict
-                    } else {
-                        HttpStatusCode.BadGateway
-                    }
-                    call.respond(status, ApiErrorResponse(res.message))
-                    return@patch
-                }
-                is RemoteAdminResult.Ok -> Unit
-            }
-        }
-        req.pinned?.let { controller.runtimeHost.setSessionPinned(sessionId, it) }
-        req.archived?.let { archived ->
-            if (remote == null && archived && sessionId in controller.runtimeHost.busySessionIds.value) {
-                call.respond(
-                    HttpStatusCode.Conflict,
-                    ApiErrorResponse("Cannot archive while response is still generating"),
-                )
-                return@patch
-            }
-            if (remote != null && archived) {
-                controller.forgetRemoteMirrorRef(sessionId)
-                controller.runtimeHost.deleteSession(sessionId)
-            } else {
-                controller.runtimeHost.setSessionArchived(sessionId, archived)
-            }
-        }
-        req.memoryExcluded?.let { controller.runtimeHost.setSessionMemoryExcluded(sessionId, it) }
-        call.respond(HealthResponse(ok = true))
-    }
-
-    delete("/v1/sessions/{sessionId}") {
-        val sessionId = call.parameters["sessionId"].orEmpty()
-        val remoteRef = controller.resolveRemoteMirrorRef(sessionId)
-        val remote = remoteRef?.workspace?.remote
-        if (remote != null) {
-            when (
-                val res = controller.remoteBotAdminClient.deleteSession(
-                    remote.deviceId,
-                    remote.botId,
-                    remoteRef.peerSessionId,
-                )
-            ) {
-                is RemoteAdminResult.Error -> {
-                    val status = if (res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported")) {
-                        HttpStatusCode.Conflict
-                    } else {
-                        HttpStatusCode.BadGateway
-                    }
-                    call.respond(status, ApiErrorResponse(res.message))
-                    return@delete
-                }
-                is RemoteAdminResult.Ok -> Unit
-            }
-        }
-        controller.forgetRemoteMirrorRef(sessionId)
-        controller.autoRetryController.cancel(sessionId)
-        controller.toolApprovalCenter.cancelForSession(sessionId)
-        controller.toolApprovalCenter.clearSessionGrants(sessionId)
-        controller.runtimeHost.deleteSession(sessionId)
-        controller.scope.launch { runCatching { controller.checkpointStore.deleteSession(sessionId) } }
-        call.respond(HealthResponse(ok = true))
     }
 
     get("/v1/sessions/{sessionId}/export") {
@@ -541,13 +481,12 @@ internal fun Route.installSessionRoutes(
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing sessionId"))
             return@get
         }
-        val summary = controller.runtimeHost.allSessions().firstOrNull { it.id == sessionId }
-            ?: controller.runtimeHost.archivedSessions().firstOrNull { it.id == sessionId }
-        if (summary == null || summary.filePath.isBlank()) {
+        val botId = controller.runtimeHost.botIdForSession(sessionId)
+        val file = botId?.let { controller.runtimeHost.botSessionFile(it) }
+        if (file == null) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Session file not found: $sessionId"))
             return@get
         }
-        val file = File(summary.filePath)
         val homeReal = runCatching { controller.paths.homeDir.toPath().toRealPath() }.getOrNull()
         val fileReal = runCatching { file.toPath().toRealPath() }.getOrNull()
         if (homeReal == null || fileReal == null || !fileReal.startsWith(homeReal) || !file.isFile) {
@@ -612,29 +551,9 @@ internal fun Route.installSessionRoutes(
                 }
             }
             else -> {
-                val preHistory = runCatching { controller.runtimeHost.historySnapshot(sessionId) }.getOrDefault(emptyList())
-                val userTurnIndex = preHistory.count { it.role.name.equals("USER", ignoreCase = true) }
-                val preMessageCount = preHistory.size
                 try {
                     controller.scope.launch {
                         try {
-                            if (cwd.isNotBlank() && !controller.isRemoteCwd(cwd)) {
-                                withTimeoutOrNull(4_000L) {
-                                    try {
-                                        controller.checkpointStore.capture(
-                                            sessionId = sessionId,
-                                            workspaceDir = File(cwd),
-                                            turnIndex = userTurnIndex,
-                                            label = rawText.take(60),
-                                            messageCount = preMessageCount,
-                                        )
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Throwable) {
-                                        // Best-effort checkpoint capture
-                                    }
-                                }
-                            }
                             controller.runtimeHost.send(sessionId, expanded, images)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -771,7 +690,6 @@ internal fun Route.installSessionRoutes(
     post("/v1/sessions/{sessionId}/abort") {
         val sessionId = call.parameters["sessionId"].orEmpty()
         controller.autoRetryController.cancel(sessionId)
-        controller.toolApprovalCenter.cancelForSession(sessionId)
         controller.runtimeHost.stop(sessionId)
         call.respond(HealthResponse(ok = true))
     }
@@ -790,7 +708,6 @@ internal fun Route.installSessionRoutes(
             call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Agent session is busy"))
             return@post
         }
-        controller.toolApprovalCenter.dismissInterrupted(sessionId)
         controller.scope.launch {
             runCatching { controller.runtimeHost.resumeInterruptedRun(sessionId) }
                 .onFailure { err ->
@@ -809,66 +726,6 @@ internal fun Route.installSessionRoutes(
             return@post
         }
         controller.runtimeHost.dismissInterruptedRun(sessionId)
-        controller.toolApprovalCenter.dismissInterrupted(sessionId)
-        call.respond(HealthResponse(ok = true))
-    }
-
-    // ── Tool Approvals ───────────────────────────────────────────────────────
-    get("/v1/approvals") {
-        val sessionFilter = call.request.queryParameters["sessionId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val list = controller.toolApprovalCenter.pending.value.filter { item ->
-            sessionFilter == null || item.sessionId == sessionFilter
-        }
-        call.respond(list.map { it.toDto() })
-    }
-
-    post("/v1/approvals/{approvalId}/resolve") {
-        val approvalId = call.parameters["approvalId"].orEmpty().trim()
-        if (approvalId.isEmpty()) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing approvalId"))
-            return@post
-        }
-        val req = call.receive<ResolveToolApprovalRequest>()
-        val decision = ToolApprovalDecision.parseWireOrNull(req.decision)
-        if (decision == null) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid decision: ${req.decision}"))
-            return@post
-        }
-        val resolvedLocally = controller.toolApprovalCenter.resolve(approvalId, decision, req.note)
-        val resolved = if (resolvedLocally) {
-            true
-        } else {
-            val interrupted = controller.toolApprovalCenter.resolveInterrupted(approvalId, decision)
-            if (interrupted != null) {
-                if (decision != ToolApprovalDecision.DENY) {
-                    val sid = interrupted.sessionId
-                    controller.scope.launch {
-                        if (ensureSessionOpen(controller, sid) && sid !in controller.runtimeHost.busySessionIds.value) {
-                            runCatching {
-                                val resumed = controller.runtimeHost.resumeInterruptedRun(sid)
-                                if (!resumed) {
-                                    controller.runtimeHost.send(
-                                        sid,
-                                        "Approval was granted for `${interrupted.toolName}`. Please check the current workspace state and continue.",
-                                    )
-                                }
-                            }.onFailure { err ->
-                                if (err !is CancellationException) {
-                                    controller.emitSessionError(sid, err.message ?: "Failed to resume after approval")
-                                }
-                            }
-                        }
-                    }
-                }
-                true
-            } else {
-                false
-            }
-        }
-        if (!resolved) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Pending tool approval not found: $approvalId"))
-            return@post
-        }
         call.respond(HealthResponse(ok = true))
     }
 
@@ -1117,6 +974,68 @@ private fun JobSnapshot.toDto(): JobSnapshotDto = JobSnapshotDto(
     logPath = logPath,
 )
 
+private fun ApplicationCall.parseHistoryPageParams(): Pair<Int?, Int?> {
+    val limitParam = request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 5_000)
+    val beforeParam = request.queryParameters["before"]?.toIntOrNull()
+    return limitParam to beforeParam
+}
+
+private suspend fun buildSessionDetailDto(
+    controller: SoraController,
+    sessionId: String,
+    botId: String?,
+    limitParam: Int?,
+    beforeParam: Int?,
+): SessionDetailDto {
+    val history = runCatching { controller.runtimeHost.historySnapshot(sessionId) }.getOrDefault(emptyList())
+    val total = history.size
+    val sliceEnd = if (limitParam == null && beforeParam == null) total else (beforeParam ?: total).coerceIn(0, total)
+    val sliceStart = if (limitParam == null && beforeParam == null) {
+        0
+    } else {
+        (sliceEnd - (limitParam ?: 40)).coerceAtLeast(0)
+    }
+    val page = history.subList(sliceStart, sliceEnd)
+    val userTurnOffset = history.subList(0, sliceStart).count {
+        it.role == AssistantRole.USER && it.summary == null
+    }
+    val model = runCatching { controller.runtimeHost.sessionModel(sessionId) }.getOrNull()
+    val usage = runCatching { controller.runtimeHost.usage(sessionId) }.getOrNull()
+    val resolvedBotId = botId ?: controller.runtimeHost.botIdForSession(sessionId)
+    val title = resolvedBotId?.let { controller.botRegistry.findBotById(it)?.name }
+    val cwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
+    val triggerPct = controller.settingsStore.current().compactionTriggerPercent
+    val queued = runCatching { controller.runtimeHost.queuedInputs(sessionId).map { it.toDto() } }
+        .getOrDefault(emptyList())
+    val pendingQuestion = controller.questionCenter.pending.value
+        .firstOrNull { it.sessionId == sessionId }
+        ?.toDto()
+    val activeRunSnapshot = runCatching { controller.runtimeHost.liveRunSnapshot(sessionId)?.toDto() }.getOrNull()
+    val interruptedRun = controller.runtimeHost.interruptedRuns.value
+        .firstOrNull { it.sessionId == sessionId }
+        ?.toDto()
+    return SessionDetailDto(
+        sessionId = sessionId,
+        botId = botId,
+        title = title,
+        cwd = cwd,
+        busy = sessionId in controller.runtimeHost.busySessionIds.value,
+        model = model?.let {
+            SessionModelDto(it.providerId, it.modelId, it.thinkingLevel.name)
+        },
+        usage = usage?.toDto(triggerPct),
+        messages = page.map { it.toDto() },
+        totalMessages = total,
+        hasMore = sliceStart > 0,
+        nextBefore = if (sliceStart > 0) sliceStart else null,
+        userTurnOffset = userTurnOffset,
+        queuedInputs = queued,
+        pendingQuestion = pendingQuestion,
+        activeRunSnapshot = activeRunSnapshot,
+        interruptedRun = interruptedRun,
+    )
+}
+
 private suspend fun findLocalOrRemoteBot(
     controller: SoraController,
     botId: String,
@@ -1129,24 +1048,14 @@ private suspend fun ensureSessionOpen(controller: SoraController, sessionId: Str
     if (runCatching { controller.runtimeHost.sessionModel(sessionId) }.getOrNull() != null) {
         return true
     }
+    controller.runtimeHost.botIdForSession(sessionId)?.let { botId ->
+        return runCatching { controller.runtimeHost.openBotSession(botId) }.isSuccess
+    }
     val bots = controller.listMergedBots()
     for (bot in bots) {
-        val summary = runCatching { controller.runtimeHost.sessions(bot.id) }
-            .getOrDefault(emptyList())
-            .firstOrNull { it.id == sessionId }
-        if (summary != null) {
-            return runCatching {
-                controller.runtimeHost.openSession(summary.filePath, summary.cwd.ifBlank { bot.cwd })
-            }.isSuccess
+        if (controller.runtimeHost.botSessionId(bot.id) == sessionId) {
+            return runCatching { controller.runtimeHost.openBotSession(bot.id) }.isSuccess
         }
-    }
-    val archived = runCatching { controller.runtimeHost.archivedSessions() }
-        .getOrDefault(emptyList())
-        .firstOrNull { it.id == sessionId }
-    if (archived != null) {
-        return runCatching {
-            controller.runtimeHost.openSession(archived.filePath, archived.cwd)
-        }.isSuccess
     }
     return false
 }

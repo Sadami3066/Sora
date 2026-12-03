@@ -48,15 +48,17 @@ class BotRegistryTest {
     @Test
     fun resolvesRegisteredBotAndNestedSubdirWithoutPollutingUnregisteredDirs() = runBlocking {
         registry.ensureDefaultHomeBot()
-        val project = File(tempDir, "repo").apply { mkdirs() }
-        val nested = File(project, "sub/deep").apply { mkdirs() }
+        val added = registry.addBot(name = "MyRepo")
+        val workspaceDir = File(added.cwd)
+        val nested = File(workspaceDir, "sub/deep").apply { mkdirs() }
         val ephemeral = File(tempDir, "ephemeral").apply { mkdirs() }
-        File(project, "AGENTS.md").writeText("Project root rules", Charsets.UTF_8)
+        File(workspaceDir, "AGENTS.md").writeText("Project root rules", Charsets.UTF_8)
         File(ephemeral, "AGENTS.md").writeText("Base doc", Charsets.UTF_8)
         File(ephemeral, "AGENTS.override.md").writeText("Override doc", Charsets.UTF_8)
 
-        val added = registry.addBot(project, name = "MyRepo")
-        val exactMatch = registry.resolveForCwd(project)
+        assertTrue(workspaceDir.toPath().startsWith(paths.botsDir.toPath()))
+
+        val exactMatch = registry.resolveForCwd(workspaceDir)
         assertTrue(exactMatch.isRegisteredBot)
         assertEquals(added.id, exactMatch.workspace?.id)
         assertEquals("Project root rules", exactMatch.agentDoc?.content)
@@ -78,10 +80,9 @@ class BotRegistryTest {
     @Test
     fun syncPolicyResolutionReflectsUpdatedWorkspaceToolPolicy() = runBlocking {
         registry.ensureDefaultHomeBot()
-        val project = File(tempDir, "work").apply { mkdirs() }
-        registry.addBot(project, name = "WorkBot")
+        val added = registry.addBot(name = "WorkBot")
 
-        val canonical = paths.normalizePath(project.absolutePath)
+        val canonical = paths.normalizePath(added.cwd)
         registry.policyStore.update(
             canonical,
             WorkspaceToolPolicy(
@@ -92,7 +93,7 @@ class BotRegistryTest {
             ),
         )
 
-        val (policy, isHome) = registry.resolvePolicySync(project.absolutePath)
+        val (policy, isHome) = registry.resolvePolicySync(added.cwd)
         assertFalse(isHome)
         assertEquals(MemoryAccessScope.WORK_ONLY, policy.effectiveMemoryScope())
         assertFalse(policy.effectiveMemoryDispatch(isHome))

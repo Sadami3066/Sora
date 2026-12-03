@@ -120,7 +120,7 @@ class DoctorService(
                 category = "bots",
                 name = "Registered bots",
                 status = CheckSeverity.WARN,
-                summary = "${missingDirs.size} bot directory missing: ${missingDirs.joinToString { it.cwd }}",
+                summary = "${missingDirs.size} bot workspace directory missing: ${missingDirs.joinToString { it.cwd }}",
                 fixHint = "Remove missing bots with `${AppBrand.CLI_NAME} bot rm <id>`.",
             )
         }

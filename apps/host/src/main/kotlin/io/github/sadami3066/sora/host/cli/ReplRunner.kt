@@ -53,7 +53,12 @@ object ReplRunner {
         var workDir = File(resolvedBot.effectiveCwd)
         var superMode = options.superMode
         var opened = if (!superMode) {
-            HeadlessRunner.openTargetSession(controller, workDir, options).also { session ->
+            HeadlessRunner.openTargetSession(
+                controller,
+                workDir,
+                options,
+                botId = resolvedBot.workspace?.id,
+            ).also { session ->
                 HeadlessRunner.applyModelOverride(
                     controller = controller,
                     sessionId = session.sessionId,
@@ -221,7 +226,7 @@ object ReplRunner {
             superCollector?.cancel()
             if (initialEphemeralPath != null) {
                 opened?.let { runCatching { controller.runtimeHost.closeSession(it.sessionId) } }
-                runCatching { controller.sessionCatalog.delete(initialEphemeralPath) }
+                runCatching { File(initialEphemeralPath).delete() }
             }
             runCatching { terminal.close() }
         }
@@ -366,7 +371,8 @@ object ReplRunner {
                 if (target) {
                     controller.superOrchestrator.ensureStarted()
                 } else if (sessionId == null) {
-                    val fresh = controller.runtimeHost.newSessionInDirectory(workDir.absolutePath)
+                    val fresh = resolvedBot.workspace?.id?.let { controller.runtimeHost.openBotSession(it) }
+                        ?: controller.runtimeHost.openAdhocDirectorySession(workDir)
                     onSwitchSession(fresh, resolvedBot)
                 }
                 onSwitchSuper(target)
@@ -388,7 +394,7 @@ object ReplRunner {
                         err.println("Bot not found: $arg")
                     } else {
                         val nextResolved = controller.botRegistry.resolveForCwd(File(found.cwd))
-                        val nextSession = controller.runtimeHost.newSessionInDirectory(nextResolved.effectiveCwd)
+                        val nextSession = controller.runtimeHost.openBotSession(found.id)
                         onSwitchSuper(false)
                         onSwitchSession(nextSession, nextResolved)
                         out.println("Switched to bot '${found.name}' (${found.cwd}), session ${nextSession.sessionId.take(8)}.")
@@ -397,51 +403,36 @@ object ReplRunner {
                 SlashResult.HANDLED
             }
 
-            "new" -> {
+            "new", "reset" -> {
                 if (superMode) {
                     controller.superOrchestrator.archiveAndResetSuper()
                     out.println("Archived and started a fresh Super thread.")
                 } else {
-                    val nextSession = controller.runtimeHost.newSessionInDirectory(workDir.absolutePath)
+                    val nextSession = resolvedBot.workspace?.id?.let {
+                        controller.runtimeHost.archiveAndResetBot(it)
+                    } ?: controller.runtimeHost.openAdhocDirectorySession(workDir)
                     resolvedBot.workspace?.defaultModel?.let { m ->
                         controller.runtimeHost.setSessionModel(nextSession.sessionId, m.providerId, m.modelId, m.thinkingLevel)
                     }
                     onSwitchSession(nextSession, resolvedBot)
-                    out.println("New session: ${nextSession.sessionId.take(8)} (${workDir.absolutePath})")
+                    out.println("Reset conversation: ${nextSession.sessionId.take(8)} (${nextSession.cwd})")
                 }
                 SlashResult.HANDLED
             }
 
-            "sessions" -> {
-                val list = controller.sessionCatalog.list(workDir.absolutePath)
-                    .filter { !it.archived }
-                    .sortedByDescending { it.updatedAt }
-                    .take(12)
-                if (list.isEmpty()) {
-                    out.println("No saved sessions for ${workDir.absolutePath}.")
+            "archives", "sessions" -> {
+                val bot = resolvedBot.workspace
+                if (bot == null) {
+                    out.println("No registered Bot selected.")
                 } else {
-                    list.forEach { s ->
-                        val active = if (s.id == sessionId) "*" else " "
-                        out.println("  $active ${s.id.take(8)} · ${s.title.ifBlank { "(untitled)" }}")
-                    }
-                }
-                SlashResult.HANDLED
-            }
-
-            "resume" -> {
-                if (arg.isBlank()) {
-                    err.println("Usage: /resume <session-id-prefix>")
-                } else {
-                    val match = controller.sessionCatalog.listAllExisting()
-                        .firstOrNull { it.id == arg || it.id.startsWith(arg) }
-                    if (match == null) {
-                        err.println("Session not found: $arg")
+                    val list = controller.runtimeHost.archivedBotSessions(bot.id).take(15)
+                    if (list.isEmpty()) {
+                        out.println("No archived sessions for bot '${bot.name}'.")
                     } else {
-                        val openedSession = controller.runtimeHost.openSession(match.filePath, match.cwd.ifBlank { workDir.absolutePath })
-                        val nextBot = controller.botRegistry.resolveForCwd(File(openedSession.cwd))
-                        onSwitchSuper(false)
-                        onSwitchSession(openedSession, nextBot)
-                        out.println("Resumed session ${openedSession.sessionId.take(8)} (${openedSession.cwd}).")
+                        list.forEach { a ->
+                            val preview = a.preview.take(60).ifBlank { "(empty)" }
+                            out.println("  ${a.archiveId} · ${a.messageCount} msgs · $preview")
+                        }
                     }
                 }
                 SlashResult.HANDLED
@@ -551,7 +542,7 @@ object ReplRunner {
         }
         val relay = controller.relayStore.read()
         val location = resolved.workspace?.let { "Bot: ${it.name} (${it.cwd})" }
-            ?: "Directory: ${resolved.effectiveCwd} (temporary; run `${AppBrand.CLI_NAME} bot add .` to register)"
+            ?: "Directory: ${resolved.effectiveCwd} (ad-hoc)"
         out.println("${AppBrand.CLI_NAME} ${AppBrand.VERSION} · ${if (superMode) "Super" else "Bot"} mode")
         out.println("  $location")
         out.println("  Model: ${model.providerId}/${model.modelId} · Thinking: ${model.thinkingLevel.name.lowercase()}")
@@ -575,10 +566,9 @@ object ReplRunner {
               /model [provider/id]   Show or change current model
               /think <level>         Set thinking level (off|low|medium|high|xhigh|max)
               /super [on|off]        Toggle Super coordinator mode
-              /bot [name|id|dir]     Show or switch registered Bot workspace
-              /new                   Start a fresh session
-              /sessions              List recent sessions in current directory
-              /resume <id-prefix>    Resume a previous session
+              /bot [name|id]         Show or switch registered Bot
+              /reset                 Archive current conversation and start fresh
+              /archives              List read-only archived conversations for current Bot
               /steer <message>       Redirect an active turn
               /followup <message>    Queue a follow-up prompt after the active turn
               /compact               Compact current conversation context

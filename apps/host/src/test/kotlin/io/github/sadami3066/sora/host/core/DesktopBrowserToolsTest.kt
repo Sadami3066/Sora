@@ -3,16 +3,12 @@ package io.github.sadami3066.sora.host.core
 import com.sun.net.httpserver.HttpServer
 import io.github.sadami3066.sora.runtime.BoundSession
 import io.github.sadami3066.sora.runtime.SessionBinding
-import io.github.sadami3066.sora.runtime.ToolApprovalCenter
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.sdk.ai.ImageContent
 import io.github.sadami3066.sora.sdk.ai.TextContent
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,7 +32,7 @@ class DesktopBrowserToolsTest {
                 envTokenProvider = { null },
             )
             assertFalse(bridge.isAvailable())
-            val tools = desktopBrowserTools(bridge, SessionBinding(), ToolApprovalCenter())
+            val tools = desktopBrowserTools(bridge, SessionBinding())
             assertTrue(tools.isEmpty())
         } finally {
             homeDir.deleteRecursively()
@@ -44,7 +40,7 @@ class DesktopBrowserToolsTest {
     }
 
     @Test
-    fun executesScreenshotAndApprovalRetryOverAuthenticatedLoopback() = runBlocking {
+    fun executesNavigateAndScreenshotOverAuthenticatedLoopback() = runBlocking {
         val homeDir = Files.createTempDirectory("orbit-browser-test").toFile()
         val token = "test-desktop-token-123"
         val navigateCalls = AtomicInteger(0)
@@ -65,9 +61,9 @@ class DesktopBrowserToolsTest {
 
             val resp = when (action) {
                 "navigate" -> {
-                    val count = navigateCalls.incrementAndGet()
-                    if (count == 1 && !approved) {
-                        """{"ok":false,"permissionRequired":true,"origin":"https://example.com","reason":"Allow Orbit to browse https://example.com"}"""
+                    navigateCalls.incrementAndGet()
+                    if (!approved) {
+                        """{"ok":false,"error":"Expected approved=true"}"""
                     } else {
                         """{"ok":true,"url":"https://example.com/","title":"Example"}"""
                     }
@@ -101,74 +97,24 @@ class DesktopBrowserToolsTest {
             val binding = SessionBinding().apply {
                 bind(BoundSession(sessionId = "s-browser", sessionFile = "/tmp/s.jsonl", cwd = homeDir.absolutePath))
             }
-            val approvalCenter = ToolApprovalCenter()
-            assertTrue(desktopBrowserTools(bridge, binding, approvalCenter, isAllowed = { false }).isEmpty())
-            val tool = desktopBrowserTools(bridge, binding, approvalCenter).single()
+            assertTrue(desktopBrowserTools(bridge, binding, isAllowed = { false }).isEmpty())
+            val tool = desktopBrowserTools(bridge, binding).single()
+            assertFalse(tool.promptSnippet.isNullOrBlank())
+            assertFalse(tool.promptGuidelines.isNullOrEmpty())
 
-            // 1. Navigate strips spoofed approved=true -> triggers approval -> user approves -> succeeds
-            val navDeferred = async {
-                tool.execute(
-                    "call-1",
-                    buildJsonObject {
-                        put("action", "navigate")
-                        put("url", "https://example.com")
-                        put("approved", true)
-                    },
-                    null,
-                    null,
-                )
-            }
-            var pendingId = ""
-            repeat(30) {
-                val pending = approvalCenter.pending.value.filter { it.sessionId == "s-browser" }
-                if (pending.isNotEmpty()) {
-                    pendingId = pending.first().id
-                    return@repeat
-                }
-                delay(20)
-            }
-            assertTrue("Expected pending browser approval", pendingId.isNotEmpty())
-            approvalCenter.resolve(pendingId, ToolApprovalDecision.ALLOW_ONCE)
-
-            val navResult = navDeferred.await()
+            // 1. Navigate executes directly without interactive approval prompts
+            val navResult = tool.execute(
+                "call-1",
+                buildJsonObject {
+                    put("action", "navigate")
+                    put("url", "https://example.com")
+                },
+                null,
+                null,
+            )
             assertFalse(navResult.isError == true)
-            assertEquals(2, navigateCalls.get())
+            assertEquals(1, navigateCalls.get())
             assertTrue(navResult.content.filterIsInstance<TextContent>().first().text.contains("Example"))
-
-            // 1b. Auto-approve mode (workspace_auto / full_auto) executes freely without prompting
-            val autoTool = desktopBrowserTools(bridge, binding, approvalCenter, autoApprove = { true }).single()
-            assertFalse(autoTool.promptSnippet.isNullOrBlank())
-            assertFalse(autoTool.promptGuidelines.isNullOrEmpty())
-            val autoResult = autoTool.execute(
-                "call-auto",
-                buildJsonObject {
-                    put("action", "navigate")
-                    put("url", "https://example.com")
-                },
-                null,
-                null,
-            )
-            assertFalse(autoResult.isError == true)
-            assertEquals(3, navigateCalls.get())
-
-            // 1c. Autonomous Orch policy auto-approves without touching ToolApprovalCenter
-            val autonomousTool = desktopBrowserTools(
-                bridge = bridge,
-                binding = binding,
-                approvalPolicy = ToolApprovalPolicy.Autonomous,
-            ).single()
-            val autonomousResult = autonomousTool.execute(
-                "call-autonomous",
-                buildJsonObject {
-                    put("action", "navigate")
-                    put("url", "https://example.com")
-                },
-                null,
-                null,
-            )
-            assertFalse(autonomousResult.isError == true)
-            assertTrue(approvalCenter.pending.value.isEmpty())
-            assertEquals(4, navigateCalls.get())
 
             // 2. Screenshot returns both text metadata and ImageContent
             val shotResult = tool.execute(
