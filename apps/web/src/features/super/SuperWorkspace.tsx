@@ -634,6 +634,7 @@ export function SuperWorkspace({
             compactProcess={compactProcess}
             dark={dark}
             canRetry={false}
+            assistantAvatar={{ name: "Sora", isSora: true }}
             onQuote={handleQuote}
             onRetry={handleRetry}
             onAnswerQuestion={handleAnswerQuestion}

@@ -725,6 +725,12 @@ export function ChatWorkspace({
             dark={dark}
             canRetry={false}
             canRewind={false}
+            assistantAvatar={{
+              name: activeBot.name,
+              avatar: activeBot.avatar,
+              isHome: activeBot.isHome,
+              isRemote: activeBot.isRemote,
+            }}
             onQuote={handleQuote}
             onRetry={() => {}}
             onAnswerQuestion={handleAnswerQuestion}
@@ -786,6 +792,12 @@ export function ChatWorkspace({
             compactProcess={hostSettings?.processDetail === "compact"}
             dark={dark}
             canRetry={!remoteOffline}
+            assistantAvatar={{
+              name: activeBot.name,
+              avatar: activeBot.avatar,
+              isHome: activeBot.isHome,
+              isRemote: activeBot.isRemote,
+            }}
             canRewind={
               Boolean(activeSessionId) &&
               (!activeBot.isRemote ||
