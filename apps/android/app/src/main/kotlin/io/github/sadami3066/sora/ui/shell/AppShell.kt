@@ -37,7 +37,9 @@ import io.github.sadami3066.sora.data.ProfileAvatarStore
 import io.github.sadami3066.sora.data.SORA_CHAT_TARGET
 import io.github.sadami3066.sora.data.SharePayload
 import io.github.sadami3066.sora.data.UiPreferences
+import io.github.sadami3066.sora.data.activeGroupIdFromTarget
 import io.github.sadami3066.sora.data.exportShareIntent
+import io.github.sadami3066.sora.data.groupChatTarget
 import io.github.sadami3066.sora.data.normalizeCompactionTriggerPercent
 import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.data.relay.RemoteCallCodes
@@ -75,6 +77,7 @@ import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.rememberAvatarBitmap
 import io.github.sadami3066.sora.ui.common.shareChooser
+import io.github.sadami3066.sora.ui.groups.GroupChatScreen
 import io.github.sadami3066.sora.ui.navigation.AnimatedScreenHost
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppRouteContent
@@ -204,7 +207,6 @@ internal fun AppShell(
     val groups by remember(groupCoordinator) {
         groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
     }.collectAsStateWithLifecycle()
-    var returnToGroupId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(remoteBots) { chatViewModel.refreshWorkspaces() }
     val updateUi by graph.updateManager.ui.collectAsStateWithLifecycle()
     val appLanguage = remember(context) { LanguagePreferences(context).read() }
@@ -258,14 +260,16 @@ internal fun AppShell(
         PluginUiBridge.consumeClosePage()
     }
     val uiPreferences by graph.appPreferences.preferences.collectAsStateWithLifecycle(initialValue = UiPreferences())
-    var optimisticIsSora by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(uiPreferences.isSoraActive) {
-        if (optimisticIsSora == uiPreferences.isSoraActive) {
-            optimisticIsSora = null
+    var optimisticChatTarget by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(uiPreferences.activeChatTarget) {
+        if (optimisticChatTarget == uiPreferences.activeChatTarget) {
+            optimisticChatTarget = null
         }
     }
-    val isSoraActive = optimisticIsSora ?: uiPreferences.isSoraActive
-    var mountedIsSora by remember { mutableStateOf(isSoraActive) }
+    val effectiveChatTarget = optimisticChatTarget ?: uiPreferences.activeChatTarget
+    val isSoraActive = effectiveChatTarget == SORA_CHAT_TARGET
+    val activeGroupId = activeGroupIdFromTarget(effectiveChatTarget)
+    var mountedRootTarget by remember { mutableStateOf(effectiveChatTarget) }
     val superDir = remember(graph.agentDir) { File(graph.agentDir, "super") }
     val superRouterWorkspace = remember(superDir) { File(superDir, "router/workspace") }
     val shellConversationStrings = rememberShellConversationStrings()
@@ -293,12 +297,14 @@ internal fun AppShell(
             runCatching { graph.superRuntime.ensureStarted() }
         }
     }
-    LaunchedEffect(isSoraActive) {
-        if (mountedIsSora != isSoraActive) {
+    LaunchedEffect(effectiveChatTarget) {
+        if (mountedRootTarget != effectiveChatTarget) {
             if (drawerOpen) delay(180)
-            mountedIsSora = isSoraActive
+            mountedRootTarget = effectiveChatTarget
         }
     }
+    val mountedIsSora = mountedRootTarget == SORA_CHAT_TARGET
+    val mountedGroupId = activeGroupIdFromTarget(mountedRootTarget)
     val superUiState by superChatViewModel.state.collectAsStateWithLifecycle()
     val activeDispatches by graph.superRuntime.activeDispatches.collectAsStateWithLifecycle()
     val superBlueprints by graph.superRuntime.blueprints.collectAsStateWithLifecycle()
@@ -667,18 +673,16 @@ internal fun AppShell(
 
     fun selectSora() {
         drawerOpen = false
-        returnToGroupId = null
-        optimisticIsSora = true
+        optimisticChatTarget = SORA_CHAT_TARGET
         scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(SORA_CHAT_TARGET) }
         if (navigator.current != AppDestination.Chat) {
             navigator.reset(AppDestination.Chat)
         }
     }
 
-    fun selectBot(botId: String, fromGroupId: String? = null) {
+    fun selectBot(botId: String) {
         drawerOpen = false
-        returnToGroupId = fromGroupId
-        optimisticIsSora = false
+        optimisticChatTarget = botId
         scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(botId) }
         chatViewModel.closeArchive()
         chatViewModel.selectBot(botId)
@@ -687,8 +691,21 @@ internal fun AppShell(
         }
     }
 
+    fun selectGroup(groupId: String) {
+        drawerOpen = false
+        val target = groupChatTarget(groupId)
+        optimisticChatTarget = target
+        scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(target) }
+        if (navigator.current != AppDestination.Chat) {
+            navigator.reset(AppDestination.Chat)
+        }
+    }
+
     fun openBotFromGroup(botId: String, groupId: String) {
-        selectBot(botId, fromGroupId = groupId)
+        drawerOpen = false
+        chatViewModel.closeArchive()
+        chatViewModel.selectBot(botId)
+        navigator.push(AppDestination.GroupMemberChat(groupId = groupId, botId = botId))
     }
 
     fun openDispatchedBot(botId: String, deviceId: String) {
@@ -911,7 +928,7 @@ internal fun AppShell(
             superChatViewModel.onInputChange(appResources.getString(R.string.super_miniapp_create_prompt))
             navigator.reset(AppDestination.Chat)
         } else {
-            optimisticIsSora = false
+            optimisticChatTarget = AgentRuntimeHost.HOME_ID
             scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(AgentRuntimeHost.HOME_ID) }
             chatViewModel.closeArchive()
             chatViewModel.selectBot(AgentRuntimeHost.HOME_ID, MINIAPP_SKILL_COMMAND)
@@ -971,144 +988,102 @@ internal fun AppShell(
             val runningJobCount = remember(activeJobs) {
                 activeJobs.count { it.status == JobStatus.RUNNING }
             }
-            AnimatedScreenHost(
-                navigator = navigator,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val p = if (motionEnabled) drawerController.progress.coerceIn(0f, 1f) else 0f
-                        val scale = 1f - 0.035f * p
-                        scaleX = scale
-                        scaleY = scale
-                        if (p > 0.001f) {
-                            clip = true
-                            shape = drawerParallaxShape
+            @Composable
+            fun RenderBotChat(frozen: Boolean, onBack: (() -> Unit)?) {
+                val frozenState = rememberFrozenChatState(state, frozen)
+                val remoteWs = activeRemote
+                val effectiveProviders = if (remoteWs != null) {
+                    remoteModelsSnapshot?.providers.orEmpty()
+                } else {
+                    configuredProviderList
+                }
+                val canControlRemoteModel = activeWorkspace != null && activeWorkspace.id in remoteControlsWorkspaceIds
+                val remoteFilesVisible = activeWorkspace != null && activeWorkspace.id in remoteFilesWorkspaceIds
+                val reloadVisible = remoteWs == null || canControlRemoteModel
+                val remotePresentContext = rememberRemotePresentContext(
+                    deviceId = remoteWs?.deviceId,
+                    deviceName = remoteWs?.deviceName.orEmpty(),
+                    botId = remoteWs?.botId,
+                    attachmentRoot = attachmentRoot,
+                    isRemoteOnline = remoteWs?.online == true,
+                    relayState = relayState,
+                    remoteTransport = graph.remoteTransport,
+                    remoteArtifactClient = graph.remoteArtifactClient,
+                )
+                val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
+                val effectiveState = remember(
+                    frozenState,
+                    configuredProviders,
+                    remoteWs,
+                    remoteModelsSnapshot,
+                    remoteCurrentModel,
+                    remoteCurrentThinking,
+                    remoteReloading,
+                ) {
+                    if (remoteWs != null) {
+                        val snapshotProviders = remoteModelsSnapshot?.providers
+                        if (snapshotProviders != null && snapshotProviders.isEmpty()) {
+                            frozenState.copy(
+                                configured = false,
+                                providerId = "",
+                                modelId = "",
+                                modelLabel = "",
+                                models = emptyList(),
+                                thinkingLevel = ThinkingLevel.OFF,
+                                reloading = frozenState.reloading || remoteReloading,
+                            )
                         } else {
-                            clip = false
-                        }
-                    }
-                    .drawerOpenSwipeGesture(
-                        enabled = canSwipeOpenDrawer,
-                        controller = drawerController,
-                    ),
-                predictiveBackEnabled = !drawerOpen,
-                base = { baseFrozen ->
-                    val frozenState = rememberFrozenChatState(state, baseFrozen)
-                    val remoteWs = activeRemote
-                    val effectiveProviders = if (remoteWs != null) {
-                        remoteModelsSnapshot?.providers.orEmpty()
-                    } else {
-                        configuredProviderList
-                    }
-                    val canControlRemoteModel = activeWorkspace != null && activeWorkspace.id in remoteControlsWorkspaceIds
-                    val remoteFilesVisible = activeWorkspace != null && activeWorkspace.id in remoteFilesWorkspaceIds
-                    val reloadVisible = remoteWs == null || canControlRemoteModel
-                    val remotePresentContext = rememberRemotePresentContext(
-                        deviceId = remoteWs?.deviceId,
-                        deviceName = remoteWs?.deviceName.orEmpty(),
-                        botId = remoteWs?.botId,
-                        attachmentRoot = attachmentRoot,
-                        isRemoteOnline = remoteWs?.online == true,
-                        relayState = relayState,
-                        remoteTransport = graph.remoteTransport,
-                        remoteArtifactClient = graph.remoteArtifactClient,
-                    )
-                    val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
-                    val effectiveState = remember(
-                        frozenState,
-                        configuredProviders,
-                        remoteWs,
-                        remoteModelsSnapshot,
-                        remoteCurrentModel,
-                        remoteCurrentThinking,
-                        remoteReloading,
-                    ) {
-                        if (remoteWs != null) {
-                            val snapshotProviders = remoteModelsSnapshot?.providers
-                            if (snapshotProviders != null && snapshotProviders.isEmpty()) {
-                                frozenState.copy(
-                                    configured = false,
-                                    providerId = "",
-                                    modelId = "",
-                                    modelLabel = "",
-                                    models = emptyList(),
-                                    thinkingLevel = ThinkingLevel.OFF,
-                                    reloading = frozenState.reloading || remoteReloading,
-                                )
-                            } else {
-                                val availableProviderIds = snapshotProviders?.mapTo(HashSet()) { it.id }
-                                val validCurrent = remoteCurrentModel?.takeIf { ref ->
-                                    availableProviderIds == null || ref.providerId in availableProviderIds
-                                }
-                                val validSnapCurrent = remoteModelsSnapshot?.currentModel?.takeIf { ref ->
-                                    availableProviderIds == null || ref.providerId in availableProviderIds
-                                }
-                                val fallbackModel = remoteModelsSnapshot?.models?.firstOrNull()
-                                val resolvedModelRef = validCurrent ?: validSnapCurrent
-                                val selectedProviderId = resolvedModelRef?.providerId
-                                    ?: fallbackModel?.providerId
-                                    ?: snapshotProviders?.firstOrNull()?.id.orEmpty()
-                                val filteredModels = remoteModelsSnapshot?.models
-                                    ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
-                                    .orEmpty()
-                                    .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
-                                val selectedModelId = resolvedModelRef?.modelId
-                                    ?: fallbackModel?.id.orEmpty()
-                                val selectedModelLabel = resolvedModelRef?.name?.takeIf { it.isNotBlank() }
-                                    ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
-                                    ?: fallbackModel?.displayName
-                                    ?: selectedModelId
-                                frozenState.copy(
-                                    configured = snapshotProviders == null || snapshotProviders.isNotEmpty(),
-                                    providerId = selectedProviderId,
-                                    modelId = selectedModelId,
-                                    modelLabel = selectedModelLabel,
-                                    models = filteredModels,
-                                    thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
-                                    reloading = frozenState.reloading || remoteReloading,
-                                )
+                            val availableProviderIds = snapshotProviders?.mapTo(HashSet()) { it.id }
+                            val validCurrent = remoteCurrentModel?.takeIf { ref ->
+                                availableProviderIds == null || ref.providerId in availableProviderIds
                             }
-                        } else {
-                            frozenState.copy(configured = frozenState.providerId in configuredProviders)
+                            val validSnapCurrent = remoteModelsSnapshot?.currentModel?.takeIf { ref ->
+                                availableProviderIds == null || ref.providerId in availableProviderIds
+                            }
+                            val fallbackModel = remoteModelsSnapshot?.models?.firstOrNull()
+                            val resolvedModelRef = validCurrent ?: validSnapCurrent
+                            val selectedProviderId = resolvedModelRef?.providerId
+                                ?: fallbackModel?.providerId
+                                ?: snapshotProviders?.firstOrNull()?.id.orEmpty()
+                            val filteredModels = remoteModelsSnapshot?.models
+                                ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
+                                .orEmpty()
+                                .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
+                            val selectedModelId = resolvedModelRef?.modelId
+                                ?: fallbackModel?.id.orEmpty()
+                            val selectedModelLabel = resolvedModelRef?.name?.takeIf { it.isNotBlank() }
+                                ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
+                                ?: fallbackModel?.displayName
+                                ?: selectedModelId
+                            frozenState.copy(
+                                configured = snapshotProviders == null || snapshotProviders.isNotEmpty(),
+                                providerId = selectedProviderId,
+                                modelId = selectedModelId,
+                                modelLabel = selectedModelLabel,
+                                models = filteredModels,
+                                thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
+                                reloading = frozenState.reloading || remoteReloading,
+                            )
                         }
-                    }
-                    if (mountedIsSora) {
-                        SuperChatScreen(
-                            viewModel = superChatViewModel,
-                            attachmentStore = graph.attachmentStore,
-                            superDir = superDir,
-                            attachmentRoot = superRouterWorkspace,
-                            configuredProviders = configuredProviderList,
-                            nickname = nickname,
-                            processDetail = uiPreferences.processDetail,
-                            chatFontScale = uiPreferences.chatFontScale,
-                            voiceLanguage = appLanguage,
-                            onOpenDrawer = { drawerOpen = true },
-                            onOpenTeam = { navigator.push(AppDestination.SuperTeam) },
-                            onOpenSettings = { navigator.push(AppDestination.SuperSettings) },
-                            onOpenBot = ::openDispatchedBot,
-                            onManageProviders = ::openProviders,
-                            onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
-                            onOpenPluginPage = { pluginId, pageId ->
-                                navigator.push(AppDestination.PluginPage(pluginId, pageId))
-                            },
-                            compactionTriggerPercent = effectiveCompactionPercent,
-                        )
                     } else {
-                        ChatScreen(
-                            state = effectiveState,
-                            nickname = nickname,
-                            avatar = avatarBitmap,
-                            providers = effectiveProviders,
-                            attachmentRoot = attachmentRoot,
-                            canControlRemoteModel = canControlRemoteModel,
-                            remoteFilesVisible = remoteFilesVisible,
-                            reloadVisible = reloadVisible,
-                            remoteModelsLoading = remoteModelsLoading,
-                            remoteThinkingLevels = remoteModelsSnapshot?.thinkingLevels.orEmpty(),
-                            remotePresentContext = remotePresentContext,
-                            localDeviceName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }.orEmpty(),
-                            actions = ChatScreenActions(
+                        frozenState.copy(configured = frozenState.providerId in configuredProviders)
+                    }
+                }
+                ChatScreen(
+                    state = effectiveState,
+                    nickname = nickname,
+                    avatar = avatarBitmap,
+                    providers = effectiveProviders,
+                    attachmentRoot = attachmentRoot,
+                    canControlRemoteModel = canControlRemoteModel,
+                    remoteFilesVisible = remoteFilesVisible,
+                    reloadVisible = reloadVisible,
+                    remoteModelsLoading = remoteModelsLoading,
+                    remoteThinkingLevels = remoteModelsSnapshot?.thinkingLevels.orEmpty(),
+                    remotePresentContext = remotePresentContext,
+                    localDeviceName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }.orEmpty(),
+                    onBack = onBack,
+                    actions = ChatScreenActions(
                                 onInputChange = chatViewModel::onInputChange,
                                 onSend = ::submitChatInput,
                                 onStop = chatViewModel::stop,
@@ -1613,26 +1588,87 @@ internal fun AppShell(
                                 memoryExcluded = false,
                                 memoryToggleVisible = false,
                             ),
-                            scrollAnchorFor = chatViewModel::scrollAnchorFor,
+                    scrollAnchorFor = chatViewModel::scrollAnchorFor,
+                    processDetail = uiPreferences.processDetail,
+                    chatFontScale = uiPreferences.chatFontScale,
+                    voiceLanguage = appLanguage,
+                )
+            }
+            AnimatedScreenHost(
+                navigator = navigator,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = if (motionEnabled) drawerController.progress.coerceIn(0f, 1f) else 0f
+                        val scale = 1f - 0.035f * p
+                        scaleX = scale
+                        scaleY = scale
+                        if (p > 0.001f) {
+                            clip = true
+                            shape = drawerParallaxShape
+                        } else {
+                            clip = false
+                        }
+                    }
+                    .drawerOpenSwipeGesture(
+                        enabled = canSwipeOpenDrawer,
+                        controller = drawerController,
+                    ),
+                predictiveBackEnabled = !drawerOpen,
+                base = { baseFrozen ->
+                    if (mountedIsSora) {
+                        val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
+                        SuperChatScreen(
+                            viewModel = superChatViewModel,
+                            attachmentStore = graph.attachmentStore,
+                            superDir = superDir,
+                            attachmentRoot = superRouterWorkspace,
+                            configuredProviders = configuredProviderList,
+                            nickname = nickname,
                             processDetail = uiPreferences.processDetail,
                             chatFontScale = uiPreferences.chatFontScale,
                             voiceLanguage = appLanguage,
-                            returnToGroupName = returnToGroupId?.let { gid ->
-                                val group = groups.firstOrNull { it.id == gid }
-                                val ws = activeWorkspace
-                                val selfDevId = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-                                if (group != null && ws != null) {
-                                    val ref = io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace(ws, selfDevId)
-                                    if (ref in group.memberBotRefs) group.name else null
-                                } else {
-                                    null
-                                }
+                            onOpenDrawer = { drawerOpen = true },
+                            onOpenTeam = { navigator.push(AppDestination.SuperTeam) },
+                            onOpenSettings = { navigator.push(AppDestination.SuperSettings) },
+                            onOpenBot = ::openDispatchedBot,
+                            onManageProviders = ::openProviders,
+                            onOpenMiniapp = { id -> navigator.push(AppDestination.MiniappDetail(id)) },
+                            onOpenPluginPage = { pluginId, pageId ->
+                                navigator.push(AppDestination.PluginPage(pluginId, pageId))
                             },
-                            onReturnToGroup = returnToGroupId?.let { gid ->
-                                { navigator.push(AppDestination.GroupChat(gid)) }
-                            },
+                            compactionTriggerPercent = effectiveCompactionPercent,
                         )
+                    } else if (mountedGroupId != null) {
+                        val selfDevId = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                            ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                        val localDevName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
+                            ?: android.os.Build.MODEL.orEmpty()
+                        val currentGroup = groups.firstOrNull { it.id == mountedGroupId }
+                        GroupChatScreen(
+                            group = currentGroup,
+                            coordinator = groupCoordinator,
+                            workspaces = state.workspaces,
+                            selfDeviceId = selfDevId,
+                            localDeviceName = localDevName,
+                            relayState = relayState,
+                            remoteTransport = graph.remoteTransport,
+                            remoteArtifactClient = graph.remoteArtifactClient,
+                            onOpenMemberBot = ::openBotFromGroup,
+                            onOpenWorkingDir = { devId, path ->
+                                navigator.push(
+                                    AppDestination.Files(
+                                        rootPath = path,
+                                        deviceId = devId.takeIf { it.isNotBlank() && it != selfDevId && it != "local" },
+                                    ),
+                                )
+                            },
+                            onOpenSettings = { gid -> navigator.push(AppDestination.GroupSettings(gid)) },
+                            onOpenFile = openWorkspaceFile,
+                            onOpenDrawer = { drawerOpen = true },
+                        )
+                    } else {
+                        RenderBotChat(frozen = baseFrozen, onBack = null)
                     }
                 },
             ) { destination ->
@@ -1640,54 +1676,66 @@ internal fun AppShell(
                     ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
                 val localDeviceNameNow = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
                     ?: android.os.Build.MODEL.orEmpty()
-                AppRouteContent(
-                    destination = destination,
-                    host = AppRouteHost(
-                        navigator = navigator,
-                        dependencies = graph,
-                        scope = scope,
-                        chatViewModel = chatViewModel,
-                        chat = ChatRouteData(
-                            conversationId = state.conversationId,
-                            currentWorkspaceId = state.currentWorkspaceId,
-                            workspaces = state.workspaces,
+                if (destination is AppDestination.GroupMemberChat) {
+                    LaunchedEffect(destination.botId) {
+                        if (state.currentWorkspaceId != destination.botId) {
+                            chatViewModel.closeArchive()
+                            chatViewModel.selectBot(destination.botId)
+                        }
+                    }
+                    RenderBotChat(frozen = false, onBack = ::back)
+                } else {
+                    AppRouteContent(
+                        destination = destination,
+                        host = AppRouteHost(
+                            navigator = navigator,
+                            dependencies = graph,
+                            scope = scope,
+                            chatViewModel = chatViewModel,
+                            chat = ChatRouteData(
+                                conversationId = state.conversationId,
+                                currentWorkspaceId = state.currentWorkspaceId,
+                                workspaces = state.workspaces,
+                            ),
+                            ui = ShellRouteUi(
+                                themeLabel = themeState.label,
+                                fontStyle = DdFonts.style,
+                                onFontStyleChange = onFontStyleChange,
+                                nickname = nickname,
+                                avatar = avatarBitmap,
+                                providerName = defaultProvider?.name,
+                                modelLabel = defaultModelLabel,
+                                modelConfig = defaultModelConfig,
+                                configuredProviderIds = configuredProviders,
+                                processDetail = uiPreferences.processDetail,
+                                chatFontScale = uiPreferences.chatFontScale,
+                                voiceLanguage = appLanguage,
+                                isSoraActive = isSoraActive,
+                                compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
+                                conversationStrings = shellConversationStrings,
+                            ),
+                            onOpenChat = ::openChat,
+                            onSelectSora = ::selectSora,
+                            onSelectBot = { botId -> selectBot(botId) },
+                            onOpenMiniappCreate = ::openMiniappCreate,
+                            onOpenFile = openWorkspaceFile,
+                            onOpenAssistantSettings = { navigator.push(AppDestination.AndroidSettings) },
+                            pluginImportUri = pluginImportUri,
+                            onPluginImportHandled = { pluginImportUri = null },
+                            onSelectGroup = ::selectGroup,
+                            onOpenBotFromGroup = ::openBotFromGroup,
+                            selfDeviceId = selfDeviceIdNow,
+                            localDeviceName = localDeviceNameNow,
                         ),
-                        ui = ShellRouteUi(
-                            themeLabel = themeState.label,
-                            fontStyle = DdFonts.style,
-                            onFontStyleChange = onFontStyleChange,
-                            nickname = nickname,
-                            avatar = avatarBitmap,
-                            providerName = defaultProvider?.name,
-                            modelLabel = defaultModelLabel,
-                            modelConfig = defaultModelConfig,
-                            configuredProviderIds = configuredProviders,
-                            processDetail = uiPreferences.processDetail,
-                            chatFontScale = uiPreferences.chatFontScale,
-                            voiceLanguage = appLanguage,
-                            isSoraActive = isSoraActive,
-                            compactionTriggerPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent),
-                            conversationStrings = shellConversationStrings,
-                        ),
-                        onOpenChat = ::openChat,
-                        onSelectSora = ::selectSora,
-                        onSelectBot = { botId -> selectBot(botId) },
-                        onOpenMiniappCreate = ::openMiniappCreate,
-                        onOpenFile = openWorkspaceFile,
-                        onOpenAssistantSettings = { navigator.push(AppDestination.AndroidSettings) },
-                        pluginImportUri = pluginImportUri,
-                        onPluginImportHandled = { pluginImportUri = null },
-                        onOpenBotFromGroup = ::openBotFromGroup,
-                        selfDeviceId = selfDeviceIdNow,
-                        localDeviceName = localDeviceNameNow,
-                    ),
-                )
+                    )
+                }
             }
 
             val selfDeviceIdDrawer = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
                 ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-            val activeGroupId = (navigator.current as? AppDestination.GroupChat)?.groupId
+            val drawerActiveGroupId = activeGroupId
                 ?: (navigator.current as? AppDestination.GroupSettings)?.groupId
+                ?: (navigator.current as? AppDestination.GroupChat)?.groupId
             val drawerState = ShellDrawerState(
                 open = drawerOpen,
                 workspaces = state.workspaces,
@@ -1713,7 +1761,7 @@ internal fun AppShell(
                     ?: android.os.Build.MODEL.orEmpty(),
                 userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
                 groups = groups,
-                activeGroupId = activeGroupId,
+                activeGroupId = drawerActiveGroupId,
                 selfDeviceId = selfDeviceIdDrawer,
             )
             val drawerActions = ShellDrawerActions(
@@ -1727,10 +1775,7 @@ internal fun AppShell(
                 },
                 onOpenDispatchedBot = ::openDispatchedBot,
                 onSelectBot = { botId -> selectBot(botId) },
-                onSelectGroup = { groupId ->
-                    drawerOpen = false
-                    navigator.push(AppDestination.GroupChat(groupId))
-                },
+                onSelectGroup = ::selectGroup,
                 onCreateGroup = {
                     drawerOpen = false
                     navigator.push(AppDestination.GroupCreate)

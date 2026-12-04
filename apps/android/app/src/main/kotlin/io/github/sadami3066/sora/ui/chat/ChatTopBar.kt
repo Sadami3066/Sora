@@ -78,8 +78,7 @@ internal fun ChatTopBar(
     modifier: Modifier = Modifier,
     activeBot: RuntimeWorkspace? = null,
     localDeviceName: String = "",
-    returnToGroupName: String? = null,
-    onReturnToGroup: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
 ) {
     val colors = soraColors()
     var menuOpen by remember { mutableStateOf(false) }
@@ -95,7 +94,17 @@ internal fun ChatTopBar(
                 .fillMaxSize()
                 .padding(horizontal = TopBarEdge),
             leading = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) {
+                    DdIconButton(
+                        icon = DdIcons.ArrowLeft,
+                        onClick = onBack,
+                        contentDescription = stringResource(R.string.group_back),
+                        modifier = Modifier.testTag("assistant_back"),
+                        size = TopBarIconButtonSize,
+                        iconSize = 20.dp,
+                        tint = colors.inkSecondary,
+                    )
+                } else {
                     DdIconButton(
                         icon = DdIcons.Menu,
                         onClick = actions.onMenu,
@@ -105,34 +114,6 @@ internal fun ChatTopBar(
                         iconSize = 20.dp,
                         tint = colors.inkSecondary,
                     )
-                    if (!returnToGroupName.isNullOrBlank() && onReturnToGroup != null) {
-                        DdPressable(
-                            onClick = onReturnToGroup,
-                            shape = CircleShape,
-                            background = colors.accentSoft,
-                            contentDescription = stringResource(R.string.group_back_to_group, returnToGroupName),
-                            modifier = Modifier.padding(start = 2.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                DdIcon(
-                                    icon = DdIcons.ArrowLeft,
-                                    tint = colors.accent,
-                                    size = 13.dp,
-                                )
-                                Text(
-                                    text = returnToGroupName,
-                                    style = DdType.micro.copy(fontSize = 11.5.sp),
-                                    color = colors.accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
                 }
             },
             center = {

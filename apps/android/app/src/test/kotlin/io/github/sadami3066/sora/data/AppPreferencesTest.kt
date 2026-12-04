@@ -47,9 +47,14 @@ class AppPreferencesTest {
     }
 
     @Test
-    fun activeChatTargetDefaultsToHomeAndRecognizesSora() {
+    fun activeChatTargetDefaultsToHomeAndRecognizesSoraAndGroup() {
         assertEquals(DEFAULT_CHAT_TARGET, UiPreferences().activeChatTarget)
         assertFalse(UiPreferences().isSoraActive)
+        assertEquals(null, UiPreferences().activeGroupId)
         assertTrue(UiPreferences(activeChatTarget = SORA_CHAT_TARGET).isSoraActive)
+        assertEquals(
+            "grp-1",
+            UiPreferences(activeChatTarget = groupChatTarget("grp-1")).activeGroupId,
+        )
     }
 }

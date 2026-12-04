@@ -36,6 +36,7 @@ class AppRoutesTest {
         AppDestination.SuperTeam,
         AppDestination.GroupCreate,
         AppDestination.GroupChat("grp-1"),
+        AppDestination.GroupMemberChat("grp-1", "bot-1"),
         AppDestination.GroupSettings("grp-1"),
     )
     private val detailDestinations = allDestinations.filter {
@@ -46,7 +47,7 @@ class AppRoutesTest {
 
     @Test
     fun allRoutesRoundTripThroughRouteKey() {
-        assertEquals(29, allDestinations.size)
+        assertEquals(30, allDestinations.size)
         allDestinations.forEach { assertEquals(it, AppDestination.fromRouteKey(it.routeKey)) }
     }
 

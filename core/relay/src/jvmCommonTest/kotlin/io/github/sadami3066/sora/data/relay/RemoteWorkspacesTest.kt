@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.data.relay
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +61,15 @@ class RemoteWorkspacesTest {
         val workspace = RemoteWorkspaces.workspace(File("/root"), bot.copy(avatar = dataUrl))
 
         assertEquals(dataUrl, workspace.avatar)
+    }
+
+    @Test
+    fun marksRemoteHomeBotCorrectly() {
+        val homeWs = RemoteWorkspaces.workspace(File("/root"), bot.copy(botId = "home", botName = "Sora"))
+        val customWs = RemoteWorkspaces.workspace(File("/root"), bot.copy(botId = "helper", botName = "Helper"))
+
+        assertTrue(homeWs.isHome)
+        assertFalse(customWs.isHome)
     }
 
     @Test

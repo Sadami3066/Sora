@@ -147,7 +147,7 @@ export function GroupCreateView({
               onChange={(e) => setBrief(e.target.value)}
               placeholder={t("group.briefPlaceholder")}
               rows={3}
-              className="w-full resize-y rounded-[9px] px-3 py-2 text-[13px] outline-none"
+              className="min-h-[84px] max-h-[168px] w-full resize-none overflow-y-auto rounded-[9px] px-3 py-2 text-[13px] outline-none"
               style={{
                 background: "var(--pi-surface)",
                 border: "0.5px solid var(--pi-hairline)",

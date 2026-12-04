@@ -223,6 +223,11 @@ sealed interface AppDestination {
         override val depth: Int = 1
     }
 
+    data class GroupMemberChat(val groupId: String, val botId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId$GROUP_MEMBER_INFIX${encodeRoutePath(botId)}"
+        override val depth: Int = 1
+    }
+
     data class GroupSettings(val groupId: String) : AppDestination {
         override val routeKey: String = "$GROUP_PREFIX$groupId$GROUP_SETTINGS_SUFFIX"
         override val depth: Int = 1
@@ -231,6 +236,7 @@ sealed interface AppDestination {
     companion object {
         private const val GROUP_CREATE_ROUTE = "groups/create"
         private const val GROUP_PREFIX = "groups/"
+        private const val GROUP_MEMBER_INFIX = "/members/"
         private const val GROUP_SETTINGS_SUFFIX = "/settings"
         private const val FILES_PREFIX = "files/"
         private const val FILES_DEVICE_QUERY = "?device="
@@ -305,6 +311,18 @@ sealed interface AppDestination {
             routeKey.startsWith(GROUP_PREFIX) && routeKey.endsWith(GROUP_SETTINGS_SUFFIX) -> {
                 val id = routeKey.removePrefix(GROUP_PREFIX).removeSuffix(GROUP_SETTINGS_SUFFIX)
                 GroupSettings(id).takeIf { id.isNotBlank() && '/' !in id }
+            }
+
+            routeKey.startsWith(GROUP_PREFIX) && GROUP_MEMBER_INFIX in routeKey -> {
+                val rest = routeKey.removePrefix(GROUP_PREFIX)
+                val groupId = rest.substringBefore(GROUP_MEMBER_INFIX)
+                val encodedBotId = rest.substringAfter(GROUP_MEMBER_INFIX)
+                val botId = decodeRoutePath(encodedBotId)
+                if (groupId.isNotBlank() && '/' !in groupId && botId != null) {
+                    GroupMemberChat(groupId = groupId, botId = botId)
+                } else {
+                    null
+                }
             }
 
             routeKey.startsWith(GROUP_PREFIX) -> {

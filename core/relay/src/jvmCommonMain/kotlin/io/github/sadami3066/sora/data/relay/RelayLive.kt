@@ -83,7 +83,7 @@ class RelayLive(
     timerService: () -> io.github.sadami3066.sora.runtime.TimerService? = { null },
     resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     resolveGroupWorkingDir: suspend (String) -> String? = { null },
-    onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
     deviceFileHandler: DeviceFileSystemHandler? = null,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)

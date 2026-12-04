@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.data.relay.RelayLiveState
+import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.groups.GroupChatScreen
@@ -290,12 +291,13 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
                 localDeviceFileSystem = dependencies.localDeviceFileSystem,
                 remoteFileClient = dependencies.remoteFileClient,
                 onCreated = { groupId ->
-                    host.navigator.pop()
-                    host.navigator.push(AppDestination.GroupChat(groupId))
+                    host.onSelectGroup(groupId)
                 },
                 onBack = onBack,
             )
         }
+
+        is AppDestination.GroupMemberChat -> Box(Modifier.fillMaxSize())
 
         is AppDestination.GroupChat -> {
             val coordinator = dependencies.groupCoordinator
@@ -343,7 +345,7 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
                 remoteDevices = remoteDevices,
                 localDeviceFileSystem = dependencies.localDeviceFileSystem,
                 remoteFileClient = dependencies.remoteFileClient,
-                onDisbanded = host.onOpenChat,
+                onDisbanded = { host.onSelectBot(AgentRuntimeHost.HOME_ID) },
                 onBack = onBack,
             )
         }

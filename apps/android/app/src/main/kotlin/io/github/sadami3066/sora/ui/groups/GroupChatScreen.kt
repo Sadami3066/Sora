@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,9 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.data.ImageNormalizer
 import io.github.sadami3066.sora.data.guessMime
@@ -63,6 +68,8 @@ import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdPressable
 import io.github.sadami3066.sora.design.DdShapes
+import io.github.sadami3066.sora.design.DdSheet
+import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
@@ -113,7 +120,8 @@ internal fun GroupChatScreen(
     onOpenWorkingDir: ((deviceId: String, path: String) -> Unit)? = null,
     onOpenSettings: (groupId: String) -> Unit,
     onOpenFile: (String) -> Unit,
-    onBack: () -> Unit,
+    onOpenDrawer: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
 ) {
     val colors = soraColors()
     val context = LocalContext.current
@@ -122,11 +130,21 @@ internal fun GroupChatScreen(
     if (group == null) {
         DdPageScaffold(
             topBar = {
-                DdIconButton(
-                    icon = DdIcons.ArrowLeft,
-                    onClick = onBack,
-                    contentDescription = stringResource(R.string.group_back),
-                )
+                if (onOpenDrawer != null) {
+                    DdIconButton(
+                        icon = DdIcons.Menu,
+                        onClick = onOpenDrawer,
+                        contentDescription = stringResource(R.string.assistant_menu),
+                        modifier = Modifier.testTag("group_menu"),
+                        tint = colors.inkSecondary,
+                    )
+                } else {
+                    DdIconButton(
+                        icon = DdIcons.ArrowLeft,
+                        onClick = { onBack?.invoke() },
+                        contentDescription = stringResource(R.string.group_back),
+                    )
+                }
                 Text(
                     text = stringResource(R.string.group_section_title),
                     style = DdType.heading,
@@ -231,6 +249,7 @@ internal fun GroupChatScreen(
     var inputText by remember(group.id) { mutableStateOf("") }
     var pendingImages by remember(group.id) { mutableStateOf<List<GroupMessageImage>>(emptyList()) }
     var sending by remember(group.id) { mutableStateOf(false) }
+    var membersSheetOpen by remember(group.id) { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(4),
@@ -282,11 +301,21 @@ internal fun GroupChatScreen(
 
     DdPageScaffold(
         topBar = {
-            DdIconButton(
-                icon = DdIcons.ArrowLeft,
-                onClick = onBack,
-                contentDescription = stringResource(R.string.group_back),
-            )
+            if (onOpenDrawer != null) {
+                DdIconButton(
+                    icon = DdIcons.Menu,
+                    onClick = onOpenDrawer,
+                    contentDescription = stringResource(R.string.assistant_menu),
+                    modifier = Modifier.testTag("group_menu"),
+                    tint = colors.inkSecondary,
+                )
+            } else {
+                DdIconButton(
+                    icon = DdIcons.ArrowLeft,
+                    onClick = { onBack?.invoke() },
+                    contentDescription = stringResource(R.string.group_back),
+                )
+            }
             Row(
                 modifier = Modifier.weight(1f).padding(start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -310,21 +339,31 @@ internal fun GroupChatScreen(
                 }
             }
             if (memberWorkspaces.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                val stacked = memberWorkspaces.take(3)
+                val clusterWidth = (24 + (stacked.size - 1) * 16).dp
+                DdPressable(
+                    onClick = { membersSheetOpen = true },
+                    shape = CircleShape,
+                    contentDescription = stringResource(R.string.group_members),
+                    modifier = Modifier.padding(end = 4.dp),
                 ) {
-                    memberWorkspaces.take(4).forEach { ws ->
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onOpenMemberBot(ws.id, group.id) }
-                                .padding(2.dp),
-                        ) {
-                            BotAvatar(workspace = ws, size = 24.dp)
+                    Box(
+                        modifier = Modifier
+                            .width(clusterWidth)
+                            .height(26.dp)
+                            .padding(vertical = 1.dp),
+                    ) {
+                        stacked.forEachIndexed { index, ws ->
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = (index * 16).dp)
+                                    .zIndex((stacked.size - index).toFloat())
+                                    .size(24.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.5.dp, colors.paper, RoundedCornerShape(8.dp)),
+                            ) {
+                                BotAvatar(workspace = ws, size = 24.dp)
+                            }
                         }
                     }
                 }
@@ -560,6 +599,81 @@ internal fun GroupChatScreen(
             }
         }
     }
+
+    if (membersSheetOpen) {
+        DdSheet(onDismiss = { membersSheetOpen = false }) {
+            DdSheetHeader(
+                title = stringResource(R.string.group_members),
+                onClose = { membersSheetOpen = false },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = DdSpacing.Lg, vertical = DdSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (memberWorkspaces.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.group_empty_members),
+                        style = DdType.bodySmall,
+                        color = colors.inkTertiary,
+                        modifier = Modifier.padding(horizontal = DdSpacing.Sm, vertical = DdSpacing.Md),
+                    )
+                } else {
+                    memberWorkspaces.forEach { ws ->
+                        val remote = ws.remote
+                        val online = remote == null || (relayState == RelayLiveState.Online && remote.online)
+                        val devLabel = remote?.deviceName?.takeIf { it.isNotBlank() }
+                            ?: remote?.deviceId
+                            ?: localDeviceName.ifBlank { stringResource(R.string.workspace_device_local) }
+                        DdPressable(
+                            onClick = {
+                                membersSheetOpen = false
+                                onOpenMemberBot(ws.id, group.id)
+                            },
+                            shape = DdShapes.Medium,
+                            background = colors.wash.copy(alpha = 0.65f),
+                            contentDescription = ws.name,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BotAvatar(workspace = ws, size = 34.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = ws.name,
+                                        style = DdType.label.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = devLabel,
+                                        style = DdType.micro,
+                                        color = colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (online) Color(0xFF22C55E) else Color(0xFFEF4444)),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(DdSpacing.Lg))
+            }
+        }
+    }
 }
 
 @Composable
@@ -584,12 +698,19 @@ private fun GroupFeedMessageItem(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            val userBubbleShape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomEnd = 4.dp,
+                bottomStart = 18.dp,
+            )
             Column(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.accentSoft)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .clip(userBubbleShape)
+                    .background(colors.userBubble)
+                    .border(0.75.dp, colors.userBubbleBorder, userBubbleShape)
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (message.isBroadcast) {
@@ -597,6 +718,10 @@ private fun GroupFeedMessageItem(
                         text = stringResource(R.string.group_broadcast_tag),
                         style = DdType.micro,
                         color = colors.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.accentSoft)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 } else if (message.targetBotRefs.isNotEmpty()) {
                     val names = message.targetBotRefs.joinToString(" ") { ref ->
@@ -606,6 +731,10 @@ private fun GroupFeedMessageItem(
                         text = names,
                         style = DdType.micro,
                         color = colors.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.accentSoft)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
                 if (message.images.isNotEmpty()) {
@@ -709,109 +838,132 @@ private fun GroupReplyCard(
         null
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface)
-            .border(0.5.dp, colors.hairline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val replyBubbleShape = RoundedCornerShape(
+        topStart = 4.dp,
+        topEnd = 18.dp,
+        bottomEnd = 18.dp,
+        bottomStart = 18.dp,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .clickable(enabled = bot != null, onClick = onOpenBot),
         ) {
+            if (bot != null) {
+                BotAvatar(workspace = bot, size = 32.dp)
+            } else {
+                BotAvatar(name = displayName, avatar = reply.botAvatar, size = 32.dp)
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
             Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = bot != null, onClick = onOpenBot),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (bot != null) {
-                    BotAvatar(workspace = bot, size = 20.dp)
-                } else {
-                    BotAvatar(name = displayName, avatar = reply.botAvatar, size = 20.dp)
-                }
-                Text(
-                    text = displayName,
-                    style = DdType.label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (deviceLabel.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = bot != null, onClick = onOpenBot),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
-                        text = deviceLabel,
-                        style = DdType.micro,
-                        color = colors.inkTertiary,
+                        text = displayName,
+                        style = DdType.label.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                        color = colors.inkSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (deviceLabel.isNotBlank()) {
+                        Text(
+                            text = "· $deviceLabel",
+                            style = DdType.micro.copy(fontSize = 11.5.sp),
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (statusLabel != null) {
+                    Text(
+                        text = statusLabel,
+                        style = DdType.micro.copy(fontSize = 11.5.sp),
+                        color = when (reply.status) {
+                            GroupReplyStatus.ERROR -> colors.danger
+                            GroupReplyStatus.RUNNING, GroupReplyStatus.PENDING -> colors.accent
+                            else -> colors.inkTertiary
+                        },
+                    )
+                }
+                if (canRetry) {
+                    DdTextAction(
+                        text = stringResource(R.string.group_retry),
+                        onClick = onRetry,
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
-            if (statusLabel != null) {
-                Text(
-                    text = statusLabel,
-                    style = DdType.micro,
-                    color = when (reply.status) {
-                        GroupReplyStatus.ERROR -> colors.danger
-                        GroupReplyStatus.RUNNING, GroupReplyStatus.PENDING -> colors.accent
-                        else -> colors.inkSecondary
-                    },
-                )
-            }
-            if (canRetry) {
-                DdTextAction(
-                    text = stringResource(R.string.group_retry),
-                    onClick = onRetry,
-                )
-            }
-        }
 
-        if (!reply.error.isNullOrBlank()) {
-            Text(
-                text = reply.error.orEmpty(),
-                style = DdType.bodySmall,
-                color = colors.danger,
-            )
-        }
-
-        if (displayText.isNotBlank()) {
-            ChatMarkdown(
-                text = displayText,
-                live = reply.status == GroupReplyStatus.RUNNING,
-                onFileClick = onOpenFile,
-            )
-        }
-
-        reply.cards.forEach { element ->
-            GroupDeliverableCard(
-                element = element,
-                attachmentRoot = bot?.cwd?.takeIf { it.isNotBlank() }?.let(::File) ?: attachmentRoot,
-                remoteContext = remoteContext,
-                onOpenFile = onOpenFile,
-            )
-        }
-
-        reply.pendingQuestion?.let { pq ->
-            AskQuestionCard(
-                questions = pq.questions.map { q ->
-                    UserQuestion(
-                        id = q.id,
-                        header = q.header,
-                        question = q.question,
-                        options = q.options.map { o -> QuestionOption(o.label, o.description) },
-                        multiSelect = q.multiSelect,
+            Column(
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .widthIn(max = 310.dp)
+                    .clip(replyBubbleShape)
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline.copy(alpha = 0.6f), replyBubbleShape)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!reply.error.isNullOrBlank()) {
+                    Text(
+                        text = reply.error.orEmpty(),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
                     )
-                },
-                answers = null,
-                submitted = false,
-                onAnswer = { answers -> onAnswerQuestion(pq.requestId, answers) },
-            )
+                }
+
+                if (displayText.isNotBlank()) {
+                    ChatMarkdown(
+                        text = displayText,
+                        live = reply.status == GroupReplyStatus.RUNNING,
+                        onFileClick = onOpenFile,
+                    )
+                }
+
+                reply.cards.forEach { element ->
+                    GroupDeliverableCard(
+                        element = element,
+                        attachmentRoot = bot?.cwd?.takeIf { it.isNotBlank() }?.let(::File) ?: attachmentRoot,
+                        remoteContext = remoteContext,
+                        onOpenFile = onOpenFile,
+                    )
+                }
+
+                reply.pendingQuestion?.let { pq ->
+                    AskQuestionCard(
+                        questions = pq.questions.map { q ->
+                            UserQuestion(
+                                id = q.id,
+                                header = q.header,
+                                question = q.question,
+                                options = q.options.map { o -> QuestionOption(o.label, o.description) },
+                                multiSelect = q.multiSelect,
+                            )
+                        },
+                        answers = null,
+                        submitted = false,
+                        onAnswer = { answers -> onAnswerQuestion(pq.requestId, answers) },
+                    )
+                }
+            }
         }
     }
 }

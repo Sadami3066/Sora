@@ -51,6 +51,7 @@ object RemoteWorkspaces {
         id = workspaceId(bot),
         name = bot.botName,
         cwd = directory(root, bot).absolutePath,
+        isHome = (bot.botId == "home"),
         avatar = bot.avatar,
         intro = bot.intro.trim().takeIf { it.isNotEmpty() },
         remote = RemoteBotRef(

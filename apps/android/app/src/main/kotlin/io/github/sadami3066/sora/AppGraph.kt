@@ -347,15 +347,13 @@ class AppGraph(context: Context) : AppDependencies {
                 groupCoordinator.resolveWorkingDirForGroup(groupId)
             },
             onGroupTurnDispatched = { sessionId, botId, groupId, groupMessageId, queued ->
-                scope.launch {
-                    groupCoordinator.onGroupTurnDispatched(
-                        sessionId = sessionId,
-                        botId = botId,
-                        groupId = groupId,
-                        groupMessageId = groupMessageId,
-                        queued = queued,
-                    )
-                }
+                groupCoordinator.onGroupTurnDispatched(
+                    sessionId = sessionId,
+                    botId = botId,
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    queued = queued,
+                )
             },
             deviceFileHandler = localDeviceFileSystem,
         ).also { live ->

@@ -517,34 +517,32 @@ class GroupCoordinator(
      * Registers a local Bot turn triggered by a remote device (via Relay `bot.prompt` / `bot.follow_up`)
      * so this owner device streams updates, cards, questions, and final reply directly to Relay.
      */
-    fun onGroupTurnDispatched(
+    suspend fun onGroupTurnDispatched(
         sessionId: String,
         botId: String,
         groupId: String,
         groupMessageId: String,
         queued: Boolean,
     ) {
-        scope.launch {
-            val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceIdProvider(), botId)
-            val bot = botsProvider().firstOrNull { it.botId == botId && it.isLocal }
-            val existingReply = runCatching { groupStore.getMessage(groupId, groupMessageId) }.getOrNull()
-                ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
-            val slot = TrackedGroupTurn(
-                groupId = groupId,
-                messageId = groupMessageId,
-                botRef = canonicalRef,
-                botName = bot?.botName ?: existingReply?.botName ?: botId,
-                botAvatar = bot?.botAvatar ?: existingReply?.botAvatar,
-                deviceId = selfDeviceIdProvider(),
-                sessionId = sessionId,
-            )
-            registerTurnSlot(sessionId = sessionId, slot = slot, expectedQueued = queued)
-            val updated = slot.toGroupReply(
-                now = clock(),
-                statusOverride = if (queued) GroupReplyStatus.QUEUED else GroupReplyStatus.RUNNING,
-            )
-            persistAndEmitReply(updated, syncRelayImmediate = true)
-        }
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceIdProvider(), botId)
+        val bot = botsProvider().firstOrNull { it.botId == botId && it.isLocal }
+        val existingReply = runCatching { groupStore.getMessage(groupId, groupMessageId) }.getOrNull()
+            ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val slot = TrackedGroupTurn(
+            groupId = groupId,
+            messageId = groupMessageId,
+            botRef = canonicalRef,
+            botName = bot?.botName ?: existingReply?.botName ?: botId,
+            botAvatar = bot?.botAvatar ?: existingReply?.botAvatar,
+            deviceId = selfDeviceIdProvider(),
+            sessionId = sessionId,
+        )
+        registerTurnSlot(sessionId = sessionId, slot = slot, expectedQueued = queued)
+        val updated = slot.toGroupReply(
+            now = clock(),
+            statusOverride = if (queued) GroupReplyStatus.QUEUED else GroupReplyStatus.RUNNING,
+        )
+        persistAndEmitReply(updated, syncRelayImmediate = true)
     }
 
     suspend fun resolveWorkingDirForLocalBot(botId: String, defaultCwd: String): String {
@@ -571,10 +569,31 @@ class GroupCoordinator(
         val group = groupStore.listGroups().firstOrNull { canonicalRef in it.memberBotRefs }
             ?: return emptyMap()
         val effectiveCwd = resolveWorkingDirForLocalBot(botId, sandboxDir)
+        val allBots = botsProvider()
+        val botsByRef = allBots.associateBy { b ->
+            val dev = if (b.isLocal) selfDeviceId else b.deviceId
+            SuperRuntime.canonicalBotRef(dev, b.botId)
+        }
+        val selfBot = botsByRef[canonicalRef] ?: allBots.firstOrNull { it.botId == botId && it.isLocal }
+        val selfBotName = selfBot?.botName?.takeIf { it.isNotBlank() } ?: botId
+        val memberLabels = group.memberBotRefs.map { ref ->
+            val member = botsByRef[ref]
+            val baseName = member?.botName?.takeIf { it.isNotBlank() } ?: ref.substringAfterLast(':', ref)
+            val dev = member?.deviceName?.takeIf { it.isNotBlank() }
+            val labeled = if (dev != null) "$baseName ($dev)" else baseName
+            if (ref == canonicalRef) "$labeled (you)" else labeled
+        }
 
         val sections = LinkedHashMap<String, String>()
         val contextLines = buildList {
             add("You belong to project group \"${group.name}\" (id: ${group.id}).")
+            add(
+                "Your name in this group is \"$selfBotName\" (botId: $botId, canonical ref: $canonicalRef). " +
+                    "Recognize yourself by this name when addressed as @$selfBotName or replying in this group.",
+            )
+            if (memberLabels.isNotEmpty()) {
+                add("Group members: ${memberLabels.joinToString(", ")}.")
+            }
             val workingDir = group.workingDir
             if (workingDir != null) {
                 if (workingDir.deviceId == selfDeviceId) {

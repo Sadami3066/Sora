@@ -47,7 +47,17 @@ data class UiPreferences(
 ) {
     val isSoraActive: Boolean
         get() = activeChatTarget == SORA_CHAT_TARGET
+
+    val activeGroupId: String?
+        get() = activeGroupIdFromTarget(activeChatTarget)
 }
+
+fun activeGroupIdFromTarget(target: String): String? =
+    target.takeIf { it.startsWith(GROUP_CHAT_TARGET_PREFIX) }
+        ?.removePrefix(GROUP_CHAT_TARGET_PREFIX)
+        ?.takeIf { it.isNotBlank() }
+
+fun groupChatTarget(groupId: String): String = "$GROUP_CHAT_TARGET_PREFIX$groupId"
 
 fun UiPreferences.toSuperRuntimeSettings(): SuperRuntimeSettings = SuperRuntimeSettings(
     stallTimeoutMs = normalizeSuperStallTimeoutMinutes(superStallTimeoutMinutes) * 60_000L,
@@ -58,6 +68,7 @@ fun UiPreferences.toSuperRuntimeSettings(): SuperRuntimeSettings = SuperRuntimeS
 
 const val SORA_CHAT_TARGET = SuperRuntime.SORA_TIMER_TARGET
 const val DEFAULT_CHAT_TARGET = "home"
+const val GROUP_CHAT_TARGET_PREFIX = "group:"
 const val DEFAULT_SORA_AVATAR_PRESET_ID = "01-star"
 
 const val CHAT_FONT_SCALE_MIN = 0.85f

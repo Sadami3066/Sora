@@ -115,7 +115,7 @@ class RemoteAgentServer(
     private val hostEpoch: Long = System.currentTimeMillis(),
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
-    private val onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
     private val allowRemote: () -> Boolean = { true },
     private val deviceFileHandler: DeviceFileSystemHandler? = null,
 ) {

@@ -167,102 +167,109 @@ function GroupReplyBlock({
   const deviceLabel = bot?.deviceName || reply.deviceId;
 
   return (
-    <div
-      className="rounded-[12px] px-3.5 py-2.5"
-      style={{
-        background: "var(--pi-surface)",
-        border: "0.5px solid var(--pi-hairline)",
-      }}
-    >
-      <div className="mb-1.5 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onOpenBot}
-          disabled={!bot}
-          className="flex min-w-0 items-center gap-2 rounded-[6px] text-left transition-opacity hover:opacity-80 disabled:opacity-70"
-        >
-          <BotAvatar
-            avatar={bot?.avatar ?? reply.botAvatar}
-            name={displayName}
-            isHome={bot?.isHome}
-            isRemote={bot?.isRemote}
-            dark={dark}
-            size={20}
-          />
-          <span className="truncate text-[12.5px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+    <div className="flex items-start gap-2.5">
+      <button
+        type="button"
+        onClick={onOpenBot}
+        disabled={!bot}
+        title={displayName}
+        className="mt-0.5 shrink-0 transition-opacity hover:opacity-80 disabled:opacity-70"
+      >
+        <BotAvatar
+          avatar={bot?.avatar ?? reply.botAvatar}
+          name={displayName}
+          isHome={bot?.isHome}
+          isRemote={bot?.isRemote}
+          dark={dark}
+          size={32}
+        />
+      </button>
+
+      <div className="min-w-0 max-w-[82%] flex-1">
+        <div className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]">
+          <button
+            type="button"
+            onClick={onOpenBot}
+            disabled={!bot}
+            className="truncate font-medium transition-opacity hover:opacity-80 disabled:opacity-70"
+            style={{ color: "var(--pi-ink-secondary)" }}
+          >
             {displayName}
-          </span>
-        </button>
+          </button>
 
-        {deviceLabel && (
-          <span className="text-[11px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-            {deviceLabel}
-          </span>
-        )}
+          {deviceLabel && (
+            <span className="text-[11px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+              · {deviceLabel}
+            </span>
+          )}
 
-        <div className="ml-auto flex items-center gap-2">
           {statusLabel && (
             <span
-              className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+              className="text-[11px] font-medium"
               style={{
-                background:
-                  reply.status === "error"
-                    ? "var(--pi-danger-soft, rgba(220,38,38,0.12))"
-                    : "var(--pi-wash)",
                 color:
                   reply.status === "error"
                     ? "var(--pi-danger)"
                     : reply.status === "running" || reply.status === "pending"
                       ? "var(--pi-accent)"
-                      : "var(--pi-ink-secondary)",
+                      : "var(--pi-ink-tertiary)",
               }}
             >
-              {statusLabel}
+              · {statusLabel}
             </span>
           )}
+
           {canRetry && (
             <button
               type="button"
               onClick={onRetry}
-              className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+              className="ml-1 inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-accent)" }}
             >
-              <IconRefresh size={12} stroke={1.8} />
+              <IconRefresh size={11.5} stroke={1.8} />
               <span>{t("group.retry")}</span>
             </button>
           )}
         </div>
+
+        <div
+          className="inline-block max-w-full rounded-[16px] rounded-tl-[4px] px-3.5 py-2.5"
+          style={{
+            background: "var(--pi-surface)",
+            border: "0.5px solid var(--pi-hairline)",
+          }}
+        >
+          {reply.error && (
+            <div className="mb-1.5 text-[12px]" style={{ color: "var(--pi-danger)" }}>
+              {reply.error}
+            </div>
+          )}
+
+          {displayText && (
+            <div className="text-[13.5px] leading-[1.6]">
+              <MarkdownView content={displayText} />
+            </div>
+          )}
+
+          {reply.cards.length > 0 && (
+            <div className="mt-1.5 space-y-1.5">
+              {reply.cards.map((card, i) => (
+                <GroupCardRenderer key={i} card={card} sessionId={reply.sessionId ?? ""} />
+              ))}
+            </div>
+          )}
+
+          {reply.pendingQuestion && (
+            <div className="mt-2">
+              <AskQuestionCard
+                question={toHostPendingQuestion(reply.pendingQuestion)}
+                onSubmit={onAnswerQuestion}
+                onDismiss={onCancelQuestion}
+              />
+            </div>
+          )}
+        </div>
       </div>
-
-      {reply.error && (
-        <div className="mb-1.5 text-[12px]" style={{ color: "var(--pi-danger)" }}>
-          {reply.error}
-        </div>
-      )}
-
-      {displayText && (
-        <div className="text-[13.5px] leading-[1.6]">
-          <MarkdownView content={displayText} />
-        </div>
-      )}
-
-      {reply.cards.length > 0 && (
-        <div className="mt-1.5 space-y-1.5">
-          {reply.cards.map((card, i) => (
-            <GroupCardRenderer key={i} card={card} sessionId={reply.sessionId ?? ""} />
-          ))}
-        </div>
-      )}
-
-      {reply.pendingQuestion && (
-        <div className="mt-2">
-          <AskQuestionCard
-            question={toHostPendingQuestion(reply.pendingQuestion)}
-            onSubmit={onAnswerQuestion}
-            onDismiss={onCancelQuestion}
-          />
-        </div>
-      )}
     </div>
   );
 }
@@ -305,16 +312,39 @@ export function GroupWorkspace({
   const [sendError, setSendError] = useState<string | null>(null);
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [membersPopoverOpen, setMembersPopoverOpen] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const membersPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setMembersPopoverOpen(false);
     if (client) {
       void loadMessages(client, group.id);
     }
   }, [client, group.id, loadMessages]);
+
+  useEffect(() => {
+    if (!membersPopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (membersPopoverRef.current && !membersPopoverRef.current.contains(event.target as Node)) {
+        setMembersPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMembersPopoverOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [membersPopoverOpen]);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ block: "end" });
@@ -411,7 +441,10 @@ export function GroupWorkspace({
             <span
               key={i}
               className="mx-0.5 inline-block rounded px-1 py-0.2 font-medium"
-              style={{ background: "rgba(255,255,255,0.22)" }}
+              style={{
+                background: "var(--pi-accent-soft)",
+                color: "var(--pi-accent)",
+              }}
             >
               {seg.text}
             </span>
@@ -431,48 +464,110 @@ export function GroupWorkspace({
         data-ui-id="GroupWorkspace > Header"
         className="pi-workspace-header flex h-[46px] shrink-0 items-center justify-between gap-3 px-5"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <GroupAvatar group={group} bots={bots} dark={dark} size={24} />
           <span className="truncate text-[13.5px] font-semibold" style={{ color: "var(--pi-ink)" }}>
             {group.name}
           </span>
-          <span className="shrink-0 text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-            {t("group.memberCount", { count: group.memberBotRefs.length })}
-          </span>
 
-          {mentionOptions.length > 0 && (
-            <div className="hidden min-w-0 items-center gap-1 overflow-x-auto pl-2 sm:flex">
-              {mentionOptions.map((m) => {
-                const hostBot = botByRef.get(m.botRef);
-                return (
-                  <button
-                    key={m.botRef}
-                    type="button"
-                    disabled={!hostBot}
-                    title={m.mentionHandle}
-                    onClick={() => hostBot && onOpenBot(hostBot.id)}
-                    className="flex h-6 shrink-0 items-center gap-1 rounded-full px-1.5 transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-60"
-                    style={{ border: "0.5px solid var(--pi-hairline)" }}
+          <div ref={membersPopoverRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMembersPopoverOpen((open) => !open)}
+              className="flex h-7 items-center gap-2 rounded-full px-2 transition-colors hover:bg-[var(--pi-hover)]"
+              aria-expanded={membersPopoverOpen}
+            >
+              {mentionOptions.length > 0 && (
+                <span className="flex items-center -space-x-1.5">
+                  {mentionOptions.slice(0, 4).map((m) => {
+                    const hostBot = botByRef.get(m.botRef);
+                    return (
+                      <span
+                        key={m.botRef}
+                        className="inline-block rounded-full ring-2 ring-[var(--pi-canvas)]"
+                      >
+                        <BotAvatar
+                          avatar={m.avatar}
+                          name={m.botName}
+                          isHome={hostBot?.isHome}
+                          isRemote={hostBot?.isRemote}
+                          dark={dark}
+                          size={20}
+                        />
+                      </span>
+                    );
+                  })}
+                </span>
+              )}
+              <span className="text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                {t("group.memberCount", { count: group.memberBotRefs.length })}
+              </span>
+            </button>
+
+            {membersPopoverOpen && (
+              <div
+                className="absolute top-full left-0 z-30 mt-1.5 w-60 rounded-[12px] p-1.5 shadow-lg"
+                style={{
+                  background: "var(--pi-surface)",
+                  border: "0.5px solid var(--pi-hairline)",
+                }}
+              >
+                {mentionOptions.length === 0 ? (
+                  <div
+                    className="px-2.5 py-2 text-[12px]"
+                    style={{ color: "var(--pi-ink-tertiary)" }}
                   >
-                    <BotAvatar
-                      avatar={m.avatar}
-                      name={m.botName}
-                      isHome={hostBot?.isHome}
-                      isRemote={hostBot?.isRemote}
-                      dark={dark}
-                      size={16}
-                    />
-                    <span
-                      className="max-w-[72px] truncate text-[11px]"
-                      style={{ color: "var(--pi-ink-secondary)" }}
-                    >
-                      {m.botName}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                    {t("group.emptyMembers")}
+                  </div>
+                ) : (
+                  <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                    {mentionOptions.map((m) => {
+                      const hostBot = botByRef.get(m.botRef);
+                      const devLabel = hostBot?.deviceName || m.deviceName;
+                      return (
+                        <button
+                          key={m.botRef}
+                          type="button"
+                          disabled={!hostBot}
+                          onClick={() => {
+                            if (!hostBot) return;
+                            setMembersPopoverOpen(false);
+                            onOpenBot(hostBot.id);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-60"
+                        >
+                          <BotAvatar
+                            avatar={m.avatar}
+                            name={m.botName}
+                            isHome={hostBot?.isHome}
+                            isRemote={hostBot?.isRemote}
+                            dark={dark}
+                            size={24}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="truncate text-[12.5px] font-medium"
+                              style={{ color: "var(--pi-ink)" }}
+                            >
+                              {m.botName}
+                            </div>
+                            {devLabel && (
+                              <div
+                                className="truncate text-[11px]"
+                                style={{ color: "var(--pi-ink-tertiary)" }}
+                              >
+                                {devLabel}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -533,16 +628,20 @@ export function GroupWorkspace({
               <div key={msg.id} className="space-y-2.5">
                 <div className="flex flex-col items-end gap-1">
                   <div
-                    className="max-w-[82%] rounded-[14px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
+                    className="max-w-[82%] rounded-[18px] rounded-br-[4px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
                     style={{
-                      background: "var(--pi-accent)",
-                      color: "#FAFAFC",
+                      background: "var(--pi-user-bubble)",
+                      border: "1px solid var(--pi-user-bubble-border)",
+                      color: "var(--pi-ink)",
                     }}
                   >
                     {msg.isBroadcast && (
                       <span
                         className="mr-1.5 inline-block rounded px-1.5 py-0.2 text-[10.5px] font-medium"
-                        style={{ background: "rgba(255,255,255,0.22)" }}
+                        style={{
+                          background: "var(--pi-accent-soft)",
+                          color: "var(--pi-accent)",
+                        }}
                       >
                         {t("group.broadcastTag")}
                       </span>
@@ -641,10 +740,11 @@ export function GroupWorkspace({
           )}
 
           <div
-            className="rounded-[14px] px-3 py-2"
+            className="pi-composer-shell rounded-[18px] px-3 py-2"
             style={{
-              background: "var(--pi-surface)",
-              border: "0.5px solid var(--pi-hairline)",
+              background: "var(--pi-composer)",
+              border: "1px solid var(--pi-hairline)",
+              boxShadow: "var(--pi-composer-shadow)",
             }}
           >
             {images.length > 0 && (

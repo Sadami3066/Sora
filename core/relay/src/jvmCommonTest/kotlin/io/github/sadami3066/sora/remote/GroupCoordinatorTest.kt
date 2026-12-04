@@ -310,7 +310,7 @@ class GroupCoordinatorTest {
                 name = "SoraRefactor",
                 projectBrief = "Keep core modules modular.",
                 workingDir = GroupWorkingDir("pc", projectDir.absolutePath),
-                memberBotRefs = listOf("bot:pc:api"),
+                memberBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
             )
 
             assertEquals(
@@ -324,8 +324,13 @@ class GroupCoordinatorTest {
 
             val sections = fixture.coordinator.buildGroupPromptSections("api", sandboxDir.absolutePath)
             assertTrue(sections.containsKey("group_context"))
-            assertTrue(sections.getValue("group_context").contains("Keep core modules modular."))
-            assertTrue(sections.getValue("group_context").contains(projectDir.absolutePath))
+            val groupContext = sections.getValue("group_context")
+            assertTrue(groupContext.contains("\"API\""))
+            assertTrue(groupContext.contains("@API"))
+            assertTrue(groupContext.contains("API (PC) (you)"))
+            assertTrue(groupContext.contains("QA (Phone)"))
+            assertTrue(groupContext.contains("Keep core modules modular."))
+            assertTrue(groupContext.contains(projectDir.absolutePath))
             assertEquals("You are an obsessive Kotlin reviewer.", sections["bot_persona"])
         } finally {
             fixture.close()
