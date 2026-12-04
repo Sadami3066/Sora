@@ -163,6 +163,10 @@ interface FeatureDependencies {
 
     val remoteBotControlClient: io.github.sadami3066.sora.remote.RemoteBotControlClient
 
+    val remoteBotTimerClient: io.github.sadami3066.sora.remote.RemoteBotTimerClient
+
+    val federatedTimerGateway: io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
+
     val remoteFileClient: io.github.sadami3066.sora.remote.RemoteFileClient
 
     val remoteArtifactClient: io.github.sadami3066.sora.remote.RemoteArtifactClient

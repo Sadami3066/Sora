@@ -62,6 +62,7 @@ import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.shareChooser
 import io.github.sadami3066.sora.ui.common.scan.ScanLaunch
 import io.github.sadami3066.sora.ui.common.scan.ScanLauncher
@@ -341,56 +342,65 @@ private fun StrategyRow(strategy: ScanStrategy, onClick: () -> Unit) {
 private fun OfficialStrategyDialog(strategy: ScanStrategy, onDismiss: () -> Unit) {
     val colors = soraColors()
     val context = LocalContext.current
-    DdDialog(
-        onDismissRequest = onDismiss,
+    DdSubPageHost(
         title = remember(strategy.packageName) { scanAppInfo(context, strategy.packageName).label },
-        content = {
-            Column(
-                Modifier
-                    .heightIn(max = 400.dp)
-                    .verticalScroll(rememberScrollState()),
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.settings_back),
+        bottomBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Md),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                DetailLine(stringResource(R.string.scan_settings_field_package), strategy.packageName)
-                if (strategy.hosts.isNotEmpty()) {
-                    DetailLine(stringResource(R.string.scan_settings_field_host), strategy.hosts.joinToString(", "))
-                }
-                if (strategy.schemes.isNotEmpty()) {
-                    DetailLine(stringResource(R.string.scan_settings_field_scheme), strategy.schemes.joinToString(", "))
-                }
-                if (strategy.contains.isNotEmpty()) {
-                    DetailLine(stringResource(R.string.scan_settings_field_contains), strategy.contains.joinToString(", "))
-                }
-                if (strategy.regexes.isNotEmpty()) {
-                    DetailLine(
-                        stringResource(R.string.scan_settings_field_regex),
-                        strategy.regexes.joinToString("\n") { it.pattern },
-                    )
-                }
-                DetailLine(
-                    stringResource(R.string.scan_settings_field_launch),
-                    launchDescription(strategy.launch),
+                DdTextAction(
+                    text = stringResource(R.string.scan_settings_try),
+                    onClick = {
+                        if (ScanLauncher.launchStrategy(context, strategy)) {
+                            Toast.makeText(context, R.string.scan_settings_try_opened, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    color = colors.accent,
                 )
-                strategy.note?.let { DetailLine(stringResource(R.string.scan_settings_field_note), it) }
+                Spacer(Modifier.weight(1f))
+                DdTextAction(
+                    text = stringResource(R.string.scan_settings_close),
+                    onClick = onDismiss,
+                    color = colors.inkSecondary,
+                )
             }
         },
-        actions = {
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_try),
-                onClick = {
-                    if (ScanLauncher.launchStrategy(context, strategy)) {
-                        Toast.makeText(context, R.string.scan_settings_try_opened, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                color = colors.accent,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+        ) {
+            DetailLine(stringResource(R.string.scan_settings_field_package), strategy.packageName)
+            if (strategy.hosts.isNotEmpty()) {
+                DetailLine(stringResource(R.string.scan_settings_field_host), strategy.hosts.joinToString(", "))
+            }
+            if (strategy.schemes.isNotEmpty()) {
+                DetailLine(stringResource(R.string.scan_settings_field_scheme), strategy.schemes.joinToString(", "))
+            }
+            if (strategy.contains.isNotEmpty()) {
+                DetailLine(stringResource(R.string.scan_settings_field_contains), strategy.contains.joinToString(", "))
+            }
+            if (strategy.regexes.isNotEmpty()) {
+                DetailLine(
+                    stringResource(R.string.scan_settings_field_regex),
+                    strategy.regexes.joinToString("\n") { it.pattern },
+                )
+            }
+            DetailLine(
+                stringResource(R.string.scan_settings_field_launch),
+                launchDescription(strategy.launch),
             )
-            Spacer(Modifier.weight(1f))
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_close),
-                onClick = onDismiss,
-                color = colors.inkSecondary,
-            )
-        },
-    )
+            strategy.note?.let { DetailLine(stringResource(R.string.scan_settings_field_note), it) }
+        }
+    }
 }
 
 @Composable
@@ -488,114 +498,123 @@ private fun StrategyEditorDialog(
         )
     }
 
-    DdDialog(
-        onDismissRequest = onDismiss,
+    DdSubPageHost(
         title = stringResource(
             if (existing == null) R.string.scan_settings_new else R.string.scan_settings_edit,
         ),
-        content = {
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.settings_back),
+        bottomBar = {
             Column(
                 Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth()
+                    .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
             ) {
-                FormField(stringResource(R.string.scan_settings_field_package), packageName, { packageName = it }, "com.example.app")
-                DdTextAction(
-                    text = stringResource(R.string.scan_settings_pick_app),
-                    onClick = { pickerOpen = true },
-                    modifier = Modifier.testTag("scan_settings_pick_app"),
-                )
-                Spacer(Modifier.height(DdSpacing.Sm))
-                FormField(stringResource(R.string.scan_settings_field_host), hosts, { hosts = it }, "example.com, example.cn")
-                FormField(stringResource(R.string.scan_settings_field_scheme), schemes, { schemes = it }, "example")
-                FormField(stringResource(R.string.scan_settings_field_contains), contains, { contains = it }, "brand")
-                FormField(stringResource(R.string.scan_settings_field_regex), regex, { regex = it }, stringResource(R.string.scan_settings_hint_lines), singleLine = false)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    DdChip(
-                        text = stringResource(R.string.scan_settings_kind_uri),
-                        onClick = { uriKind = true },
-                        selected = uriKind,
-                    )
-                    Spacer(Modifier.width(DdSpacing.Sm))
-                    DdChip(
-                        text = stringResource(R.string.scan_settings_kind_component),
-                        onClick = { uriKind = false },
-                        selected = !uriKind,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                if (uriKind) {
-                    FormField(stringResource(R.string.scan_settings_field_uri), uri, { uri = it }, stringResource(R.string.scan_settings_hint_uri))
-                } else {
-                    FormField(stringResource(R.string.scan_settings_field_activity), activity, { activity = it }, "com.example.app.ScanActivity")
-                    FormField(stringResource(R.string.scan_settings_field_action), action, { action = it }, "android.intent.action.VIEW")
-                    FormField(stringResource(R.string.scan_settings_field_extras), extras, { extras = it }, "{ \"key\": true }", singleLine = false)
-                }
-                DdPressable(
-                    onClick = { fallbackMain = !fallbackMain },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = DdShapes.Row,
-                    contentDescription = stringResource(R.string.scan_settings_field_fallback),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = DdSpacing.Xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.scan_settings_field_fallback),
-                            style = DdType.body,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
+                    DdTextAction(
+                        text = stringResource(R.string.scan_settings_try),
+                        onClick = {
+                            val built = build() ?: return@DdTextAction
+                            if (ScanLauncher.launchStrategy(context, built)) {
+                                Toast.makeText(context, R.string.scan_settings_try_opened, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        color = colors.accent,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (onDelete != null) {
+                        DdTextAction(
+                            text = stringResource(R.string.scan_settings_delete),
+                            onClick = onDelete,
+                            color = colors.danger,
                         )
-                        Spacer(Modifier.width(DdSpacing.Sm))
-                        DdSwitch(checked = fallbackMain, onCheckedChange = { fallbackMain = it })
                     }
                 }
-                val currentError = error
-                if (currentError != null) {
-                    Spacer(Modifier.height(DdSpacing.Sm))
-                    Text(
-                        text = editorErrorText(currentError),
-                        style = DdType.bodySmall,
-                        color = colors.danger,
-                    )
-                }
+                Spacer(Modifier.height(DdSpacing.Xs))
+                DdPrimaryButton(
+                    text = stringResource(R.string.scan_settings_save),
+                    onClick = {
+                        val built = build() ?: return@DdPrimaryButton
+                        onSave(built)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
-        actions = {
-            if (onDelete != null) {
-                DdTextAction(
-                    text = stringResource(R.string.scan_settings_delete),
-                    onClick = onDelete,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+        ) {
+            FormField(stringResource(R.string.scan_settings_field_package), packageName, { packageName = it }, "com.example.app")
+            DdTextAction(
+                text = stringResource(R.string.scan_settings_pick_app),
+                onClick = { pickerOpen = true },
+                modifier = Modifier.testTag("scan_settings_pick_app"),
+            )
+            Spacer(Modifier.height(DdSpacing.Sm))
+            FormField(stringResource(R.string.scan_settings_field_host), hosts, { hosts = it }, "example.com, example.cn")
+            FormField(stringResource(R.string.scan_settings_field_scheme), schemes, { schemes = it }, "example")
+            FormField(stringResource(R.string.scan_settings_field_contains), contains, { contains = it }, "brand")
+            FormField(stringResource(R.string.scan_settings_field_regex), regex, { regex = it }, stringResource(R.string.scan_settings_hint_lines), singleLine = false)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DdChip(
+                    text = stringResource(R.string.scan_settings_kind_uri),
+                    onClick = { uriKind = true },
+                    selected = uriKind,
+                )
+                Spacer(Modifier.width(DdSpacing.Sm))
+                DdChip(
+                    text = stringResource(R.string.scan_settings_kind_component),
+                    onClick = { uriKind = false },
+                    selected = !uriKind,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            if (uriKind) {
+                FormField(stringResource(R.string.scan_settings_field_uri), uri, { uri = it }, stringResource(R.string.scan_settings_hint_uri))
+            } else {
+                FormField(stringResource(R.string.scan_settings_field_activity), activity, { activity = it }, "com.example.app.ScanActivity")
+                FormField(stringResource(R.string.scan_settings_field_action), action, { action = it }, "android.intent.action.VIEW")
+                FormField(stringResource(R.string.scan_settings_field_extras), extras, { extras = it }, "{ \"key\": true }", singleLine = false)
+            }
+            DdPressable(
+                onClick = { fallbackMain = !fallbackMain },
+                modifier = Modifier.fillMaxWidth(),
+                shape = DdShapes.Row,
+                contentDescription = stringResource(R.string.scan_settings_field_fallback),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = DdSpacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.scan_settings_field_fallback),
+                        style = DdType.body,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(DdSpacing.Sm))
+                    DdSwitch(checked = fallbackMain, onCheckedChange = { fallbackMain = it })
+                }
+            }
+            val currentError = error
+            if (currentError != null) {
+                Spacer(Modifier.height(DdSpacing.Sm))
+                Text(
+                    text = editorErrorText(currentError),
+                    style = DdType.bodySmall,
                     color = colors.danger,
                 )
             }
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_try),
-                onClick = {
-                    val built = build() ?: return@DdTextAction
-                    if (ScanLauncher.launchStrategy(context, built)) {
-                        Toast.makeText(context, R.string.scan_settings_try_opened, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                color = colors.accent,
-            )
-            Spacer(Modifier.weight(1f))
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_cancel),
-                onClick = onDismiss,
-                color = colors.inkSecondary,
-            )
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_save),
-                onClick = {
-                    val built = build() ?: return@DdTextAction
-                    onSave(built)
-                },
-                color = colors.accent,
-            )
-        },
-    )
+        }
+    }
 
     if (pickerOpen) {
         AppPickerDialog(
@@ -645,38 +664,35 @@ private fun AppPickerDialog(onSelect: (String) -> Unit, onDismiss: () -> Unit) {
             apps.filter { it.label.lowercase().contains(keyword) || it.packageName.contains(keyword) }
         }
     }
-    DdDialog(
-        onDismissRequest = onDismiss,
+    DdSubPageHost(
         title = stringResource(R.string.scan_settings_app_picker_title),
-        content = {
-            Column(Modifier.fillMaxWidth()) {
-                DdSearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    placeholder = stringResource(R.string.scan_settings_app_search),
-                    clearContentDescription = stringResource(R.string.scan_settings_cancel),
-                )
-                Spacer(Modifier.height(DdSpacing.Sm))
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                    items(filtered, key = { it.packageName }) { app ->
-                        AppPickerRow(
-                            app = app,
-                            packageManager = packageManager,
-                            onClick = { onSelect(app.packageName) },
-                        )
-                    }
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.settings_back),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = DdSpacing.Xxl),
+        ) {
+            DdSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = stringResource(R.string.scan_settings_app_search),
+                clearContentDescription = stringResource(R.string.scan_settings_cancel),
+            )
+            Spacer(Modifier.height(DdSpacing.Sm))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items(filtered, key = { it.packageName }) { app ->
+                    AppPickerRow(
+                        app = app,
+                        packageManager = packageManager,
+                        onClick = { onSelect(app.packageName) },
+                    )
                 }
             }
-        },
-        actions = {
-            Spacer(Modifier.weight(1f))
-            DdTextAction(
-                text = stringResource(R.string.scan_settings_cancel),
-                onClick = onDismiss,
-                color = soraColors().inkSecondary,
-            )
-        },
-    )
+        }
+    }
 }
 
 @Composable

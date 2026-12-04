@@ -42,14 +42,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.design.DdDropdown
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdListRow
+import io.github.sadami3066.sora.design.DdMenuItem
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdPrimaryButton
-import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
@@ -63,6 +64,7 @@ import io.github.sadami3066.sora.ui.common.AvatarCropDialog
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
 import io.github.sadami3066.sora.ui.common.PiBrandMark
+import io.github.sadami3066.sora.ui.remoteDevicePlatformIcon
 
 @Composable
 internal fun BotCreateScreen(
@@ -239,29 +241,58 @@ internal fun BotCreateScreen(
             }
 
             if (remoteTargets.isNotEmpty() || selectedRemoteOffline) {
+                var deviceMenuOpen by remember { mutableStateOf(false) }
+                val localDeviceLabel = stringResource(R.string.workspace_device_local)
+                val selectedDeviceLabel = selectedTarget?.deviceName
+                    ?: if (selectedDeviceId == null) localDeviceLabel else selectedDeviceId.orEmpty()
+                val selectedDeviceIcon = if (selectedDeviceId == null) {
+                    DdIcons.Mobile
+                } else {
+                    remoteDevicePlatformIcon(selectedTarget?.platform.orEmpty())
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
                     DdSectionLabel(stringResource(R.string.workspace_device_label))
-                    DdGroupCard {
-                        DdListRow(
-                            title = stringResource(R.string.workspace_device_local),
-                            modifier = Modifier.testTag("workspace_device_local"),
-                            onClick = { if (!submitting) selectedDeviceId = null },
-                            trailing = if (selectedDeviceId == null) {
-                                { DdIcon(icon = DdIcons.Check, tint = colors.accent, size = 18.dp) }
-                            } else {
-                                null
+                    DdDropdown(
+                        expanded = deviceMenuOpen && !submitting,
+                        onDismissRequest = { deviceMenuOpen = false },
+                        anchor = {
+                            DdGroupCard {
+                                DdListRow(
+                                    icon = selectedDeviceIcon,
+                                    title = selectedDeviceLabel,
+                                    enabled = !submitting,
+                                    modifier = Modifier.testTag("workspace_device_dropdown"),
+                                    onClick = { if (!submitting) deviceMenuOpen = !deviceMenuOpen },
+                                    trailing = {
+                                        DdIcon(
+                                            icon = DdIcons.ChevronDown,
+                                            tint = colors.inkTertiary,
+                                            size = 16.dp,
+                                        )
+                                    },
+                                )
+                            }
+                        },
+                    ) {
+                        DdMenuItem(
+                            text = localDeviceLabel,
+                            icon = DdIcons.Mobile,
+                            selected = selectedDeviceId == null,
+                            testTag = "workspace_device_local",
+                            onClick = {
+                                selectedDeviceId = null
+                                deviceMenuOpen = false
                             },
                         )
                         remoteTargets.forEach { target ->
-                            DdRowDivider()
-                            DdListRow(
-                                title = target.deviceName,
-                                modifier = Modifier.testTag("workspace_device_${target.deviceId}"),
-                                onClick = { if (!submitting) selectedDeviceId = target.deviceId },
-                                trailing = if (selectedTarget?.deviceId == target.deviceId) {
-                                    { DdIcon(icon = DdIcons.Check, tint = colors.accent, size = 18.dp) }
-                                } else {
-                                    null
+                            DdMenuItem(
+                                text = target.deviceName,
+                                icon = remoteDevicePlatformIcon(target.platform),
+                                selected = selectedTarget?.deviceId == target.deviceId,
+                                testTag = "workspace_device_${target.deviceId}",
+                                onClick = {
+                                    selectedDeviceId = target.deviceId
+                                    deviceMenuOpen = false
                                 },
                             )
                         }
@@ -273,7 +304,6 @@ internal fun BotCreateScreen(
                 DdListRow(
                     icon = DdIcons.Sparkles,
                     title = stringResource(R.string.bot_super_dispatch_enabled),
-                    subtitle = stringResource(R.string.bot_super_dispatch_desc),
                     enabled = !submitting,
                     onClick = { enabledInSuper = !enabledInSuper },
                     modifier = Modifier.testTag("bot_create_super_enabled"),

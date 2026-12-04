@@ -16,6 +16,7 @@ import io.github.sadami3066.sora.sdk.coding.session.QueueBehavior
 import io.github.sadami3066.sora.sdk.coding.session.SessionEvent
 import io.github.sadami3066.sora.runtime.testing.FakeSessionEngine
 import io.github.sadami3066.sora.runtime.testing.FakeSessionHandle
+import io.github.sadami3066.sora.runtime.testing.fakeModel
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -575,6 +576,51 @@ class AgentRuntimeHostTest {
         }
     }
 
+    @Test
+    fun reconfigureUpdatesUnpersistedDraftHandleModelWhenFirstProviderConfigured() = runTest {
+        var configured = emptySet<String>()
+        val catalog = object : ProviderDirectory {
+            override val summaries = listOf(
+                ProviderSummary("deepseek", "DeepSeek", 1, null, false, false),
+                ProviderSummary("openai", "OpenAI", 1, null, false, true),
+            )
+            override fun summary(providerId: String) = summaries.firstOrNull { it.id == providerId }
+            override fun models(providerId: String) = when (providerId) {
+                "deepseek" -> listOf(ModelOption("deepseek", "deepseek-chat", "DeepSeek Chat", listOf(ThinkingLevel.OFF)))
+                "openai" -> listOf(ModelOption("openai", "gpt-5", "GPT-5", listOf(ThinkingLevel.OFF, ThinkingLevel.LOW)))
+                else -> emptyList()
+            }
+            override fun resolveConfig(config: ModelConfig) = config
+            override fun sdkModel(providerId: String, modelId: String): Model =
+                fakeModel.copy(id = modelId, name = modelId, provider = providerId)
+            override fun modelReference(providerId: String, modelId: String) = "$providerId/$modelId"
+        }
+        val fixture = Fixture(
+            scope = backgroundScope,
+            providers = catalog,
+            configuredProviderIds = { configured },
+        )
+        try {
+            fixture.settings.save(ModelConfig("deepseek", "deepseek-chat", ThinkingLevel.OFF))
+            val opened = fixture.host.openBotSession(AgentRuntimeHost.HOME_ID)
+            val draftHandle = fixture.engine.handles.single()
+            draftHandle.model = fakeModel.copy(id = "deepseek-chat", name = "DeepSeek Chat", provider = "deepseek")
+            assertEquals(1, fixture.engine.createCount)
+
+            configured = setOf("openai")
+            fixture.settings.save(ModelConfig("openai", "gpt-5", ThinkingLevel.OFF))
+            fixture.host.reconfigure()
+
+            assertEquals(1, fixture.engine.createCount)
+            assertTrue(draftHandle.closed.isEmpty())
+            val snap = fixture.host.sessionModel(opened.sessionId)
+            assertEquals("openai", snap?.providerId)
+            assertEquals("gpt-5", snap?.modelId)
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun activityChanges(events: List<SessionRuntimeEvent>): List<RuntimeActivity?> =
         events.map { it.event }.filterIsInstance<RuntimeEvent.ActivityChanged>().map { it.activity }
 
@@ -617,6 +663,8 @@ class AgentRuntimeHostTest {
 
     private class Fixture(
         scope: CoroutineScope,
+        val providers: ProviderDirectory = FakeProviderDirectory(),
+        configuredProviderIds: (() -> Set<String>)? = null,
     ) {
         var now: Long = 0L
 
@@ -625,7 +673,6 @@ class AgentRuntimeHostTest {
         val engine = FakeSessionEngine()
         val settings = FakeModelSettings()
         val workspaces = FakeWorkspaceDirectory()
-        val providers = FakeProviderDirectory()
         val goalDriver = FakeGoalDriver()
 
         val host = AgentRuntimeHost(
@@ -641,6 +688,7 @@ class AgentRuntimeHostTest {
             sessionArchived = null,
             keepHandleAlive = { false },
             clock = { now },
+            configuredProviderIds = configuredProviderIds,
         )
 
         fun persistBotFile(botId: String): File =

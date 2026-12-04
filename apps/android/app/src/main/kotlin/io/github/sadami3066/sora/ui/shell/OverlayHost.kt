@@ -149,6 +149,7 @@ data class ShellDrawerState(
     val remoteControlsWorkspaceIds: Set<String> = emptySet(),
     val remoteCapabilitiesWorkspaceIds: Set<String> = emptySet(),
     val canCreateRemoteBotDeviceIds: Set<String> = emptySet(),
+    val localDeviceName: String = "",
     val userSubtitle: String = "",
 )
 
@@ -563,6 +564,7 @@ private fun ShellDrawerHost(
                 superBusy = state.superBusy,
                 activeDispatches = state.activeDispatches,
                 superBlueprints = state.superBlueprints,
+                localDeviceName = state.localDeviceName,
                 userSubtitle = state.userSubtitle,
             )
         }

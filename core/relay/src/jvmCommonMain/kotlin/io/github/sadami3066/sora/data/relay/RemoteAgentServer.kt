@@ -15,6 +15,7 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
+import io.github.sadami3066.sora.runtime.NewTimer
 import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionAnswer
@@ -25,12 +26,19 @@ import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SessionRuntimeEvent
 import io.github.sadami3066.sora.runtime.SessionUsage
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.TimerPatch
+import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
 import io.github.sadami3066.sora.runtime.invocationKey
 import io.github.sadami3066.sora.runtime.resolveThinkingLevel
+import io.github.sadami3066.sora.runtime.toSuperTimerItem
+import io.github.sadami3066.sora.runtime.toTimerTrigger
+import io.github.sadami3066.sora.runtime.validationError
 import java.io.File
 import java.io.FileOutputStream
+import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -67,8 +75,14 @@ data class RemoteCapabilityPluginInfo(
     val name: String,
 )
 
+data class RemoteSkillSummary(
+    val name: String,
+    val description: String = "",
+)
+
 data class RemoteCapabilitiesInventory(
     val skills: List<String> = emptyList(),
+    val skillItems: List<RemoteSkillSummary> = emptyList(),
     val plugins: List<RemoteCapabilityPluginInfo> = emptyList(),
     val mcpServers: List<String> = emptyList(),
     val screenToolsSupported: Boolean = false,
@@ -91,12 +105,13 @@ class RemoteAgentServer(
     private val fileHandler: RemoteWorkspaceFileHandler = RemoteWorkspaceFileHandler(),
     private val avatarStorageDir: File? = null,
     private val providerCatalog: () -> ProviderDirectory? = { null },
-    private val configuredProviderIds: () -> Set<String> = { emptySet() },
+    private val configuredProviderIds: (() -> Set<String>)? = null,
     private val agentDocStore: () -> AgentDocStore? = { null },
     private val slashCommands: suspend (String) -> List<RemoteCommandSpec> = { emptyList() },
     private val workspaceToolPolicies: () -> WorkspaceToolPolicyStore? = { null },
     private val installedCapabilities: suspend (String) -> RemoteCapabilitiesInventory = { RemoteCapabilitiesInventory() },
     private val expandSkillPrompt: suspend (String, String) -> String = { _, text -> text },
+    private val timerService: () -> TimerService? = { null },
     private val hostEpoch: Long = System.currentTimeMillis(),
 ) {
     private val feeds = ConcurrentHashMap<String, Feed>()
@@ -203,6 +218,11 @@ class RemoteAgentServer(
                 "bot.instructions.set" -> setInstructions(frame)
                 "bot.capabilities.get" -> getCapabilities(frame)
                 "bot.capabilities.set" -> setCapabilities(frame)
+                "bot.timers.list" -> botTimersList(frame)
+                "bot.timers.save" -> botTimersSave(frame)
+                "bot.timers.toggle" -> botTimersToggle(frame)
+                "bot.timers.delete" -> botTimersDelete(frame)
+                "bot.timers.run_now" -> botTimersRunNow(frame)
                 "bot.reload" -> reloadBot(frame)
                 "bot.resume" -> resume(frame)
                 "bot.history" -> history(frame)
@@ -284,8 +304,8 @@ class RemoteAgentServer(
                 }
             }
             if (requestedProvider != null && requestedModelId != null) {
-                val configured = configuredProviderIds()
-                if (configured.isNotEmpty() && requestedProvider !in configured) {
+                val configured = configuredProviderIds?.invoke()
+                if (!isProviderConfigured(configured, requestedProvider)) {
                     reject(frame, "bad_request", "Provider is not configured: $requestedProvider")
                     return
                 }
@@ -331,7 +351,26 @@ class RemoteAgentServer(
         val feed = ensureActiveFeed(sessionId, frame.id, frame.from).also {
             if (!alreadyBusy) pruneFinishedFeeds()
         }
-        val response = buildJsonObject { put("sessionId", sessionId) }
+        val configured = configuredProviderIds?.invoke()
+        val modelSnapshot = host.sessionModel(sessionId)
+        val fallbackCfg = effectiveDefaultConfig(botId)
+        val rawRespProvider = modelSnapshot?.providerId?.takeIf { it.isNotBlank() } ?: fallbackCfg.providerId
+        val rawRespModelId = modelSnapshot?.modelId?.takeIf { it.isNotBlank() } ?: fallbackCfg.modelId
+        val respProvider = rawRespProvider.takeIf { it.isNotBlank() && isProviderConfigured(configured, it) }.orEmpty()
+        val respModelId = if (respProvider.isNotEmpty()) rawRespModelId else ""
+        val respThinking = (modelSnapshot?.thinkingLevel ?: fallbackCfg.thinkingLevel).name.lowercase()
+        val respDisplayName = if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
+            providerCatalog()?.models(respProvider)?.firstOrNull { it.id == respModelId }?.displayName ?: respModelId
+        } else {
+            respModelId
+        }
+        val response = buildJsonObject {
+            put("sessionId", sessionId)
+            if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
+                put("model", serializeModelRef(respProvider, respModelId, respDisplayName))
+            }
+            put("thinkingLevel", respThinking)
+        }
         recordIdempotent(frame, response, sessionId = sessionId)
         respondOk(frame.id, response)
         if (alreadyBusy) {
@@ -808,11 +847,40 @@ class RemoteAgentServer(
             (host.busySessionIds.value.contains(resolvedSessionId) || feeds[resolvedSessionId]?.active == true)
         val modelSnap = if (resolvedSessionId.isNotEmpty()) host.sessionModel(resolvedSessionId) else null
         val fallbackConfig = if (botId.isNotEmpty()) effectiveDefaultConfig(botId) else host.currentConfig()
-        val providerId = modelSnap?.providerId ?: fallbackConfig.providerId
-        val modelId = modelSnap?.modelId ?: fallbackConfig.modelId
-        val thinkingLevel = (modelSnap?.thinkingLevel ?: fallbackConfig.thinkingLevel).name.lowercase()
+        val configured = configuredProviderIds?.invoke()
         val catalog = providerCatalog()
-        val displayName = catalog?.models(providerId)?.firstOrNull { it.id == modelId }?.displayName ?: modelId
+        val snapProvider = modelSnap?.providerId.orEmpty()
+        val snapModelId = modelSnap?.modelId.orEmpty()
+        val (providerId, modelId, resolvedThinkingEnum) = when {
+            snapProvider.isNotBlank() && snapModelId.isNotBlank() && isProviderConfigured(configured, snapProvider) -> {
+                Triple(snapProvider, snapModelId, modelSnap?.thinkingLevel ?: fallbackConfig.thinkingLevel)
+            }
+            fallbackConfig.providerId.isNotBlank() &&
+                fallbackConfig.modelId.isNotBlank() &&
+                isProviderConfigured(configured, fallbackConfig.providerId) -> {
+                Triple(fallbackConfig.providerId, fallbackConfig.modelId, fallbackConfig.thinkingLevel)
+            }
+            configured != null -> {
+                val firstConfiguredOpt = catalog?.summaries
+                    ?.asSequence()
+                    ?.filter { it.id in configured }
+                    ?.flatMap { catalog.models(it.id).asSequence() }
+                    ?.firstOrNull()
+                if (firstConfiguredOpt != null) {
+                    val lvl = firstConfiguredOpt.thinkingLevels.resolveThinkingLevel(fallbackConfig.thinkingLevel)
+                    Triple(firstConfiguredOpt.providerId, firstConfiguredOpt.id, lvl)
+                } else {
+                    Triple("", "", ThinkingLevel.OFF)
+                }
+            }
+            else -> Triple("", "", ThinkingLevel.OFF)
+        }
+        val thinkingLevel = resolvedThinkingEnum.name.lowercase()
+        val displayName = if (providerId.isNotBlank() && modelId.isNotBlank()) {
+            catalog?.models(providerId)?.firstOrNull { it.id == modelId }?.displayName ?: modelId
+        } else {
+            modelId
+        }
         val usage = if (resolvedSessionId.isNotEmpty()) host.usage(resolvedSessionId) else null
         val activeStepText = if (resolvedSessionId.isNotEmpty()) activeStepTextForSession(resolvedSessionId) else null
         val dispatchId = frame.params.optionalTrimmedString("dispatchId")
@@ -845,8 +913,12 @@ class RemoteAgentServer(
             reject(frame, "permission_denied", "Model selection is not available on this device")
             return
         }
-        val configured = configuredProviderIds()
-        val summaries = catalog.summaries.filter { configured.isEmpty() || it.id in configured }
+        val configured = configuredProviderIds?.invoke()
+        val summaries = if (configured != null) {
+            catalog.summaries.filter { it.id in configured && catalog.models(it.id).isNotEmpty() }
+        } else {
+            catalog.summaries
+        }
         val requestedSessionId = frame.params.optionalTrimmedString("sessionId")
         val resolvedSessionId = if (requestedSessionId != null && requestedSessionId != ACTIVE_SESSION_SENTINEL) {
             resolveExistingSession(botId, requestedSessionId)
@@ -855,11 +927,31 @@ class RemoteAgentServer(
         }
         val snap = resolvedSessionId?.let { host.sessionModel(it) }
         val fallback = effectiveDefaultConfig(botId)
-        val currentProviderId = snap?.providerId ?: fallback.providerId
-        val currentModelId = snap?.modelId ?: fallback.modelId
-        val currentThinking = snap?.thinkingLevel ?: fallback.thinkingLevel
         val allModels = summaries.flatMap { summary -> catalog.models(summary.id) }
-        val currentModelOption = allModels.firstOrNull { it.providerId == currentProviderId && it.id == currentModelId }
+        val (currentProviderId, currentModelId, currentThinking) = when {
+            snap != null &&
+                snap.providerId.isNotBlank() &&
+                snap.modelId.isNotBlank() &&
+                isProviderConfigured(configured, snap.providerId) -> {
+                Triple(snap.providerId, snap.modelId, snap.thinkingLevel)
+            }
+            fallback.providerId.isNotBlank() &&
+                fallback.modelId.isNotBlank() &&
+                isProviderConfigured(configured, fallback.providerId) &&
+                (configured == null || allModels.any { it.providerId == fallback.providerId && it.id == fallback.modelId }) -> {
+                Triple(fallback.providerId, fallback.modelId, fallback.thinkingLevel)
+            }
+            allModels.isNotEmpty() -> {
+                val first = allModels.first()
+                Triple(first.providerId, first.id, first.thinkingLevels.resolveThinkingLevel(fallback.thinkingLevel))
+            }
+            else -> Triple("", "", ThinkingLevel.OFF)
+        }
+        val currentModelOption = if (currentProviderId.isNotBlank() && currentModelId.isNotBlank()) {
+            allModels.firstOrNull { it.providerId == currentProviderId && it.id == currentModelId }
+        } else {
+            null
+        }
         val currentLevels = (currentModelOption?.thinkingLevels?.takeIf { it.isNotEmpty() } ?: ThinkingLevel.entries)
         respondOk(
             frame.id,
@@ -931,8 +1023,8 @@ class RemoteAgentServer(
             reject(frame, "bad_request", "provider and modelId are required")
             return
         }
-        val configured = configuredProviderIds()
-        if (configured.isNotEmpty() && provider !in configured) {
+        val configured = configuredProviderIds?.invoke()
+        if (!isProviderConfigured(configured, provider)) {
             reject(frame, "bad_request", "Provider is not configured: $provider")
             return
         }
@@ -1261,6 +1353,19 @@ class RemoteAgentServer(
             "available",
             buildJsonObject {
                 put("skills", buildJsonArray { inventory.skills.forEach { add(JsonPrimitive(it)) } })
+                if (inventory.skillItems.isNotEmpty()) {
+                    put(
+                        "skillItems",
+                        buildJsonArray {
+                            inventory.skillItems.forEach { skill ->
+                                addJsonObject {
+                                    put("name", skill.name)
+                                    put("description", skill.description)
+                                }
+                            }
+                        },
+                    )
+                }
                 put(
                     "plugins",
                     buildJsonArray {
@@ -1296,6 +1401,165 @@ class RemoteAgentServer(
                 )
             },
         )
+    }
+
+    private suspend fun botTimersList(frame: RelayServerFrame.Route) {
+        val service = timerService() ?: run {
+            reject(frame, "not_found", "timers are unavailable on this device")
+            return
+        }
+        val items = service.list()
+            .filter { it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            .map { it.toSuperTimerItem() }
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("timers", buildJsonArray { items.forEach { add(SuperWireCodec.encodeTimerItem(it)) } })
+            },
+        )
+    }
+
+    private suspend fun botTimersSave(frame: RelayServerFrame.Route) {
+        val service = timerService() ?: run {
+            reject(frame, "not_found", "timers are unavailable on this device")
+            return
+        }
+        val timerObj = frame.params["timer"] as? JsonObject ?: run {
+            reject(frame, "bad_request", "timer object is required")
+            return
+        }
+        val req = SuperWireCodec.decodeTimerSaveRequest(timerObj) ?: run {
+            reject(frame, "bad_request", "invalid timer payload")
+            return
+        }
+        val targetBotId = req.targetBotId.trim()
+        if (targetBotId.isEmpty() || targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+            reject(frame, "bad_request", "targetBotId must reference a local bot")
+            return
+        }
+        if (localWorkspaceById(targetBotId) == null) {
+            reject(frame, "bot_not_found", "bot $targetBotId is not available")
+            return
+        }
+        val trigger = try {
+            req.toTimerTrigger()
+        } catch (error: Exception) {
+            reject(frame, "bad_request", error.message ?: "invalid timer schedule")
+            return
+        }
+        if (req.enabled) {
+            trigger.validationError(ZonedDateTime.now())?.let { err ->
+                reject(frame, "bad_request", err)
+                return
+            }
+        }
+        val cleanName = req.name.trim()
+        val cleanPrompt = req.prompt.trim()
+        if (cleanName.isEmpty() || cleanPrompt.isEmpty()) {
+            reject(frame, "bad_request", "Timer name and prompt are required")
+            return
+        }
+        val cleanId = frame.params.optionalTrimmedString("id")
+        val saved = if (cleanId == null) {
+            service.create(
+                NewTimer(
+                    name = cleanName,
+                    prompt = cleanPrompt,
+                    trigger = trigger,
+                    enabled = req.enabled,
+                    targetBotId = targetBotId,
+                ),
+            )
+        } else {
+            val existing = service.list()
+                .firstOrNull { it.id == cleanId && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+                ?: run {
+                    reject(frame, "not_found", "Timer not found: $cleanId")
+                    return
+                }
+            service.update(
+                existing.id,
+                TimerPatch(
+                    name = cleanName,
+                    prompt = cleanPrompt,
+                    trigger = trigger,
+                    enabled = req.enabled,
+                    targetBotId = targetBotId,
+                ),
+            ) ?: run {
+                reject(frame, "not_found", "Timer not found: $cleanId")
+                return
+            }
+        }
+        respondOk(frame.id, buildJsonObject { put("timer", SuperWireCodec.encodeTimerItem(saved.toSuperTimerItem())) })
+    }
+
+    private suspend fun botTimersToggle(frame: RelayServerFrame.Route) {
+        val service = timerService() ?: run {
+            reject(frame, "not_found", "timers are unavailable on this device")
+            return
+        }
+        val id = frame.params.optionalTrimmedString("id") ?: run {
+            reject(frame, "bad_request", "id is required")
+            return
+        }
+        val enabled = frame.params.booleanOrNull("enabled") ?: run {
+            reject(frame, "bad_request", "enabled is required")
+            return
+        }
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            ?: run {
+                reject(frame, "not_found", "Timer not found: $id")
+                return
+            }
+        val updated = service.update(existing.id, TimerPatch(enabled = enabled)) ?: run {
+            reject(frame, "not_found", "Timer not found: $id")
+            return
+        }
+        respondOk(frame.id, buildJsonObject { put("timer", SuperWireCodec.encodeTimerItem(updated.toSuperTimerItem())) })
+    }
+
+    private suspend fun botTimersDelete(frame: RelayServerFrame.Route) {
+        val service = timerService() ?: run {
+            reject(frame, "not_found", "timers are unavailable on this device")
+            return
+        }
+        val id = frame.params.optionalTrimmedString("id") ?: run {
+            reject(frame, "bad_request", "id is required")
+            return
+        }
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            ?: run {
+                respondOk(frame.id, buildJsonObject { put("deleted", false) })
+                return
+            }
+        val deleted = service.delete(existing.id)
+        respondOk(frame.id, buildJsonObject { put("deleted", deleted) })
+    }
+
+    private suspend fun botTimersRunNow(frame: RelayServerFrame.Route) {
+        val service = timerService() ?: run {
+            reject(frame, "not_found", "timers are unavailable on this device")
+            return
+        }
+        val id = frame.params.optionalTrimmedString("id") ?: run {
+            reject(frame, "bad_request", "id is required")
+            return
+        }
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            ?: run {
+                reject(frame, "not_found", "Timer not found: $id")
+                return
+            }
+        val ok = service.runNow(existing.id).isSuccess
+        if (!ok) {
+            reject(frame, "not_found", "Timer not found or run failed: $id")
+            return
+        }
+        respondOk(frame.id, buildJsonObject { put("ok", true) })
     }
 
     private suspend fun reloadBot(frame: RelayServerFrame.Route) {
@@ -2081,6 +2345,16 @@ class RemoteAgentServer(
         }
         val activeStepText = if (busy) activeStepTextForSession(resolvedId) else null
         val usage = host.usage(resolvedId)
+        val modelSnap = host.sessionModel(resolvedId)
+        val fallbackCfg = effectiveDefaultConfig(botId)
+        val historyProvider = modelSnap?.providerId?.takeIf { it.isNotBlank() } ?: fallbackCfg.providerId
+        val historyModelId = modelSnap?.modelId?.takeIf { it.isNotBlank() } ?: fallbackCfg.modelId
+        val historyThinking = (modelSnap?.thinkingLevel ?: fallbackCfg.thinkingLevel).name.lowercase()
+        val historyModelName = if (historyProvider.isNotBlank() && historyModelId.isNotBlank()) {
+            providerCatalog()?.models(historyProvider)?.firstOrNull { it.id == historyModelId }?.displayName ?: historyModelId
+        } else {
+            historyModelId
+        }
         val pendingQuestion = questionCenter?.pending?.value?.firstOrNull { it.sessionId == resolvedId }
         val botName = bots().firstOrNull { it.id == botId }?.name?.takeIf { it.isNotBlank() }
         respondOk(
@@ -2093,6 +2367,10 @@ class RemoteAgentServer(
                 if (liveFeed != null) {
                     put("seq", snapSeq)
                 }
+                if (historyProvider.isNotBlank() && historyModelId.isNotBlank()) {
+                    put("model", serializeModelRef(historyProvider, historyModelId, historyModelName))
+                }
+                put("thinkingLevel", historyThinking)
                 put("messages", serialized.messages)
                 structured?.let { put("structuredMessages", it) }
                 usage?.let { put("usage", serializeUsage(it)) }
@@ -2627,6 +2905,9 @@ class RemoteAgentServer(
         }
         val reset = session.event as? RuntimeEvent.BotSessionReset
         if (reset != null) {
+            if (isRemoteMirrorSession(session.sessionId) || bots().none { it.id == reset.botId }) {
+                return
+            }
             if (session.sessionId.isNotBlank()) {
                 cleanupFeedAndQuestions(session.sessionId)
                 sessionBots.remove(session.sessionId)
@@ -2686,8 +2967,9 @@ class RemoteAgentServer(
         val feed = feeds[session.sessionId] ?: return
         val rawEvents = RelayEventMapper.map(session.event)
         if (rawEvents.isEmpty()) return
-        val events = enrichLiveToolEvents(session.sessionId, session.event, rawEvents)
         val terminal = session.event is RuntimeEvent.RunFinished || session.event is RuntimeEvent.RunFailed
+        val enrichedLive = enrichLiveToolEvents(session.sessionId, session.event, rawEvents)
+        val events = if (terminal) enrichSettledEvents(session.sessionId, enrichedLive) else enrichedLive
         emitFeedEvents(feed, events, terminal = terminal)
         if (terminal) {
             pruneFinishedFeeds()
@@ -2799,6 +3081,38 @@ class RemoteAgentServer(
             send(RelayFrames.routeEvent(stream.routeId, seq1, RelayFrames.dispatchEvent(stream.dispatchId, kind, payload)))
             val seq2 = stream.seq.getAndIncrement()
             send(RelayFrames.routeEvent(stream.routeId, seq2, buildJsonObject { put("type", "agent_settled") }))
+        }
+    }
+
+    private suspend fun enrichSettledEvents(
+        sessionId: String,
+        events: List<JsonObject>,
+    ): List<JsonObject> {
+        val modelSnap = runCatching { host.sessionModel(sessionId) }.getOrNull()
+        val usage = runCatching { host.usage(sessionId) }.getOrNull()
+        if (modelSnap == null && usage == null) return events
+        val displayName = if (modelSnap != null && modelSnap.providerId.isNotBlank() && modelSnap.modelId.isNotBlank()) {
+            providerCatalog()?.models(modelSnap.providerId)?.firstOrNull { it.id == modelSnap.modelId }?.displayName
+                ?: modelSnap.modelId
+        } else {
+            null
+        }
+        return events.map { event ->
+            val type = (event["type"] as? JsonPrimitive)?.contentOrNull
+            if (type == "agent_settled") {
+                buildJsonObject {
+                    for ((k, v) in event) {
+                        put(k, v)
+                    }
+                    if (modelSnap != null && modelSnap.providerId.isNotBlank() && modelSnap.modelId.isNotBlank() && displayName != null) {
+                        put("model", serializeModelRef(modelSnap.providerId, modelSnap.modelId, displayName))
+                    }
+                    modelSnap?.thinkingLevel?.let { put("thinkingLevel", it.name.lowercase()) }
+                    usage?.let { put("usage", serializeUsage(it)) }
+                }
+            } else {
+                event
+            }
         }
     }
 
@@ -3088,6 +3402,9 @@ class RemoteAgentServer(
         intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH)?.takeIf { it.isNotEmpty() }?.let { put("intro", it) }
         enabledInSuper?.let { put("enabledInSuper", it) }
     }
+
+    private fun isProviderConfigured(configured: Set<String>?, providerId: String): Boolean =
+        configured == null || providerId in configured
 
     private suspend fun effectiveDefaultConfig(botId: String): ModelConfig =
         localWorkspaceById(botId)?.defaultModel ?: host.currentConfig()

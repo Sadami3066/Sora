@@ -66,13 +66,13 @@ import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSearchField
 import io.github.sadami3066.sora.design.DdSegmented
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.plugin.manager.ExternalInspectionUi
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.plugin.manager.PluginAvailabilityUi
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
 import io.github.sadami3066.sora.plugin.manager.PluginPhaseUi
@@ -649,157 +649,152 @@ private fun PluginDetailSheet(
         snapshot.phase == PluginPhaseUi.DEGRADED ||
         snapshot.phase == PluginPhaseUi.DISABLED
     val failure = snapshot.lastError?.takeIf { retryable }
-    val bodyMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.66f).dp
-    DdSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().testTag("plugin_detail")) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(start = DdSpacing.Xxl, end = DdSpacing.Md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PluginIcon(
-                    icon = snapshot.icon,
-                    assetsDir = pluginAssetsDir(pluginsRoot, snapshot),
-                    tint = colors.ink,
-                    size = 26.dp,
-                )
-                Spacer(Modifier.width(14.dp))
+    DdSubPageHost(
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("plugin_detail"),
+        topBar = {
+            DdIconButton(
+                icon = DdIcons.ArrowLeft,
+                onClick = onDismiss,
+                contentDescription = stringResource(R.string.plugins_back),
+                tint = colors.ink,
+                iconSize = 21.dp,
+            )
+            Spacer(Modifier.width(DdSpacing.Xs))
+            PluginIcon(
+                icon = snapshot.icon,
+                assetsDir = pluginAssetsDir(pluginsRoot, snapshot),
+                tint = colors.ink,
+                size = 24.dp,
+            )
+            Spacer(Modifier.width(DdSpacing.Sm))
+            Text(
+                text = snapshot.name,
+                modifier = Modifier.weight(1f),
+                style = DdType.heading,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = DdSpacing.Xxl)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            if (snapshot.summary.isNotBlank()) {
                 Text(
-                    text = snapshot.name,
-                    modifier = Modifier.weight(1f),
-                    style = DdType.heading,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = snapshot.summary,
+                    style = DdType.bodySmall,
+                    color = colors.inkSecondary,
                 )
-                DdIconButton(
-                    icon = DdIcons.Close,
-                    onClick = onDismiss,
-                    contentDescription = stringResource(R.string.plugins_close),
-                    tint = colors.inkSecondary,
-                    iconSize = 20.dp,
-                )
+                Spacer(Modifier.height(DdSpacing.Lg))
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = DdSpacing.Xxl)
-                    .heightIn(max = bodyMaxHeight)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                if (snapshot.summary.isNotBlank()) {
-                    Text(
-                        text = snapshot.summary,
-                        style = DdType.bodySmall,
-                        color = colors.inkSecondary,
-                    )
-                    Spacer(Modifier.height(DdSpacing.Lg))
-                }
-                failure?.let { error ->
-                    Text(
-                        text = error,
-                        style = DdType.bodySmall,
-                        color = colors.danger,
-                    )
-                    Spacer(Modifier.height(DdSpacing.Md))
-                }
-                DdGroupCard {
+            failure?.let { error ->
+                Text(
+                    text = error,
+                    style = DdType.bodySmall,
+                    color = colors.danger,
+                )
+                Spacer(Modifier.height(DdSpacing.Md))
+            }
+            DdGroupCard {
+                DdListRow(
+                    title = stringResource(R.string.plugins_info_status),
+                    value = stringResource(pluginPhaseLabelRes(snapshot.phase)),
+                    subtitle = if (snapshot.phase == PluginPhaseUi.PENDING_RESTART) {
+                        stringResource(R.string.plugins_pending_update_notice)
+                    } else {
+                        null
+                    },
+                )
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                DdListRow(
+                    title = stringResource(R.string.plugins_info_version),
+                    value = snapshot.version,
+                )
+                if (snapshot.installedVersion != null && snapshot.installedVersion != snapshot.version) {
+                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
                     DdListRow(
-                        title = stringResource(R.string.plugins_info_status),
-                        value = stringResource(pluginPhaseLabelRes(snapshot.phase)),
-                        subtitle = if (snapshot.phase == PluginPhaseUi.PENDING_RESTART) {
-                            stringResource(R.string.plugins_pending_update_notice)
-                        } else {
-                            null
+                        title = stringResource(R.string.plugins_info_installed_version),
+                        value = snapshot.installedVersion,
+                    )
+                }
+                if (publisher != null) {
+                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                    DdListRow(
+                        title = stringResource(R.string.plugins_info_publisher),
+                        value = publisher.name.ifBlank {
+                            stringResource(R.string.plugins_info_source_external)
                         },
                     )
+                }
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                DdListRow(
+                    title = stringResource(R.string.plugins_info_source),
+                    value = stringResource(
+                        if (publisher != null) {
+                            R.string.plugins_info_source_external
+                        } else {
+                            R.string.plugins_info_source_builtin
+                        },
+                    ),
+                )
+                if (snapshot.installedSizeBytes != null) {
                     DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
                     DdListRow(
-                        title = stringResource(R.string.plugins_info_version),
-                        value = snapshot.version,
+                        title = stringResource(R.string.plugins_info_size),
+                        value = formatPluginSize(context, snapshot.installedSizeBytes),
                     )
-                    if (snapshot.installedVersion != null && snapshot.installedVersion != snapshot.version) {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        DdListRow(
-                            title = stringResource(R.string.plugins_info_installed_version),
-                            value = snapshot.installedVersion,
-                        )
-                    }
-                    if (publisher != null) {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        DdListRow(
-                            title = stringResource(R.string.plugins_info_publisher),
-                            value = publisher.name.ifBlank {
-                                stringResource(R.string.plugins_info_source_external)
-                            },
-                        )
-                    }
+                }
+                if (snapshot.skills.isNotEmpty()) {
                     DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
                     DdListRow(
-                        title = stringResource(R.string.plugins_info_source),
-                        value = stringResource(
-                            if (publisher != null) {
-                                R.string.plugins_info_source_external
-                            } else {
-                                R.string.plugins_info_source_builtin
-                            },
-                        ),
+                        title = stringResource(R.string.plugins_info_skills),
+                        subtitle = snapshot.skills.joinToString(stringResource(R.string.list_separator)),
+                        subtitleMaxLines = 3,
                     )
-                    if (snapshot.installedSizeBytes != null) {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        DdListRow(
-                            title = stringResource(R.string.plugins_info_size),
-                            value = formatPluginSize(context, snapshot.installedSizeBytes),
-                        )
-                    }
-                    if (snapshot.skills.isNotEmpty()) {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        DdListRow(
-                            title = stringResource(R.string.plugins_info_skills),
-                            subtitle = snapshot.skills.joinToString(stringResource(R.string.list_separator)),
-                            subtitleMaxLines = 3,
-                        )
-                    }
-                    if (snapshot.capabilities.isNotEmpty()) {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        DdListRow(
-                            title = stringResource(R.string.plugins_info_capabilities),
-                            subtitle = capabilitySummary(snapshot.capabilities),
-                            subtitleMaxLines = 3,
-                        )
-                    }
                 }
-                val pendingVersion = snapshot.pendingVersion
-                if (pendingVersion != null) {
-                    Spacer(Modifier.height(DdSpacing.Lg))
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline.copy(alpha = DdAlpha.Secondary), RoundedCornerShape(14.dp))
-                            .padding(16.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.plugins_pending_update_title, pendingVersion),
-                            style = DdType.bodySmall,
-                            color = colors.ink,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        DdPrimaryButton(
-                            text = stringResource(
-                                if (applyingUpdate) R.string.plugins_updating_update else R.string.plugins_apply_update,
-                            ),
-                            enabled = !applyingUpdate,
-                            onClick = onApplyUpdate,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                if (snapshot.capabilities.isNotEmpty()) {
+                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                    DdListRow(
+                        title = stringResource(R.string.plugins_info_capabilities),
+                        subtitle = capabilitySummary(snapshot.capabilities),
+                        subtitleMaxLines = 3,
+                    )
                 }
-                Spacer(Modifier.height(DdSpacing.Xxl))
             }
+            val pendingVersion = snapshot.pendingVersion
+            if (pendingVersion != null) {
+                Spacer(Modifier.height(DdSpacing.Lg))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline.copy(alpha = DdAlpha.Secondary), RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.plugins_pending_update_title, pendingVersion),
+                        style = DdType.bodySmall,
+                        color = colors.ink,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    DdPrimaryButton(
+                        text = stringResource(
+                            if (applyingUpdate) R.string.plugins_updating_update else R.string.plugins_apply_update,
+                        ),
+                        enabled = !applyingUpdate,
+                        onClick = onApplyUpdate,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Spacer(Modifier.height(DdSpacing.Xxl))
         }
     }
 }

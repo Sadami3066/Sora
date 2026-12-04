@@ -47,6 +47,7 @@ import io.github.sadami3066.sora.design.DdTimePicker
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -92,63 +93,12 @@ internal fun TimerEditor(
         onSave(prepared.copy(name = prepared.name.trim(), prompt = prepared.prompt.trim()))
     }
 
-    DdSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).testTag("timer_editor")) {
-            DdSheetHeader(stringResource(if (isEditing) R.string.timers_edit_title else R.string.timers_new_title), onDismiss)
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = DdSpacing.Xxl)) {
-                FieldLabel(stringResource(R.string.timers_name_label))
-                DdTextField(draft.name, { draft = draft.copy(name = it); validationError = null }, stringResource(R.string.timers_name_hint))
-                FieldLabel(stringResource(R.string.timers_prompt_label))
-                DdTextField(
-                    draft.prompt,
-                    { draft = draft.copy(prompt = it); validationError = null },
-                    stringResource(R.string.timers_prompt_hint),
-                    singleLine = false,
-                )
-                RepeatRow(draft.repeat) { draft = draft.copy(repeat = it); validationError = null }
-                if (draft.repeat) {
-                    Spacer(Modifier.height(DdSpacing.Md))
-                    DdTextField(
-                        draft.cronExpression,
-                        { draft = draft.copy(cronExpression = it); validationError = null },
-                        DEFAULT_CRON_EXPRESSION,
-                        testTag = "timer_cron_expression",
-                    )
-                    CronSummaryLine(draft.cronExpression)
-                } else {
-                    EditorRow(
-                        stringResource(R.string.timers_date_label),
-                        dateFormatter.format(draft.date),
-                        Modifier.testTag("timer_date_row"),
-                        0.dp,
-                    ) { showDatePicker = true }
-                    TimeRow(draft.time) { showTimePicker = true }
-                }
-                EditorRow(stringResource(R.string.timers_deliver_to), targetLabel(draft)) { showTargetPicker = true }
-                if (isEditing && draft.targetBotId.isNotBlank()) {
-                    DdTextAction(
-                        stringResource(R.string.timers_open_conversation),
-                        { onOpenTarget(draft.targetBotId) },
-                        Modifier.testTag("timer_open_conversation"),
-                        colors.inkSecondary,
-                        draft.targetLabel.isNotBlank() && !saving,
-                    )
-                }
-                EnableRow(draft.enabled) { draft = draft.copy(enabled = it) }
-                val nextRun = draft.nextRunPreview(ZonedDateTime.now())
-                Text(
-                    stringResource(
-                        R.string.timers_next_run_line,
-                        nextRun?.format(instantFormatter) ?: stringResource(R.string.timers_never),
-                    ),
-                    Modifier.padding(top = DdSpacing.Lg).testTag("timer_next_run"),
-                    style = DdType.bodySmall,
-                    color = colors.inkTertiary,
-                )
-                validationError?.let { ErrorText(stringResource(it)) }
-                externalError?.let { ErrorText(it) }
-                Spacer(Modifier.height(DdSpacing.Xxl))
-            }
+    DdSubPageHost(
+        title = stringResource(if (isEditing) R.string.timers_edit_title else R.string.timers_new_title),
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("timer_editor"),
+        backContentDescription = stringResource(R.string.timers_back),
+        bottomBar = {
             Column(Modifier.fillMaxWidth().padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm)) {
                 if (isEditing) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -161,6 +111,61 @@ internal fun TimerEditor(
                 DdPrimaryButton(stringResource(R.string.timers_save), { submit() }, Modifier.fillMaxWidth().testTag("timer_save"), enabled = !saving)
                 Spacer(Modifier.height(DdSpacing.Sm))
             }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = DdSpacing.Xxl)) {
+            FieldLabel(stringResource(R.string.timers_name_label))
+            DdTextField(draft.name, { draft = draft.copy(name = it); validationError = null }, stringResource(R.string.timers_name_hint))
+            FieldLabel(stringResource(R.string.timers_prompt_label))
+            DdTextField(
+                draft.prompt,
+                { draft = draft.copy(prompt = it); validationError = null },
+                stringResource(R.string.timers_prompt_hint),
+                singleLine = false,
+            )
+            RepeatRow(draft.repeat) { draft = draft.copy(repeat = it); validationError = null }
+            if (draft.repeat) {
+                Spacer(Modifier.height(DdSpacing.Md))
+                DdTextField(
+                    draft.cronExpression,
+                    { draft = draft.copy(cronExpression = it); validationError = null },
+                    DEFAULT_CRON_EXPRESSION,
+                    testTag = "timer_cron_expression",
+                )
+                CronSummaryLine(draft.cronExpression)
+            } else {
+                EditorRow(
+                    stringResource(R.string.timers_date_label),
+                    dateFormatter.format(draft.date),
+                    Modifier.testTag("timer_date_row"),
+                    0.dp,
+                ) { showDatePicker = true }
+                TimeRow(draft.time) { showTimePicker = true }
+            }
+            EditorRow(stringResource(R.string.timers_deliver_to), targetLabel(draft)) { showTargetPicker = true }
+            if (isEditing && draft.targetBotId.isNotBlank()) {
+                DdTextAction(
+                    stringResource(R.string.timers_open_conversation),
+                    { onOpenTarget(draft.targetBotId) },
+                    Modifier.testTag("timer_open_conversation"),
+                    colors.inkSecondary,
+                    draft.targetLabel.isNotBlank() && !saving,
+                )
+            }
+            EnableRow(draft.enabled) { draft = draft.copy(enabled = it) }
+            val nextRun = draft.nextRunPreview(ZonedDateTime.now())
+            Text(
+                stringResource(
+                    R.string.timers_next_run_line,
+                    nextRun?.format(instantFormatter) ?: stringResource(R.string.timers_never),
+                ),
+                Modifier.padding(top = DdSpacing.Lg).testTag("timer_next_run"),
+                style = DdType.bodySmall,
+                color = colors.inkTertiary,
+            )
+            validationError?.let { ErrorText(stringResource(it)) }
+            externalError?.let { ErrorText(it) }
+            Spacer(Modifier.height(DdSpacing.Xxl))
         }
     }
 
@@ -350,18 +355,41 @@ private fun TargetPickerSheet(
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = DdSpacing.Xxl)) {
                     targets.forEachIndexed { index, option ->
+                        val available = option.online && option.supportsTimers
+                        val devName = option.deviceName?.takeIf { it.isNotBlank() }
+                            ?: if (!option.isSora && !option.isRemote) stringResource(R.string.timers_this_device) else null
+                        val statusText = when {
+                            !option.online -> stringResource(R.string.timers_device_offline)
+                            !option.supportsTimers -> stringResource(R.string.timers_device_upgrade_required)
+                            else -> null
+                        }
+                        val sub = listOfNotNull(devName, statusText).joinToString(" · ")
                         Row(
-                            Modifier.fillMaxWidth().clickable { onSelect(option) }.heightIn(min = 56.dp).padding(vertical = 10.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = available) { onSelect(option) }
+                                .heightIn(min = 56.dp)
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = option.label,
-                                modifier = Modifier.weight(1f),
-                                style = DdType.body,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = option.label,
+                                    style = DdType.body,
+                                    color = if (available) colors.ink else colors.inkTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (sub.isNotBlank()) {
+                                    Text(
+                                        text = sub,
+                                        style = DdType.micro,
+                                        color = if (!available) colors.danger else colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             if (option.botId == selectedBotId) DdIcon(DdIcons.Check, colors.accent, size = 18.dp)
                         }
                         if (index != targets.lastIndex) DdRowDivider()

@@ -122,6 +122,7 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             dependencies = dependencies,
             scope = host.scope,
             onBack = onBack,
+            onOpenTeam = { host.navigator.push(AppDestination.SuperTeam) },
         )
 
         AppDestination.MemorySettings -> MemorySettingsRoute(

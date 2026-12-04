@@ -477,6 +477,7 @@ export function AppShell() {
                   targetDeviceName={createBotTargetDevice?.deviceName}
                   onBack={() => setActiveView(returnView)}
                   onCreated={(botId) => {
+                    useSessionStore.getState().seedEmptyBotTranscript(botId);
                     openBotChat(botId);
                   }}
                 />

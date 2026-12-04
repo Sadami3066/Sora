@@ -762,7 +762,7 @@ private fun SuperEmptyState(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 BotAvatar(
-                    name = "Orch",
+                    name = "Sora",
                     avatar = "preset:02-star",
                     size = 76.dp,
                     modifier = Modifier.testTag("super_home_avatar"),

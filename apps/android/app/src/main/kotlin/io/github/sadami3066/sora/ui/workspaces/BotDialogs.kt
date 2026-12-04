@@ -39,6 +39,7 @@ internal const val MAX_INTRO_LENGTH = 200
 data class RemoteHostTarget(
     val deviceId: String,
     val deviceName: String,
+    val platform: String = "",
 )
 
 @Composable

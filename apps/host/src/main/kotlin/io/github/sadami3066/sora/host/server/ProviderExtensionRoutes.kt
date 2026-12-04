@@ -242,8 +242,7 @@ private class ProviderOAuthSessionRegistry(
                 result.fold(
                     onSuccess = {
                         runCatching {
-                            controller.reloadAll()
-                            controller.ensureConfiguredDefaultModel(preferredProviderId = providerId)
+                            controller.reloadAll(preferredProviderId = providerId)
                         }
                         updateState(attempt) {
                             OAuthFlowStatusDto(providerId = providerId, status = "completed")
@@ -391,8 +390,7 @@ internal fun Route.installProviderExtensionRoutes(
             return@post
         }
         controller.customProviderStore.saveEntry(entry)
-        controller.reloadAll()
-        controller.ensureConfiguredDefaultModel(preferredProviderId = entry.id)
+        controller.reloadAll(preferredProviderId = entry.id)
         call.respond(HttpStatusCode.Created, entry.toDto())
     }
 

@@ -247,7 +247,11 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
 
     private fun resolvedPolicy(cwd: String): WorkspaceToolPolicy {
         val stored = deps.workspaceToolPolicies.policyForCwd(cwd)
-        val home = runCatching { File(cwd).canonicalPath == deps.homeDir.canonicalPath }.getOrDefault(false)
+        val targetPath = runCatching { File(cwd).canonicalPath }.getOrElse { File(cwd).absolutePath }
+        val homePath = runCatching { deps.homeDir.canonicalPath }.getOrElse { deps.homeDir.absolutePath }
+        val homeBotDir = File(deps.botsDir, "${io.github.sadami3066.sora.runtime.AgentRuntimeHost.HOME_ID}/workspace")
+        val homeBotPath = runCatching { homeBotDir.canonicalPath }.getOrElse { homeBotDir.absolutePath }
+        val home = targetPath == homePath || targetPath == homeBotPath
         return if (home) stored.copy(allCapabilities = true) else stored
     }
 
@@ -490,6 +494,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                     io.github.sadami3066.sora.conversation.ConversationStrings.canAutoRetryMessage(message)
             },
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
+            configuredProviderIds = deps.configuredProviderIds,
         )
     }
 
@@ -610,6 +615,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                                     runCatching { host.workspaces().any { it.id == targetBotId } }.getOrDefault(false)
                                 },
                                 hasCalendarTool = true,
+                                federatedGateway = deps.federatedTimerGateway(),
                             )
                         },
                         memoryAgent = memoryAgentService,
@@ -626,6 +632,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                     multiDeviceModeProvider = deps.multiDeviceSuperModeProvider,
                     hostDeviceNameProvider = deps.activeSuperHostNameProvider,
                     selfDeviceIdProvider = deps.selfDeviceIdProvider,
+                    configuredProviderIds = deps.configuredProviderIds,
                 ).also { localSuperThreadEngine = it }
             },
         )

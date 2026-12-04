@@ -41,6 +41,9 @@ import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.data.relay.RelayDevice
+import io.github.sadami3066.sora.data.relay.RemoteBot
+import io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
 import io.github.sadami3066.sora.runtime.ConversationQueries
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.common.DelayedLoadingBlock
@@ -74,11 +77,25 @@ fun TimerScreen(
     onOpenTarget: (String) -> Unit,
     modifier: Modifier = Modifier,
     superRuntime: SuperRuntime? = null,
+    federatedGateway: RelayFederatedTimerGateway? = null,
+    devicesProvider: (() -> List<RelayDevice>)? = null,
+    remoteBotsProvider: (() -> List<RemoteBot>)? = null,
+    localDeviceNameProvider: (() -> String)? = null,
+    localDeviceIdProvider: (() -> String)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val holder = remember(service, runtime, initialTargetBotId, superRuntime) {
+    val holder = remember(service, runtime, initialTargetBotId, superRuntime, federatedGateway) {
         TimersStateHolder(
-            source = TimerServiceDataSource(service, runtime, superRuntime),
+            source = TimerServiceDataSource(
+                service = service,
+                runtime = runtime,
+                superRuntime = superRuntime,
+                federatedGateway = federatedGateway,
+                devicesProvider = devicesProvider,
+                remoteBotsProvider = remoteBotsProvider,
+                localDeviceNameProvider = localDeviceNameProvider,
+                localDeviceIdProvider = localDeviceIdProvider,
+            ),
             scope = scope,
             initialTargetBotId = initialTargetBotId,
         )
@@ -192,7 +209,7 @@ internal fun TimersContent(
                     }
                     itemsIndexed(state.active, key = { _, timer -> timer.id }) { index, timer ->
                         Column(Modifier.animateItem()) {
-                            TimerRowItem(timer, state.titles, onOpen, onToggle)
+                            TimerRowItem(timer, state.titles, state.deviceNames, onOpen, onToggle)
                             if (index != state.active.lastIndex) DdRowDivider()
                         }
                     }
@@ -204,7 +221,7 @@ internal fun TimersContent(
                     }
                     itemsIndexed(state.inactive, key = { _, timer -> timer.id }) { index, timer ->
                         Column(Modifier.animateItem()) {
-                            TimerRowItem(timer, state.titles, onOpen, onToggle)
+                            TimerRowItem(timer, state.titles, state.deviceNames, onOpen, onToggle)
                             if (index != state.inactive.lastIndex) DdRowDivider()
                         }
                     }
@@ -244,15 +261,18 @@ private fun TimerGroupLabel(label: String) {
 private fun TimerRowItem(
     timer: Timer,
     titles: Map<String, String?>,
+    deviceNames: Map<String, String>,
     onOpen: (Timer) -> Unit,
     onToggle: (Timer, Boolean) -> Unit,
 ) {
-    val targetText = when {
+    val targetName = when {
         timer.targetBotId.isBlank() -> null
         timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
         titles.containsKey(timer.targetBotId) -> titles[timer.targetBotId] ?: stringResource(R.string.timers_conversation_deleted)
         else -> null
     }
+    val devName = deviceNames[timer.id]?.takeIf { it.isNotBlank() }
+    val targetText = if (targetName != null && devName != null) "$targetName · $devName" else targetName
     TimerRow(timer, targetText, { onOpen(timer) }, { onToggle(timer, it) })
 }
 

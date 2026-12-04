@@ -277,6 +277,7 @@ export interface SessionStoreState {
 
   clearActionError: () => void;
   clearSlashStatus: (key: string) => void;
+  seedEmptyBotTranscript: (botId: string) => void;
   hydrateBots: (client: HostClient, bots: HostBotDto[], locale: "zh-CN" | "en") => Promise<void>;
   syncBots: (bots: HostBotDto[], locale: "zh-CN" | "en", client?: HostClient) => void;
   selectBot: (client: HostClient, botId: string, locale: "zh-CN" | "en") => Promise<void>;
@@ -409,6 +410,34 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     clearActionError: () => set({ actionError: null }),
 
+    seedEmptyBotTranscript: (botId) =>
+      set((s) => {
+        if (s.transcriptByBot[botId]) return s;
+        const nextErrors = { ...s.botLoadErrors };
+        delete nextErrors[botId];
+        const nextOrder = [botId, ...s.lruOrder.filter((id) => id !== botId)].slice(
+          0,
+          MAX_CACHED_TRANSCRIPTS,
+        );
+        return {
+          lruOrder: nextOrder,
+          botLoadErrors: nextErrors,
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [botId]: {
+              sessionId: "",
+              botId,
+              turns: [],
+              usage: null,
+              contextPercent: 0,
+              queuedInputs: [],
+              pendingQuestion: null,
+              loadedAt: Date.now(),
+            },
+          },
+        };
+      }),
+
     clearSlashStatus: (key) => {
       const prevTimer = slashStatusTimers.get(key);
       if (prevTimer) {
@@ -469,7 +498,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         for (const [bId, tr] of Object.entries(s.transcriptByBot)) {
           if (valid.has(bId)) {
             nextTranscriptByBot[bId] = tr;
-            nextBotIdBySessionId[tr.sessionId] = bId;
+            if (tr.sessionId) nextBotIdBySessionId[tr.sessionId] = bId;
           }
         }
         const nextLruOrder = s.lruOrder.filter((bId) => valid.has(bId));
@@ -570,10 +599,20 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
           const latestExisting = get().transcriptByBot[botId];
           const turns = mergeOptimisticTurns(serverTurns, latestExisting?.turns, preserveOptimistic);
 
-          const model =
-            detail.model?.providerId && detail.model?.modelId
-              ? `${detail.model.providerId}/${detail.model.modelId}`
-              : latestExisting?.model;
+          const rawProvider = detail.model?.providerId?.trim() ?? "";
+          const rawModelId = detail.model?.modelId?.trim() ?? "";
+          const validDetailModel =
+            rawProvider &&
+            rawModelId &&
+            rawProvider.toLowerCase() !== "remote" &&
+            rawModelId.toLowerCase() !== "remote"
+              ? `${rawProvider}/${rawModelId}`
+              : undefined;
+          const sanitizedExistingModel =
+            latestExisting?.model && !latestExisting.model.toLowerCase().startsWith("remote/")
+              ? latestExisting.model
+              : undefined;
+          const model = validDetailModel ?? sanitizedExistingModel;
           const thinking = detail.model?.thinkingLevel
             ? normalizeThinkingLevel(detail.model.thinkingLevel)
             : latestExisting?.thinking;
@@ -913,6 +952,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       modelUpdateSeqByBot.set(botId, seq);
       try {
         await client.setSessionModel(sid, providerId, modelId, thinking.toUpperCase());
+        useBotStore.getState().setRemoteModelSelection(botId, providerId, modelId, thinking);
         if (!options?.skipLoad && modelUpdateSeqByBot.get(botId) === seq) {
           void get().loadBotSession(client, botId, locale);
         }

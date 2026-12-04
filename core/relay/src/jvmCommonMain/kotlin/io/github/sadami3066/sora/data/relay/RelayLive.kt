@@ -63,7 +63,7 @@ class RelayLive(
     questionCenter: QuestionCenter? = null,
     avatarStorageDir: File? = null,
     providerCatalog: () -> ProviderDirectory? = { null },
-    configuredProviderIds: () -> Set<String> = { emptySet() },
+    configuredProviderIds: (() -> Set<String>)? = null,
     agentDocStore: () -> AgentDocStore? = { null },
     slashCommands: suspend (String) -> List<RemoteCommandSpec> = { emptyList() },
     private val workspaceToolPolicies: () -> WorkspaceToolPolicyStore? = { null },
@@ -73,6 +73,7 @@ class RelayLive(
     private val platform: String = "android",
     private val osTag: String = "",
     private val profileApi: RelayProfileApi = RelayClient(platform = platform, appVersion = appVersion),
+    timerService: () -> io.github.sadami3066.sora.runtime.TimerService? = { null },
 ) {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
@@ -94,6 +95,7 @@ class RelayLive(
         workspaceToolPolicies = workspaceToolPolicies,
         installedCapabilities = installedCapabilities,
         expandSkillPrompt = expandSkillPrompt,
+        timerService = timerService,
     )
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
@@ -151,6 +153,7 @@ class RelayLive(
                     intro = bot.intro,
                     botCapabilities = bot.capabilities,
                     platform = device.platform,
+                    busy = bot.busy,
                 )
             }
         }
@@ -562,6 +565,7 @@ class RelayLive(
 
     private suspend fun bots(): List<RelayBot> = runCatching {
         val policyStore = workspaceToolPolicies()
+        val busyIds = host.busySessionIds.value
         host.workspaces()
             .filter { workspace -> workspace.remote == null }
             .map { workspace ->
@@ -570,11 +574,14 @@ class RelayLive(
                 } else {
                     null
                 }
+                val activeSid = host.botSessionId(workspace.id)
                 RelayBot(
                     id = workspace.id,
                     name = workspace.name,
                     avatar = encodeBotAvatar(workspace.avatar),
                     intro = workspace.intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH).orEmpty(),
+                    enabledInSuper = workspace.enabledInSuper,
+                    busy = activeSid != null && activeSid in busyIds,
                     capabilities = summary,
                 )
             }
@@ -806,6 +813,7 @@ class RelayLive(
                     frame.method == "bot.instructions.set" ||
                     frame.method == "bot.capabilities.get" ||
                     frame.method == "bot.capabilities.set" ||
+                    frame.method.startsWith("bot.timers.") ||
                     frame.method == "artifact.read_chunk" ||
                     frame.method == "bot.reload"
                 ) {

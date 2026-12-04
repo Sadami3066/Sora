@@ -834,8 +834,7 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
             return@put
         }
         controller.apiKeyStore.save(providerId, req.apiKey.trim())
-        controller.reloadAll()
-        controller.ensureConfiguredDefaultModel(preferredProviderId = providerId)
+        controller.reloadAll(preferredProviderId = providerId)
         call.respond(HealthResponse(ok = true))
     }
 
@@ -847,7 +846,6 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         }
         controller.apiKeyStore.save(providerId, null)
         controller.reloadAll()
-        controller.ensureConfiguredDefaultModel()
         call.respond(HealthResponse(ok = true))
     }
 

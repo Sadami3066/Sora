@@ -79,7 +79,7 @@ private val OCEANIC_BIO_MOTES = listOf(
 )
 
 /**
- * Curated per-theme structural atmospheric canvas behind Chat and Orch screens:
+ * Curated per-theme structural atmospheric canvas behind Chat and Sora screens:
  * - [DdThemeVisualFamily.SORA]: Light "白云" (sculpted pure-white cumulus banks on crisp sky, zero yellow)
  *                               & Dark "星空" (celestial zenith aurora + twinkling constellations).
  * - [DdThemeVisualFamily.OCEAN]: Light "晴海潮汐" (diagonal caustic sunlight rays + flowing wave contours)

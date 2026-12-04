@@ -41,7 +41,7 @@ class RemoteEventMappingTest {
         )
         assertEquals(RemoteBotEvent.Failed("boom"), decode("""{"type":"error","message":"boom"}"""))
         assertEquals(RemoteBotEvent.Ended("stopped"), decode("""{"type":"agent_end","status":"stopped"}"""))
-        assertEquals(RemoteBotEvent.Settled, decode("""{"type":"agent_settled"}"""))
+        assertEquals(RemoteBotEvent.Settled(), decode("""{"type":"agent_settled"}"""))
         assertEquals(
             RemoteBotEvent.QueueUpdate(listOf("a"), listOf("b")),
             decode("""{"type":"queue_update","steering":["a"],"followUp":["b"]}"""),
@@ -168,7 +168,7 @@ class RemoteEventMappingTest {
         assertEquals("boom", state.failure)
         assertTrue(state.consume(RemoteBotEvent.Ended("stopped")).isEmpty())
         assertEquals("stopped", state.endStatus)
-        assertTrue(state.consume(RemoteBotEvent.Settled).isEmpty())
+        assertTrue(state.consume(RemoteBotEvent.Settled()).isEmpty())
     }
 
     @Test

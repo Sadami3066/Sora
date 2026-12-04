@@ -1214,5 +1214,66 @@ class LocalControlServerApiTest {
         ).execute().use { resp ->
             assertEquals(200, resp.code)
         }
+
+        // 4. Stale/unknown sessionId fails fast with 404 without hanging
+        http.newCall(
+            authReq(port, "/api/v1/sessions/stale-nonexistent-session/prompt")
+                .post("""{"text":"hello"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(404, resp.code)
+        }
+
+        // 5. Federated timers accept canonical refs and expose device metadata; offline target fails with 409
+        http.newCall(
+            authReq(port, "/api/v1/timers")
+                .post("""{"name":"Canonical","prompt":"Ping","triggerType":"daily","time":"11:00","enabled":true,"targetBotId":"$botRef"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("home", obj["targetBotId"]!!.jsonPrimitive.content)
+            assertEquals(botRef, obj["targetBotRef"]!!.jsonPrimitive.content)
+            assertEquals(selfId, obj["deviceId"]!!.jsonPrimitive.content)
+            assertEquals("false", obj["isRemote"]!!.jsonPrimitive.content)
+        }
+        http.newCall(
+            authReq(port, "/api/v1/timers")
+                .post("""{"name":"OfflinePeer","prompt":"Ping","triggerType":"daily","time":"11:00","enabled":true,"targetBotId":"bot:offline-peer:home"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(409, resp.code)
+        }
+    }
+
+    @Test
+    fun openSessionHasNullModelBeforeProviderKeyAndMigratesOpenDraftImmediately() = runBlocking {
+        val port = server.start()
+
+        http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val modelElem = obj["model"]
+            assertTrue(
+                "Unconfigured host must not expose fallback default model on open session",
+                modelElem == null || modelElem is kotlinx.serialization.json.JsonNull,
+            )
+        }
+
+        http.newCall(
+            authReq(port, "/api/v1/providers/opencode-go/key")
+                .put("""{"apiKey":"oc_sk_draft_migration_test_123"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+
+        http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val modelObj = obj["model"]?.jsonObject
+            assertTrue("Expected open draft session model to update after provider key save", modelObj != null)
+            assertEquals("opencode-go", modelObj!!["providerId"]!!.jsonPrimitive.content)
+        }
     }
 }

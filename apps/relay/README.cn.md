@@ -1,14 +1,14 @@
 # Sora Relay
 
-面向 Sora Android 与桌面设备的自托管中继、账号鉴权、在线状态感知、Orch 路由与共享记忆服务。
+面向 Sora Android 与桌面设备的自托管中继、账号鉴权、在线状态感知、Sora 路由与共享记忆服务。
 
-让你的手机与桌面设备协同为同一个个人助手：维护连接派生在线态、路由跨端 Bot 与 Worker 任务、支持 `mesh-v2` Orch 主宿主热切换、传输工作区附件与 `present` 富媒体产物，并保存多端共享的 Memory v3 状态。
+让你的手机与桌面设备协同为同一个个人助手：维护连接派生在线态、路由跨端 Bot 与 Worker 任务、支持 `mesh-v2` Sora 主宿主热切换、传输工作区附件与 `present` 富媒体产物，并保存多端共享的 Memory v3 状态。
 
 ## 核心能力
 
 - **账号与设备管理**：单实例单账号，支持设备 token 吊销、短时效配对码与扫码/深链入网。
 - **连接派生在线态**：在线状态完全由 WebSocket 活跃连接决定，不采信客户端自报。
-- **路由与 Orch（`mesh-v2`）**：转发远程 Bot 会话（`bot.*`、`session.*`）、持久 Worker 调度（`worker.*`）、工作区文件传输（`file.*`）、产物分块流（`artifact.read_chunk`）及 Orch 主宿主实时切换。
+- **路由与 Sora（`mesh-v2`）**：转发远程 Bot 会话（`bot.*`、`session.*`）、持久 Worker 调度（`worker.*`）、工作区文件传输（`file.*`）、产物分块流（`artifact.read_chunk`）及 Sora 主宿主实时切换。
 - **共享长期记忆 Memory v3**：增量同步（`/v3/memory/push`、`/v3/memory/pull`），含活档案、人物实体、事件待办、LWW 合并与整理互斥租约（`/v3/memory/consolidation-lease`）。
 - **边界与上限**：WebSocket 帧上限 8 MiB；单次路由结果上限 4 MiB（超限返回 `payload_too_large` 且不断开连接）；HTTP JSON 上限 64 KiB（Memory v3 推送 4 MiB），读取超时 30 秒。
 - **传输安全**：基于自签 CA 指纹固定（`#fp=...`）的 HTTPS 与 WSS。

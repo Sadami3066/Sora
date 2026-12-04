@@ -18,7 +18,7 @@ Docs are organized by role so users, plugin authors, and core contributors each 
 
 ## For Contributors & Maintainers
 
-- [Architecture](contributing/architecture.md) — Monorepo layout, shared KMP core, Android modules, Desktop/Host/Browser stack, Orch multi-device orchestration, Memory v3, Relay/Protocol, plugins, and update contract.
+- [Architecture](contributing/architecture.md) — Monorepo layout, shared KMP core, Android modules, Desktop/Host/Browser stack, Sora multi-device coordination, Memory v3, Relay/Protocol, plugins, and update contract.
 - [Developer Guide](contributing/development.md) — Toolchains, Gradle locking, `sora.hostOnly` / `sora.localSdk`, E2E scripts, and conventions.
 - [Release Engineering](contributing/release.md) — Unified app releases, signed plugins, and Maven publishing.
 - [Prompt & Context Reference](contributing/context/README.md) — Internal reference map of system prompts, tools, memory, and compaction formatting.

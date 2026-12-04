@@ -97,17 +97,6 @@ internal sealed interface DrawerEntry {
         override val key: String = "workspaces_header"
     }
 
-    data class RemoteDeviceHeader(
-        val deviceId: String,
-        val deviceName: String,
-        val online: Boolean,
-        val expanded: Boolean,
-        val canCreateBot: Boolean,
-        val devicePlatform: String = "",
-    ) : DrawerEntry {
-        override val key: String = "remote_device_$deviceId"
-    }
-
     data class WorkspaceEntry(val workspace: RuntimeWorkspace, val first: Boolean) : DrawerEntry {
         override val key: String = "workspace_${workspace.id}"
     }
@@ -116,68 +105,20 @@ internal sealed interface DrawerEntry {
 internal fun buildDrawerEntries(
     workspaces: List<RuntimeWorkspace>,
     relayOnline: Boolean = true,
-    collapsedOnlineRemoteDeviceIds: Set<String> = emptySet(),
-    expandedOfflineRemoteDeviceIds: Set<String> = emptySet(),
-    canCreateRemoteBotDeviceIds: Set<String> = emptySet(),
 ): List<DrawerEntry> = buildList {
     val localWorkspaces = workspaces.filter { it.remote == null }
-    val remoteWorkspaces = workspaces.filter { it.remote != null }
-    add(DrawerEntry.WorkspacesHeader)
-    localWorkspaces.forEachIndexed { index, workspace ->
-        add(DrawerEntry.WorkspaceEntry(workspace = workspace, first = index == 0))
-    }
-    data class RemoteGroup(
-        val deviceId: String,
-        val deviceName: String,
-        val devicePlatform: String,
-        val online: Boolean,
-        val bots: List<RuntimeWorkspace>,
-    )
-    val remoteGroups = remoteWorkspaces
-        .groupBy { it.remote!!.deviceId }
-        .entries
-        .map { (deviceId, bots) ->
-            val name = bots.firstNotNullOfOrNull { bot ->
-                bot.remote?.deviceName?.takeIf { it.isNotBlank() }
-            } ?: deviceId
-            val platform = bots.firstNotNullOfOrNull { bot ->
-                bot.remote?.devicePlatform?.takeIf { it.isNotBlank() }
-            }.orEmpty()
-            val groupOnline = relayOnline && bots.any { it.remote?.online == true }
-            RemoteGroup(
-                deviceId = deviceId,
-                deviceName = name,
-                devicePlatform = platform,
-                online = groupOnline,
-                bots = bots,
-            )
-        }
+    val remoteWorkspaces = workspaces
+        .filter { it.remote != null }
         .sortedWith(
-            compareByDescending<RemoteGroup> { it.online }
-                .thenBy { it.deviceName.lowercase() }
-                .thenBy { it.deviceId },
+            compareByDescending<RuntimeWorkspace> { relayOnline && it.remote?.online == true }
+                .thenBy { it.remote?.deviceName?.takeIf { n -> n.isNotBlank() }?.lowercase() ?: it.remote?.deviceId.orEmpty() }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.id },
         )
-    remoteGroups.forEach { group ->
-        val expanded = if (group.online) {
-            group.deviceId !in collapsedOnlineRemoteDeviceIds
-        } else {
-            group.deviceId in expandedOfflineRemoteDeviceIds
-        }
-        val canCreateBot = group.online && group.deviceId in canCreateRemoteBotDeviceIds
-        add(
-            DrawerEntry.RemoteDeviceHeader(
-                deviceId = group.deviceId,
-                deviceName = group.deviceName,
-                online = group.online,
-                expanded = expanded,
-                canCreateBot = canCreateBot,
-                devicePlatform = group.devicePlatform,
-            ),
-        )
-        if (!expanded) return@forEach
-        group.bots.forEachIndexed { index, workspace ->
-            add(DrawerEntry.WorkspaceEntry(workspace = workspace, first = index == 0))
-        }
+    add(DrawerEntry.WorkspacesHeader)
+    val allWorkspaces = localWorkspaces + remoteWorkspaces
+    allWorkspaces.forEachIndexed { index, workspace ->
+        add(DrawerEntry.WorkspaceEntry(workspace = workspace, first = index == 0))
     }
 }
 
@@ -222,6 +163,7 @@ fun SoraDrawer(
     superBusy: Boolean = false,
     activeDispatches: List<BotDispatchRecord> = emptyList(),
     superBlueprints: List<BotBlueprint> = emptyList(),
+    localDeviceName: String = "",
     userSubtitle: String = "",
     modifier: Modifier = Modifier,
 ) {
@@ -229,32 +171,11 @@ fun SoraDrawer(
     val orderedWorkspaces = remember(workspaces, pinnedWorkspaceIds) {
         workspaces.filter { it.id in pinnedWorkspaceIds } + workspaces.filterNot { it.id in pinnedWorkspaceIds }
     }
-    val expandedDeviceSaver = remember {
-        Saver<Set<String>, ArrayList<String>>(
-            save = { ArrayList(it) },
-            restore = { it.toSet() },
-        )
-    }
-    var collapsedOnlineRemoteDeviceIds by rememberSaveable(stateSaver = expandedDeviceSaver) {
-        mutableStateOf(emptySet<String>())
-    }
-    var expandedOfflineRemoteDeviceIds by rememberSaveable(stateSaver = expandedDeviceSaver) {
-        mutableStateOf(emptySet<String>())
-    }
     var featuresExpanded by rememberSaveable { mutableStateOf(false) }
-    val entries = remember(
-        orderedWorkspaces,
-        relayOnline,
-        collapsedOnlineRemoteDeviceIds,
-        expandedOfflineRemoteDeviceIds,
-        canCreateRemoteBotDeviceIds,
-    ) {
+    val entries = remember(orderedWorkspaces, relayOnline) {
         buildDrawerEntries(
             workspaces = orderedWorkspaces,
             relayOnline = relayOnline,
-            collapsedOnlineRemoteDeviceIds = collapsedOnlineRemoteDeviceIds,
-            expandedOfflineRemoteDeviceIds = expandedOfflineRemoteDeviceIds,
-            canCreateRemoteBotDeviceIds = canCreateRemoteBotDeviceIds,
         )
     }
     val enabledTeamCount = remember(superBlueprints) {
@@ -289,15 +210,6 @@ fun SoraDrawer(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            DdIconButton(
-                icon = DdIcons.Plus,
-                onClick = onCreateWorkspace,
-                contentDescription = stringResource(R.string.workspace_create),
-                modifier = Modifier.testTag("drawer_header_create_bot"),
-                size = 44.dp,
-                iconSize = 19.dp,
-                tint = colors.inkSecondary,
-            )
         }
         Spacer(Modifier.height(14.dp))
         DrawerSoraEntryCard(
@@ -306,7 +218,6 @@ fun SoraDrawer(
             activeDispatches = activeDispatches,
             enabledTeamCount = enabledTeamCount,
             onSelectSora = onSelectSora,
-            onOpenSuperTeam = onOpenSuperTeam,
             onOpenDispatchedBot = onOpenDispatchedBot,
         )
         Spacer(Modifier.height(DdSpacing.Sm))
@@ -334,30 +245,11 @@ fun SoraDrawer(
                         modifier = Modifier.animateItem(),
                     )
 
-                    is DrawerEntry.RemoteDeviceHeader -> DrawerRemoteDeviceHeaderRow(
-                        entry = entry,
-                        onToggle = {
-                            if (entry.online) {
-                                collapsedOnlineRemoteDeviceIds = if (entry.deviceId in collapsedOnlineRemoteDeviceIds) {
-                                    collapsedOnlineRemoteDeviceIds - entry.deviceId
-                                } else {
-                                    collapsedOnlineRemoteDeviceIds + entry.deviceId
-                                }
-                            } else {
-                                expandedOfflineRemoteDeviceIds = if (entry.deviceId in expandedOfflineRemoteDeviceIds) {
-                                    expandedOfflineRemoteDeviceIds - entry.deviceId
-                                } else {
-                                    expandedOfflineRemoteDeviceIds + entry.deviceId
-                                }
-                            }
-                        },
-                        onCreateBot = { onCreateWorkspaceForDevice(entry.deviceId) },
-                        modifier = Modifier.animateItem(),
-                    )
-
                     is DrawerEntry.WorkspaceEntry -> DrawerWorkspaceRow(
                         workspace = entry.workspace,
                         meta = workspaceRowMeta(entry.workspace),
+                        localDeviceName = localDeviceName,
+                        relayOnline = relayOnline,
                         first = entry.first,
                         active = !isSoraActive && entry.workspace.id == activeWorkspaceId,
                         pinned = entry.workspace.id in pinnedWorkspaceIds,
@@ -401,7 +293,6 @@ private fun DrawerSoraEntryCard(
     activeDispatches: List<BotDispatchRecord>,
     enabledTeamCount: Int,
     onSelectSora: () -> Unit,
-    onOpenSuperTeam: () -> Unit,
     onOpenDispatchedBot: (botId: String, deviceId: String) -> Unit,
 ) {
     val colors = soraColors()
@@ -409,28 +300,23 @@ private fun DrawerSoraEntryCard(
     val motionEnabled = LocalDdMotionEnabled.current
     val pillStyle = remember(family, colors) { resolveSuperModePillStyle(family, colors) }
     val cardShape = DdShapes.Medium
-    val shimmerActive = selected || busy || activeDispatches.isNotEmpty()
-    val cardModifier = if (selected) {
-        Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 6.dp,
-                shape = cardShape,
-                ambientColor = pillStyle.glow,
-                spotColor = pillStyle.glow,
-                clip = false,
-            )
-            .clip(cardShape)
-            .background(Brush.horizontalGradient(pillStyle.gradient))
-            .border(0.75.dp, Color.White.copy(alpha = 0.24f), cardShape)
-            .superModeShimmer(active = shimmerActive, motionEnabled = motionEnabled)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(colors.surface)
-            .border(0.75.dp, colors.surfaceRim, cardShape)
-    }
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .shadow(
+            elevation = if (selected) 6.dp else 2.dp,
+            shape = cardShape,
+            ambientColor = pillStyle.glow,
+            spotColor = pillStyle.glow,
+            clip = false,
+        )
+        .clip(cardShape)
+        .background(Brush.horizontalGradient(pillStyle.gradient))
+        .border(
+            width = if (selected) 1.dp else 0.75.dp,
+            color = Color.White.copy(alpha = if (selected) 0.34f else 0.16f),
+            shape = cardShape,
+        )
+        .superModeShimmer(active = true, motionEnabled = motionEnabled)
     Column(modifier = cardModifier) {
         Row(
             modifier = Modifier
@@ -438,48 +324,41 @@ private fun DrawerSoraEntryCard(
                 .heightIn(min = 50.dp)
                 .testTag("drawer_sora_entry")
                 .pointerInput(Unit) { detectTapGestures(onTap = { onSelectSora() }) }
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DdIcon(
-                icon = DdIcon(R.drawable.ic_orch_constellation),
-                tint = if (selected) Color(0xFFFAFAFC) else colors.accent,
-                size = 20.dp,
+            PiBrandMark(
+                size = 30.dp,
+                forceDarkAsset = true,
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = "Sora",
-                    style = DdType.label.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (selected) Color(0xFFFAFAFC) else colors.ink,
+                    style = DdType.label.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = Color(0xFFFAFAFC),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = stringResource(R.string.super_chat_empty_team_summary, enabledTeamCount),
                     style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                    color = if (selected) Color(0xFFFAFAFC).copy(alpha = 0.82f) else colors.inkTertiary,
+                    color = Color(0xFFFAFAFC).copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (busy) {
                 DdSpinner(
-                    color = if (selected) Color(0xFFFAFAFC) else colors.accent,
+                    color = Color(0xFFFAFAFC),
                     size = 14.dp,
                     strokeWidth = 1.6.dp,
                 )
-                Spacer(Modifier.width(4.dp))
             }
-            DdIconButton(
-                icon = DdIcons.Sparkles,
-                onClick = onOpenSuperTeam,
-                contentDescription = stringResource(R.string.super_drawer_team),
-                modifier = Modifier.testTag("drawer_super_team"),
-                size = 40.dp,
-                iconSize = 16.dp,
-                tint = if (selected) Color(0xFFFAFAFC) else colors.inkSecondary,
-            )
         }
         if (activeDispatches.isNotEmpty()) {
             FlowRow(
@@ -494,17 +373,13 @@ private fun DrawerSoraEntryCard(
                         BotDispatchStatus.WAITING_INPUT -> colors.signal
                         BotDispatchStatus.STALLED -> colors.warning
                         BotDispatchStatus.QUEUED -> colors.warning
-                        BotDispatchStatus.RUNNING -> if (selected) Color(0xFFFAFAFC) else colors.accent
+                        BotDispatchStatus.RUNNING -> Color(0xFFFAFAFC)
                     }
                     DdPressable(
                         onClick = { onOpenDispatchedBot(dispatch.botId, dispatch.deviceId) },
                         modifier = Modifier.testTag("drawer_dispatch_${dispatch.dispatchId}"),
                         shape = RoundedCornerShape(999.dp),
-                        background = if (selected) {
-                            Color.Black.copy(alpha = 0.18f)
-                        } else {
-                            colors.wash
-                        },
+                        background = Color.Black.copy(alpha = 0.22f),
                         contentDescription = dispatch.botName,
                     ) {
                         Row(
@@ -529,7 +404,7 @@ private fun DrawerSoraEntryCard(
                             Text(
                                 text = dispatch.botName,
                                 style = DdType.micro.copy(fontSize = 11.5.sp),
-                                color = if (selected) Color(0xFFFAFAFC) else colors.ink,
+                                color = Color(0xFFFAFAFC),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -582,7 +457,7 @@ private fun DrawerWorkspacesHeader(
     }
 }
 
-private fun remoteDevicePlatformIcon(platform: String): DdIcon {
+internal fun remoteDevicePlatformIcon(platform: String): DdIcon {
     val p = platform.trim().lowercase()
     return when {
         p.contains("mac") || p.contains("darwin") || p.contains("apple") -> DdIcons.Apple
@@ -593,81 +468,11 @@ private fun remoteDevicePlatformIcon(platform: String): DdIcon {
 }
 
 @Composable
-private fun DrawerRemoteDeviceHeaderRow(
-    entry: DrawerEntry.RemoteDeviceHeader,
-    onToggle: () -> Unit,
-    onCreateBot: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = soraColors()
-    val toggleCd = stringResource(R.string.drawer_remote_device_toggle, entry.deviceName)
-    DdPressable(
-        onClick = onToggle,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = DdSpacing.Sm)
-            .heightIn(min = 44.dp)
-            .testTag("drawer_remote_device_${entry.deviceId}"),
-        shape = RoundedCornerShape(10.dp),
-        contentDescription = toggleCd,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = DdSpacing.Xxs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DdIcon(
-                icon = remoteDevicePlatformIcon(entry.devicePlatform),
-                tint = if (entry.online && entry.expanded) colors.inkSecondary else colors.inkTertiary,
-                size = 15.dp,
-            )
-            Spacer(Modifier.width(6.dp))
-            if (entry.online) {
-                Box(
-                    Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(colors.success),
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = entry.deviceName,
-                modifier = Modifier.weight(1f),
-                style = DdType.chip,
-                color = if (entry.online) colors.inkSecondary else colors.inkTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!entry.online) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.drawer_remote_device_offline_badge),
-                    style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                    color = colors.inkTertiary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else if (entry.canCreateBot) {
-                DdIconButton(
-                    icon = DdIcons.Plus,
-                    onClick = onCreateBot,
-                    contentDescription = stringResource(R.string.drawer_remote_device_add_bot, entry.deviceName),
-                    modifier = Modifier.testTag("drawer_remote_device_add_${entry.deviceId}"),
-                    size = 44.dp,
-                    iconSize = 15.dp,
-                    tint = colors.inkTertiary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun DrawerWorkspaceRow(
     workspace: RuntimeWorkspace,
     meta: WorkspaceRowMeta,
+    localDeviceName: String,
+    relayOnline: Boolean,
     first: Boolean,
     active: Boolean,
     pinned: Boolean,
@@ -756,15 +561,39 @@ private fun DrawerWorkspaceRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sourceDevice = meta.sourceDevice
-                if (sourceDevice != null) {
+                val remote = workspace.remote
+                val deviceOnline = remote == null || (relayOnline && remote.online)
+                val deviceLabel = meta.sourceDevice?.takeIf { it.isNotBlank() }
+                    ?: remote?.deviceId
+                    ?: localDeviceName.ifBlank { stringResource(R.string.workspace_device_local) }
+                val platformIcon = if (remote != null) {
+                    remoteDevicePlatformIcon(remote.devicePlatform)
+                } else {
+                    DdIcons.Mobile
+                }
+                Row(
+                    modifier = Modifier.padding(top = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    DdIcon(
+                        icon = platformIcon,
+                        tint = colors.inkTertiary,
+                        size = 11.dp,
+                    )
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (deviceOnline) colors.success else colors.inkTertiary),
+                    )
                     Text(
                         text = if (meta.offline) {
-                            stringResource(R.string.workspace_remote_offline_annotation, sourceDevice)
+                            stringResource(R.string.workspace_remote_offline_annotation, deviceLabel)
                         } else {
-                            sourceDevice
+                            deviceLabel
                         },
-                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
                         color = colors.inkTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

@@ -1899,4 +1899,183 @@ class RemoteAgentServerTest {
             assertTrue(serializedText.contains("...[truncated]"))
         }
     }
+
+    @Test
+    fun botTimersRoutesManageLocalBotsAndRejectSoraOrUnknownTargets() = runTest {
+        val nowMs = 1_760_000_000_000L
+        val zone = java.time.ZoneOffset.UTC
+        val clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(nowMs), zone)
+        val ws = temp.newFolder("bot-timer-ws")
+        val runtime = FakeAgentRuntime().apply {
+            createWorkspace("LocalBot", ws.absolutePath)
+        }
+        val localBot = runtime.workspaces().first { it.remote == null }
+        val timerStore = io.github.sadami3066.sora.runtime.TimerStore(temp.newFolder("timer-store"), clock) { zone }
+        val timerService = io.github.sadami3066.sora.runtime.TimerService(
+            runtime = runtime,
+            store = timerStore,
+            scope = backgroundScope,
+            clock = clock,
+            ioDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler),
+        )
+        // Seed a Sora timer directly to verify bot.timers.* filters it out and never mutates it.
+        val soraTimer = timerService.create(
+            io.github.sadami3066.sora.runtime.NewTimer(
+                name = "SoraOnly",
+                prompt = "Internal",
+                trigger = io.github.sadami3066.sora.runtime.TimerTrigger.Daily(java.time.LocalTime.of(8, 0)),
+                targetBotId = io.github.sadami3066.sora.runtime.SuperRuntime.SORA_TIMER_TARGET,
+            ),
+        )
+        val sent = mutableListOf<JsonObject>()
+        val server = RemoteAgentServer(
+            host = runtime,
+            bots = { listOf(RelayBot(localBot.id, localBot.name)) },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            timerService = { timerService },
+        )
+        runCurrent()
+
+        suspend fun call(id: String, method: String, params: JsonObject = buildJsonObject {}): JsonObject {
+            server.handle(RelayServerFrame.Route(id = id, from = "dev-peer", method = method, params = params))
+            return sent.last()
+        }
+
+        // Save for local bot succeeds
+        val saveRes = call(
+            "t-1",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Daily Check")
+                        put("prompt", "Check status")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("enabled", true)
+                        put("targetBotId", localBot.id)
+                    },
+                )
+            },
+        )
+        assertEquals("route_ok", saveRes.getValue("type").jsonPrimitive.content)
+        val createdId = saveRes.getValue("result").jsonObject.getValue("timer").jsonObject.getValue("id").jsonPrimitive.content
+
+        // Save targeting sora or unknown or remote workspace is rejected
+        val soraSave = call(
+            "t-bad-sora",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Bad")
+                        put("prompt", "Bad")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("targetBotId", io.github.sadami3066.sora.runtime.SuperRuntime.SORA_TIMER_TARGET)
+                    },
+                )
+            },
+        )
+        assertEquals("route_error", soraSave.getValue("type").jsonPrimitive.content)
+
+        val remoteSave = call(
+            "t-bad-remote",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Bad")
+                        put("prompt", "Bad")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("targetBotId", "remote-1")
+                    },
+                )
+            },
+        )
+        assertEquals("route_error", remoteSave.getValue("type").jsonPrimitive.content)
+
+        // List excludes Sora timer
+        val listRes = call("t-2", "bot.timers.list")
+        assertEquals("route_ok", listRes.getValue("type").jsonPrimitive.content)
+        val listedIds = listRes.getValue("result").jsonObject.getValue("timers").jsonArray
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        assertEquals(listOf(createdId), listedIds)
+
+        // Toggle & delete reject Sora timer id, succeed for local bot timer id
+        val soraToggle = call("t-sora-toggle", "bot.timers.toggle", buildJsonObject { put("id", soraTimer.id); put("enabled", false) })
+        assertEquals("route_error", soraToggle.getValue("type").jsonPrimitive.content)
+
+        val toggleOk = call("t-3", "bot.timers.toggle", buildJsonObject { put("id", createdId); put("enabled", false) })
+        assertEquals("route_ok", toggleOk.getValue("type").jsonPrimitive.content)
+        assertEquals(false, toggleOk.getValue("result").jsonObject.getValue("timer").jsonObject.getValue("enabled").jsonPrimitive.boolean)
+
+        val delOk = call("t-4", "bot.timers.delete", buildJsonObject { put("id", createdId) })
+        assertEquals(true, delOk.getValue("result").jsonObject.getValue("deleted").jsonPrimitive.boolean)
+        assertTrue(timerService.list().any { it.id == soraTimer.id })
+    }
+
+    @Test
+    fun unconfiguredRemoteDeviceReturnsEmptyModelsOmitsModelAndRejectsSetModel() = runTest {
+        val host = FakeAgentRuntime()
+        val catalog = object : ProviderDirectory {
+            override val summaries = listOf(
+                ProviderSummary("deepseek", "DeepSeek", 1, null, false, false),
+                ProviderSummary("openai", "OpenAI", 1, null, false, true),
+            )
+            override fun summary(providerId: String) = summaries.firstOrNull { it.id == providerId }
+            override fun models(providerId: String) = when (providerId) {
+                "deepseek" -> listOf(ModelOption("deepseek", "deepseek-chat", "DeepSeek Chat", listOf(ThinkingLevel.OFF)))
+                "openai" -> listOf(ModelOption("openai", "gpt-5", "GPT-5", listOf(ThinkingLevel.LOW, ThinkingLevel.HIGH)))
+                else -> emptyList()
+            }
+            override fun resolveConfig(config: ModelConfig) = config
+            override fun sdkModel(providerId: String, modelId: String): Model? = null
+            override fun modelReference(providerId: String, modelId: String) = "$providerId/$modelId"
+        }
+        val sent = mutableListOf<JsonObject>()
+        val server = RemoteAgentServer(
+            host = host,
+            bots = { listOf(RelayBot("home", "Sora")) },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            providerCatalog = { catalog },
+            configuredProviderIds = { emptySet() },
+        )
+        runCurrent()
+
+        suspend fun call(id: String, method: String, params: JsonObject = buildJsonObject {}): JsonObject {
+            server.handle(RelayServerFrame.Route(id = id, from = "dev-2", method = method, params = params))
+            return sent.last()
+        }
+
+        val modelsRes = call("m-empty", "bot.models", buildJsonObject { put("botId", "home") })
+        assertEquals("route_ok", modelsRes.getValue("type").jsonPrimitive.content)
+        val modelsPayload = modelsRes.getValue("result").jsonObject
+        assertTrue(modelsPayload.getValue("providers").jsonArray.isEmpty())
+        assertTrue(modelsPayload.getValue("models").jsonArray.isEmpty())
+        assertFalse("currentModel" in modelsPayload)
+
+        val stateRes = call("s-empty", "bot.state", buildJsonObject { put("botId", "home") })
+        assertEquals("route_ok", stateRes.getValue("type").jsonPrimitive.content)
+        val statePayload = stateRes.getValue("result").jsonObject
+        assertFalse("model" in statePayload)
+
+        val setModelRes = call(
+            "sm-empty",
+            "bot.set_model",
+            buildJsonObject {
+                put("botId", "home")
+                put("provider", "deepseek")
+                put("modelId", "deepseek-chat")
+            },
+        )
+        assertEquals("route_error", setModelRes.getValue("type").jsonPrimitive.content)
+        assertEquals("bad_request", setModelRes.getValue("code").jsonPrimitive.content)
+    }
 }

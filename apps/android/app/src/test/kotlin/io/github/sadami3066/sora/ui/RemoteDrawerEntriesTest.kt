@@ -3,7 +3,6 @@ package io.github.sadami3066.sora.ui
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteDrawerEntriesTest {
@@ -22,37 +21,35 @@ class RemoteDrawerEntriesTest {
     )
 
     @Test
-    fun relayOfflineForcesRemoteGroupsOfflineAndSuppressesCreateButton() {
+    fun relayOfflineStillListsRemoteBotsFlatForStatusVisibility() {
+        val onlineSecond = remoteWorkspace.copy(
+            id = "remote:dev-2:bot-2",
+            name = "Alpha Bot",
+            remote = remoteWorkspace.remote!!.copy(deviceId = "dev-2", deviceName = "Alpha", botId = "bot-2", botName = "Alpha Bot"),
+        )
         val entries = buildDrawerEntries(
-            workspaces = listOf(remoteWorkspace),
+            workspaces = listOf(remoteWorkspace, onlineSecond),
             relayOnline = false,
-            canCreateRemoteBotDeviceIds = setOf("dev-1"),
         )
 
-        val header = entries.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().single()
-        assertEquals(false, header.online)
-        assertEquals(false, header.expanded)
-        assertEquals(false, header.canCreateBot)
-        assertEquals("android", header.devicePlatform)
-        assertTrue(entries.filterIsInstance<DrawerEntry.WorkspaceEntry>().isEmpty())
+        val bots = entries.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf("remote:dev-2:bot-2", "remote:dev-1:bot-1"), bots.map { it.workspace.id })
+        assertEquals(listOf(true, false), bots.map { it.first })
     }
 
     @Test
-    fun expandedOfflineDeviceStillShowsCachedRemoteBotsAndFallsBackBlankDeviceNameToId() {
+    fun keepsBlankDeviceNameBotsWithUniqueKeysInFlatList() {
         val namelessOffline = remoteWorkspace.copy(
             remote = remoteWorkspace.remote!!.copy(deviceName = "", online = false),
         )
         val entries = buildDrawerEntries(
             workspaces = listOf(namelessOffline),
             relayOnline = true,
-            expandedOfflineRemoteDeviceIds = setOf("dev-1"),
         )
 
-        val header = entries.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().single()
-        assertEquals("dev-1", header.deviceName)
-        assertEquals(true, header.expanded)
         val bots = entries.filterIsInstance<DrawerEntry.WorkspaceEntry>()
         assertEquals(listOf("remote:dev-1:bot-1"), bots.map { it.workspace.id })
         assertEquals(listOf(true), bots.map { it.first })
+        assertEquals(entries.size, entries.map { it.key }.toSet().size)
     }
 }

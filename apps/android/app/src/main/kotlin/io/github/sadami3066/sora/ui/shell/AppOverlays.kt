@@ -236,7 +236,7 @@ internal fun AppOverlays(
                                 overlays.remoteOpSubmitting = false
                                 overlays.remoteOpError = null
                                 overlays.botResetTarget = null
-                                chatViewModel.reloadBotSessionIfActive(target.id)
+                                chatViewModel.resetRemoteBotMirror(target.id, res.value.newSessionId)
                             }
                             is RemoteAdminResult.Error -> {
                                 overlays.remoteOpSubmitting = false

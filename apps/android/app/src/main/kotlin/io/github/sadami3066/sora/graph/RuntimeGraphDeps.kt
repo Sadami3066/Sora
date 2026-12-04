@@ -78,4 +78,5 @@ internal class RuntimeGraphDeps(
     val memoryConsolidationCoordinator: () -> io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator = {
         io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator.NOOP
     },
+    val federatedTimerGateway: () -> io.github.sadami3066.sora.runtime.FederatedTimerGateway? = { null },
 )

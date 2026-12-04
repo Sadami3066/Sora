@@ -108,7 +108,6 @@ class RemoteSessionHandle internal constructor(
     private val listeners = CopyOnWriteArrayList<suspend (SessionEvent) -> Unit>()
     private val ownsScope = injectedScope == null
     private val scope: CoroutineScope = injectedScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val remoteModel: Model = buildRemoteModel(target)
     private val passiveWake = Channel<Unit>(Channel.CONFLATED)
     private val recentOwnedRoutes = ConcurrentHashMap.newKeySet<String>()
     private val ioDispatcher: CoroutineDispatcher =
@@ -166,6 +165,15 @@ class RemoteSessionHandle internal constructor(
     private var remoteUsage: SessionUsage? = null
 
     @Volatile
+    private var remoteProviderId: String? = normalizeRemoteModelPart(mirror.remoteProviderId)
+
+    @Volatile
+    private var remoteModelId: String? = normalizeRemoteModelPart(mirror.remoteModelId)
+
+    @Volatile
+    private var remoteThinkingLevel: ThinkingLevel? = parseWireThinkingLevel(mirror.remoteThinkingLevel)
+
+    @Volatile
     private var pendingModelSelection: RemotePendingModelSelection? = null
 
     override val sessionId: String get() = mirror.sessionId
@@ -189,9 +197,18 @@ class RemoteSessionHandle internal constructor(
     override val activeToolNames: List<String>
         get() = activeTurn?.state?.runningToolNames().orEmpty()
 
-    override val model: Model get() = remoteModel
+    override val model: Model
+        get() = buildRemoteModel(
+            target = target,
+            providerId = remoteProviderId ?: pendingModelSelection?.providerId,
+            modelId = remoteModelId ?: pendingModelSelection?.modelId,
+        )
 
-    override val thinkingLevel: String get() = THINKING_LEVEL
+    override val thinkingLevel: String
+        get() = (remoteThinkingLevel ?: pendingModelSelection?.thinkingLevel)
+            ?.name
+            ?.lowercase()
+            ?: THINKING_LEVEL
 
     internal fun currentPeerSessionId(): String? = peerSessionId
 
@@ -373,18 +390,119 @@ class RemoteSessionHandle internal constructor(
         if (usage != null) remoteUsage = usage
     }
 
+    internal fun updateRemoteModel(
+        providerId: String?,
+        modelId: String?,
+        thinkingLevel: ThinkingLevel?,
+        newPeerSessionId: String? = null,
+    ) {
+        val cleanProvider = normalizeRemoteModelPart(providerId)
+        val cleanModel = normalizeRemoteModelPart(modelId)
+        val prevProvider = remoteProviderId
+        val prevModel = remoteModelId
+        val prevThinking = remoteThinkingLevel
+        if (cleanProvider != null && cleanModel != null) {
+            remoteProviderId = cleanProvider
+            remoteModelId = cleanModel
+        }
+        if (thinkingLevel != null) {
+            remoteThinkingLevel = thinkingLevel
+        }
+        val boundPeer = newPeerSessionId?.trim()?.takeIf { it.isNotEmpty() }
+        val peerChanged = boundPeer != null && boundPeer != peerSessionId
+        if (peerChanged) {
+            peerSessionId = boundPeer
+            peerSessionGone = false
+        }
+        val modelChanged = remoteProviderId != prevProvider || remoteModelId != prevModel || remoteThinkingLevel != prevThinking
+        if ((modelChanged || peerChanged) && !closed) {
+            val persistProvider = remoteProviderId
+            val persistModel = remoteModelId
+            val persistThinking = remoteThinkingLevel?.name?.lowercase()
+            scope.launch(ioDispatcher) {
+                if (closed) return@launch
+                if (boundPeer != null && peerChanged) {
+                    runCatching {
+                        mirror.appendRemoteMapping(
+                            deviceId = target.deviceId,
+                            botId = target.botId,
+                            peerSessionId = boundPeer,
+                            providerId = persistProvider,
+                            modelId = persistModel,
+                            thinkingLevel = persistThinking,
+                        )
+                    }
+                    if (!closed && onPassiveRuntimeEvent != null && activeTurn == null) {
+                        startPassiveWatchIfNeeded()
+                        passiveWake.trySend(Unit)
+                    }
+                } else {
+                    runCatching {
+                        mirror.appendRemoteModel(
+                            deviceId = target.deviceId,
+                            botId = target.botId,
+                            providerId = persistProvider,
+                            modelId = persistModel,
+                            thinkingLevel = persistThinking,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun bindPeerSession(newPeerSessionId: String) {
+        val clean = newPeerSessionId.trim().takeIf { it.isNotEmpty() } ?: return
+        peerSessionGone = false
+        if (clean == peerSessionId) return
+        peerSessionId = clean
+        if (!closed) {
+            scope.launch(ioDispatcher) {
+                if (closed) return@launch
+                runCatching {
+                    mirror.appendRemoteMapping(
+                        deviceId = target.deviceId,
+                        botId = target.botId,
+                        peerSessionId = clean,
+                        providerId = remoteProviderId,
+                        modelId = remoteModelId,
+                        thinkingLevel = remoteThinkingLevel?.name?.lowercase(),
+                    )
+                }
+            }
+            if (onPassiveRuntimeEvent != null && activeTurn == null) {
+                startPassiveWatchIfNeeded()
+                passiveWake.trySend(Unit)
+            }
+        }
+    }
+
     internal fun setPendingModel(providerId: String, modelId: String, thinkingLevel: ThinkingLevel?) {
+        val cleanProvider = normalizeRemoteModelPart(providerId)
+        val cleanModel = normalizeRemoteModelPart(modelId)
         pendingModelSelection = RemotePendingModelSelection(
-            providerId = providerId.takeIf { it.isNotBlank() },
-            modelId = modelId.takeIf { it.isNotBlank() },
-            thinkingLevel = thinkingLevel ?: pendingModelSelection?.thinkingLevel,
+            providerId = cleanProvider,
+            modelId = cleanModel,
+            thinkingLevel = thinkingLevel ?: pendingModelSelection?.thinkingLevel ?: remoteThinkingLevel,
         )
+        if (cleanProvider != null && cleanModel != null) {
+            remoteProviderId = cleanProvider
+            remoteModelId = cleanModel
+        }
+        if (thinkingLevel != null) {
+            remoteThinkingLevel = thinkingLevel
+        }
     }
 
     internal fun setPendingThinking(thinkingLevel: ThinkingLevel) {
         val current = pendingModelSelection
         pendingModelSelection = current?.copy(thinkingLevel = thinkingLevel)
-            ?: RemotePendingModelSelection(thinkingLevel = thinkingLevel)
+            ?: RemotePendingModelSelection(
+                providerId = remoteProviderId,
+                modelId = remoteModelId,
+                thinkingLevel = thinkingLevel,
+            )
+        remoteThinkingLevel = thinkingLevel
     }
 
     internal fun pendingModelSelection(): RemotePendingModelSelection? = pendingModelSelection
@@ -746,7 +864,15 @@ class RemoteSessionHandle internal constructor(
                 turn.settled.complete(Unit)
             }
 
-            is RemoteBotEvent.Settled -> turn.settled.complete(Unit)
+            is RemoteBotEvent.Settled -> {
+                decoded.usage?.let { remoteUsage = it }
+                updateRemoteModel(
+                    providerId = decoded.providerId,
+                    modelId = decoded.modelId,
+                    thinkingLevel = parseWireThinkingLevel(decoded.thinkingLevel),
+                )
+                turn.settled.complete(Unit)
+            }
             is RemoteBotEvent.TextDelta, is RemoteBotEvent.ReasoningDelta -> {
                 turn.streaming = true
                 emitMapped(turn, decoded)
@@ -921,11 +1047,56 @@ class RemoteSessionHandle internal constructor(
 
     private suspend fun rememberPeerSession(result: JsonObject?) {
         val returned = (result?.get("sessionId") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return
+        val modelObj = result["model"] as? JsonObject
+        val resultProvider = normalizeRemoteModelPart((modelObj?.get("provider") as? JsonPrimitive)?.contentOrNull)
+        val resultModelId = normalizeRemoteModelPart(
+            (modelObj?.get("id") as? JsonPrimitive)?.contentOrNull
+                ?: (modelObj?.get("modelId") as? JsonPrimitive)?.contentOrNull,
+        )
+        val resultThinking = parseWireThinkingLevel((result["thinkingLevel"] as? JsonPrimitive)?.contentOrNull)
+        val pending = pendingModelSelection
         pendingModelSelection = null
+        val resolvedProvider = if (resultProvider != null && resultModelId != null) {
+            resultProvider
+        } else {
+            pending?.providerId
+        }
+        val resolvedModel = if (resultProvider != null && resultModelId != null) {
+            resultModelId
+        } else {
+            pending?.modelId
+        }
+        val resolvedThinking = resultThinking ?: pending?.thinkingLevel
+        if (resolvedProvider != null && resolvedModel != null) {
+            remoteProviderId = resolvedProvider
+            remoteModelId = resolvedModel
+        }
+        if (resolvedThinking != null) {
+            remoteThinkingLevel = resolvedThinking
+        }
         peerSessionGone = false
-        if (returned == peerSessionId) return
+        val peerChanged = returned != peerSessionId
+        if (!peerChanged) {
+            if (resolvedProvider != null || resolvedModel != null || resolvedThinking != null) {
+                mirror.appendRemoteModel(
+                    deviceId = target.deviceId,
+                    botId = target.botId,
+                    providerId = remoteProviderId,
+                    modelId = remoteModelId,
+                    thinkingLevel = remoteThinkingLevel?.name?.lowercase(),
+                )
+            }
+            return
+        }
         peerSessionId = returned
-        mirror.appendRemoteMapping(target.deviceId, target.botId, returned)
+        mirror.appendRemoteMapping(
+            deviceId = target.deviceId,
+            botId = target.botId,
+            peerSessionId = returned,
+            providerId = remoteProviderId,
+            modelId = remoteModelId,
+            thinkingLevel = remoteThinkingLevel?.name?.lowercase(),
+        )
         if (!closed && onPassiveRuntimeEvent != null && activeTurn == null) {
             startPassiveWatchIfNeeded()
             passiveWake.trySend(Unit)
@@ -1244,6 +1415,12 @@ class RemoteSessionHandle internal constructor(
             }
 
             is RemoteBotEvent.Settled -> {
+                decoded.usage?.let { remoteUsage = it }
+                updateRemoteModel(
+                    providerId = decoded.providerId,
+                    modelId = decoded.modelId,
+                    thinkingLevel = parseWireThinkingLevel(decoded.thinkingLevel),
+                )
                 passiveTurn?.let { finishPassiveTurn(it) }
             }
 
@@ -1850,15 +2027,32 @@ class RemoteSessionHandle internal constructor(
     }
 }
 
-private fun buildRemoteModel(target: RemoteSessionTarget): Model = Model(
-    id = "remote",
-    name = target.botName,
-    api = "",
-    provider = RemoteTurnState.REMOTE_PROVIDER,
-    baseUrl = "",
-    input = listOf(ModelInputModality.Text, ModelInputModality.Image),
-    cost = ModelCost(input = 0.0, output = 0.0, cacheRead = 0.0, cacheWrite = 0.0),
-    reasoning = false,
-    contextWindow = 0L,
-    maxTokens = 0L,
-)
+private fun normalizeRemoteModelPart(value: String?): String? =
+    value?.trim()?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+
+private fun parseWireThinkingLevel(raw: String?): ThinkingLevel? {
+    val clean = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    if (clean == "minimal") return ThinkingLevel.LOW
+    return ThinkingLevel.entries.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+}
+
+private fun buildRemoteModel(
+    target: RemoteSessionTarget,
+    providerId: String? = null,
+    modelId: String? = null,
+): Model {
+    val cleanProvider = normalizeRemoteModelPart(providerId).orEmpty()
+    val cleanModel = normalizeRemoteModelPart(modelId).orEmpty()
+    return Model(
+        id = cleanModel,
+        name = cleanModel.ifEmpty { target.botName },
+        api = "",
+        provider = cleanProvider,
+        baseUrl = "",
+        input = listOf(ModelInputModality.Text, ModelInputModality.Image),
+        cost = ModelCost(input = 0.0, output = 0.0, cacheRead = 0.0, cacheWrite = 0.0),
+        reasoning = false,
+        contextWindow = 0L,
+        maxTokens = 0L,
+    )
+}

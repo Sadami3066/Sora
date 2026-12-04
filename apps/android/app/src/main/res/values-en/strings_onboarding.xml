@@ -46,7 +46,7 @@
     <string name="onboarding_mode_section">Default mode</string>
     <string name="onboarding_mode_normal_title">Bot</string>
     <string name="onboarding_mode_normal_body">Chat directly with your Bot for everyday tasks and tools.</string>
-    <string name="onboarding_mode_super_title">Orch</string>
+    <string name="onboarding_mode_super_title">Sora</string>
     <string name="onboarding_mode_super_body">Coordinate multiple Bots and devices from one thread.</string>
     <string name="onboarding_chat_prefs_section">Conversation</string>
 

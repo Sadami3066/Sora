@@ -102,12 +102,12 @@ internal fun SuperTopBar(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     BotAvatar(
-                        name = "Orch",
+                        name = "Sora",
                         avatar = "preset:02-star",
                         size = 24.dp,
                     )
                     Text(
-                        text = "Orch",
+                        text = "Sora",
                         style = DdType.label.copy(fontSize = 16.sp),
                         color = colors.ink,
                         maxLines = 1,

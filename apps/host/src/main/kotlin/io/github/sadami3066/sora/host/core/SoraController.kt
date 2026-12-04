@@ -17,11 +17,13 @@ import io.github.sadami3066.sora.data.relay.RemoteCapabilitiesInventory
 import io.github.sadami3066.sora.data.relay.RemoteCommandSpec
 import io.github.sadami3066.sora.data.relay.RemoteWorkspaces
 import io.github.sadami3066.sora.data.toProviderConfig
+import io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
 import io.github.sadami3066.sora.remote.RemoteAgentTransport
 import io.github.sadami3066.sora.remote.RemoteArtifactClient
 import io.github.sadami3066.sora.remote.RemoteBotAdminClient
 import io.github.sadami3066.sora.remote.RemoteBotControlClient
 import io.github.sadami3066.sora.remote.RemoteBotDispatchClient
+import io.github.sadami3066.sora.remote.RemoteBotTimerClient
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteSessionEngine
 import io.github.sadami3066.sora.remote.RemoteSessionTarget
@@ -70,6 +72,7 @@ import io.github.sadami3066.sora.runtime.SkillSourceDir
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.superagent.SuperPlatformProfile
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.TimerStore
 import io.github.sadami3066.sora.runtime.TimerToolScope
@@ -298,6 +301,19 @@ class SoraController(
     private val _relayDevicesChangedBridge = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val relayDevicesChangedFlow: SharedFlow<String> = _relayDevicesChangedBridge.asSharedFlow()
 
+    private val _relaySyncEventsBridge = MutableSharedFlow<io.github.sadami3066.sora.data.relay.RelaySyncEvent>(extraBufferCapacity = 64)
+    val relaySyncEventsFlow: SharedFlow<io.github.sadami3066.sora.data.relay.RelaySyncEvent> = _relaySyncEventsBridge.asSharedFlow()
+
+    fun localPlatformCapabilities(): List<String> {
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        val tag = when {
+            os.contains("mac") || os.contains("darwin") -> "macos"
+            os.contains("win") -> "windows"
+            else -> "linux"
+        }
+        return listOf("os:$tag")
+    }
+
     private val _passiveRemoteEventsBridge = MutableSharedFlow<io.github.sadami3066.sora.runtime.SessionRuntimeEvent>(extraBufferCapacity = 256)
     val passiveRemoteEventsFlow: SharedFlow<io.github.sadami3066.sora.runtime.SessionRuntimeEvent> = _passiveRemoteEventsBridge.asSharedFlow()
 
@@ -359,7 +375,7 @@ class SoraController(
             cur.copy(
                 defaultProvider = targetProvider,
                 defaultModel = targetModel.id,
-                defaultThinkingLevel = ThinkingLevel.OFF.name,
+                defaultThinkingLevel = targetModel.thinkingLevels.resolveThinkingLevel(ThinkingLevel.OFF).name,
             )
         }
     }
@@ -447,6 +463,21 @@ class SoraController(
     }
     val remoteBotControlClient: RemoteBotControlClient by lazy {
         RemoteBotControlClient(remoteTransport)
+    }
+    val remoteBotTimerClient: RemoteBotTimerClient by lazy {
+        RemoteBotTimerClient(remoteTransport)
+    }
+    val federatedTimerGateway: RelayFederatedTimerGateway by lazy {
+        RelayFederatedTimerGateway(
+            timerService = { timerService },
+            superRuntime = { superOrchestrator },
+            remoteBotTimerClient = { remoteBotTimerClient },
+            devicesProvider = { relayLive.devices.value },
+            remoteBotsProvider = { _remoteBots.value },
+            localBotExists = { botId -> botRegistry.findBotById(botId) != null },
+            localDeviceIdProvider = ::currentSelfDeviceId,
+            localDeviceNameProvider = { settingsStore.current().deviceName },
+        )
     }
     val remoteFileClient: RemoteFileClient by lazy {
         RemoteFileClient(remoteTransport)
@@ -546,6 +577,7 @@ class SoraController(
                     HostAutoRetryController.isTransientFailure(message)
             },
             selfDeviceIdProvider = ::currentSelfDeviceId,
+            configuredProviderIds = ::configuredProviderIds,
         )
     }
     val runtimeHost: AgentRuntimeHost by runtimeHostLazy
@@ -667,6 +699,7 @@ class SoraController(
                                         botRegistry.findBotById(targetBotId) != null
                                     },
                                     hasCalendarTool = false,
+                                    federatedGateway = federatedTimerGateway,
                                 )
                             }
                         },
@@ -691,6 +724,7 @@ class SoraController(
                         else settingsStore.current().deviceName
                     },
                     selfDeviceIdProvider = ::currentSelfDeviceId,
+                    configuredProviderIds = ::configuredProviderIds,
                 ).also { localSuperThreadEngine = it }
             },
         )
@@ -707,38 +741,38 @@ class SoraController(
             localPlatform = AppBrand.RELAY_PLATFORM_CLI,
             localDeviceNameProvider = { settingsStore.current().deviceName },
             scope = scope,
-        ).also { orch ->
-            relayController.beforeSignOut = { orch.prepareForSignOut() }
+        ).also { sora ->
+            relayController.beforeSignOut = { sora.prepareForSignOut() }
             scope.launch {
-                orch.superThreadEvents.collect { evt -> _superThreadEventsBridge.emit(evt) }
+                sora.superThreadEvents.collect { evt -> _superThreadEventsBridge.emit(evt) }
             }
             scope.launch {
-                orch.hostStatus.collect { st ->
+                sora.hostStatus.collect { st ->
                     _superHostChangedBridge.tryEmit("${st.mode.name}:${st.hostDeviceId.orEmpty()}:${st.epoch}:${st.hostOnline}")
                 }
             }
             scope.launch {
-                orch.threadState.collect { st ->
+                sora.threadState.collect { st ->
                     _superStateChangedBridge.tryEmit("${st.busy}:${st.messages.size}:${st.streamingText.length}")
                 }
             }
             scope.launch {
-                orch.activeDispatches.collect { list ->
+                sora.activeDispatches.collect { list ->
                     _superStateChangedBridge.tryEmit("dispatches:${list.size}:${list.maxOfOrNull { it.updatedAt } ?: 0L}")
                 }
             }
             scope.launch {
-                orch.blueprints.collect { list ->
+                sora.blueprints.collect { list ->
                     _superStateChangedBridge.tryEmit("bots:${list.size}:${list.count { it.enabledInSuper }}")
                 }
             }
             scope.launch {
-                orch.pendingBotQuestions.collect { list ->
+                sora.pendingBotQuestions.collect { list ->
                     _superQuestionChangedBridge.emit("bots:${list.size}")
                 }
             }
             scope.launch {
-                orch.dispatchProgress.collect { evt ->
+                sora.dispatchProgress.collect { evt ->
                     _dispatchProgressBridge.emit(evt)
                 }
             }
@@ -758,8 +792,8 @@ class SoraController(
                 }
             }
             scope.launch {
-                var lastQid: String? = orch.threadState.value.pendingQuestion?.requestId
-                orch.threadState.collect { st ->
+                var lastQid: String? = sora.threadState.value.pendingQuestion?.requestId
+                sora.threadState.collect { st ->
                     val nextQid = st.pendingQuestion?.requestId
                     if (nextQid != lastQid) {
                         lastQid = nextQid
@@ -803,7 +837,11 @@ class SoraController(
             installedCapabilities = { cwd ->
                 val disabled = settingsStore.current().disabledExtensions.toSet()
                 val ext = extensionRegistry.snapshot(cwd)
-                val skills = ext.skills.map { it.name }.filterNot { "skill:$it" in disabled }.sorted()
+                val enabledSkills = ext.skills.filterNot { "skill:${it.name}" in disabled }
+                val skills = enabledSkills.map { it.name }.sorted()
+                val skillItems = enabledSkills
+                    .sortedBy { it.name }
+                    .map { io.github.sadami3066.sora.data.relay.RemoteSkillSummary(it.name, it.description) }
                 val mcpServers = ext.mcp.servers
                     .filterValues { it.enabled }
                     .keys
@@ -811,6 +849,7 @@ class SoraController(
                     .sorted()
                 RemoteCapabilitiesInventory(
                     skills = skills,
+                    skillItems = skillItems,
                     plugins = emptyList(),
                     mcpServers = mcpServers,
                     screenToolsSupported = false,
@@ -845,6 +884,7 @@ class SoraController(
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
             platform = AppBrand.RELAY_PLATFORM_CLI,
             osTag = platform.profile.os.id,
+            timerService = { timerService },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -920,6 +960,30 @@ class SoraController(
             }
             scope.launch {
                 live.syncEvents.collect { evt ->
+                    if (evt.kind == "model_changed") {
+                        val wsId = "remote:${evt.deviceId}:${evt.botId}"
+                        val sid = if (runtimeHostLazy.isInitialized()) runtimeHost.botSessionId(wsId) else null
+                        if (sid != null) {
+                            val parsedThinking = evt.thinkingLevel?.let { raw ->
+                                val clean = raw.trim()
+                                if (clean.equals("minimal", ignoreCase = true)) {
+                                    io.github.sadami3066.sora.runtime.ThinkingLevel.LOW
+                                } else {
+                                    io.github.sadami3066.sora.runtime.ThinkingLevel.entries.firstOrNull {
+                                        it.name.equals(clean, ignoreCase = true)
+                                    }
+                                }
+                            }
+                            io.github.sadami3066.sora.remote.RemoteSessionRegistry.updateRemoteModel(
+                                sessionId = sid,
+                                providerId = evt.provider,
+                                modelId = evt.modelId,
+                                thinkingLevel = parsedThinking,
+                                peerSessionId = evt.sessionId,
+                            )
+                        }
+                    }
+                    _relaySyncEventsBridge.tryEmit(evt)
                     _relayDevicesChangedBridge.tryEmit("sync:${evt.kind}:${evt.botId}:${evt.sessionId.orEmpty()}")
                 }
             }
@@ -1069,7 +1133,7 @@ class SoraController(
         }
     }
 
-    suspend fun reloadAll() {
+    suspend fun reloadAll(preferredProviderId: String? = null) {
         settingsStore.reload()
         botRegistry.reload()
         relayKvStore.reload()
@@ -1080,13 +1144,37 @@ class SoraController(
         providerCatalog.updateCustomProviders(customProviderStore.entries.value.map { it.toProviderConfig() })
         val customProviders = providerCatalog.customSdkProviders()
         credentials.preloadAll()
-        ensureConfiguredDefaultModel()
+        ensureConfiguredDefaultModel(preferredProviderId = preferredProviderId)
         val relId = relayStore.read()?.deviceId
         cachedRelayDeviceId = relId
         cachedDeviceId = relId ?: installationId.get()
         if (runtimeHostLazy.isInitialized()) {
             runtimeHost.syncCustomProviders(customProviders)
             runtimeHost.reconfigure()
+            if (relayLiveLazy.isInitialized()) {
+                val configured = configuredProviderIds()
+                if (configured.isNotEmpty()) {
+                    runCatching {
+                        for (ws in runtimeHost.workspaces()) {
+                            if (ws.remote != null) continue
+                            val sid = runtimeHost.botSessionId(ws.id) ?: continue
+                            val model = runtimeHost.sessionModel(sid) ?: continue
+                            if (model.providerId in configured) {
+                                relayLive.emitSyncEvent(
+                                    io.github.sadami3066.sora.data.relay.RelaySyncEvent(
+                                        kind = "model_changed",
+                                        botId = ws.id,
+                                        sessionId = sid,
+                                        provider = model.providerId,
+                                        modelId = model.modelId,
+                                        thinkingLevel = model.thinkingLevel.name.lowercase(),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         localSuperThreadEngine?.let { engine ->
             engine.syncCustomProviders(customProviders)
@@ -1101,6 +1189,12 @@ class SoraController(
         }
         notifySettingsChanged("reload")
         notifyBotsChanged("reload")
+    }
+
+    fun registerCreatedRemoteBot(bot: RemoteBot) {
+        val current = _remoteBots.value
+        if (current.any { it.deviceId == bot.deviceId && it.botId == bot.botId }) return
+        _remoteBots.value = current + bot
     }
 
     fun configuredProviderIds(): Set<String> {
@@ -1368,8 +1462,8 @@ class SoraController(
                         filePath = opened.filePath.orEmpty(),
                         cwd = opened.cwd,
                     )
-                    withContext(Dispatchers.IO) {
-                        io.github.sadami3066.sora.remote.RemoteSessionBrowser.materializeHistoryInPlace(
+                    val materialized = withContext(Dispatchers.IO) {
+                        io.github.sadami3066.sora.remote.RemoteSessionBrowser.materializeHistoryInPlaceDetailed(
                             runtime = runtimeHost,
                             agentDir = paths.homeDir,
                             workspace = bot,
@@ -1377,6 +1471,28 @@ class SoraController(
                             existingSummary = existingSummary,
                         )
                     }
+                    val activeOpened = if (materialized.updated) runtimeHost.openBotSession(bot.id) else opened
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.updateUsage(
+                        activeOpened.sessionId,
+                        outcome.history.usage,
+                    )
+                    val parsedThinking = outcome.history.thinkingLevel?.let { raw ->
+                        val clean = raw.trim()
+                        if (clean.equals("minimal", ignoreCase = true)) {
+                            io.github.sadami3066.sora.runtime.ThinkingLevel.LOW
+                        } else {
+                            io.github.sadami3066.sora.runtime.ThinkingLevel.entries.firstOrNull {
+                                it.name.equals(clean, ignoreCase = true)
+                            }
+                        }
+                    }
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.updateRemoteModel(
+                        sessionId = activeOpened.sessionId,
+                        providerId = outcome.history.providerId,
+                        modelId = outcome.history.modelId,
+                        thinkingLevel = parsedThinking,
+                        peerSessionId = outcome.history.sessionId,
+                    )
                     true
                 }
                 else -> false

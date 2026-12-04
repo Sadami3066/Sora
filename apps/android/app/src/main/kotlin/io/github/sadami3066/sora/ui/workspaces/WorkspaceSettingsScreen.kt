@@ -376,7 +376,6 @@ fun WorkspaceSettingsScreen(
                 DdListRow(
                     icon = DdIcons.Sparkles,
                     title = stringResource(R.string.bot_super_dispatch_enabled),
-                    subtitle = stringResource(R.string.bot_super_dispatch_desc),
                     onClick = { onUpdateSuperEnabled(!workspace.enabledInSuper) },
                     modifier = Modifier.testTag("bot_settings_super_enabled"),
                     trailing = {

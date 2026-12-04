@@ -81,7 +81,7 @@
     <string name="relay_memory_switch_merge_hint">Keep memories from both this device and your account</string>
     <string name="relay_memory_switch_replace">Replace local</string>
     <string name="relay_memory_switch_replace_hint">Clear local memories and use the account copy</string>
-    <string name="relay_super_host_badge">Orch host</string>
+    <string name="relay_super_host_badge">Sora host</string>
     <string name="relay_allow_remote_host_guard_title">Can\'t turn off remote access</string>
-    <string name="relay_allow_remote_host_guard_body">This phone is currently the active Orch host. Switch the Orch host to another online device in Orch Settings first.</string>
+    <string name="relay_allow_remote_host_guard_body">This phone is currently the active Sora host. Switch the Sora host to another online device in Sora Settings first.</string>
 </resources>

@@ -122,6 +122,9 @@ export const Composer = memo(function Composer({
   allowFolderAttach = true,
   allowAttachments = true,
   showModelPicker = true,
+  modelsLoading = false,
+  modelsError = null,
+  onRetryLoadModels,
   isRemote = false,
   remoteOffline = false,
   isBusy = false,
@@ -150,6 +153,9 @@ export const Composer = memo(function Composer({
   allowFolderAttach?: boolean;
   allowAttachments?: boolean;
   showModelPicker?: boolean;
+  modelsLoading?: boolean;
+  modelsError?: string | null;
+  onRetryLoadModels?: () => void;
   isRemote?: boolean;
   remoteOffline?: boolean;
   isBusy?: boolean;
@@ -267,15 +273,16 @@ export const Composer = memo(function Composer({
       list.push({ command, description, insertOnly });
     };
     push("/compact", t("usage.compactNow"));
-    if (!isControlled) {
+    if (!isControlled && !isRemote) {
       push("/goal", t("slash.goalDesc"), true);
     }
     for (const c of slashCommands) {
       const cmd = c.name.startsWith("/") ? c.name : `/${c.name}`;
+      if (isRemote && cmd.toLowerCase() === "/goal") continue;
       push(cmd, c.description || c.source, cmd === "/goal" || cmd.startsWith("/skill:"));
     }
     return list;
-  }, [isControlled, slashCommands, t]);
+  }, [isControlled, isRemote, slashCommands, t]);
 
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -865,6 +872,10 @@ export const Composer = memo(function Composer({
                   currentModel={currentModel}
                   currentThinking={currentThinking}
                   dark={dark}
+                  isRemote={isRemote}
+                  loading={modelsLoading}
+                  error={modelsError}
+                  onRetry={onRetryLoadModels}
                   onSelect={(model, thinking) => {
                     void Promise.resolve(onModelChange(model, thinking)).catch((err) => {
                       showWarning(err instanceof Error ? err.message : t("chat.switchFailed"));

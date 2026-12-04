@@ -24,6 +24,10 @@ export function ModelPicker({
   currentModel,
   currentThinking,
   dark,
+  isRemote = false,
+  loading = false,
+  error = null,
+  onRetry,
   onSelect,
   onOpenProvidersSettings,
 }: {
@@ -31,6 +35,10 @@ export function ModelPicker({
   currentModel: string;
   currentThinking: ThinkingLevel;
   dark: boolean;
+  isRemote?: boolean;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onSelect: (model: string, thinking: ThinkingLevel) => void;
   onOpenProvidersSettings: () => void;
 }) {
@@ -124,19 +132,45 @@ export function ModelPicker({
     >
       {configuredProviders.length === 0 ? (
         <div className="space-y-3 p-3 text-center">
-          <div className="text-[13px]" style={{ color: "var(--pi-ink-secondary)" }}>
-            {t("model.empty")}
+          <div className="text-[13px]" style={{ color: error ? "var(--pi-danger)" : "var(--pi-ink-secondary)" }}>
+            {loading
+              ? t("common.loading")
+              : error
+                ? error
+                : isRemote
+                  ? t("model.remoteEmpty")
+                  : t("model.empty")}
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setOpen(false);
-              onOpenProvidersSettings();
-            }}
-          >
-            {t("model.goProviders")}
-          </Button>
+          {!loading && error && onRetry ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onRetry}
+            >
+              {t("chat.retry")}
+            </Button>
+          ) : !loading && isRemote ? (
+            onRetry ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onRetry}
+              >
+                {t("chat.retry")}
+              </Button>
+            ) : null
+          ) : !loading ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setOpen(false);
+                onOpenProvidersSettings();
+              }}
+            >
+              {t("model.goProviders")}
+            </Button>
+          ) : null}
         </div>
       ) : (
         <div className="space-y-2.5">

@@ -4,8 +4,11 @@ import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { Button, Input, NoticeBar, Select, Switch } from "../../ui";
+import { Button, Input, NoticeBar, Select, type SelectOption, Switch } from "../../ui";
+import { DevicePlatformIcon } from "../shared/BrandAssets";
 import { BotAvatarPicker } from "./BotAvatarPicker";
+
+const LOCAL_DEVICE_SENTINEL = "__local__";
 
 export function BotCreateView({
   targetDeviceId,
@@ -20,8 +23,11 @@ export function BotCreateView({
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
+  const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const dark = useSettingsStore((s) => s.dark);
   const providers = useSettingsStore((s) => s.providers);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
   const createBot = useBotStore((s) => s.createBot);
 
   const [name, setName] = useState("");
@@ -29,10 +35,60 @@ export function BotCreateView({
   const [submitted, setSubmitted] = useState(false);
   const [intro, setIntro] = useState("");
   const [avatar, setAvatar] = useState("");
+  const [selectedDevice, setSelectedDevice] = useState(() => targetDeviceId || LOCAL_DEVICE_SENTINEL);
   const [defaultModel, setDefaultModel] = useState("");
   const [enabledInSuper, setEnabledInSuper] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const deviceOptions = useMemo<SelectOption[]>(() => {
+    const localLabel = relayStatus?.deviceName?.trim() || t("bot.deviceLocal");
+    const opts: SelectOption[] = [
+      {
+        value: LOCAL_DEVICE_SENTINEL,
+        label: localLabel,
+        leading: <DevicePlatformIcon platform={desktopEnv?.platform} size={14} />,
+      },
+    ];
+    for (const dev of relayDevices) {
+      if (dev.isSelf) continue;
+      const canManage = dev.capabilities.includes("bot-manage");
+      const disabled = !dev.online || !canManage;
+      const suffix = !dev.online
+        ? t("auto.targetOfflineSuffix")
+        : !canManage
+          ? t("auto.targetUpgradeSuffix")
+          : "";
+      opts.push({
+        value: dev.deviceId,
+        label: `${dev.name}${suffix}`,
+        leading: (
+          <DevicePlatformIcon
+            platform={dev.platform}
+            capabilities={dev.capabilities}
+            size={14}
+          />
+        ),
+        disabled: disabled && selectedDevice !== dev.deviceId,
+      });
+    }
+    if (selectedDevice !== LOCAL_DEVICE_SENTINEL && !opts.some((o) => o.value === selectedDevice)) {
+      opts.push({
+        value: selectedDevice,
+        label: targetDeviceName || selectedDevice,
+        leading: <DevicePlatformIcon size={14} />,
+      });
+    }
+    return opts;
+  }, [desktopEnv?.platform, relayDevices, relayStatus?.deviceName, selectedDevice, t, targetDeviceName]);
+
+  const effectiveTargetDeviceId = selectedDevice === LOCAL_DEVICE_SENTINEL ? null : selectedDevice;
+  const activeDeviceDisplayName =
+    effectiveTargetDeviceId == null
+      ? null
+      : relayDevices.find((d) => d.deviceId === effectiveTargetDeviceId)?.name ||
+        targetDeviceName ||
+        effectiveTargetDeviceId;
 
   const modelOptions = useMemo(() => {
     const opts = [{ value: "__inherit__", label: t("bot.modelInherit") }];
@@ -58,8 +114,8 @@ export function BotCreateView({
         name: trimmedName,
         intro: intro.trim() || undefined,
         avatar: avatar || undefined,
-        targetDeviceId: targetDeviceId || undefined,
-        model: !targetDeviceId && defaultModel ? defaultModel : undefined,
+        targetDeviceId: effectiveTargetDeviceId || undefined,
+        model: !effectiveTargetDeviceId && defaultModel ? defaultModel : undefined,
         enabledInSuper,
       });
       onCreated(created.id);
@@ -79,7 +135,7 @@ export function BotCreateView({
             <span>{t("common.back")}</span>
           </Button>
           <h1 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-            {targetDeviceName ? `${t("bot.createTitle")} · ${targetDeviceName}` : t("bot.createTitle")}
+            {activeDeviceDisplayName ? `${t("bot.createTitle")} · ${activeDeviceDisplayName}` : t("bot.createTitle")}
           </h1>
         </div>
       </header>
@@ -91,7 +147,7 @@ export function BotCreateView({
           <BotAvatarPicker
             value={avatar || null}
             fallbackName={trimmedName || "Bot"}
-            isRemote={Boolean(targetDeviceId)}
+            isRemote={Boolean(effectiveTargetDeviceId)}
             dark={dark}
             hasExplicitAvatar={Boolean(avatar)}
             onChange={setAvatar}
@@ -145,7 +201,25 @@ export function BotCreateView({
             />
           </div>
 
-          {!targetDeviceId && (
+          {deviceOptions.length > 1 && (
+            <div className="space-y-1.5">
+              <div
+                className="block text-[12.5px] font-medium"
+                style={{ color: "var(--pi-ink-secondary)" }}
+              >
+                {t("bot.deviceLabel")}
+              </div>
+              <Select
+                ariaLabel={t("bot.deviceLabel")}
+                value={selectedDevice}
+                onValueChange={setSelectedDevice}
+                options={deviceOptions}
+                className="w-full"
+              />
+            </div>
+          )}
+
+          {!effectiveTargetDeviceId && (
             <div className="space-y-1.5">
               <div
                 className="block text-[12.5px] font-medium"

@@ -33,6 +33,8 @@ internal class RuntimePool(
     private val clock: () -> Long = System::currentTimeMillis,
     private val resolveDefaultModel: suspend (String?, String) -> ModelConfig = { _, _ -> modelSettings.read() },
     private val pendingInputsStore: PendingInputsStore? = null,
+    private val providers: ProviderDirectory? = null,
+    private val configuredProviderIds: (() -> Set<String>)? = null,
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val closingFiles = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -67,15 +69,16 @@ internal class RuntimePool(
                     botId = workspace.id,
                 )
             }
-            val sessionFile = if (workspace.remote == null) {
+            val file = if (workspace.remote == null) {
                 File(workspace.cwd).mkdirs()
-                val file = botSessionFileFor(workspace.id)
-                file.parentFile?.mkdirs()
-                closingFiles[file.absolutePath]?.await()
-                file.absolutePath
+                botSessionFileFor(workspace.id)
             } else {
-                null
+                File(workspace.cwd).mkdirs()
+                File(workspace.cwd, "session.jsonl")
             }
+            file.parentFile?.mkdirs()
+            closingFiles[file.absolutePath]?.await()
+            val sessionFile = file.absolutePath
             val handle = attach(workspace.cwd, sessionFile, workspace.id)
             handle.touch(clock())
             lastOpenedSessionId = handle.session.sessionId
@@ -151,6 +154,40 @@ internal class RuntimePool(
             } else if (currentFile.exists()) {
                 currentFile.delete()
             }
+        }
+        val opened = openBotSession(workspace.id)
+        emitBotReset(workspace.id, opened.sessionId)
+        emitListChanged()
+        return opened
+    }
+
+    suspend fun resetRemoteMirror(botId: String): OpenedSession {
+        val workspace = workspaceOrNull(botId)
+            ?: throw NoSuchElementException("Bot not found: $botId")
+        require(workspace.remote != null) { "resetRemoteMirror is only valid for remote bots" }
+        val mirrorFile = File(File(workspace.cwd), "session.jsonl")
+        val activeSessionId = botSessionIds[workspace.id]
+        if (activeSessionId != null) {
+            awaitLifecycle(activeSessionId)
+            val token = commands.claimMaintenance(activeSessionId)
+            try {
+                mutex.withLock {
+                    val handle = handles[activeSessionId]
+                    if (handle != null) {
+                        detach(activeSessionId, forget = true, reason = SessionCloseReason.Closed, captureMemory = false)
+                    } else {
+                        botSessionIds.remove(workspace.id, activeSessionId)
+                        sessionIdToBotId.remove(activeSessionId)
+                    }
+                }
+                pendingInputsStore?.consume(activeSessionId)
+            } finally {
+                if (token != 0L) commands.releaseMaintenance(activeSessionId, token)
+            }
+        }
+        closingFiles[mirrorFile.absolutePath]?.await()
+        withContext(Dispatchers.IO) {
+            if (mirrorFile.exists()) mirrorFile.delete()
         }
         val opened = openBotSession(workspace.id)
         emitBotReset(workspace.id, opened.sessionId)
@@ -267,7 +304,7 @@ internal class RuntimePool(
     }
 
     suspend fun handleFor(sessionId: String): RuntimeHandle {
-        while (true) {
+        repeat(3) {
             awaitLifecycle(sessionId)
             val handle = residentHandle(sessionId) ?: reconnect(sessionId)
                 ?: error("Agent session is not ready")
@@ -277,6 +314,7 @@ internal class RuntimePool(
                 return handle
             }
         }
+        error("Agent session could not stabilize: $sessionId")
     }
 
     internal suspend fun awaitSessionReady(sessionId: String) {
@@ -317,6 +355,7 @@ internal class RuntimePool(
                         reattached = true
                     }
                     draftHandleToRefresh?.let { draft ->
+                        runCatching { syncHandleModel(draft, forceDefaultForDraft = true) }
                         runCatching { mcp.reloadHandle(draft) }
                     }
                 } finally {
@@ -382,6 +421,7 @@ internal class RuntimePool(
             ?: AgentRuntime.parseBotSessionId(sessionId)
             ?: return null
         val opened = runCatching { openBotSession(targetBotId) }.getOrNull() ?: return null
+        if (opened.sessionId != sessionId) return null
         return mutex.withLock { handles[opened.sessionId] }
     }
 
@@ -435,11 +475,13 @@ internal class RuntimePool(
             botId = botId,
             onPendingChange = pendingInputsStore?.let { store -> { snap -> store.save(sessionId, snap) } },
         )
+        runCatching { syncHandleModel(handle, forceDefaultForDraft = false) }
         pendingInputsStore?.get(sessionId)?.let { restored ->
             handle.pending.restore(restored)
         }
         handles[sessionId] = handle
         if (botId != null) {
+            sessionIdToBotId.entries.removeIf { it.value == botId && it.key != sessionId }
             botSessionIds[botId] = sessionId
             sessionIdToBotId[sessionId] = botId
         }
@@ -460,6 +502,40 @@ internal class RuntimePool(
         publishBusy()
         clearActiveRun(sessionId)
         return handle
+    }
+
+    internal suspend fun syncHandleModel(handle: RuntimeHandle, forceDefaultForDraft: Boolean) {
+        if (handle.session.model.provider.equals("remote", ignoreCase = true)) return
+        val botId = handle.botId
+        if (botId != null && workspaceOrNull(botId)?.remote != null) return
+        val dir = providers ?: return
+        val configured = configuredProviderIds?.invoke()
+        if (forceDefaultForDraft) {
+            if (configured != null && configured.isEmpty()) return
+        } else {
+            if (configured == null || configured.isEmpty()) return
+            if (handle.session.model.provider in configured) return
+        }
+        var desired = resolveDefaultModel(botId, handle.cwd)
+        if (configured != null && desired.providerId !in configured) {
+            val fallbackSummary = dir.summaries.firstOrNull {
+                it.id in configured && dir.models(it.id).isNotEmpty()
+            } ?: return
+            val fallbackOption = dir.models(fallbackSummary.id).firstOrNull() ?: return
+            desired = ModelConfig(
+                providerId = fallbackSummary.id,
+                modelId = fallbackOption.id,
+                thinkingLevel = fallbackOption.thinkingLevels.resolveThinkingLevel(ThinkingLevel.OFF),
+            )
+        }
+        val resolved = dir.resolveConfig(desired)
+        val sdkModel = dir.sdkModel(resolved.providerId, resolved.modelId) ?: return
+        if (handle.session.model.provider != resolved.providerId ||
+            handle.session.model.id != resolved.modelId ||
+            thinkingLevelOf(handle.session.thinkingLevel) != resolved.thinkingLevel
+        ) {
+            handle.session.setModel(sdkModel, resolved.thinkingLevel.runtimeValue())
+        }
     }
 
     private fun detachLocked(

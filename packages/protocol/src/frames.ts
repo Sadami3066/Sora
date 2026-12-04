@@ -10,6 +10,7 @@ export const RELAY_CAPABILITIES = [
   'sync-events',
   'bot-controls',
   'bot-capabilities',
+  'bot-timers',
   'present-artifacts',
   'memory-v3',
   'super-host',
@@ -67,6 +68,11 @@ export const ROUTE_METHODS = [
   'bot.reload',
   'bot.capabilities.get',
   'bot.capabilities.set',
+  'bot.timers.list',
+  'bot.timers.save',
+  'bot.timers.toggle',
+  'bot.timers.delete',
+  'bot.timers.run_now',
   'file.list',
   'file.stat',
   'file.read_chunk',
@@ -1403,6 +1409,26 @@ function validateRouteParams(
       if (params.dismissed !== true && params.answers === undefined) {
         throw new RouteValidationError(routeId, 'answers or dismissed=true is required')
       }
+      return params
+    case 'bot.timers.list':
+      return params
+    case 'bot.timers.save':
+      if (!isRecord(params.timer)) {
+        throw new RouteValidationError(routeId, 'timer must be an object')
+      }
+      if (params.id !== undefined) {
+        requireRouteIdentifier(params, 'id', routeId)
+      }
+      return params
+    case 'bot.timers.toggle':
+      requireRouteIdentifier(params, 'id', routeId)
+      if (typeof params.enabled !== 'boolean') {
+        throw new RouteValidationError(routeId, 'enabled must be a boolean')
+      }
+      return params
+    case 'bot.timers.delete':
+    case 'bot.timers.run_now':
+      requireRouteIdentifier(params, 'id', routeId)
       return params
     default:
       return params

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -57,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.sdk.ai.auth.oauth.OAuthCallbackServer
 import io.github.sadami3066.sora.sdk.mcp.config.McpServerConfig
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
 import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdGroupCard
@@ -66,7 +66,6 @@ import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdPressable
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
@@ -222,78 +221,36 @@ internal fun McpEditorSheet(
         }
     }
 
-    DdSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).testTag("mcp_editor_sheet")) {
-            EditorHeader(
-                serverName = target.name,
-                marketEntry = marketEntry,
-                iconLoader = iconLoader,
-                onClose = onDismiss,
+    DdSubPageHost(
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("mcp_editor_sheet"),
+        topBar = {
+            DdIconButton(
+                icon = DdIcons.ArrowLeft,
+                onClick = onDismiss,
+                contentDescription = stringResource(R.string.mcp_back),
+                tint = colors.ink,
+                iconSize = 21.dp,
             )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = DdSpacing.Xxl),
-            ) {
-                Spacer(Modifier.height(DdSpacing.Sm))
-                if (missing) {
-                    Text(
-                        text = stringResource(R.string.mcp_error_load_failed),
-                        style = DdType.bodySmall,
-                        color = colors.inkSecondary,
-                    )
-                } else if (!loaded) {
-                    DdSpinner(size = 18.dp, strokeWidth = 2.dp)
-                } else {
-                    ConfigHeader(
-                        deleteEnabled = !saving && !testing,
-                        onDelete = { showDelete = true },
-                    )
-                    Spacer(Modifier.height(DdSpacing.Sm))
-                    JsonEditorCard(
-                        text = text,
-                        onTextChange = {
-                            text = it
-                            error = null
-                            testResult = null
-                            copied = false
-                        },
-                        valid = parsed != null,
-                        errorLine = jsonErrorLine,
-                        copied = copied,
-                        onCopy = { copy() },
-                    )
-                    error?.let { message ->
-                        Text(
-                            text = message,
-                            modifier = Modifier.padding(top = DdSpacing.Md),
-                            style = DdType.bodySmall,
-                            color = colors.danger,
-                        )
-                    }
-                    testResult?.let { result ->
-                        Spacer(Modifier.height(DdSpacing.Md))
-                        TestResultLine(result)
-                    }
-                    if (http != null && !hasAuthorization) {
-                        Spacer(Modifier.height(DdSpacing.Xxl))
-                        AuthSection(
-                            serverName = target.name,
-                            config = http,
-                            oauth = oauth,
-                            onAuthenticated = {
-                                scope.launch {
-                                    onReconnect(target.name)
-                                    onCommitted()
-                                }
-                            },
-                        )
-                    }
+            Spacer(Modifier.width(DdSpacing.Xs))
+            if (marketEntry != null) {
+                MarketEntryIcon(entry = marketEntry, loader = iconLoader, size = 26.dp)
+            } else {
+                Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    DdIcon(icon = DdIcons.Plug, tint = colors.inkSecondary, size = 20.dp)
                 }
-                Spacer(Modifier.height(DdSpacing.Xxl))
             }
+            Spacer(Modifier.width(DdSpacing.Sm))
+            Text(
+                text = target.name.ifBlank { stringResource(R.string.mcp_title) },
+                modifier = Modifier.weight(1f),
+                style = DdType.heading,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        bottomBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -317,6 +274,71 @@ internal fun McpEditorSheet(
                     primary = true,
                 )
             }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = DdSpacing.Xxl),
+        ) {
+            Spacer(Modifier.height(DdSpacing.Sm))
+            if (missing) {
+                Text(
+                    text = stringResource(R.string.mcp_error_load_failed),
+                    style = DdType.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            } else if (!loaded) {
+                DdSpinner(size = 18.dp, strokeWidth = 2.dp)
+            } else {
+                ConfigHeader(
+                    deleteEnabled = !saving && !testing,
+                    onDelete = { showDelete = true },
+                )
+                Spacer(Modifier.height(DdSpacing.Sm))
+                JsonEditorCard(
+                    text = text,
+                    onTextChange = {
+                        text = it
+                        error = null
+                        testResult = null
+                        copied = false
+                    },
+                    valid = parsed != null,
+                    errorLine = jsonErrorLine,
+                    copied = copied,
+                    onCopy = { copy() },
+                )
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        modifier = Modifier.padding(top = DdSpacing.Md),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                testResult?.let { result ->
+                    Spacer(Modifier.height(DdSpacing.Md))
+                    TestResultLine(result)
+                }
+                if (http != null && !hasAuthorization) {
+                    Spacer(Modifier.height(DdSpacing.Xxl))
+                    AuthSection(
+                        serverName = target.name,
+                        config = http,
+                        oauth = oauth,
+                        onAuthenticated = {
+                            scope.launch {
+                                onReconnect(target.name)
+                                onCommitted()
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(DdSpacing.Xxl))
         }
     }
 
@@ -351,47 +373,6 @@ internal fun McpEditorSheet(
                     color = colors.danger,
                 )
             },
-        )
-    }
-}
-
-@Composable
-private fun EditorHeader(
-    serverName: String,
-    marketEntry: MarketEntry?,
-    iconLoader: MarketIconLoader,
-    onClose: () -> Unit,
-) {
-    val colors = soraColors()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .padding(start = DdSpacing.Xxl, end = DdSpacing.Sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (marketEntry != null) {
-            MarketEntryIcon(entry = marketEntry, loader = iconLoader, size = 28.dp)
-        } else {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                DdIcon(icon = DdIcons.Plug, tint = colors.inkSecondary, size = 22.dp)
-            }
-        }
-        Spacer(Modifier.width(DdSpacing.Md))
-        Text(
-            text = serverName.ifBlank { stringResource(R.string.mcp_title) },
-            modifier = Modifier.weight(1f),
-            style = DdType.heading,
-            color = colors.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        DdIconButton(
-            icon = DdIcons.Close,
-            onClick = onClose,
-            contentDescription = stringResource(R.string.mcp_close),
-            tint = colors.inkSecondary,
-            iconSize = 20.dp,
         )
     }
 }

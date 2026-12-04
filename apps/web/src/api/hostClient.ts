@@ -438,10 +438,14 @@ export class HostClient {
     sessionId: string,
     filePath: string,
     download = false,
+    artifactId?: string,
   ): Promise<Blob> {
-    const query = `path=${encodeURIComponent(filePath)}${download ? "&download=1" : ""}`;
+    const params = new URLSearchParams();
+    if (filePath) params.set("path", filePath);
+    if (artifactId) params.set("artifactId", artifactId);
+    if (download) params.set("download", "1");
     const resp = await fetch(
-      `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/artifact?${query}`,
+      `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/artifact?${params.toString()}`,
       {
         headers: { Authorization: `Bearer ${this.token}` },
       },
@@ -1560,7 +1564,7 @@ export class HostClient {
     });
   }
 
-  listTimers(scope?: "pi" | "super"): Promise<HostTimerDto[]> {
+  listTimers(scope?: "pi" | "super" | "all"): Promise<HostTimerDto[]> {
     const query = scope ? `?scope=${encodeURIComponent(scope)}` : "";
     return this.request(`/api/v1/timers${query}`);
   }
@@ -1572,29 +1576,41 @@ export class HostClient {
     });
   }
 
-  updateTimer(id: string, body: HostSaveTimerRequest): Promise<HostTimerDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}`, {
+  updateTimer(
+    id: string,
+    body: HostSaveTimerRequest,
+    sourceDeviceId?: string | null,
+  ): Promise<HostTimerDto> {
+    const query = sourceDeviceId ? `?deviceId=${encodeURIComponent(sourceDeviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}${query}`, {
       method: "PUT",
-      body: JSON.stringify(body),
+      body: JSON.stringify(sourceDeviceId ? { ...body, sourceDeviceId } : body),
     });
   }
 
-  toggleTimer(id: string, enabled: boolean): Promise<HostTimerDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/toggle`, {
+  toggleTimer(
+    id: string,
+    enabled: boolean,
+    deviceId?: string | null,
+  ): Promise<HostTimerDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/toggle${query}`, {
       method: "POST",
       body: JSON.stringify({ enabled }),
     });
   }
 
-  runTimerNow(id: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/run-now`, {
+  runTimerNow(id: string, deviceId?: string | null): Promise<HostHealthDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/run-now${query}`, {
       method: "POST",
       body: JSON.stringify({}),
     });
   }
 
-  deleteTimer(id: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}`, {
+  deleteTimer(id: string, deviceId?: string | null): Promise<HostHealthDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}${query}`, {
       method: "DELETE",
     });
   }

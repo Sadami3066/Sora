@@ -459,9 +459,49 @@ internal fun AppShell(
                     }
                 }
 
-                "model_changed",
-                "capabilities_changed",
-                -> {
+                "model_changed" -> {
+                    val parsedThinking = event.thinkingLevel?.let { raw ->
+                        ThinkingLevel.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+                    }
+                    targetWorkspaceIds.forEach { wsId ->
+                        val mirrorSid = graph.host.botSessionId(wsId)
+                        if (mirrorSid != null) {
+                            RemoteSessionRegistry.updateRemoteModel(
+                                sessionId = mirrorSid,
+                                providerId = event.provider,
+                                modelId = event.modelId,
+                                thinkingLevel = parsedThinking,
+                                peerSessionId = event.sessionId,
+                            )
+                        }
+                    }
+                    if (matchesActive) {
+                        val nextProvider = event.provider?.trim()?.takeIf {
+                            it.isNotEmpty() && !it.equals("remote", ignoreCase = true)
+                        }
+                        val nextModelId = event.modelId?.trim()?.takeIf {
+                            it.isNotEmpty() && !it.equals("remote", ignoreCase = true)
+                        }
+                        if (nextProvider != null && nextModelId != null) {
+                            val displayName = remoteModelsSnapshot?.models
+                                ?.firstOrNull { it.providerId == nextProvider && it.id == nextModelId }
+                                ?.displayName
+                                ?: nextModelId
+                            remoteCurrentModel = RemoteModelRef(
+                                providerId = nextProvider,
+                                modelId = nextModelId,
+                                name = displayName,
+                                sessionId = event.sessionId,
+                            )
+                        }
+                        if (parsedThinking != null) {
+                            remoteCurrentThinking = parsedThinking
+                        }
+                        remoteControlRefreshEpoch += 1
+                    }
+                }
+
+                "capabilities_changed" -> {
                     if (matchesActive) {
                         remoteControlRefreshEpoch += 1
                     }
@@ -542,17 +582,38 @@ internal fun AppShell(
             val modelsRes = modelsDeferred?.await()
             val commandsRes = commandsDeferred?.await()
             if (stateRes is RemoteControlResult.Ok) {
-                stateRes.value.model?.let { remoteCurrentModel = it }
+                stateRes.value.model?.takeIf {
+                    !it.providerId.equals("remote", ignoreCase = true) && !it.modelId.equals("remote", ignoreCase = true)
+                }?.let { remoteCurrentModel = it }
                 stateRes.value.thinkingLevel?.let { remoteCurrentThinking = it }
                 if (conversationId != null) {
                     RemoteSessionRegistry.updateUsage(conversationId, stateRes.value.usage)
                     chatViewModel.updateSessionUsage(conversationId, stateRes.value.usage)
+                    RemoteSessionRegistry.updateRemoteModel(
+                        sessionId = conversationId,
+                        providerId = stateRes.value.model?.providerId,
+                        modelId = stateRes.value.model?.modelId,
+                        thinkingLevel = stateRes.value.thinkingLevel,
+                        peerSessionId = stateRes.value.sessionId.takeIf { it.isNotBlank() },
+                    )
                 }
             }
             if (modelsRes is RemoteControlResult.Ok) {
                 remoteModelsSnapshot = modelsRes.value
-                if (remoteCurrentModel == null) remoteCurrentModel = modelsRes.value.currentModel
+                if (remoteCurrentModel == null) {
+                    remoteCurrentModel = modelsRes.value.currentModel?.takeIf {
+                        !it.providerId.equals("remote", ignoreCase = true) && !it.modelId.equals("remote", ignoreCase = true)
+                    }
+                }
                 if (remoteCurrentThinking == null) remoteCurrentThinking = modelsRes.value.currentThinkingLevel
+                if (conversationId != null) {
+                    RemoteSessionRegistry.updateRemoteModel(
+                        sessionId = conversationId,
+                        providerId = remoteCurrentModel?.providerId,
+                        modelId = remoteCurrentModel?.modelId,
+                        thinkingLevel = remoteCurrentThinking,
+                    )
+                }
             }
             if (peerSid == null && conversationId != null) {
                 val pending = RemoteSessionRegistry.pendingModelSelection(conversationId)
@@ -948,25 +1009,50 @@ internal fun AppShell(
                         remoteReloading,
                     ) {
                         if (remoteWs != null) {
-                            val selectedProviderId = remoteCurrentModel?.providerId
-                                ?: remoteModelsSnapshot?.providers?.firstOrNull()?.id.orEmpty()
-                            val filteredModels = remoteModelsSnapshot?.models
-                                ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
-                                .orEmpty()
-                                .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
-                            val selectedModelId = remoteCurrentModel?.modelId.orEmpty()
-                            val selectedModelLabel = remoteCurrentModel?.name?.takeIf { it.isNotBlank() }
-                                ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
-                                ?: selectedModelId
-                            frozenState.copy(
-                                configured = true,
-                                providerId = selectedProviderId,
-                                modelId = selectedModelId,
-                                modelLabel = selectedModelLabel,
-                                models = filteredModels,
-                                thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
-                                reloading = frozenState.reloading || remoteReloading,
-                            )
+                            val snapshotProviders = remoteModelsSnapshot?.providers
+                            if (snapshotProviders != null && snapshotProviders.isEmpty()) {
+                                frozenState.copy(
+                                    configured = false,
+                                    providerId = "",
+                                    modelId = "",
+                                    modelLabel = "",
+                                    models = emptyList(),
+                                    thinkingLevel = ThinkingLevel.OFF,
+                                    reloading = frozenState.reloading || remoteReloading,
+                                )
+                            } else {
+                                val availableProviderIds = snapshotProviders?.mapTo(HashSet()) { it.id }
+                                val validCurrent = remoteCurrentModel?.takeIf { ref ->
+                                    availableProviderIds == null || ref.providerId in availableProviderIds
+                                }
+                                val validSnapCurrent = remoteModelsSnapshot?.currentModel?.takeIf { ref ->
+                                    availableProviderIds == null || ref.providerId in availableProviderIds
+                                }
+                                val fallbackModel = remoteModelsSnapshot?.models?.firstOrNull()
+                                val resolvedModelRef = validCurrent ?: validSnapCurrent
+                                val selectedProviderId = resolvedModelRef?.providerId
+                                    ?: fallbackModel?.providerId
+                                    ?: snapshotProviders?.firstOrNull()?.id.orEmpty()
+                                val filteredModels = remoteModelsSnapshot?.models
+                                    ?.filter { selectedProviderId.isBlank() || it.providerId == selectedProviderId }
+                                    .orEmpty()
+                                    .ifEmpty { remoteModelsSnapshot?.models.orEmpty() }
+                                val selectedModelId = resolvedModelRef?.modelId
+                                    ?: fallbackModel?.id.orEmpty()
+                                val selectedModelLabel = resolvedModelRef?.name?.takeIf { it.isNotBlank() }
+                                    ?: filteredModels.firstOrNull { it.id == selectedModelId }?.displayName
+                                    ?: fallbackModel?.displayName
+                                    ?: selectedModelId
+                                frozenState.copy(
+                                    configured = snapshotProviders == null || snapshotProviders.isNotEmpty(),
+                                    providerId = selectedProviderId,
+                                    modelId = selectedModelId,
+                                    modelLabel = selectedModelLabel,
+                                    models = filteredModels,
+                                    thinkingLevel = remoteCurrentThinking ?: ThinkingLevel.OFF,
+                                    reloading = frozenState.reloading || remoteReloading,
+                                )
+                            }
                         } else {
                             frozenState.copy(configured = frozenState.providerId in configuredProviders)
                         }
@@ -1069,35 +1155,46 @@ internal fun AppShell(
                                             val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
                                             remoteCurrentModel = RemoteModelRef(targetProvider, option.id, option.displayName)
                                             remoteCurrentThinking = targetThinking
-                                            if (peerSid == null && conversationId != null) {
-                                                RemoteSessionRegistry.setPendingModel(
-                                                    conversationId,
-                                                    targetProvider,
-                                                    option.id,
-                                                    targetThinking,
-                                                )
-                                            } else {
-                                                val seq = ++remoteControlSeq
-                                                remoteControlJob?.cancel()
-                                                remoteControlJob = scope.launch {
-                                                    when (
-                                                        val res = graph.remoteBotControlClient.setModel(
-                                                            remoteWs.deviceId,
-                                                            remoteWs.botId,
-                                                            targetProvider,
-                                                            option.id,
-                                                            peerSid,
-                                                            targetThinking,
-                                                        )
-                                                    ) {
-                                                        is RemoteControlResult.Ok -> {
-                                                            if (seq != remoteControlSeq) return@launch
-                                                            res.value.first?.let { remoteCurrentModel = it }
-                                                            res.value.second?.let { remoteCurrentThinking = it }
-                                                            remoteControlRefreshEpoch += 1
+                                            val seq = ++remoteControlSeq
+                                            remoteControlJob?.cancel()
+                                            remoteControlJob = scope.launch {
+                                                when (
+                                                    val res = graph.remoteBotControlClient.setModel(
+                                                        remoteWs.deviceId,
+                                                        remoteWs.botId,
+                                                        targetProvider,
+                                                        option.id,
+                                                        peerSid,
+                                                        targetThinking,
+                                                    )
+                                                ) {
+                                                    is RemoteControlResult.Ok -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        res.value.first?.let { remoteCurrentModel = it }
+                                                        res.value.second?.let { remoteCurrentThinking = it }
+                                                        if (conversationId != null) {
+                                                            RemoteSessionRegistry.updateRemoteModel(
+                                                                sessionId = conversationId,
+                                                                providerId = res.value.first?.providerId ?: targetProvider,
+                                                                modelId = res.value.first?.modelId ?: option.id,
+                                                                thinkingLevel = res.value.second ?: targetThinking,
+                                                                peerSessionId = res.value.first?.sessionId,
+                                                            )
                                                         }
-                                                        is RemoteControlResult.Error -> {
-                                                            if (seq != remoteControlSeq) return@launch
+                                                        remoteControlRefreshEpoch += 1
+                                                    }
+                                                    is RemoteControlResult.Error -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        if (res.code in setOf("unsupported", "capability_unsupported") &&
+                                                            peerSid == null && conversationId != null
+                                                        ) {
+                                                            RemoteSessionRegistry.setPendingModel(
+                                                                conversationId,
+                                                                targetProvider,
+                                                                option.id,
+                                                                targetThinking,
+                                                            )
+                                                        } else {
                                                             remoteCurrentModel = previousModel
                                                             remoteCurrentThinking = previousThinking
                                                             Toast.makeText(
@@ -1129,35 +1226,46 @@ internal fun AppShell(
                                             val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
                                             remoteCurrentModel = RemoteModelRef(providerId, targetModel.id, targetModel.displayName)
                                             remoteCurrentThinking = targetThinking
-                                            if (peerSid == null && conversationId != null) {
-                                                RemoteSessionRegistry.setPendingModel(
-                                                    conversationId,
-                                                    providerId,
-                                                    targetModel.id,
-                                                    targetThinking,
-                                                )
-                                            } else {
-                                                val seq = ++remoteControlSeq
-                                                remoteControlJob?.cancel()
-                                                remoteControlJob = scope.launch {
-                                                    when (
-                                                        val res = graph.remoteBotControlClient.setModel(
-                                                            remoteWs.deviceId,
-                                                            remoteWs.botId,
-                                                            providerId,
-                                                            targetModel.id,
-                                                            peerSid,
-                                                            targetThinking,
-                                                        )
-                                                    ) {
-                                                        is RemoteControlResult.Ok -> {
-                                                            if (seq != remoteControlSeq) return@launch
-                                                            res.value.first?.let { remoteCurrentModel = it }
-                                                            res.value.second?.let { remoteCurrentThinking = it }
-                                                            remoteControlRefreshEpoch += 1
+                                            val seq = ++remoteControlSeq
+                                            remoteControlJob?.cancel()
+                                            remoteControlJob = scope.launch {
+                                                when (
+                                                    val res = graph.remoteBotControlClient.setModel(
+                                                        remoteWs.deviceId,
+                                                        remoteWs.botId,
+                                                        providerId,
+                                                        targetModel.id,
+                                                        peerSid,
+                                                        targetThinking,
+                                                    )
+                                                ) {
+                                                    is RemoteControlResult.Ok -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        res.value.first?.let { remoteCurrentModel = it }
+                                                        res.value.second?.let { remoteCurrentThinking = it }
+                                                        if (conversationId != null) {
+                                                            RemoteSessionRegistry.updateRemoteModel(
+                                                                sessionId = conversationId,
+                                                                providerId = res.value.first?.providerId ?: providerId,
+                                                                modelId = res.value.first?.modelId ?: targetModel.id,
+                                                                thinkingLevel = res.value.second ?: targetThinking,
+                                                                peerSessionId = res.value.first?.sessionId,
+                                                            )
                                                         }
-                                                        is RemoteControlResult.Error -> {
-                                                            if (seq != remoteControlSeq) return@launch
+                                                        remoteControlRefreshEpoch += 1
+                                                    }
+                                                    is RemoteControlResult.Error -> {
+                                                        if (seq != remoteControlSeq) return@launch
+                                                        if (res.code in setOf("unsupported", "capability_unsupported") &&
+                                                            peerSid == null && conversationId != null
+                                                        ) {
+                                                            RemoteSessionRegistry.setPendingModel(
+                                                                conversationId,
+                                                                providerId,
+                                                                targetModel.id,
+                                                                targetThinking,
+                                                            )
+                                                        } else {
                                                             remoteCurrentModel = previousModel
                                                             remoteCurrentThinking = previousThinking
                                                             Toast.makeText(
@@ -1180,27 +1288,37 @@ internal fun AppShell(
                                         val conversationId = state.conversationId
                                         val peerSid = conversationId?.let(RemoteSessionRegistry::peerSessionId)
                                         remoteCurrentThinking = level
-                                        if (peerSid == null && conversationId != null) {
-                                            RemoteSessionRegistry.setPendingThinking(conversationId, level)
-                                        } else {
-                                            val seq = ++remoteControlSeq
-                                            remoteControlJob?.cancel()
-                                            remoteControlJob = scope.launch {
-                                                when (
-                                                    val res = graph.remoteBotControlClient.setThinkingLevel(
-                                                        remoteWs.deviceId,
-                                                        remoteWs.botId,
-                                                        level,
-                                                        peerSid,
-                                                    )
-                                                ) {
-                                                    is RemoteControlResult.Ok -> {
-                                                        if (seq != remoteControlSeq) return@launch
-                                                        remoteCurrentThinking = res.value
-                                                        remoteControlRefreshEpoch += 1
+                                        val seq = ++remoteControlSeq
+                                        remoteControlJob?.cancel()
+                                        remoteControlJob = scope.launch {
+                                            when (
+                                                val res = graph.remoteBotControlClient.setThinkingLevel(
+                                                    remoteWs.deviceId,
+                                                    remoteWs.botId,
+                                                    level,
+                                                    peerSid,
+                                                )
+                                            ) {
+                                                is RemoteControlResult.Ok -> {
+                                                    if (seq != remoteControlSeq) return@launch
+                                                    remoteCurrentThinking = res.value
+                                                    if (conversationId != null) {
+                                                        RemoteSessionRegistry.updateRemoteModel(
+                                                            sessionId = conversationId,
+                                                            providerId = null,
+                                                            modelId = null,
+                                                            thinkingLevel = res.value,
+                                                        )
                                                     }
-                                                    is RemoteControlResult.Error -> {
-                                                        if (seq != remoteControlSeq) return@launch
+                                                    remoteControlRefreshEpoch += 1
+                                                }
+                                                is RemoteControlResult.Error -> {
+                                                    if (seq != remoteControlSeq) return@launch
+                                                    if (res.code in setOf("unsupported", "capability_unsupported") &&
+                                                        peerSid == null && conversationId != null
+                                                    ) {
+                                                        RemoteSessionRegistry.setPendingThinking(conversationId, level)
+                                                    } else {
                                                         remoteCurrentThinking = previousThinking
                                                         Toast.makeText(
                                                             context,
@@ -1417,6 +1535,32 @@ internal fun AppShell(
                                             ).show()
                                         }
                                     }
+                                } else if (
+                                    remoteWs.online &&
+                                    relayState == RelayLiveState.Online &&
+                                    graph.remoteTransport.supportsPeerCapability(
+                                        remoteWs.deviceId,
+                                        io.github.sadami3066.sora.remote.RemoteBotAdminClient.CAP_BOT_MANAGE,
+                                    )
+                                ) {
+                                    { messageId ->
+                                        chatViewModel.rewindRemoteToUserMessage(
+                                            messageId = messageId,
+                                            remoteRewind = { beforeTurnIdx ->
+                                                graph.remoteBotAdminClient.rewind(
+                                                    remoteWs.deviceId,
+                                                    remoteWs.botId,
+                                                    beforeTurnIdx,
+                                                ) is io.github.sadami3066.sora.remote.RemoteAdminResult.Ok
+                                            },
+                                        ) { ok ->
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) R.string.chat_rewind_done else R.string.chat_rewind_failed,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
                                 } else {
                                     null
                                 },
@@ -1523,6 +1667,8 @@ internal fun AppShell(
                 remoteControlsWorkspaceIds = remoteControlsWorkspaceIds,
                 remoteCapabilitiesWorkspaceIds = remoteCapabilitiesWorkspaceIds,
                 canCreateRemoteBotDeviceIds = remoteTargetsAvailable,
+                localDeviceName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
+                    ?: android.os.Build.MODEL.orEmpty(),
                 userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
             )
             val drawerActions = ShellDrawerActions(

@@ -3,14 +3,11 @@ package io.github.sadami3066.sora.host.server
 import io.github.sadami3066.sora.data.SkillArchiveResult
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.remote.RemoteSuperCallException
-import io.github.sadami3066.sora.runtime.SuperHostMode
+import io.github.sadami3066.sora.runtime.FederatedTimerEntry
+import io.github.sadami3066.sora.runtime.FederatedTimerException
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.runtime.SuperTimerItem
-import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
-import io.github.sadami3066.sora.runtime.Timer
-import io.github.sadami3066.sora.runtime.TimerPatch
 import io.github.sadami3066.sora.runtime.TimerTrigger
-import io.github.sadami3066.sora.runtime.validationError
+import io.ktor.server.application.ApplicationCall
 import io.github.sadami3066.sora.sdk.ai.auth.oauth.OAuthCallbackServer
 import io.github.sadami3066.sora.sdk.ai.auth.oauth.OAuthCallbackServerOptions
 import io.github.sadami3066.sora.sdk.ai.auth.oauth.startOAuthCallbackServerOrNull
@@ -107,6 +104,10 @@ data class TimerDto(
     val nextRunAt: Long? = null,
     val lastDeliveredAt: Long? = null,
     val lastError: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val isRemote: Boolean = false,
+    val targetBotRef: String? = null,
 )
 
 @Serializable
@@ -120,6 +121,8 @@ data class SaveTimerRequest(
     val cronExpression: String? = null,
     val enabled: Boolean = true,
     val targetBotId: String? = null,
+    val deviceId: String? = null,
+    val sourceDeviceId: String? = null,
 )
 
 @Serializable
@@ -691,44 +694,18 @@ internal fun Route.installSkillMcpTimerRoutes(
     // ── Timers ───────────────────────────────────────────────────────────────
     get("/v1/timers") {
         val scopeParam = call.request.queryParameters["scope"]?.trim()?.lowercase()
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (scopeParam == "super" && isRemoteSuper) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@get
+        try {
+            val entries = when (scopeParam) {
+                "super" -> controller.federatedTimerGateway.listSoraTimersStrict()
+                "pi" -> controller.federatedTimerGateway.listLocalBotTimersOnly()
+                else -> controller.federatedTimerGateway.listTimers()
             }
-            try {
-                call.respond(controller.superOrchestrator.listSuperTimers().map { it.toTimerDto() })
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: RemoteSuperCallException) {
-                call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
-            }
-            return@get
+            call.respond(entries.map { it.toTimerDto() })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
-        val localList = controller.timerService.list()
-            .filter { timer ->
-                when (scopeParam) {
-                    "super" -> isSoraTimerTarget(timer.targetBotId)
-                    "pi" -> !isSoraTimerTarget(timer.targetBotId)
-                    else -> !isRemoteSuper || !isSoraTimerTarget(timer.targetBotId)
-                }
-            }
-            .map { it.toDto() }
-        val combined = if (scopeParam == null && hostMode == SuperHostMode.REMOTE_CLIENT) {
-            val remoteSuper = runCatching {
-                controller.superOrchestrator.listSuperTimers().map { it.toTimerDto() }
-            }.getOrDefault(emptyList())
-            localList + remoteSuper
-        } else {
-            localList
-        }
-        call.respond(combined)
     }
 
     post("/v1/timers") {
@@ -743,61 +720,30 @@ internal fun Route.installSkillMcpTimerRoutes(
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid timer schedule"))
             return@post
         }
-        if (req.enabled) {
-            val err = trigger.validationError(ZonedDateTime.now())
-            if (err != null) {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err))
-                return@post
-            }
-        }
         val rawTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() } ?: SuperRuntime.SORA_TIMER_TARGET
-        val resolvedTarget = if (isSoraTimerTarget(rawTarget)) SuperRuntime.SORA_TIMER_TARGET else rawTarget
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (resolvedTarget == SuperRuntime.SORA_TIMER_TARGET && isRemoteSuper) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@post
+        val resolvedTargetRef = if (isSoraTimerTarget(rawTarget)) {
+            SuperRuntime.SORA_TIMER_TARGET
+        } else {
+            val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
+            if (devId != null && !rawTarget.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
+                SuperRuntime.canonicalBotRef(devId, rawTarget)
+            } else {
+                rawTarget
             }
-            try {
-                val created = controller.superOrchestrator.saveSuperTimer(
-                    id = null,
-                    request = req.toSuperTimerSaveRequest(SuperRuntime.SORA_TIMER_TARGET),
-                ) ?: run {
-                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target Sora session not found"))
-                    return@post
-                }
-                call.respond(HttpStatusCode.Created, created.toTimerDto())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer"))
-            } catch (err: RemoteSuperCallException) {
-                call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
-            }
-            return@post
-        }
-        if (resolvedTarget != SuperRuntime.SORA_TIMER_TARGET &&
-            controller.botRegistry.findBotById(resolvedTarget) == null
-        ) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot not found: $resolvedTarget"))
-            return@post
         }
         try {
-            val created = controller.timerService.create(
+            val created = controller.federatedTimerGateway.createTimer(
+                targetBotRef = resolvedTargetRef,
                 name = name,
                 prompt = prompt,
                 trigger = trigger,
                 enabled = req.enabled,
-                targetBotId = resolvedTarget,
             )
-            call.respond(HttpStatusCode.Created, created.toDto())
-        } catch (err: IllegalArgumentException) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer"))
+            call.respond(HttpStatusCode.Created, created.toTimerDto())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
     }
 
@@ -808,205 +754,91 @@ internal fun Route.installSkillMcpTimerRoutes(
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid timer schedule"))
             return@put
         }
-        if (req.enabled) {
-            val err = trigger.validationError(ZonedDateTime.now())
-            if (err != null) {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err))
-                return@put
-            }
-        }
-        val requestedTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let { if (isSoraTimerTarget(it)) SuperRuntime.SORA_TIMER_TARGET else it }
-        val localBotMatch = controller.timerService.list().any {
-            it.id == id && !isSoraTimerTarget(it.targetBotId)
-        }
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        val targetsRemoteSuper = isRemoteSuper && (
-            requestedTarget == SuperRuntime.SORA_TIMER_TARGET || !localBotMatch
-            )
-        if (targetsRemoteSuper && (!localBotMatch || requestedTarget != null)) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@put
-            }
-            try {
-                val updated = controller.superOrchestrator.saveSuperTimer(
-                    id = id,
-                    request = req.toSuperTimerSaveRequest(requestedTarget ?: SuperRuntime.SORA_TIMER_TARGET),
-                )
-                if (updated == null) {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
+        val sourceDeviceId = call.request.queryParameters["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: req.sourceDeviceId?.trim()?.takeIf { it.isNotEmpty() }
+        val requestedTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (isSoraTimerTarget(raw)) {
+                SuperRuntime.SORA_TIMER_TARGET
+            } else {
+                val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
+                if (devId != null && !raw.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
+                    SuperRuntime.canonicalBotRef(devId, raw)
                 } else {
-                    call.respond(updated.toTimerDto())
+                    raw
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer"))
-            } catch (err: RemoteSuperCallException) {
-                if (err.error.code == "not_found") {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
-                } else {
-                    call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-                }
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
             }
-            return@put
-        }
-        if (requestedTarget != null &&
-            requestedTarget != SuperRuntime.SORA_TIMER_TARGET &&
-            controller.botRegistry.findBotById(requestedTarget) == null
-        ) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Target bot not found: $requestedTarget"))
-            return@put
         }
         try {
-            val updated = controller.timerService.update(
-                id,
-                TimerPatch(
-                    name = req.name.trim().takeIf { it.isNotEmpty() },
-                    prompt = req.prompt.trim().takeIf { it.isNotEmpty() },
-                    trigger = trigger,
-                    enabled = req.enabled,
-                    targetBotId = requestedTarget,
-                ),
+            val updated = controller.federatedTimerGateway.updateTimer(
+                id = id,
+                sourceDeviceId = sourceDeviceId,
+                targetBotRef = requestedTarget,
+                name = req.name.trim().takeIf { it.isNotEmpty() },
+                prompt = req.prompt.trim().takeIf { it.isNotEmpty() },
+                trigger = trigger,
+                enabled = req.enabled,
             )
             if (updated == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
             } else {
-                call.respond(updated.toDto())
+                call.respond(updated.toTimerDto())
             }
-        } catch (err: IllegalArgumentException) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
     }
 
     post("/v1/timers/{id}/toggle") {
         val id = call.parameters["id"].orEmpty().trim()
+        val sourceDeviceId = call.request.queryParameters["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
         val req = call.receive<ToggleTimerRequest>()
-        val localBotMatch = controller.timerService.list().any {
-            it.id == id && !isSoraTimerTarget(it.targetBotId)
-        }
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localBotMatch && isRemoteSuper) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@post
-            }
-            try {
-                val updated = controller.superOrchestrator.toggleSuperTimer(id, req.enabled)
-                if (updated == null) {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
-                } else {
-                    call.respond(updated.toTimerDto())
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: RemoteSuperCallException) {
-                if (err.error.code == "not_found") {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
-                } else {
-                    call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-                }
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
-            }
-            return@post
-        }
         try {
-            val updated = controller.timerService.update(id, TimerPatch(enabled = req.enabled))
+            val updated = controller.federatedTimerGateway.toggleTimer(id, req.enabled, sourceDeviceId)
             if (updated == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
             } else {
-                call.respond(updated.toDto())
+                call.respond(updated.toTimerDto())
             }
-        } catch (err: IllegalArgumentException) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer schedule"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
     }
 
     post("/v1/timers/{id}/run-now") {
         val id = call.parameters["id"].orEmpty().trim()
-        val localBotMatch = controller.timerService.list().any {
-            it.id == id && !isSoraTimerTarget(it.targetBotId)
-        }
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localBotMatch && isRemoteSuper) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@post
+        val sourceDeviceId = call.request.queryParameters["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
+        try {
+            val ok = controller.federatedTimerGateway.runTimerNow(id, sourceDeviceId)
+            if (!ok) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Timer run failed"))
+            } else {
+                call.respond(HealthResponse(ok = true))
             }
-            try {
-                val ok = controller.superOrchestrator.runSuperTimerNow(id)
-                if (!ok) {
-                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Timer run failed"))
-                } else {
-                    call.respond(HealthResponse(ok = true))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: RemoteSuperCallException) {
-                val status = if (err.error.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
-                call.respond(status, ApiErrorResponse(err.message ?: "Super host error"))
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
-            }
-            return@post
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
-        val res = controller.timerService.runNow(id)
-        res.fold(
-            onSuccess = { call.respond(HealthResponse(ok = true)) },
-            onFailure = { err ->
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Timer run failed"))
-            },
-        )
     }
 
     delete("/v1/timers/{id}") {
         val id = call.parameters["id"].orEmpty().trim()
-        val localBotMatch = controller.timerService.list().any {
-            it.id == id && !isSoraTimerTarget(it.targetBotId)
-        }
-        val hostMode = controller.superOrchestrator.hostStatus.value.mode
-        val isRemoteSuper = hostMode == SuperHostMode.REMOTE_CLIENT ||
-            hostMode == SuperHostMode.REMOTE_OFFLINE ||
-            hostMode == SuperHostMode.HANDOVER_SWITCHING
-        if (!localBotMatch && isRemoteSuper) {
-            if (hostMode != SuperHostMode.REMOTE_CLIENT) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Super host is offline or switching"))
-                return@delete
+        val sourceDeviceId = call.request.queryParameters["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
+        try {
+            val ok = controller.federatedTimerGateway.deleteTimer(id, sourceDeviceId)
+            if (!ok) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
+            } else {
+                call.respond(HealthResponse(ok = true))
             }
-            try {
-                val ok = controller.superOrchestrator.deleteSuperTimer(id)
-                if (!ok) {
-                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
-                } else {
-                    call.respond(HealthResponse(ok = true))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: RemoteSuperCallException) {
-                call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Super host error"))
-            } catch (err: IllegalStateException) {
-                call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
-            }
-            return@delete
-        }
-        val ok = controller.timerService.delete(id)
-        if (!ok) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
-        } else {
-            call.respond(HealthResponse(ok = true))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            respondTimerError(call, err)
         }
     }
 
@@ -1129,87 +961,47 @@ private fun isSoraTimerTarget(targetBotId: String?): Boolean {
     val clean = targetBotId?.trim().orEmpty()
     return clean.isEmpty() ||
         clean.equals(SuperRuntime.SORA_TIMER_TARGET, ignoreCase = true) ||
+        clean.equals("super", ignoreCase = true) ||
         clean == SuperRuntime.SUPER_THREAD_SESSION_ID
 }
 
-private fun Timer.toDto(): TimerDto = when (val tr = trigger) {
-    is TimerTrigger.Once -> TimerDto(
-        id = id,
-        name = name,
-        prompt = prompt,
-        triggerType = "once",
-        date = tr.date.toString(),
-        time = tr.time.toString(),
-        enabled = enabled,
-        targetBotId = targetBotId,
-        nextRunAt = nextRunAt,
-        lastDeliveredAt = lastDeliveredAt,
-        lastError = lastError?.name,
-    )
-    is TimerTrigger.Daily -> TimerDto(
-        id = id,
-        name = name,
-        prompt = prompt,
-        triggerType = "daily",
-        time = tr.time.toString(),
-        enabled = enabled,
-        targetBotId = targetBotId,
-        nextRunAt = nextRunAt,
-        lastDeliveredAt = lastDeliveredAt,
-        lastError = lastError?.name,
-    )
-    is TimerTrigger.Weekly -> TimerDto(
-        id = id,
-        name = name,
-        prompt = prompt,
-        triggerType = "weekly",
-        time = tr.time.toString(),
-        days = tr.days.map { it.value }.sorted(),
-        enabled = enabled,
-        targetBotId = targetBotId,
-        nextRunAt = nextRunAt,
-        lastDeliveredAt = lastDeliveredAt,
-        lastError = lastError?.name,
-    )
-    is TimerTrigger.Cron -> TimerDto(
-        id = id,
-        name = name,
-        prompt = prompt,
-        triggerType = "cron",
-        cronExpression = tr.expression,
-        enabled = enabled,
-        targetBotId = targetBotId,
-        nextRunAt = nextRunAt,
-        lastDeliveredAt = lastDeliveredAt,
-        lastError = lastError?.name,
-    )
+private suspend fun respondTimerError(call: ApplicationCall, err: Throwable) {
+    when (err) {
+        is FederatedTimerException -> {
+            val status = when (err.code) {
+                "bad_request" -> HttpStatusCode.BadRequest
+                "not_found" -> HttpStatusCode.NotFound
+                "offline", "capability_unavailable", "conflict" -> HttpStatusCode.Conflict
+                else -> HttpStatusCode.BadGateway
+            }
+            call.respond(status, ApiErrorResponse(err.message))
+        }
+        is IllegalArgumentException -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(err.message ?: "Invalid timer"))
+        is RemoteSuperCallException -> {
+            val status = if (err.error.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
+            call.respond(status, ApiErrorResponse(err.message ?: "Super host error"))
+        }
+        is IllegalStateException -> call.respond(HttpStatusCode.Conflict, ApiErrorResponse(err.message ?: "Super host unavailable"))
+        else -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Timer request failed"))
+    }
 }
 
-private fun SuperTimerItem.toTimerDto(): TimerDto = TimerDto(
-    id = id,
-    name = name,
-    prompt = prompt,
-    triggerType = triggerType,
-    date = date,
-    time = time,
-    days = days,
-    cronExpression = cronExpression,
-    enabled = enabled,
-    targetBotId = targetBotId,
-    nextRunAt = nextRunAt,
-    lastDeliveredAt = lastDeliveredAt,
-    lastError = lastError,
+private fun FederatedTimerEntry.toTimerDto(): TimerDto = TimerDto(
+    id = timer.id,
+    name = timer.name,
+    prompt = timer.prompt,
+    triggerType = timer.triggerType,
+    date = timer.date,
+    time = timer.time,
+    days = timer.days,
+    cronExpression = timer.cronExpression,
+    enabled = timer.enabled,
+    targetBotId = timer.targetBotId,
+    nextRunAt = timer.nextRunAt,
+    lastDeliveredAt = timer.lastDeliveredAt,
+    lastError = timer.lastError,
+    deviceId = deviceId,
+    deviceName = deviceName,
+    isRemote = isRemote,
+    targetBotRef = targetBotRef,
 )
-
-private fun SaveTimerRequest.toSuperTimerSaveRequest(resolvedTargetBotId: String): SuperTimerSaveRequest =
-    SuperTimerSaveRequest(
-        name = name.trim(),
-        prompt = prompt.trim(),
-        triggerType = triggerType.trim().lowercase(),
-        date = date?.trim()?.takeIf { it.isNotEmpty() },
-        time = time?.trim()?.takeIf { it.isNotEmpty() },
-        days = days,
-        cronExpression = cronExpression?.trim()?.takeIf { it.isNotEmpty() },
-        enabled = enabled,
-        targetBotId = resolvedTargetBotId,
-    )

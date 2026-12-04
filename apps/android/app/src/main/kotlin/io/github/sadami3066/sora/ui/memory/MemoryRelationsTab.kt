@@ -51,8 +51,6 @@ import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSearchField
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdText
@@ -67,6 +65,7 @@ import io.github.sadami3066.sora.runtime.MemoryEntityRelation
 import io.github.sadami3066.sora.runtime.MemoryEntityTypes
 import io.github.sadami3066.sora.runtime.MemoryEvent
 import io.github.sadami3066.sora.runtime.memory.MemoryLimits
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.DelayedLoadingBlock
 import kotlinx.coroutines.launch
 
@@ -323,15 +322,15 @@ internal fun MemoryEntityDetailSheet(
     val scope = rememberCoroutineScope()
     var mergePickerOpen by remember { mutableStateOf(false) }
 
-    DdSheet(onDismiss = onDismiss) {
-        DdSheetHeader(
-            title = stringResource(R.string.memory_entity_sheet_title),
-            onClose = onDismiss,
-        )
+    DdSubPageHost(
+        title = stringResource(R.string.memory_entity_sheet_title),
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.memory_back),
+    ) {
         when {
             loading && detail == null -> {
                 Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = DdSpacing.Xxxl),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
                     DelayedLoadingBlock(loading = true)
@@ -339,7 +338,7 @@ internal fun MemoryEntityDetailSheet(
             }
             loadError && detail == null -> {
                 Box(
-                    modifier = Modifier.fillMaxWidth().padding(DdSpacing.Xxl),
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(DdSpacing.Xxl),
                     contentAlignment = Alignment.Center,
                 ) {
                     DdEmptyState(
@@ -369,6 +368,7 @@ internal fun MemoryEntityDetailSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = DdSpacing.Xxl)
                         .padding(bottom = DdSpacing.Xxl),

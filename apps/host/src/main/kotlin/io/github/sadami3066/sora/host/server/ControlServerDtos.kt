@@ -147,12 +147,19 @@ data class BotCapabilityPluginDto(
 )
 
 @Serializable
+data class SkillSummaryDto(
+    val name: String,
+    val description: String = "",
+)
+
+@Serializable
 data class BotPolicyDto(
     val allCapabilities: Boolean = true,
     val skills: List<String> = emptyList(),
     val plugins: List<String> = emptyList(),
     val mcpServers: List<String> = emptyList(),
     val availableSkills: List<String> = emptyList(),
+    val availableSkillItems: List<SkillSummaryDto> = emptyList(),
     val availablePlugins: List<BotCapabilityPluginDto> = emptyList(),
     val availableMcpServers: List<String> = emptyList(),
     val screenTools: Boolean = false,
@@ -1077,6 +1084,9 @@ data class SseEventPayload(
     val followUp: List<String>? = null,
     val archived: Boolean? = null,
     val deviceId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
     val usage: SessionUsageDto? = null,
     val capabilitiesDelta: CapabilitiesDeltaDto? = null,
     val timestamp: Long = System.currentTimeMillis(),

@@ -160,7 +160,13 @@ export function SuperWorkspace({
     [bots],
   );
 
-  const effectiveProviders = superModels.length > 0 ? superModels : providers;
+  const hostStatus = state?.hostStatus ?? hostInfo?.status ?? null;
+  const isRemoteSuperHost = hostStatus?.mode === "remote_client";
+  const effectiveProviders = isRemoteSuperHost
+    ? superModels
+    : superModels.length > 0
+      ? superModels
+      : providers;
   const hasConfiguredSuperProvider = useMemo(
     () => effectiveProviders.some((p) => p.configured),
     [effectiveProviders],
@@ -171,14 +177,14 @@ export function SuperWorkspace({
       const configured = effectiveProviders.some((p) => p.id === state.providerId && p.configured);
       if (configured) return `${state.providerId}/${state.modelId}`;
     }
-    if (hostSettings) {
+    if (hostSettings && !isRemoteSuperHost) {
       const configured = effectiveProviders.some(
         (p) => p.id === hostSettings.defaultProvider && p.configured,
       );
       if (configured) return `${hostSettings.defaultProvider}/${hostSettings.defaultModel}`;
     }
     return "";
-  }, [effectiveProviders, hasConfiguredSuperProvider, hostSettings, state?.modelId, state?.providerId]);
+  }, [effectiveProviders, hasConfiguredSuperProvider, hostSettings, isRemoteSuperHost, state?.modelId, state?.providerId]);
   const currentThinking = normalizeThinkingLevel(
     state?.thinkingLevel || hostSettings?.defaultThinkingLevel,
   );
@@ -314,7 +320,6 @@ export function SuperWorkspace({
     [busy, client, compact, hostSettings?.sendWhileRunning, sendPrompt, setComposerText, t],
   );
 
-  const hostStatus = state?.hostStatus ?? hostInfo?.status ?? null;
   const selfCandidate = useMemo(
     () => hostInfo?.candidates.find((c) => c.isSelf && c.supportsSuperHost) ?? null,
     [hostInfo?.candidates],
@@ -341,6 +346,10 @@ export function SuperWorkspace({
       currentModel={currentModel}
       currentThinking={currentThinking}
       allowFolderAttach={false}
+      isRemote={isRemoteSuperHost}
+      onRetryLoadModels={
+        isRemoteSuperHost && client ? () => void refreshSuperModels(client) : undefined
+      }
       isStreamingOverride={busy}
       remoteOffline={readOnlyHost}
       placeholderOverride={

@@ -6,8 +6,8 @@
 Sora/
 ├── core/
 │   ├── runtime-api/    # Pure JVM contracts decoupling runtime engines from hosts
-│   ├── runtime/        # KMP agent runtime: JSONL sessions, Orch, Memory v3, timers, MCP
-│   └── relay/          # KMP relay client, remote bot/worker gateway, Orch live failover
+│   ├── runtime/        # KMP agent runtime: JSONL sessions, Sora, Memory v3, timers, MCP
+│   └── relay/          # KMP relay client, remote bot/worker gateway, Sora live failover
 ├── apps/
 │   ├── android/        # Gradle Android app (:app) + :shell + :design + :plugin-api
 │   ├── host/           # JVM desktop host daemon & CLI (Ktor HTTP/SSE + Browser bridge)
@@ -57,7 +57,7 @@ flowchart TD
 | Module | Target | Responsibility |
 |---|---|---|
 | `:core:runtime-api` | Kotlin JVM | Pure interfaces for sessions, approvals, timers, memory scopes, and structured payloads |
-| `:core:runtime` | KMP (`JvmCommon` + `Android`) | Agent loop, JSONL history ops, Orch task store/pool, Memory v3 SQLite/FTS5, skills, MCP, compaction |
+| `:core:runtime` | KMP (`JvmCommon` + `Android`) | Agent loop, JSONL history ops, Sora task store/pool, Memory v3 SQLite/FTS5, skills, MCP, compaction |
 | `:core:relay` | KMP (`JvmCommon` + `Android`) | CA-pinned Relay WSS transport, remote bot/session hosting, remote worker gateway, `UnifiedSuperRuntime` |
 | `:apps:host` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE server for Desktop/Web UI, `sora` CLI, worktree & checkpoint management, `DesktopBrowserTools` |
 | `:apps:android:app` | Android (`io.github.sadami3066.sora`) | Jetpack Compose client, Fluid Nebula Aura overlay, ADB/virtual screen engine, mini-apps, `.ddp` loader |
@@ -65,21 +65,21 @@ flowchart TD
 | `:apps:android:design` | Android / Published (`1.1.0`) | Shared typography, light/dark themes, icons, and components (`Design` & Sora palette) |
 | `:apps:android:plugin-api` | Android / Published (`2.0.2`) | Binary-stable host-to-plugin ABI (API level 7, host UI API level 3) |
 
-## Cross-Device Orch & Desktop Browser Flow
+## Cross-Device Sora & Desktop Browser Flow
 
 ```mermaid
 sequenceDiagram
     participant UI as "Web / Electron UI"
     participant Host as "JVM Host (apps/host)"
-    participant Orch as "UnifiedSuperRuntime (core/relay)"
+    participant Sora as "UnifiedSuperRuntime (core/relay)"
     participant Relay as "Sora Relay (apps/relay)"
     participant Phone as "Android Phone (apps/android)"
 
-    UI->>Host: "POST /api/v1/super/prompt (Orch command)"
-    Host->>Orch: "Dispatch local & remote workers"
-    Orch->>Host: "DesktopBrowserTools RPC (browser.navigate / click / type)"
+    UI->>Host: "POST /api/v1/super/prompt (Sora command)"
+    Host->>Sora: "Dispatch local & remote workers"
+    Sora->>Host: "DesktopBrowserTools RPC (browser.navigate / click / type)"
     Host->>UI: "Electron WebContentsView action + live take-over banner"
-    Orch->>Relay: "worker.* / mesh-v2 frames over WSS"
+    Sora->>Relay: "worker.* / mesh-v2 frames over WSS"
     Relay->>Phone: "Route task to paired Android bot worker"
     Phone-->>UI: "Stream worker progress, approvals & artifacts"
 ```
@@ -90,7 +90,7 @@ sequenceDiagram
 - **Dynamic environment resolution**: `HostEnvironmentProvider` resolves Android execution tiers (`Normal` / `Wireless ADB` / `Root`) per tool call via `DynamicShellExecutor` / `DynamicFileSystem` rather than caching a fixed snapshot at session creation.
 - **Process steps vs Answer cards**: tool calls stream execution status/arguments/output inline, while rich structured deliverables from plugins (`present` / cards) render as clean cards in the response surface.
 - **Desktop Browser safety & live take-over**: `DesktopBrowserTools` strips model-supplied `"approved"` bypass flags, enforces per-site policies (`allow` / `ask` / `deny`) and user pause/take-over state (`userPaused`), and automatically allows routine browsing in `WORKSPACE_AUTO` / `FULL_AUTO` permission modes while still blocking `deny` sites.
-- **Orch isolation & Host Handover (`mesh-v2`)**: the coordinator conversation (`super/router/session.jsonl`) and persistent workers use separate session engines (`SuperTaskStore` + `LocalWorkerPool` + `RemoteWorkerGateway`). `UnifiedSuperRuntime` coordinates active Orch host ownership and safe snapshot export/rollback across paired devices.
+- **Sora isolation & Host Handover (`mesh-v2`)**: the coordinator conversation (`super/router/session.jsonl`) and persistent workers use separate session engines (`SuperTaskStore` + `LocalWorkerPool` + `RemoteWorkerGateway`). `UnifiedSuperRuntime` coordinates active Sora host ownership and safe snapshot export/rollback across paired devices.
 - **In-app Android updater contract**: [`UpdatePolicy.kt`](../../apps/android/app/src/main/kotlin/io/github/sadami3066/sora/data/update/UpdatePolicy.kt) polls `/releases/latest` on `Sadami3066/Sora`, prefers `Sora-<version>.apk` and compares its GitHub asset SHA-256 digest when available. When there is no digest, it checks the advertised size if available. It also checks the APK application ID and version code before installation. The unified `vX.Y.Z` release is the latest app release. It includes the Android APK alongside desktop, Host, and Relay packages.
 
 ## Desktop Stack (`apps/desktop` & `apps/web`)

@@ -15,6 +15,7 @@ data class RemoteBot(
     val intro: String = "",
     val botCapabilities: RelayBotCapabilities? = null,
     val platform: String = "",
+    val busy: Boolean? = null,
 )
 
 fun resolveDeviceOs(platform: String, capabilities: List<String> = emptyList()): String {

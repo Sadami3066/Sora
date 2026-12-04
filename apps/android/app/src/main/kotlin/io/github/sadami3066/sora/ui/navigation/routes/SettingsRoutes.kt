@@ -129,6 +129,7 @@ internal fun SuperSettingsRoute(
     dependencies: AppDependencies,
     scope: CoroutineScope,
     onBack: () -> Unit,
+    onOpenTeam: (() -> Unit)? = null,
 ) {
     val preferences by dependencies.appPreferences.preferences.collectAsStateWithLifecycle(
         initialValue = UiPreferences(),
@@ -153,12 +154,12 @@ internal fun SuperSettingsRoute(
                 onSuccess = { loaded ->
                     remoteSettings = loaded
                     if (loaded == null) {
-                        remoteSettingsError = "Failed to load Orch settings from host"
+                        remoteSettingsError = "Failed to load Sora settings from host"
                     }
                 },
                 onFailure = { err ->
                     remoteSettings = null
-                    remoteSettingsError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load Orch settings"
+                    remoteSettingsError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load Sora settings"
                 },
             )
         } else {
@@ -266,6 +267,7 @@ internal fun SuperSettingsRoute(
         },
         onResetDefaults = ::resetSuperDefaults,
         onOpenInstructions = { showInstructions = true },
+        onOpenTeam = onOpenTeam,
         onBack = onBack,
         hostStatus = hostStatus,
         hostCandidates = hostCandidates,
@@ -311,12 +313,12 @@ internal fun SuperSettingsRoute(
     if (showInstructions) {
         if (hostStatus.mode == SuperHostMode.REMOTE_CLIENT) {
             RemoteAgentsDocSheet(
-                botName = "Orch",
-                deviceName = hostStatus.hostDeviceName.ifBlank { "Orch" },
+                botName = "Sora",
+                deviceName = hostStatus.hostDeviceName.ifBlank { "Sora" },
                 loadContent = {
                     runCatching {
                         dependencies.superRuntime.readSuperInstructions()
-                            ?: throw IllegalStateException("Failed to load Orch instructions")
+                            ?: throw IllegalStateException("Failed to load Sora instructions")
                     }
                 },
                 saveContent = { content ->

@@ -41,7 +41,6 @@ import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
@@ -187,32 +186,25 @@ internal fun DevPackagesSection(
     val composed = composeBundle(bundle, customization)
     val title = stringResource(bundle.titleRes)
     val installing = operation?.label == title
-    DdSheet(onDismiss = { openedBundle = null }) {
+    val handleBack: () -> Unit = {
+        if (sheetMode != DevSheetMode.DETAIL) {
+            sheetMode = DevSheetMode.DETAIL
+        } else {
+            openedBundle = null
+        }
+    }
+    io.github.sadami3066.sora.ui.common.DdSubPageHost(
+        title = title,
+        onDismiss = handleBack,
+        backContentDescription = stringResource(R.string.settings_back),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = DdSpacing.ScreenHorizontal),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (sheetMode != DevSheetMode.DETAIL) {
-                    DdIconButton(
-                        icon = DdIcons.ArrowLeft,
-                        onClick = { sheetMode = DevSheetMode.DETAIL },
-                        contentDescription = stringResource(R.string.settings_back),
-                        tint = colors.inkSecondary,
-                        iconSize = 20.dp,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                DdIconButton(
-                    icon = DdIcons.Close,
-                    onClick = { openedBundle = null },
-                    contentDescription = stringResource(R.string.dev_close),
-                    tint = colors.inkSecondary,
-                    iconSize = 20.dp,
-                )
-            }
             when (sheetMode) {
                 DevSheetMode.DETAIL -> BundleForm(
                     bundle = bundle,

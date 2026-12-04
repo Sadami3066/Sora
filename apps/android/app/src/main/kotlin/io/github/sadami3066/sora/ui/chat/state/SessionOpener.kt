@@ -165,7 +165,10 @@ internal class SessionOpener(
     fun resetBot(botId: String, onReset: () -> Unit = {}) {
         scope.launch {
             try {
-                val opened = withContext(ioDispatcher) { runtime.archiveAndResetBot(botId) }
+                val isRemote = state().workspaces.firstOrNull { it.id == botId }?.remote != null
+                val opened = withContext(ioDispatcher) {
+                    if (isRemote) runtime.resetRemoteMirror(botId) else runtime.archiveAndResetBot(botId)
+                }
                 val botName = state().workspaces.firstOrNull { it.id == botId }?.name
                 val resolved = store.reopen(opened.sessionId, botName)
                 val archives = withContext(ioDispatcher) {

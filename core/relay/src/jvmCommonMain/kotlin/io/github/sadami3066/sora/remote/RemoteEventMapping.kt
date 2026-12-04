@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.remote
 
 import io.github.sadami3066.sora.data.relay.RelayFrames
 import io.github.sadami3066.sora.runtime.ImagePart
+import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.sdk.agent.AgentEvent
 import io.github.sadami3066.sora.sdk.agent.asAgentMessage
@@ -68,7 +69,12 @@ internal sealed interface RemoteBotEvent {
 
     data class Ended(val status: String?) : RemoteBotEvent
 
-    data object Settled : RemoteBotEvent
+    data class Settled(
+        val providerId: String? = null,
+        val modelId: String? = null,
+        val thinkingLevel: String? = null,
+        val usage: SessionUsage? = null,
+    ) : RemoteBotEvent
 
     data class QueueUpdate(
         val steering: List<String>,
@@ -115,7 +121,7 @@ internal object RemoteEventMapping {
         "retry_end" -> RemoteBotEvent.RetryEnd
         "error" -> RemoteBotEvent.Failed(event.string("message").orEmpty().ifBlank { "The remote bot failed." })
         "agent_end" -> RemoteBotEvent.Ended(event.string("status"))
-        "agent_settled" -> RemoteBotEvent.Settled
+        "agent_settled" -> decodeSettled(event)
         "queue_update" -> decodeQueueUpdate(event)
         "approval_request" -> decodeApprovalRequest(event)
         "plugin_custom_message" -> decodePluginCustomMessage(event)
@@ -197,6 +203,24 @@ internal object RemoteEventMapping {
             result = text(event["result"]),
             isError = (event["isError"] as? JsonPrimitive)?.booleanOrNull ?: false,
             details = event["details"]?.takeUnless { it is kotlinx.serialization.json.JsonNull },
+        )
+    }
+
+    private fun decodeSettled(event: JsonObject): RemoteBotEvent.Settled {
+        val modelObj = event["model"] as? JsonObject
+        val providerId = modelObj?.string("provider")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+        val modelId = (modelObj?.string("id") ?: modelObj?.string("modelId"))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+        val thinkingLevel = event.string("thinkingLevel")?.trim()?.takeIf { it.isNotEmpty() }
+        val usage = RemoteBotControlClient.parseUsage(event["usage"] as? JsonObject)
+        return RemoteBotEvent.Settled(
+            providerId = providerId,
+            modelId = modelId,
+            thinkingLevel = thinkingLevel,
+            usage = usage,
         )
     }
 
@@ -379,7 +403,7 @@ internal class RemoteTurnState(
             emptyList()
         }
 
-        RemoteBotEvent.Settled -> emptyList()
+        is RemoteBotEvent.Settled -> emptyList()
         RemoteBotEvent.CompactionStart -> emptyList()
         RemoteBotEvent.CompactionEnd -> emptyList()
         RemoteBotEvent.RetryStart -> emptyList()

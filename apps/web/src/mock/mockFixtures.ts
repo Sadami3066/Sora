@@ -783,7 +783,7 @@ export function createMockDataBundle(): MockDataBundle {
       receiptMaxChars: 4000,
     },
     superAgentsDoc:
-      "# Orbit Orch 协作规则\n\n- 涉及代码改动与编译优先委派给 Studio 本机 Bot。\n- 涉及手机端应用或截屏操作委派给 phone / root 设备。\n",
+      "# Sora 协作规则\n\n- 涉及代码改动与编译优先委派给 Studio 本机 Bot。\n- 涉及手机端应用或截屏操作委派给 phone / root 设备。\n",
     skills: [
       {
         id: "skill-modern-web",
@@ -935,7 +935,7 @@ export function createMockDataBundle(): MockDataBundle {
         {
           id: "ev-2",
           eventKind: "FACT",
-          content: "多端统一接入同一个全局 Orbit Orch，不再按设备割裂。",
+          content: "多端统一接入同一个全局 Sora，不再按设备割裂。",
           tags: ["architecture"],
           entityNames: ["Orbit"],
           domain: "WORK",

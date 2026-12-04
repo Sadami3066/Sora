@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -46,8 +45,6 @@ import io.github.sadami3066.sora.design.DdListRow
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
@@ -58,6 +55,7 @@ import io.github.sadami3066.sora.remote.RemoteBotCapabilitiesSnapshot
 import io.github.sadami3066.sora.remote.RemoteSyncEvent
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.common.AvatarCropDialog
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
@@ -565,7 +563,6 @@ fun RemoteBotSettingsScreen(
                     DdListRow(
                         icon = DdIcons.Sparkles,
                         title = stringResource(R.string.bot_super_dispatch_enabled),
-                        subtitle = stringResource(R.string.bot_super_dispatch_desc),
                         enabled = !profileSaving,
                         onClick = {
                             val next = !superEnabledState
@@ -855,71 +852,65 @@ private fun RemoteCapabilityToggleSheet(
         onApplyPolicy(updated)
     }
 
-    DdSheet(onDismiss = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.8f)
-                .testTag("remote_bot_capability_sheet"),
-        ) {
-            DdSheetHeader(
-                title = stringResource(
-                    when (kind) {
-                        WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_skills
-                        WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_plugins
-                        WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_mcp
-                    },
-                ),
-                onClose = onDismiss,
+    DdSubPageHost(
+        title = stringResource(
+            when (kind) {
+                WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_skills
+                WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_plugins
+                WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_mcp
+            },
+        ),
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("remote_bot_capability_sheet"),
+        backContentDescription = stringResource(R.string.workspace_settings_back),
+    ) {
+        if (saveError != null) {
+            Text(
+                text = saveError,
+                style = DdType.bodySmall,
+                color = colors.danger,
+                modifier = Modifier.padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
             )
-            if (saveError != null) {
-                Text(
-                    text = saveError,
-                    style = DdType.bodySmall,
-                    color = colors.danger,
-                    modifier = Modifier.padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+        }
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                DdEmptyState(
+                    text = stringResource(
+                        when (kind) {
+                            WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_empty_skills
+                            WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_empty_plugins
+                            WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_empty_mcp
+                        },
+                    ),
+                    icon = when (kind) {
+                        WorkspaceCapabilityKind.Skills -> DdIcons.Sparkles
+                        WorkspaceCapabilityKind.Plugins -> DdIcons.Puzzle
+                        WorkspaceCapabilityKind.Mcp -> DdIcons.Plug
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (items.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    DdEmptyState(
-                        text = stringResource(
-                            when (kind) {
-                                WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_empty_skills
-                                WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_empty_plugins
-                                WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_empty_mcp
-                            },
-                        ),
-                        icon = when (kind) {
-                            WorkspaceCapabilityKind.Skills -> DdIcons.Sparkles
-                            WorkspaceCapabilityKind.Plugins -> DdIcons.Puzzle
-                            WorkspaceCapabilityKind.Mcp -> DdIcons.Plug
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(start = DdSpacing.Xxl, end = DdSpacing.Xxl, bottom = DdSpacing.Xxl),
+            ) {
+                itemsIndexed(items, key = { _, item -> item.first }) { index, (id, label) ->
+                    val checked = id in enabledIds
+                    DdListRow(
+                        title = label,
+                        enabled = !saving,
+                        onClick = { toggle(id) },
+                        trailing = {
+                            DdSwitch(
+                                checked = checked,
+                                enabled = !saving,
+                                onCheckedChange = { toggle(id) },
+                                modifier = Modifier.testTag("remote_bot_capability_$id"),
+                            )
                         },
-                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = DdSpacing.Xxl, end = DdSpacing.Xxl, bottom = DdSpacing.Xxl),
-                ) {
-                    itemsIndexed(items, key = { _, item -> item.first }) { index, (id, label) ->
-                        val checked = id in enabledIds
-                        DdListRow(
-                            title = label,
-                            enabled = !saving,
-                            onClick = { toggle(id) },
-                            trailing = {
-                                DdSwitch(
-                                    checked = checked,
-                                    enabled = !saving,
-                                    onCheckedChange = { toggle(id) },
-                                    modifier = Modifier.testTag("remote_bot_capability_$id"),
-                                )
-                            },
-                        )
-                        if (index < items.lastIndex) DdRowDivider()
-                    }
+                    if (index < items.lastIndex) DdRowDivider()
                 }
             }
         }

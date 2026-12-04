@@ -19,8 +19,9 @@ internal fun PiBrandMark(
     size: Dp,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    forceDarkAsset: Boolean = false,
 ) {
-    val dark = soraColors().dark
+    val dark = forceDarkAsset || soraColors().dark
     val context = LocalContext.current
     val starBitmap by produceState<ImageBitmap?>(initialValue = null, dark) {
         value = BotAvatarPresets.loadAssetImageBitmap(context, "02-star", dark)

@@ -31,6 +31,7 @@ data class RemoteModelRef(
     val providerId: String,
     val modelId: String,
     val name: String,
+    val sessionId: String? = null,
 )
 
 data class RemoteBotState(
@@ -80,11 +81,17 @@ data class RemoteCapabilityPlugin(
     val name: String,
 )
 
+data class RemoteCapabilitySkillItem(
+    val name: String,
+    val description: String = "",
+)
+
 data class RemoteBotCapabilitiesSnapshot(
     val botId: String,
     val isHome: Boolean,
     val policy: WorkspaceToolPolicy,
     val skills: List<String> = emptyList(),
+    val skillItems: List<RemoteCapabilitySkillItem> = emptyList(),
     val plugins: List<RemoteCapabilityPlugin> = emptyList(),
     val mcpServers: List<String> = emptyList(),
     val screenToolsSupported: Boolean = false,
@@ -177,8 +184,10 @@ class RemoteBotControlClient(
         return when (val outcome = transport.callWithOutcome(deviceId, "bot.set_model", params)) {
             is RemoteCallOutcome.Ok -> {
                 val json = outcome.result ?: buildJsonObject {}
-                val ref = parseModelRef(json["model"] as? JsonObject)
+                val returnedSessionId = json.str("sessionId")
+                val parsedRef = parseModelRef(json["model"] as? JsonObject)
                     ?: RemoteModelRef(providerId = providerId, modelId = modelId, name = modelId)
+                val ref = parsedRef.copy(sessionId = returnedSessionId)
                 val level = json.str("thinkingLevel")?.let(::parseThinkingLevel) ?: thinkingLevel
                 RemoteControlResult.Ok(ref to level)
             }
@@ -456,11 +465,18 @@ class RemoteBotControlClient(
             hasSystemShell = false,
             includeUnavailableSystemShell = false,
         )
+        val skillItems = (availableObj["skillItems"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val description = obj.str("description").orEmpty()
+            RemoteCapabilitySkillItem(name = name, description = description)
+        }
         return RemoteBotCapabilitiesSnapshot(
             botId = json.str("botId")?.takeIf { it.isNotBlank() } ?: fallbackBotId,
             isHome = isHome,
             policy = policy,
             skills = parseStringList(availableObj["skills"]),
+            skillItems = skillItems,
             plugins = plugins,
             mcpServers = parseStringList(availableObj["mcpServers"]),
             screenToolsSupported = availableObj.bool("screenToolsSupported") ?: legacyAndroidFallback,

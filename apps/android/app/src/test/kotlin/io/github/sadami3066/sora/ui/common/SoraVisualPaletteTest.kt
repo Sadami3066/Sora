@@ -42,11 +42,11 @@ class SoraVisualPaletteTest {
         val pillText = Color(0xFFFAFAFC)
         val style = resolveSuperModePillStyle(DdThemeVisualFamily.SORA, DdTheme.lightPi())
         style.gradient.forEach { stop ->
-            assertTrue("Orch pill stop $stop should be cool indigo/cobalt, not crimson", stop.blue > stop.red)
+            assertTrue("Sora pill stop $stop should be cool indigo/cobalt, not crimson", stop.blue > stop.red)
             val contrast = contrastRatio(pillText, stop)
-            assertTrue("Orch pill stop $stop contrast $contrast must be >= 4.5", contrast >= 4.5f)
+            assertTrue("Sora pill stop $stop contrast $contrast must be >= 4.5", contrast >= 4.5f)
         }
-        assertTrue("Orch pill glow should be cool sky/indigo", style.glow.blue > style.glow.red)
+        assertTrue("Sora pill glow should be cool sky/indigo", style.glow.blue > style.glow.red)
     }
 
     @Test
@@ -62,7 +62,7 @@ class SoraVisualPaletteTest {
             val style = resolveSuperModePillStyle(family, colors)
             style.gradient.forEach { stop ->
                 val contrast = contrastRatio(pillText, stop)
-                assertTrue("$family Orch pill stop $stop contrast $contrast must be >= 4.5", contrast >= 4.5f)
+                assertTrue("$family Sora pill stop $stop contrast $contrast must be >= 4.5", contrast >= 4.5f)
             }
         }
     }

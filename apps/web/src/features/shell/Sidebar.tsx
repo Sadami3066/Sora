@@ -6,7 +6,6 @@ import {
   IconLoader2,
   IconPlugConnected,
   IconRefresh,
-  IconTopologyStar3,
 } from "@tabler/icons-react";
 import type { HostBotDto } from "../../api/types";
 import { useI18n } from "../../i18n";
@@ -119,6 +118,8 @@ export function Sidebar({
   const superHost = useSuperStore((s) => s.hostInfo);
   const inbox = useSuperStore((s) => s.inbox);
   const unreadInboxCount = useSuperStore((s) => s.unreadInboxCount);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
 
   const isElectron = Boolean(desktopEnv?.isElectron);
   const isMac = desktopEnv?.platform === "darwin";
@@ -132,37 +133,27 @@ export function Sidebar({
   const [deleteTarget, setDeleteTarget] = useState<HostBotDto | null>(null);
   const dragStartRef = useRef<{ x: number; w: number } | null>(null);
 
-  const localBots = useMemo(() => bots.filter((b) => !b.isRemote), [bots]);
-  const remoteGroups = useMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        deviceId: string;
-        deviceName: string;
-        platform: string;
-        online: boolean;
-        capabilities: string[];
-        bots: HostBotDto[];
-      }
-    >();
-    for (const bot of bots) {
-      if (!bot.isRemote || !bot.deviceId) continue;
-      let group = groups.get(bot.deviceId);
-      if (!group) {
-        group = {
-          deviceId: bot.deviceId,
-          deviceName: bot.deviceName || bot.deviceId,
-          platform: bot.capabilities?.find((c) => c.startsWith("os:"))?.slice(3) || "",
-          online: Boolean(bot.online),
-          capabilities: bot.capabilities ?? [],
-          bots: [],
-        };
-        groups.set(bot.deviceId, group);
-      }
-      group.bots.push(bot);
-    }
-    return Array.from(groups.values());
+  const deviceById = useMemo(
+    () => new Map(relayDevices.map((d) => [d.deviceId, d])),
+    [relayDevices],
+  );
+  const orderedBots = useMemo(() => {
+    const locals = bots.filter((b) => !b.isRemote);
+    const remotes = bots
+      .filter((b) => b.isRemote)
+      .toSorted((a, b) => {
+        const onlineDiff = Number(Boolean(b.online)) - Number(Boolean(a.online));
+        if (onlineDiff !== 0) return onlineDiff;
+        const devCmp = (a.deviceName || a.deviceId || "").localeCompare(b.deviceName || b.deviceId || "");
+        if (devCmp !== 0) return devCmp;
+        return a.name.localeCompare(b.name);
+      });
+    return [...locals, ...remotes];
   }, [bots]);
+  const enabledTeamCount = useMemo(
+    () => bots.filter((b) => b.enabledInSuper !== false).length,
+    [bots],
+  );
 
   const questionSessionIds = useMemo(() => {
     const set = new Set<string>();
@@ -238,12 +229,20 @@ export function Sidebar({
 
   const renderBotRow = (bot: HostBotDto) => {
     const selected = activeView === "chat" && bot.id === activeBotId;
-    const offline = Boolean(bot.isRemote && !bot.online);
+    const isRemote = Boolean(bot.isRemote);
+    const offline = Boolean(isRemote && !bot.online);
+    const online = !offline;
     const sid = sessionIdByBot[bot.id];
     const hasQuestion = Boolean(sid && questionSessionIds.has(sid));
     const dispatchStatus = dispatchedBotIds.get(bot.id);
     const busy = Boolean(busyByBot[bot.id] || bot.busy || dispatchStatus);
     const unread = Boolean(unreadByBot[bot.id]) && !selected;
+    const peerDevice = bot.deviceId ? deviceById.get(bot.deviceId) : undefined;
+    const deviceLabel = isRemote
+      ? bot.deviceName || peerDevice?.name || bot.deviceId || ""
+      : bot.deviceName || relayStatus?.deviceName || t("auto.thisDevice");
+    const devicePlatform = isRemote ? peerDevice?.platform : desktopEnv?.platform;
+    const deviceCaps = bot.capabilities ?? peerDevice?.capabilities;
 
     return (
       <ContextMenu
@@ -254,7 +253,7 @@ export function Sidebar({
               type="button"
               disabled={offline}
               onClick={() => onSelectBot(bot.id)}
-              className={`flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-2.5 text-left transition-colors ${
+              className={`flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left transition-colors ${
                 offline ? "opacity-55" : "hover:bg-[var(--pi-hover)]"
               }`}
               style={{
@@ -262,28 +261,20 @@ export function Sidebar({
                 color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
               }}
             >
-              <div className="relative shrink-0">
+              <div className="shrink-0">
                 <BotAvatar
                   avatar={bot.avatar}
                   name={bot.name}
                   isHome={bot.isHome}
                   isRemote={bot.isRemote}
                   dark={dark}
-                  size={22}
+                  size={24}
                 />
-                {bot.isRemote && (
-                  <span
-                    className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-1 ring-[var(--pi-chrome)]"
-                    style={{
-                      background: bot.online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
-                    }}
-                  />
-                )}
               </div>
 
               <div className="min-w-0 flex-1 pr-5">
                 <div
-                  className="truncate text-[13px]"
+                  className="truncate text-[13px] leading-[1.3]"
                   style={{
                     color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
                     fontWeight: selected ? 600 : 480,
@@ -291,14 +282,23 @@ export function Sidebar({
                 >
                   {bot.name}
                 </div>
-                {bot.intro && (
-                  <div
-                    className="truncate text-[11px]"
-                    style={{ color: "var(--pi-ink-tertiary)" }}
-                  >
-                    {bot.intro}
-                  </div>
-                )}
+                <div
+                  className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-[1.25]"
+                  style={{ color: "var(--pi-ink-tertiary)" }}
+                >
+                  <DevicePlatformIcon
+                    platform={devicePlatform}
+                    capabilities={deviceCaps}
+                    size={11}
+                  />
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{
+                      background: online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
+                    }}
+                  />
+                  <span className="truncate">{deviceLabel}</span>
+                </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-1 pr-5">
@@ -382,18 +382,15 @@ export function Sidebar({
           type="button"
           title={t("super.title")}
           onClick={onSelectSuper}
-          className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-          style={{
-            background: activeView === "super" ? "var(--pi-wash)" : "transparent",
-            color: activeView === "super" ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-          }}
+          data-active={activeView === "super"}
+          className="pi-sora-entry relative flex h-8 w-8 items-center justify-center rounded-[9px]"
         >
-          <IconTopologyStar3 size={17} stroke={1.7} />
+          <PiBrandMark size={19} dark={true} />
           {(superBusy || superQuestionCount > 0) && (
             <span
               className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
               style={{
-                background: superQuestionCount > 0 ? "var(--pi-warning)" : "var(--pi-accent)",
+                background: superQuestionCount > 0 ? "var(--pi-warning)" : "#FAFAFC",
               }}
             />
           )}
@@ -523,35 +520,35 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onSelectSuper}
-                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)]"
-                style={{
-                  background: activeView === "super" ? "var(--pi-wash)" : "transparent",
-                  color: activeView === "super" ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-                }}
+                data-active={activeView === "super"}
+                className="pi-sora-entry flex min-h-[46px] w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left"
               >
-                <span
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px]"
-                  style={{
-                    background:
-                      activeView === "super" ? "var(--pi-accent-soft)" : "var(--pi-surface)",
-                    color:
-                      activeView === "super" ? "var(--pi-accent)" : "var(--pi-ink-secondary)",
-                  }}
-                >
-                  <IconTopologyStar3 size={14} stroke={1.8} />
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+                  <PiBrandMark size={24} dark={true} />
                 </span>
-                <span
-                  className="min-w-0 flex-1 truncate text-[13px]"
-                  style={{ fontWeight: activeView === "super" ? 600 : 520 }}
-                >
-                  {t("super.title")}
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block truncate text-[13px] leading-[1.3]"
+                    style={{
+                      color: "#FAFAFC",
+                      fontWeight: activeView === "super" ? 650 : 560,
+                    }}
+                  >
+                    {t("super.title")}
+                  </span>
+                  <span
+                    className="block truncate text-[11px] leading-[1.25]"
+                    style={{ color: "rgba(250, 250, 252, 0.82)" }}
+                  >
+                    {t("super.teamSummary", { count: enabledTeamCount })}
+                  </span>
                 </span>
                 {superQuestionCount > 0 ? (
                   <span
                     className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
                     style={{
-                      background: "color-mix(in oklab, var(--pi-warning) 14%, transparent)",
-                      color: "var(--pi-warning)",
+                      background: "rgba(255, 255, 255, 0.22)",
+                      color: "#FAFAFC",
                     }}
                   >
                     {superQuestionCount}
@@ -559,7 +556,7 @@ export function Sidebar({
                 ) : activeDispatchCount > 0 ? (
                   <span
                     className="flex items-center gap-1 text-[11px] tabular-nums"
-                    style={{ color: "var(--pi-accent)" }}
+                    style={{ color: "#FAFAFC" }}
                   >
                     <IconLoader2 size={12} stroke={2} className="animate-spin" />
                     <span>{activeDispatchCount}</span>
@@ -574,7 +571,7 @@ export function Sidebar({
                     size={12}
                     stroke={2}
                     className="animate-spin"
-                    style={{ color: "var(--pi-accent)" }}
+                    style={{ color: "#FAFAFC" }}
                   />
                 ) : null}
               </button>
@@ -617,165 +614,119 @@ export function Sidebar({
                       {inboxTotal}
                     </span>
                   )}
+                  <BrandIcon
+                    name="navigation/chevron_down"
+                    size={12}
+                    className={`shrink-0 transition-transform duration-200 ${toolsOpen ? "rotate-0" : "-rotate-90"}`}
+                  />
                 </button>
 
-                {toolsOpen && (
-                  <div className="mt-1 space-y-0.5 pl-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenManagement("automations")}
-                      className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          activeView === "management" && activeManagementSection === "automations"
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          activeView === "management" && activeManagementSection === "automations"
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
-                    >
-                      <BrandIcon name="system/timer" size={14} />
-                      <span className="min-w-0 flex-1 truncate text-left">{t("nav.timers")}</span>
-                    </button>
+                <div className="pi-collapse" data-open={toolsOpen} aria-hidden={!toolsOpen}>
+                  <div className="pi-collapse-inner">
+                    <div className="mt-1 space-y-0.5 pl-2">
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("automations")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-wash)"
+                              : "transparent",
+                          color:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="system/timer" size={14} />
+                        <span className="min-w-0 flex-1 truncate text-left">{t("nav.timers")}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenManagement("memory")}
-                      className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          activeView === "management" && activeManagementSection === "memory"
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          activeView === "management" && activeManagementSection === "memory"
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
-                    >
-                      <BrandIcon name="ai/memory" size={14} />
-                      <span className="truncate">{t("settings.navMemory")}</span>
-                    </button>
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("memory")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-wash)"
+                              : "transparent",
+                          color:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="ai/memory" size={14} />
+                        <span className="truncate">{t("settings.navMemory")}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenManagement("skills")}
-                      className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          activeView === "management" && activeManagementSection === "skills"
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          activeView === "management" && activeManagementSection === "skills"
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
-                    >
-                      <BrandIcon name="ai/skills" size={14} />
-                      <span className="truncate">{t("nav.skills")}</span>
-                    </button>
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("skills")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-wash)"
+                              : "transparent",
+                          color:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="ai/skills" size={14} />
+                        <span className="truncate">{t("nav.skills")}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenManagement("mcp")}
-                      className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          activeView === "management" && activeManagementSection === "mcp"
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          activeView === "management" && activeManagementSection === "mcp"
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
-                    >
-                      <IconPlugConnected size={14.5} stroke={1.65} className="shrink-0" />
-                      <span className="truncate">{t("nav.mcp")}</span>
-                    </button>
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("mcp")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-wash)"
+                              : "transparent",
+                          color:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <IconPlugConnected size={14.5} stroke={1.65} className="shrink-0" />
+                        <span className="truncate">{t("nav.mcp")}</span>
+                      </button>
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
             </div>
 
             <div className="pi-scroll-shadow min-h-0 flex-1 overflow-y-auto">
-              <div className="space-y-4 px-2.5 pt-2 pb-3">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between px-1.5">
-                    <span
-                      className="text-[11px] font-semibold tracking-wide"
-                      style={{ color: "var(--pi-ink-tertiary)" }}
-                    >
-                      {t("nav.localBots")}
-                    </span>
-                    <IconButton
-                      size="sm"
-                      label={t("nav.createBot")}
-                      onClick={() => onOpenCreateBot()}
-                    >
-                      <BrandIcon name="action/add" size={13.5} />
-                    </IconButton>
-                  </div>
-                  <div className="space-y-0.5">{localBots.map(renderBotRow)}</div>
+              <div className="space-y-1 px-2.5 pt-2 pb-3">
+                <div className="flex items-center justify-between px-1.5">
+                  <span
+                    className="text-[11px] font-semibold tracking-wide"
+                    style={{ color: "var(--pi-ink-tertiary)" }}
+                  >
+                    {t("nav.localBots")}
+                  </span>
+                  <IconButton
+                    size="sm"
+                    label={t("nav.createBot")}
+                    onClick={() => onOpenCreateBot()}
+                  >
+                    <BrandIcon name="action/add" size={13.5} />
+                  </IconButton>
                 </div>
-
-                {remoteGroups.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="px-1.5">
-                      <span
-                        className="text-[11px] font-semibold tracking-wide"
-                        style={{ color: "var(--pi-ink-tertiary)" }}
-                      >
-                        {t("nav.remoteBots")}
-                      </span>
-                    </div>
-                    <div className="space-y-2.5">
-                      {remoteGroups.map((group) => (
-                        <div key={group.deviceId} className="space-y-1">
-                          <div
-                            className="flex items-center justify-between gap-1.5 px-2 text-[11.5px] font-medium"
-                            style={{ color: "var(--pi-ink-tertiary)" }}
-                          >
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <DevicePlatformIcon
-                                platform={group.platform}
-                                capabilities={group.capabilities}
-                                size={13.5}
-                              />
-                              <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                style={{
-                                  background: group.online
-                                    ? "var(--pi-success)"
-                                    : "var(--pi-ink-tertiary)",
-                                }}
-                              />
-                              <span className="truncate">{group.deviceName}</span>
-                            </div>
-                            {group.online && (
-                              <IconButton
-                                size="sm"
-                                label={t("nav.createBot")}
-                                onClick={() =>
-                                  onOpenCreateBot({
-                                    deviceId: group.deviceId,
-                                    deviceName: group.deviceName,
-                                  })
-                                }
-                              >
-                                <BrandIcon name="action/add" size={12} />
-                              </IconButton>
-                            )}
-                          </div>
-                          <div className="space-y-0.5">{group.bots.map(renderBotRow)}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <div className="space-y-0.5">{orderedBots.map(renderBotRow)}</div>
               </div>
             </div>
 

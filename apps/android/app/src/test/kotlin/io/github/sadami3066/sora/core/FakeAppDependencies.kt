@@ -83,6 +83,10 @@ internal class FakeAppDependencies(
 
     override val remoteBotControlClient: io.github.sadami3066.sora.remote.RemoteBotControlClient get() = unavailable("remoteBotControlClient")
 
+    override val remoteBotTimerClient: io.github.sadami3066.sora.remote.RemoteBotTimerClient get() = unavailable("remoteBotTimerClient")
+
+    override val federatedTimerGateway: io.github.sadami3066.sora.remote.RelayFederatedTimerGateway get() = unavailable("federatedTimerGateway")
+
     override val remoteFileClient: io.github.sadami3066.sora.remote.RemoteFileClient get() = unavailable("remoteFileClient")
 
     override val remoteArtifactClient: io.github.sadami3066.sora.remote.RemoteArtifactClient get() = unavailable("remoteArtifactClient")

@@ -451,6 +451,8 @@ interface SessionCommands {
 
     suspend fun archiveAndResetBot(botId: String): OpenedSession
 
+    suspend fun resetRemoteMirror(botId: String): OpenedSession = openBotSession(botId)
+
     suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int)
 
     suspend fun dispatchToBot(

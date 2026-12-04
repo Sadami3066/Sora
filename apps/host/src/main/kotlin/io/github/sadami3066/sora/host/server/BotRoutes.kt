@@ -57,6 +57,19 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                 is RemoteAdminResult.Ok -> {
                     val dev = controller.relayLive.devices.value.firstOrNull { it.deviceId == targetDeviceId }
                     val createdId = "remote:$targetDeviceId:${res.value.id}"
+                    controller.registerCreatedRemoteBot(
+                        RemoteBot(
+                            deviceId = targetDeviceId,
+                            deviceName = dev?.name ?: targetDeviceId,
+                            botId = res.value.id,
+                            botName = res.value.name,
+                            online = dev?.online ?: true,
+                            avatar = res.value.avatar,
+                            capabilities = dev?.capabilities.orEmpty(),
+                            intro = req.intro?.trim().orEmpty(),
+                            platform = dev?.platform.orEmpty(),
+                        ),
+                    )
                     call.respond(
                         HttpStatusCode.Created,
                         BotDto(
@@ -400,6 +413,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             plugins = snap.policy.plugins.sorted(),
                             mcpServers = snap.policy.mcpServers.sorted(),
                             availableSkills = snap.skills.sorted(),
+                            availableSkillItems = snap.skillItems
+                                .sortedBy { it.name }
+                                .map { SkillSummaryDto(name = it.name, description = it.description) },
                             availablePlugins = snap.plugins.map { BotCapabilityPluginDto(id = it.id, name = it.name) },
                             availableMcpServers = snap.mcpServers.sorted(),
                             screenTools = snap.policy.screenTools,
@@ -487,6 +503,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             plugins = updated.policy.plugins.sorted(),
                             mcpServers = updated.policy.mcpServers.sorted(),
                             availableSkills = updated.skills.sorted(),
+                            availableSkillItems = updated.skillItems
+                                .sortedBy { it.name }
+                                .map { SkillSummaryDto(name = it.name, description = it.description) },
                             availablePlugins = updated.plugins.map { BotCapabilityPluginDto(id = it.id, name = it.name) },
                             availableMcpServers = updated.mcpServers.sorted(),
                             screenTools = updated.policy.screenTools,
@@ -567,6 +586,14 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             when (val res = controller.remoteBotControlClient.fetchModels(remote.deviceId, remote.botId, peerSessionId)) {
                 is RemoteControlResult.Ok -> {
                     val snap = res.value
+                    if (sessionId != null) {
+                        RemoteSessionRegistry.updateRemoteModel(
+                            sessionId = sessionId,
+                            providerId = snap.currentModel?.providerId,
+                            modelId = snap.currentModel?.modelId,
+                            thinkingLevel = snap.currentThinkingLevel,
+                        )
+                    }
                     val modelsByProvider = snap.models.groupBy { it.providerId }
                     val providers = snap.providers.map { summary ->
                         ProviderDto(
@@ -712,8 +739,10 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
         enabledInSuper = enabledInSuper,
         busy = busy,
         isRemote = false,
+        deviceId = selfId,
         deviceName = controller.settingsStore.current().deviceName,
         online = true,
+        capabilities = controller.localPlatformCapabilities(),
     )
 }
 
@@ -722,6 +751,7 @@ private fun toRemoteBotDto(
     rb: RemoteBot,
     enabledInSuperOverride: Boolean? = null,
 ): BotDto {
+    val workspaceId = RemoteWorkspaces.workspaceId(rb)
     val dir = RemoteWorkspaces.directory(controller.remoteWorkspaceRoot, rb)
     val caps = rb.botCapabilities
     val canonicalRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId)
@@ -730,10 +760,16 @@ private fun toRemoteBotDto(
     } else {
         true
     }
-    val busy = controller.isBotDispatchTrackerInitialized &&
-        controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null
+    val activeMirrorSid = controller.runtimeHost.botSessionId(workspaceId)
+    val busy = (controller.isBotDispatchTrackerInitialized &&
+        controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null) ||
+        (rb.busy == true) ||
+        (activeMirrorSid != null && (
+            activeMirrorSid in controller.runtimeHost.busySessionIds.value ||
+                RemoteSessionRegistry.isPassiveStreaming(activeMirrorSid)
+            ))
     return BotDto(
-        id = RemoteWorkspaces.workspaceId(rb),
+        id = workspaceId,
         name = rb.botName,
         cwd = dir.absolutePath,
         isHome = rb.botId == "home",
@@ -757,7 +793,9 @@ private suspend fun buildBotPolicyDto(controller: SoraController, bot: RuntimeWo
     val stored = controller.botRegistry.policyStore.policyForCwd(bot.cwd)
     val effectiveAll = if (bot.isHome) true else stored.allCapabilities
     val ext = controller.extensionRegistry.snapshot(bot.cwd)
-    val availableSkills = ext.skills.map { it.name }.sorted()
+    val sortedSkills = ext.skills.sortedBy { it.name }
+    val availableSkills = sortedSkills.map { it.name }
+    val availableSkillItems = sortedSkills.map { SkillSummaryDto(name = it.name, description = it.description) }
     val availableMcp = ext.mcp.servers.keys.sorted()
     val selfId = controller.currentSelfDeviceId()
     val canonicalRef = SuperRuntime.canonicalBotRef(selfId, bot.id)
@@ -776,6 +814,7 @@ private suspend fun buildBotPolicyDto(controller: SoraController, bot: RuntimeWo
         skills = stored.skills.sorted(),
         mcpServers = stored.mcpServers.sorted(),
         availableSkills = availableSkills,
+        availableSkillItems = availableSkillItems,
         availableMcpServers = availableMcp,
         screenTools = false,
         screenToolsSupported = false,

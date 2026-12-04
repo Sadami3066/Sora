@@ -140,6 +140,7 @@ object RemoteSessionBrowser {
                     runCatching { existingCache.close() }
                 }
                 if (upToDate || preserveLocalTail) {
+                    syncRegistryFromHistory(existing.id, history)
                     return@withLock MaterializeInPlaceResult(existing, updated = false)
                 }
             }
@@ -207,6 +208,7 @@ object RemoteSessionBrowser {
                     runCatching { existingCache.close() }
                 }
                 if (upToDate || preserveLocalTail) {
+                    syncRegistryFromHistory(opened.sessionId, history)
                     return if (skipIfUnchanged) null else ConversationSummary(
                         id = opened.sessionId,
                         title = history.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -284,5 +286,26 @@ object RemoteSessionBrowser {
             digest.update('\n'.code.toByte())
         }
         return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+    }
+
+    private fun syncRegistryFromHistory(sessionId: String, history: RemoteHistoryDto) {
+        RemoteSessionRegistry.updateUsage(sessionId, history.usage)
+        val thinking = history.thinkingLevel?.let { raw ->
+            val clean = raw.trim()
+            if (clean.equals("minimal", ignoreCase = true)) {
+                io.github.sadami3066.sora.runtime.ThinkingLevel.LOW
+            } else {
+                io.github.sadami3066.sora.runtime.ThinkingLevel.entries.firstOrNull {
+                    it.name.equals(clean, ignoreCase = true)
+                }
+            }
+        }
+        RemoteSessionRegistry.updateRemoteModel(
+            sessionId = sessionId,
+            providerId = history.providerId,
+            modelId = history.modelId,
+            thinkingLevel = thinking,
+            peerSessionId = history.sessionId,
+        )
     }
 }

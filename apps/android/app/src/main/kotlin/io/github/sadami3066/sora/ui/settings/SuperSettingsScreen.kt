@@ -59,6 +59,7 @@ fun SuperSettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenInstructions: (() -> Unit)? = null,
+    onOpenTeam: (() -> Unit)? = null,
     hostStatus: SuperHostStatus = SuperHostStatus(),
     hostCandidates: List<SuperHostCandidate> = emptyList(),
     switchingHost: Boolean = false,
@@ -166,16 +167,31 @@ fun SuperSettingsScreen(
                 Spacer(Modifier.height(24.dp))
             }
 
-            if (onOpenInstructions != null) {
+            if (onOpenTeam != null || onOpenInstructions != null) {
                 DdGroupCard {
-                    DdListRow(
-                        icon = DdIcons.Pen,
-                        title = stringResource(R.string.super_settings_instructions),
-                        enabled = controlsEnabled,
-                        onClick = onOpenInstructions,
-                        showChevron = true,
-                        modifier = Modifier.testTag("super_settings_instructions"),
-                    )
+                    if (onOpenTeam != null) {
+                        DdListRow(
+                            icon = DdIcons.Sparkles,
+                            title = stringResource(R.string.super_drawer_team),
+                            enabled = controlsEnabled,
+                            onClick = onOpenTeam,
+                            showChevron = true,
+                            modifier = Modifier.testTag("super_settings_team"),
+                        )
+                        if (onOpenInstructions != null) {
+                            DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                        }
+                    }
+                    if (onOpenInstructions != null) {
+                        DdListRow(
+                            icon = DdIcons.Pen,
+                            title = stringResource(R.string.super_settings_instructions),
+                            enabled = controlsEnabled,
+                            onClick = onOpenInstructions,
+                            showChevron = true,
+                            modifier = Modifier.testTag("super_settings_instructions"),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
             }

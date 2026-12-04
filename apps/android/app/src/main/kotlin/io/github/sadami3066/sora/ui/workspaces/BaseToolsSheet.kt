@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,8 +24,6 @@ import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdListRow
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
@@ -36,6 +33,7 @@ import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.BaseToolCatalog
 import io.github.sadami3066.sora.runtime.BaseToolDescriptor
 import io.github.sadami3066.sora.runtime.BaseToolGroup
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 
 @Composable
 internal fun baseToolsSummaryValue(
@@ -69,34 +67,27 @@ internal fun BaseToolsSheet(
     }
     val hasDisabled = availableTools.any { it.available && it.id in disabledBaseTools }
 
-    DdSheet(onDismiss = onDismiss) {
-        DdSheetHeader(
-            title = stringResource(R.string.bot_tools_base),
-            onClose = onDismiss,
-        )
+    DdSubPageHost(
+        title = stringResource(R.string.bot_tools_base),
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("base_tools_sheet"),
+        backContentDescription = stringResource(R.string.workspace_settings_back),
+    ) {
         CompositionLocalProvider(LocalDdRowHorizontalPadding provides DdSpacing.Md) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = DdSpacing.Md)
-                    .testTag("base_tools_sheet"),
+                    .padding(horizontal = DdSpacing.Md),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.bot_base_tools_core_note),
-                        style = DdType.bodySmall,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (hasDisabled) {
+                if (hasDisabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
                         DdTextAction(
                             text = stringResource(R.string.bot_base_tools_enable_all),
                             enabled = !saving,
@@ -127,7 +118,7 @@ internal fun BaseToolsSheet(
                                 subtitle = if (!descriptor.available && descriptor.id == "system_shell") {
                                     stringResource(R.string.bot_tools_screen_permission)
                                 } else {
-                                    baseToolSubtitle(descriptor.id)
+                                    null
                                 },
                                 enabled = rowEnabled,
                                 onClick = { toggle(!enabled) },
@@ -185,21 +176,5 @@ private fun baseToolTitle(toolId: String): String = stringResource(
         "calendar" -> R.string.bot_base_tool_calendar_title
         "system_shell" -> R.string.bot_base_tool_system_shell_title
         else -> R.string.bot_tools_base
-    },
-)
-
-@Composable
-private fun baseToolSubtitle(toolId: String): String = stringResource(
-    when (toolId) {
-        "web_search" -> R.string.bot_base_tool_web_search_desc
-        "web_fetch" -> R.string.bot_base_tool_web_fetch_desc
-        "todo_write" -> R.string.bot_base_tool_todo_desc
-        "goal" -> R.string.bot_base_tool_goal_desc
-        "job" -> R.string.bot_base_tool_job_desc
-        "timer" -> R.string.bot_base_tool_timer_desc
-        "present" -> R.string.bot_base_tool_present_desc
-        "calendar" -> R.string.bot_base_tool_calendar_desc
-        "system_shell" -> R.string.bot_base_tool_system_shell_desc
-        else -> R.string.bot_base_tools_core_note
     },
 )

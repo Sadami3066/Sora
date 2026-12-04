@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="super_mode_switch_to_super">切换到 Orch 模式</string>
+    <string name="super_mode_switch_to_super">切换到 Sora 模式</string>
     <string name="super_mode_switch_to_normal">切换到 Bot 模式</string>
     <string name="super_drawer_team">团队</string>
     <string name="super_drawer_team_enabled_count">%1$d</string>
@@ -27,7 +27,7 @@
         <item>限制器已解除。</item>
         <item>深度推演已就绪。</item>
         <item>超频运行中，{name}。</item>
-        <item>Orch 已接管。</item>
+        <item>Sora 已接管。</item>
         <item>交给高阶算力。</item>
         <item>说吧，多难的问题？</item>
         <item>这次，我们往深处挖。</item>
@@ -42,7 +42,7 @@
         <item>限制器已解除。</item>
         <item>深度推演已就绪。</item>
         <item>超频运行中。</item>
-        <item>Orch 已接管。</item>
+        <item>Sora 已接管。</item>
         <item>交给高阶算力。</item>
         <item>说吧，多难的问题？</item>
         <item>这次，我们往深处挖。</item>
@@ -98,14 +98,14 @@
     <string name="super_worker_delete_confirm">移除</string>
     <string name="super_worker_cancel">取消</string>
     <string name="super_team_refresh_failed">刷新失败，请稍后重试</string>
-    <string name="settings_super">Orch 设置</string>
-    <string name="super_settings_title">Orch 设置</string>
+    <string name="settings_super">Sora 设置</string>
+    <string name="super_settings_title">Sora 设置</string>
     <string name="super_settings_instructions">设定</string>
-    <string name="super_settings_instructions_subtitle">为 Orch 补充长期遵守的偏好与分工规则</string>
+    <string name="super_settings_instructions_subtitle">为 Sora 补充长期遵守的偏好与分工规则</string>
     <string name="super_agents_doc_note">保存后，下一条消息立即生效。</string>
     <string name="super_settings_reset">恢复默认</string>
     <string name="super_settings_reset_title">恢复默认设置</string>
-    <string name="super_settings_reset_body">将 Orch 设置恢复为默认？</string>
+    <string name="super_settings_reset_body">将 Sora 设置恢复为默认？</string>
     <string name="super_settings_reset_confirm">恢复</string>
     <string name="super_settings_section_concurrency">协作规模</string>
     <string name="super_settings_concurrency_title">同时执行数量</string>
@@ -115,7 +115,7 @@
     <string name="super_settings_stall_title">无进展提醒</string>
     <string name="super_settings_stall_desc">超时提醒，不打断</string>
     <string name="super_settings_question_timeout_title">待确认超时转交</string>
-    <string name="super_settings_question_timeout_desc">超时由 Orch 代为处理</string>
+    <string name="super_settings_question_timeout_desc">超时由 Sora 代为处理</string>
     <string name="super_settings_job_wake_title">后台任务完成后主动汇报</string>
     <string name="super_settings_coalesce_title">结果汇总等待</string>
     <string name="super_settings_coalesce_desc">合并相近的完成汇报</string>
@@ -137,10 +137,10 @@
     <string name="super_worker_failed_fallback">任务未能完成</string>
     <string name="super_miniapp_create_prompt">帮我创建一个新的小程序：</string>
     <string name="memory_source_worker_removed">这条记忆来自的后台任务已移除</string>
-    <string name="super_host_section_title">Orch 主设备</string>
+    <string name="super_host_section_title">Sora 主设备</string>
     <string name="super_host_row_title">当前主设备</string>
-    <string name="super_host_row_subtitle">所有已连接设备都与这台主设备上的 Orch 对话</string>
-    <string name="super_host_dialog_title">选择 Orch 主设备</string>
+    <string name="super_host_row_subtitle">所有已连接设备都与这台主设备上的 Sora 对话</string>
+    <string name="super_host_dialog_title">选择 Sora 主设备</string>
     <string name="super_host_current_tag">当前主设备</string>
     <string name="super_host_self_tag">本机</string>
     <string name="super_host_online">在线</string>

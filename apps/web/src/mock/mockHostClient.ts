@@ -351,6 +351,7 @@ export class MockHostClient extends HostClient {
       plugins: [],
       mcpServers: [],
       availableSkills: this.data.skills.map((s) => s.name),
+      availableSkillItems: this.data.skills.map((s) => ({ name: s.name, description: s.description })),
       availablePlugins: isPhone
         ? [
             { id: "notes", name: "Notes" },
@@ -1042,30 +1043,40 @@ export class MockHostClient extends HostClient {
       enabled: body.enabled ?? true,
       targetBotId: body.targetBotId ?? "home",
       nextRunAt: Date.now() + 3_600_000,
+      deviceId: body.deviceId ?? null,
+      targetBotRef: body.targetBotId ?? "home",
     };
     this.data.timers.push(created);
     return clone(created);
   }
 
-  override async updateTimer(id: string, body: HostSaveTimerRequest): Promise<HostTimerDto> {
+  override async updateTimer(
+    id: string,
+    body: HostSaveTimerRequest,
+    _sourceDeviceId?: string | null,
+  ): Promise<HostTimerDto> {
     const target = this.data.timers.find((t) => t.id === id);
     if (!target) throw new Error("Timer not found");
     Object.assign(target, body);
     return clone(target);
   }
 
-  override async toggleTimer(id: string, enabled: boolean): Promise<HostTimerDto> {
+  override async toggleTimer(
+    id: string,
+    enabled: boolean,
+    _deviceId?: string | null,
+  ): Promise<HostTimerDto> {
     const target = this.data.timers.find((t) => t.id === id);
     if (!target) throw new Error("Timer not found");
     target.enabled = enabled;
     return clone(target);
   }
 
-  override async runTimerNow(): Promise<HostHealthDto> {
+  override async runTimerNow(_id?: string, _deviceId?: string | null): Promise<HostHealthDto> {
     return okHealth();
   }
 
-  override async deleteTimer(id: string): Promise<HostHealthDto> {
+  override async deleteTimer(id: string, _deviceId?: string | null): Promise<HostHealthDto> {
     this.data.timers = this.data.timers.filter((t) => t.id !== id);
     return okHealth();
   }

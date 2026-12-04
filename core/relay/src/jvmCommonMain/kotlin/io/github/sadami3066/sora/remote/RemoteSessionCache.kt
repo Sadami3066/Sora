@@ -59,6 +59,15 @@ class RemoteSessionCache internal constructor(
     var historySeq: Long? = null
         private set
 
+    var remoteProviderId: String? = null
+        private set
+
+    var remoteModelId: String? = null
+        private set
+
+    var remoteThinkingLevel: String? = null
+        private set
+
     init {
         val mapping = manager.getEntries().asReversed()
             .filterIsInstance<CustomEntry>()
@@ -67,6 +76,11 @@ class RemoteSessionCache internal constructor(
         peerSessionId = (data?.get("peerSessionId") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         historyDigest = (data?.get("historyDigest") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         historySeq = (data?.get("historySeq") as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+        remoteProviderId = (data?.get("providerId") as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        remoteModelId = (data?.get("modelId") as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        remoteThinkingLevel = (data?.get("thinkingLevel") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
     fun hasUnconfirmedTailUserMessage(): Boolean {
@@ -99,7 +113,16 @@ class RemoteSessionCache internal constructor(
         history: RemoteHistoryDto,
         digest: String? = null,
     ) {
-        appendRemoteMapping(deviceId, botId, history.sessionId, digest, history.seq)
+        appendRemoteMapping(
+            deviceId = deviceId,
+            botId = botId,
+            peerSessionId = history.sessionId,
+            historyDigest = digest,
+            historySeq = history.seq,
+            providerId = history.providerId,
+            modelId = history.modelId,
+            thinkingLevel = history.thinkingLevel,
+        )
         historySeq = history.seq
         history.title?.trim()?.takeIf { it.isNotBlank() }?.let { appendName(it) }
         for (item in history.messages) {
@@ -162,12 +185,18 @@ class RemoteSessionCache internal constructor(
                 val errorMessage = item.str("errorMessage")
                 if (blocks.isEmpty() && errorMessage == null) return
                 val hasTools = blocks.any { it is ToolCall }
+                val itemProvider = item.str("provider")
+                    ?.takeIf { !it.equals(RemoteTurnState.REMOTE_PROVIDER, ignoreCase = true) }
+                    ?: RemoteTurnState.REMOTE_PROVIDER
+                val itemModel = item.str("model")
+                    ?.takeIf { !it.equals("remote", ignoreCase = true) }
+                    ?: botId
                 manager.appendMessage(
                     AssistantMessage(
                         content = blocks,
                         api = "",
-                        provider = RemoteTurnState.REMOTE_PROVIDER,
-                        model = botId,
+                        provider = itemProvider,
+                        model = itemModel,
                         usage = Usage.empty(),
                         stopReason = when {
                             errorMessage != null -> StopReason.Error
@@ -272,20 +301,66 @@ class RemoteSessionCache internal constructor(
         peerSessionId: String,
         historyDigest: String? = null,
         historySeq: Long? = null,
+        providerId: String? = null,
+        modelId: String? = null,
+        thinkingLevel: String? = null,
     ) {
+        val nextProvider = providerId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+            ?: this.remoteProviderId
+        val nextModel = modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+            ?: this.remoteModelId
+        val nextThinking = thinkingLevel?.trim()?.takeIf { it.isNotEmpty() } ?: this.remoteThinkingLevel
+        val nextDigest = historyDigest ?: this.historyDigest
+        val nextSeq = historySeq ?: this.historySeq
         manager.appendCustomEntry(
             CUSTOM_TYPE,
             buildJsonObject {
                 put("deviceId", deviceId)
                 put("botId", botId)
                 put("peerSessionId", peerSessionId)
-                historyDigest?.let { put("historyDigest", it) }
-                historySeq?.let { put("historySeq", it) }
+                nextDigest?.let { put("historyDigest", it) }
+                nextSeq?.let { put("historySeq", it) }
+                nextProvider?.let { put("providerId", it) }
+                nextModel?.let { put("modelId", it) }
+                nextThinking?.let { put("thinkingLevel", it) }
             },
         )
         this.peerSessionId = peerSessionId
         if (historyDigest != null) this.historyDigest = historyDigest
         if (historySeq != null) this.historySeq = historySeq
+        if (nextProvider != null) this.remoteProviderId = nextProvider
+        if (nextModel != null) this.remoteModelId = nextModel
+        if (nextThinking != null) this.remoteThinkingLevel = nextThinking
+    }
+
+    suspend fun appendRemoteModel(
+        deviceId: String,
+        botId: String,
+        providerId: String?,
+        modelId: String?,
+        thinkingLevel: String?,
+    ) {
+        val nextProvider = providerId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+            ?: this.remoteProviderId
+        val nextModel = modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("remote", ignoreCase = true) }
+            ?: this.remoteModelId
+        val nextThinking = thinkingLevel?.trim()?.takeIf { it.isNotEmpty() } ?: this.remoteThinkingLevel
+        manager.appendCustomEntry(
+            CUSTOM_TYPE,
+            buildJsonObject {
+                put("deviceId", deviceId)
+                put("botId", botId)
+                peerSessionId?.let { put("peerSessionId", it) }
+                historyDigest?.let { put("historyDigest", it) }
+                historySeq?.let { put("historySeq", it) }
+                nextProvider?.let { put("providerId", it) }
+                nextModel?.let { put("modelId", it) }
+                nextThinking?.let { put("thinkingLevel", it) }
+            },
+        )
+        this.remoteProviderId = nextProvider
+        this.remoteModelId = nextModel
+        this.remoteThinkingLevel = nextThinking
     }
 
     suspend fun clearRemoteMapping(deviceId: String, botId: String) {
@@ -300,6 +375,9 @@ class RemoteSessionCache internal constructor(
         peerSessionId = null
         historyDigest = null
         historySeq = null
+        remoteProviderId = null
+        remoteModelId = null
+        remoteThinkingLevel = null
     }
 
     suspend fun appendName(name: String) {
@@ -373,6 +451,14 @@ class RemoteSessionCache internal constructor(
 
         suspend fun open(file: File): RemoteSessionCache =
             RemoteSessionCache(SessionManager.open(file.absolutePath.toPath(), FileSystem.SYSTEM))
+
+        suspend fun openOrCreate(file: File, cwd: File): RemoteSessionCache {
+            if (file.isFile && file.length() > 0L) {
+                val opened = runCatching { open(file) }.getOrNull()
+                if (opened != null) return opened
+            }
+            return recreateInPlace(file, java.util.UUID.randomUUID().toString(), cwd)
+        }
 
         suspend fun recreateInPlace(
             file: File,

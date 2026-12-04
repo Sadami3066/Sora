@@ -98,12 +98,18 @@ export interface HostBaseToolDescriptorDto {
   available: boolean;
 }
 
+export interface HostSkillSummaryDto {
+  name: string;
+  description?: string;
+}
+
 export interface HostBotPolicyDto {
   allCapabilities: boolean;
   skills: string[];
   plugins?: string[];
   mcpServers: string[];
   availableSkills: string[];
+  availableSkillItems?: HostSkillSummaryDto[];
   availablePlugins?: HostBotPluginDto[];
   availableMcpServers: string[];
   screenTools?: boolean;
@@ -400,6 +406,9 @@ export interface HostSseEvent {
   steering?: string[] | null;
   followUp?: string[] | null;
   deviceId?: string | null;
+  providerId?: string | null;
+  modelId?: string | null;
+  thinkingLevel?: string | null;
   usage?: HostUsageDto | null;
   capabilitiesDelta?: HostCapabilitiesDeltaDto | null;
   timestamp?: number;
@@ -425,6 +434,8 @@ export interface PresentedItem {
   type: "file" | "image" | "video" | "html" | "miniapp" | "card";
   path?: string;
   id?: string;
+  artifactId?: string;
+  artifactSize?: number;
   name: string;
   mime?: string;
   title?: string;
@@ -996,6 +1007,10 @@ export interface HostTimerDto {
   nextRunAt?: number | null;
   lastDeliveredAt?: number | null;
   lastError?: string | null;
+  deviceId?: string | null;
+  deviceName?: string | null;
+  isRemote?: boolean;
+  targetBotRef?: string | null;
 }
 
 export interface HostSaveTimerRequest {
@@ -1008,6 +1023,8 @@ export interface HostSaveTimerRequest {
   cronExpression?: string;
   enabled?: boolean;
   targetBotId?: string;
+  deviceId?: string;
+  sourceDeviceId?: string;
 }
 
 export interface HostInboxItemDto {

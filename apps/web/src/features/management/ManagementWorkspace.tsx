@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo } from "react";
 import { IconKeyboard, IconPlugConnected, IconTopologyStar3, IconUserCircle, IconWorld } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -92,7 +92,6 @@ export function ManagementWorkspace({
   const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
   const settingsError = useSettingsStore((s) => s.settingsError);
   const clearSettingsError = useSettingsStore((s) => s.clearSettingsError);
-  const [automationScope, setAutomationScope] = useState<"pi" | "super">("pi");
 
   useEffect(() => {
     clearSettingsError();
@@ -395,40 +394,10 @@ export function ManagementWorkspace({
                 <SuperManagementPanel onOpenSection={onSelectSection} />
               )}
               {activeItem.id === "automations" && (
-                <div className="space-y-4">
-                  <div
-                    className="inline-flex rounded-[7px] p-0.5"
-                    style={{
-                      background: "var(--pi-chrome)",
-                      border: "1px solid var(--pi-canvas-border)",
-                    }}
-                  >
-                    {(["pi", "super"] as const).map((scopeItem) => {
-                      const active = automationScope === scopeItem;
-                      return (
-                        <button
-                          key={scopeItem}
-                          type="button"
-                          onClick={() => setAutomationScope(scopeItem)}
-                          className="rounded-[5px] px-3 py-1 text-[12px] font-medium transition-colors"
-                          style={{
-                            background: active ? "var(--pi-canvas)" : "transparent",
-                            color: active ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
-                          }}
-                        >
-                          {scopeItem === "pi"
-                            ? t("management.scopePi")
-                            : t("management.scopeSuper")}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <AutomationsSettings
-                    scope={automationScope}
-                    onOpenBot={(botId) => onOpenBot(botId)}
-                    onOpenSuperMain={onOpenSuperMain}
-                  />
-                </div>
+                <AutomationsSettings
+                  onOpenBot={(botId) => onOpenBot(botId)}
+                  onOpenSuperMain={onOpenSuperMain}
+                />
               )}
               {activeItem.id === "memory" && <MemorySettings />}
               {activeItem.id === "skills" && <SkillsSettings />}

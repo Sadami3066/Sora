@@ -154,4 +154,95 @@ class SingleSessionBotTest {
             botsDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun remoteBotUsesDeterministicMirrorFileAndStaleSessionFailsFast() = runTest {
+        val homeDir = Files.createTempDirectory("ssb-rem-home").toFile()
+        val botsDir = Files.createTempDirectory("ssb-rem-bots").toFile()
+        val remoteMirrorDir = Files.createTempDirectory("ssb-rem-mirror").toFile()
+        val engine = FakeSessionEngine()
+        val remoteWs = RuntimeWorkspace(
+            id = "remote:dev-1:bot-1",
+            name = "RemoteBot",
+            cwd = remoteMirrorDir.absolutePath,
+            remote = RemoteBotRef(
+                deviceId = "dev-1",
+                deviceName = "Pixel",
+                botId = "bot-1",
+                botName = "RemoteBot",
+                online = true,
+            ),
+        )
+        val wsDir = object : WorkspaceDirectory {
+            override suspend fun read(): List<RuntimeWorkspace> = listOf(remoteWs)
+            override suspend fun add(workspace: RuntimeWorkspace) = Unit
+            override suspend fun remove(id: String) = Unit
+            override suspend fun readHomeDefaultModel(): ModelConfig? = null
+            override suspend fun updateHomeDefaultModel(model: ModelConfig?) = Unit
+            override suspend fun readHomeProfile(): HomeWorkspaceProfile = HomeWorkspaceProfile()
+            override suspend fun updateHomeProfile(profile: HomeWorkspaceProfile) = Unit
+        }
+        val settings = object : ModelSettings {
+            private val state = MutableStateFlow(ModelConfig())
+            override val config: Flow<ModelConfig> = state
+            override suspend fun read(): ModelConfig = state.value
+            override suspend fun save(config: ModelConfig) { state.value = config }
+        }
+        val providers = object : ProviderDirectory {
+            override val summaries: List<ProviderSummary> = emptyList()
+            override fun summary(providerId: String): ProviderSummary? = null
+            override fun models(providerId: String): List<ModelOption> = emptyList()
+            override fun resolveConfig(config: ModelConfig): ModelConfig = config
+            override fun sdkModel(providerId: String, modelId: String): io.github.sadami3066.sora.sdk.ai.Model? = null
+            override fun modelReference(providerId: String, modelId: String): String = "$providerId/$modelId"
+        }
+        val host = AgentRuntimeHost(
+            homeDir = homeDir,
+            botsDir = botsDir,
+            engineFactory = { _, _ -> engine },
+            modelSettings = settings,
+            workspaces = wsDir,
+            providers = providers,
+            backgroundScope = backgroundScope,
+            goalDriver = null,
+            sessionCleaner = null,
+            sessionArchived = null,
+            keepHandleAlive = { false },
+        )
+        try {
+            runCurrent()
+            val expectedFile = File(remoteMirrorDir, "session.jsonl")
+            val firstOpened = host.openBotSession(remoteWs.id)
+            assertEquals(expectedFile.absolutePath, firstOpened.filePath)
+            assertEquals(firstOpened.sessionId, host.openBotSession(remoteWs.id).sessionId)
+            assertEquals(1, engine.createCount)
+
+            engine.idsByFile.clear()
+            val resetOpened = host.resetRemoteMirror(remoteWs.id)
+            assertEquals(expectedFile.absolutePath, resetOpened.filePath)
+            assertNotEquals(firstOpened.sessionId, resetOpened.sessionId)
+
+            // Sending to the superseded sessionId must fail immediately without spinning in handleFor.
+            var failedFast = false
+            try {
+                host.send(firstOpened.sessionId, "stale ping")
+            } catch (_: IllegalStateException) {
+                failedFast = true
+            }
+            assertTrue(failedFast)
+
+            // resetRemoteMirror must reject local bots.
+            var localRejected = false
+            try {
+                host.resetRemoteMirror(AgentRuntimeHost.HOME_ID)
+            } catch (_: IllegalArgumentException) {
+                localRejected = true
+            }
+            assertTrue(localRejected)
+        } finally {
+            homeDir.deleteRecursively()
+            botsDir.deleteRecursively()
+            remoteMirrorDir.deleteRecursively()
+        }
+    }
 }

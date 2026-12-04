@@ -8,15 +8,30 @@ import type {
   HostSlashCommandDto,
 } from "../api/types";
 
+export interface RemoteBotModelState {
+  currentProviderId?: string | null;
+  currentModelId?: string | null;
+  currentThinkingLevel?: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
 export interface BotStoreState {
   bots: HostBotDto[];
   commandsByBot: Record<string, HostSlashCommandDto[]>;
   remoteProvidersByBot: Record<string, HostProviderDto[]>;
+  remoteModelStateByBot: Record<string, RemoteBotModelState>;
 
   setBots: (bots: HostBotDto[]) => void;
   refreshBots: (client: HostClient) => Promise<HostBotDto[]>;
   loadBotCommands: (client: HostClient, botId: string) => Promise<void>;
   loadRemoteBotModels: (client: HostClient, botId: string, sessionId?: string) => Promise<void>;
+  setRemoteModelSelection: (
+    botId: string,
+    providerId?: string | null,
+    modelId?: string | null,
+    thinkingLevel?: string | null,
+  ) => void;
   createBot: (
     client: HostClient,
     input: {
@@ -74,6 +89,7 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   bots: [],
   commandsByBot: {},
   remoteProvidersByBot: {},
+  remoteModelStateByBot: {},
 
   setBots: (bots) => set({ bots }),
 
@@ -91,16 +107,84 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   },
 
   loadRemoteBotModels: async (client, botId, sessionId) => {
-    const res = await client.getBotModels(botId, sessionId).catch(() => null);
-    if (!res) return;
     set((s) => ({
-      remoteProvidersByBot: { ...s.remoteProvidersByBot, [botId]: res.providers },
+      remoteModelStateByBot: {
+        ...s.remoteModelStateByBot,
+        [botId]: {
+          ...(s.remoteModelStateByBot[botId] ?? {}),
+          loading: true,
+          error: null,
+        },
+      },
     }));
+    try {
+      const res = await client.getBotModels(botId, sessionId);
+      const cleanProvider =
+        res.currentProviderId && res.currentProviderId.toLowerCase() !== "remote"
+          ? res.currentProviderId
+          : null;
+      const cleanModel =
+        res.currentModelId && res.currentModelId.toLowerCase() !== "remote"
+          ? res.currentModelId
+          : null;
+      set((s) => ({
+        remoteProvidersByBot: { ...s.remoteProvidersByBot, [botId]: res.providers },
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            currentProviderId: cleanProvider,
+            currentModelId: cleanModel,
+            currentThinkingLevel: res.currentThinkingLevel ?? null,
+            loading: false,
+            error: null,
+          },
+        },
+      }));
+    } catch (err) {
+      set((s) => ({
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            ...(s.remoteModelStateByBot[botId] ?? {}),
+            loading: false,
+            error: err instanceof Error ? err.message : "Failed to load models",
+          },
+        },
+      }));
+    }
+  },
+
+  setRemoteModelSelection: (botId, providerId, modelId, thinkingLevel) => {
+    set((s) => {
+      const prev = s.remoteModelStateByBot[botId] ?? { loading: false, error: null };
+      const cleanProvider =
+        providerId && providerId.trim() && providerId.trim().toLowerCase() !== "remote"
+          ? providerId.trim()
+          : prev.currentProviderId ?? null;
+      const cleanModel =
+        modelId && modelId.trim() && modelId.trim().toLowerCase() !== "remote"
+          ? modelId.trim()
+          : prev.currentModelId ?? null;
+      return {
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            ...prev,
+            currentProviderId: cleanProvider,
+            currentModelId: cleanModel,
+            currentThinkingLevel: thinkingLevel ?? prev.currentThinkingLevel ?? null,
+          },
+        },
+      };
+    });
   },
 
   createBot: async (client, input) => {
     const created = await client.createBot(input);
     await get().refreshBots(client);
+    if (!get().bots.some((b) => b.id === created.id)) {
+      set((s) => ({ bots: [...s.bots, created] }));
+    }
     return created;
   },
 
@@ -135,5 +219,5 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
     return updated;
   },
 
-  reset: () => set({ bots: [], commandsByBot: {}, remoteProvidersByBot: {} }),
+  reset: () => set({ bots: [], commandsByBot: {}, remoteProvidersByBot: {}, remoteModelStateByBot: {} }),
 }));

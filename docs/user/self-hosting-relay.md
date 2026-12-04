@@ -1,6 +1,6 @@
 # Self-Hosting the Relay (`apps/relay`)
 
-`apps/relay` is a lightweight Node.js ≥ 24 service that lets your Sora Android devices and Desktop workstations discover each other, route bot sessions, `super-worker` tasks, and `mesh-v2` Orch host handovers, transfer workspace files, and synchronize shared **Memory v3** state. It never runs models, executes tools, or stores provider API keys.
+`apps/relay` is a lightweight Node.js ≥ 24 service that lets your Sora Android devices and Desktop workstations discover each other, route bot sessions, `super-worker` tasks, and `mesh-v2` Sora host handovers, transfer workspace files, and synchronize shared **Memory v3** state. It never runs models, executes tools, or stores provider API keys.
 
 ## 1. Run with Docker (Recommended)
 

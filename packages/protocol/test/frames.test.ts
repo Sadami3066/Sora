@@ -1227,4 +1227,59 @@ describe('protocol validation', () => {
       }),
     ).toThrow(RouteValidationError)
   })
+
+  it('validates bot-timers capability and bot.timers.* route methods', () => {
+    expect(RELAY_CAPABILITIES).toContain('bot-timers')
+
+    const validRoutes = [
+      { id: 'rt-bt-list', method: 'bot.timers.list', params: {} },
+      {
+        id: 'rt-bt-save',
+        method: 'bot.timers.save',
+        params: {
+          id: 'tmr-1',
+          timer: {
+            name: 'Daily Brief',
+            prompt: 'Check inbox',
+            triggerType: 'daily',
+            time: '09:00',
+            targetBotId: 'home',
+            enabled: true,
+          },
+        },
+      },
+      { id: 'rt-bt-toggle', method: 'bot.timers.toggle', params: { id: 'tmr-1', enabled: false } },
+      { id: 'rt-bt-delete', method: 'bot.timers.delete', params: { id: 'tmr-1' } },
+      { id: 'rt-bt-run', method: 'bot.timers.run_now', params: { id: 'tmr-1' } },
+    ] as const
+
+    for (const item of validRoutes) {
+      const route = parseClientFrame({
+        type: 'route',
+        id: item.id,
+        to: 'dev-desktop-1',
+        method: item.method,
+        params: item.params,
+      })
+      expect(route).toMatchObject({ type: 'route', method: item.method })
+    }
+
+    for (const bad of [
+      { method: 'bot.timers.save', params: { timer: 'not-object' } },
+      { method: 'bot.timers.save', params: { id: '', timer: {} } },
+      { method: 'bot.timers.toggle', params: { id: 'tmr-1', enabled: 'yes' } },
+      { method: 'bot.timers.delete', params: {} },
+      { method: 'bot.timers.run_now', params: { id: '  ' } },
+    ] as const) {
+      expect(() =>
+        parseClientFrame({
+          type: 'route',
+          id: `rt-bad-${bad.method}`,
+          to: 'dev-desktop-1',
+          method: bad.method,
+          params: bad.params,
+        }),
+      ).toThrow(RouteValidationError)
+    }
+  })
 })

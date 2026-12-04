@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -14,7 +13,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,8 +31,6 @@ import io.github.sadami3066.sora.data.AGENT_DOC_MAX_BYTES
 import io.github.sadami3066.sora.data.AgentDocStore
 import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdPrimaryButton
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
@@ -42,6 +38,7 @@ import io.github.sadami3066.sora.design.DdTextArea
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import kotlinx.coroutines.launch
 
 @Composable
@@ -79,9 +76,7 @@ fun AgentsDocSheet(
     var draftRestored by rememberSaveable(cwd) { mutableStateOf(false) }
     var errorRes by remember { mutableStateOf<Int?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var discardedFromOutside by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var sheetEpoch by remember { mutableStateOf(0) }
     val defaultFileName = stringResource(R.string.agents_doc_default_file)
 
     LaunchedEffect(cwd) {
@@ -100,9 +95,8 @@ fun AgentsDocSheet(
     val tooLarge = bytes > AGENT_DOC_MAX_BYTES
     val dirty = !loading && draft != initial
 
-    val close: (Boolean) -> Unit = { fromOutside ->
+    val close: () -> Unit = {
         if (dirty) {
-            discardedFromOutside = fromOutside
             confirmDiscard = true
         } else {
             onDismiss()
@@ -111,7 +105,6 @@ fun AgentsDocSheet(
 
     val cancelDiscard: () -> Unit = {
         confirmDiscard = false
-        if (discardedFromOutside) sheetEpoch += 1
     }
 
     val save: () -> Unit = {
@@ -152,109 +145,97 @@ fun AgentsDocSheet(
         }
     }
 
-    key(sheetEpoch) {
-        DdSheet(onDismiss = { close(true) }) {
+    DdSubPageHost(
+        title = stringResource(R.string.agents_doc_title),
+        subtitle = if (!loading) fileName else null,
+        onDismiss = close,
+        modifier = Modifier.testTag("agents_doc_sheet"),
+        backContentDescription = stringResource(R.string.workspace_settings_back),
+        bottomBar = {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasDoc) {
+                    DdTextAction(
+                        text = stringResource(R.string.agents_doc_delete),
+                        onClick = { confirmDelete = true },
+                        color = colors.danger,
+                        modifier = Modifier.testTag("agents_doc_delete"),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                DdPrimaryButton(
+                    text = stringResource(R.string.agents_doc_save),
+                    onClick = save,
+                    modifier = Modifier.width(148.dp).testTag("agents_doc_save"),
+                    enabled = !loading && !saving && !tooLarge,
+                )
+            }
+        },
+    ) {
+        if (loading) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                DdSpinner(size = 22.dp, strokeWidth = 2.dp)
+            }
+        } else {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.94f)
-                    .testTag("agents_doc_sheet"),
+                    .weight(1f)
+                    .padding(horizontal = 24.dp),
             ) {
-                DdSheetHeader(
-                    title = stringResource(R.string.agents_doc_title),
-                    onClose = { close(false) },
+                DdTextArea(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        errorRes = null
+                    },
+                    placeholder = stringResource(R.string.agents_doc_placeholder),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    minHeight = 140.dp,
+                    maxHeight = 2000.dp,
+                    testTag = "agents_doc_editor",
                 )
-                if (loading) {
-                    Box(
-                        Modifier.fillMaxWidth().weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        DdSpinner(size = 22.dp, strokeWidth = 2.dp)
-                    }
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 24.dp),
-                    ) {
-                        Text(
-                            text = fileName,
-                            style = DdType.bodySmall,
-                            color = colors.inkTertiary,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        DdTextArea(
-                            value = draft,
-                            onValueChange = {
-                                draft = it
-                                errorRes = null
-                            },
-                            placeholder = stringResource(R.string.agents_doc_placeholder),
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            minHeight = 140.dp,
-                            maxHeight = 2000.dp,
-                            testTag = "agents_doc_editor",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = stringResource(noteRes),
-                                modifier = Modifier.weight(1f),
-                                style = DdType.bodySmall,
-                                color = colors.inkTertiary,
-                            )
-                            Spacer(Modifier.width(DdSpacing.Sm))
-                            Text(
-                                text = stringResource(R.string.agents_doc_counter, draft.length),
-                                style = DdType.numeric,
-                                color = if (tooLarge) colors.danger else colors.inkTertiary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (tooLarge) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.agents_doc_too_large),
-                                style = DdType.bodySmall,
-                                color = colors.danger,
-                            )
-                        }
-                        errorRes?.let { res ->
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(res),
-                                style = DdType.bodySmall,
-                                color = colors.danger,
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                    }
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (hasDoc) {
-                        DdTextAction(
-                            text = stringResource(R.string.agents_doc_delete),
-                            onClick = { confirmDelete = true },
-                            color = colors.danger,
-                            modifier = Modifier.testTag("agents_doc_delete"),
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    DdPrimaryButton(
-                        text = stringResource(R.string.agents_doc_save),
-                        onClick = save,
-                        modifier = Modifier.width(148.dp).testTag("agents_doc_save"),
-                        enabled = !loading && !saving && !tooLarge,
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(noteRes),
+                        modifier = Modifier.weight(1f),
+                        style = DdType.bodySmall,
+                        color = colors.inkTertiary,
+                    )
+                    Spacer(Modifier.width(DdSpacing.Sm))
+                    Text(
+                        text = stringResource(R.string.agents_doc_counter, draft.length),
+                        style = DdType.numeric,
+                        color = if (tooLarge) colors.danger else colors.inkTertiary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                if (tooLarge) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.agents_doc_too_large),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                errorRes?.let { res ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(res),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -342,8 +323,6 @@ fun RemoteAgentsDocSheet(
     var loadError by remember { mutableStateOf<String?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var discardedFromOutside by remember { mutableStateOf(false) }
-    var sheetEpoch by remember { mutableStateOf(0) }
     val loadFailedFallback = stringResource(R.string.agents_doc_load_failed)
     val saveFailedFallback = stringResource(R.string.agents_doc_save_failed)
 
@@ -368,9 +347,8 @@ fun RemoteAgentsDocSheet(
     val tooLarge = bytes > AGENT_DOC_MAX_BYTES
     val dirty = !loading && loadError == null && draft != initial
 
-    val close: (Boolean) -> Unit = { fromOutside ->
+    val close: () -> Unit = {
         if (dirty) {
-            discardedFromOutside = fromOutside
             confirmDiscard = true
         } else {
             onDismiss()
@@ -379,7 +357,6 @@ fun RemoteAgentsDocSheet(
 
     val cancelDiscard: () -> Unit = {
         confirmDiscard = false
-        if (discardedFromOutside) sheetEpoch += 1
     }
 
     val save: () -> Unit = {
@@ -401,123 +378,111 @@ fun RemoteAgentsDocSheet(
         }
     }
 
-    key(sheetEpoch) {
-        DdSheet(onDismiss = { close(true) }) {
+    DdSubPageHost(
+        title = stringResource(R.string.agents_doc_title),
+        subtitle = "$deviceName · $botName",
+        onDismiss = close,
+        modifier = Modifier.testTag("remote_agents_doc_sheet"),
+        backContentDescription = stringResource(R.string.workspace_settings_back),
+        bottomBar = {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spacer(Modifier.weight(1f))
+                DdPrimaryButton(
+                    text = stringResource(R.string.agents_doc_save),
+                    onClick = save,
+                    modifier = Modifier.width(148.dp).testTag("remote_agents_doc_save"),
+                    enabled = !loading && loadError == null && !saving && !tooLarge,
+                )
+            }
+        },
+    ) {
+        if (loading) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                DdSpinner(size = 22.dp, strokeWidth = 2.dp)
+            }
+        } else if (loadError != null) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.94f)
-                    .testTag("remote_agents_doc_sheet"),
+                    .weight(1f)
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DdSheetHeader(
-                    title = stringResource(R.string.agents_doc_title),
-                    onClose = { close(false) },
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = loadError.orEmpty(),
+                    style = DdType.bodySmall,
+                    color = colors.danger,
+                    textAlign = TextAlign.Center,
                 )
-                if (loading) {
-                    Box(
-                        Modifier.fillMaxWidth().weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        DdSpinner(size = 22.dp, strokeWidth = 2.dp)
-                    }
-                } else if (loadError != null) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = loadError.orEmpty(),
-                            style = DdType.bodySmall,
-                            color = colors.danger,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        DdTextAction(
-                            text = stringResource(R.string.drawer_remote_retry),
-                            onClick = { loadEpoch += 1 },
-                        )
-                        Spacer(Modifier.weight(1f))
-                    }
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 24.dp),
-                    ) {
-                        Text(
-                            text = "$deviceName · $botName",
-                            style = DdType.bodySmall,
-                            color = colors.inkTertiary,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        DdTextArea(
-                            value = draft,
-                            onValueChange = {
-                                draft = it
-                                saveError = null
-                            },
-                            placeholder = stringResource(R.string.agents_doc_placeholder),
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            minHeight = 140.dp,
-                            maxHeight = 2000.dp,
-                            testTag = "remote_agents_doc_editor",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = stringResource(R.string.agents_doc_note),
-                                modifier = Modifier.weight(1f),
-                                style = DdType.bodySmall,
-                                color = colors.inkTertiary,
-                            )
-                            Spacer(Modifier.width(DdSpacing.Sm))
-                            Text(
-                                text = stringResource(R.string.agents_doc_counter, draft.length),
-                                style = DdType.numeric,
-                                color = if (tooLarge) colors.danger else colors.inkTertiary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (tooLarge) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.agents_doc_too_large),
-                                style = DdType.bodySmall,
-                                color = colors.danger,
-                            )
-                        }
-                        saveError?.let { msg ->
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = msg,
-                                style = DdType.bodySmall,
-                                color = colors.danger,
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                    }
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Spacer(Modifier.weight(1f))
-                    DdPrimaryButton(
-                        text = stringResource(R.string.agents_doc_save),
-                        onClick = save,
-                        modifier = Modifier.width(148.dp).testTag("remote_agents_doc_save"),
-                        enabled = !loading && loadError == null && !saving && !tooLarge,
+                Spacer(Modifier.height(10.dp))
+                DdTextAction(
+                    text = stringResource(R.string.drawer_remote_retry),
+                    onClick = { loadEpoch += 1 },
+                )
+                Spacer(Modifier.weight(1f))
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 24.dp),
+            ) {
+                DdTextArea(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        saveError = null
+                    },
+                    placeholder = stringResource(R.string.agents_doc_placeholder),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    minHeight = 140.dp,
+                    maxHeight = 2000.dp,
+                    testTag = "remote_agents_doc_editor",
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.agents_doc_note),
+                        modifier = Modifier.weight(1f),
+                        style = DdType.bodySmall,
+                        color = colors.inkTertiary,
+                    )
+                    Spacer(Modifier.width(DdSpacing.Sm))
+                    Text(
+                        text = stringResource(R.string.agents_doc_counter, draft.length),
+                        style = DdType.numeric,
+                        color = if (tooLarge) colors.danger else colors.inkTertiary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                if (tooLarge) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.agents_doc_too_large),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                saveError?.let { msg ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = msg,
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
             }
         }
     }

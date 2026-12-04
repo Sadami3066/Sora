@@ -751,6 +751,86 @@ class ChatViewModel(
         sessionOpener.resetBot(botId, onReset)
     }
 
+    fun resetRemoteBotMirror(
+        botId: String,
+        newPeerSessionId: String? = null,
+        onReset: () -> Unit = {},
+    ) {
+        mutableState.value.conversationId?.let { sessionDrafts.clearDraft(it) }
+        sessionOpener.resetBot(botId) {
+            val sid = mutableState.value.conversationId
+            val cleanPeer = newPeerSessionId?.trim()?.takeIf { it.isNotEmpty() }
+            if (sid != null && cleanPeer != null) {
+                io.github.sadami3066.sora.remote.RemoteSessionRegistry.bindPeerSession(sid, cleanPeer)
+            }
+            onReset()
+        }
+    }
+
+    fun rewindRemoteToUserMessage(
+        messageId: Long,
+        remoteRewind: suspend (Int) -> Boolean,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        if (historyMutationInFlight) {
+            onResult?.invoke(false)
+            return
+        }
+        val current = mutableState.value
+        val sessionId = current.conversationId ?: run {
+            onResult?.invoke(false)
+            return
+        }
+        val workspace = current.workspaces.firstOrNull { it.id == current.currentWorkspaceId }
+        if (workspace?.remote == null || current.sending || current.reloading || current.switchingConversation || current.viewingArchive != null) {
+            onResult?.invoke(false)
+            return
+        }
+        val userMessages = current.messages.filter {
+            it.role == AssistantRole.USER && it.notice == null && it.summary == null && it.customType == null
+        }
+        val targetUserTurnIndex = userMessages.indexOfFirst { it.id == messageId }
+        if (targetUserTurnIndex < 0) {
+            onResult?.invoke(false)
+            return
+        }
+        val restoredText = extractEditablePrompt(userMessages[targetUserTurnIndex].text)
+        historyMutationInFlight = true
+        viewModelScope.launch {
+            val outcome = try {
+                val ok = withContext(ioDispatcher) { runCatching { remoteRewind(targetUserTurnIndex) }.getOrDefault(false) }
+                if (!ok) {
+                    false
+                } else {
+                    withContext(ioDispatcher) { syncRemoteBotHistory(workspace) }
+                    val reopened = withContext(ioDispatcher) {
+                        runCatching { runtime.openBotSession(workspace.id) }.getOrNull()
+                    }
+                    val targetSid = reopened?.sessionId ?: sessionId
+                    val resolved = store.reopen(targetSid, workspace.name)
+                    if (mutableState.value.currentWorkspaceId == workspace.id) {
+                        mutableState.update {
+                            it.copy(
+                                conversation = resolved,
+                                conversationId = targetSid,
+                                input = restoredText,
+                                quote = null,
+                                attachments = emptyList(),
+                                error = null,
+                            )
+                        }
+                        modelController.applySessionModel(resolved.sessionModel)
+                    }
+                    refreshWorkspacesInternal()
+                    true
+                }
+            } finally {
+                historyMutationInFlight = false
+            }
+            onResult?.invoke(outcome)
+        }
+    }
+
     fun refreshArchivedSessions(botId: String = mutableState.value.currentWorkspaceId) {
         viewModelScope.launch {
             val archives = withContext(ioDispatcher) {
@@ -907,19 +987,26 @@ class ChatViewModel(
             if (bot?.remote != null) {
                 withContext(ioDispatcher) { syncRemoteBotHistory(bot) }
             }
-            withContext(ioDispatcher) {
-                runCatching { runtime.openBotSession(botId) }
+            val opened = withContext(ioDispatcher) {
+                runCatching { runtime.openBotSession(botId) }.getOrNull()
             }
+            val targetSid = opened?.sessionId ?: sessionId
             val resolved = runCatching {
-                store.reopen(sessionId, bot?.name)
+                store.reopen(targetSid, bot?.name)
             }.getOrNull() ?: return@launch
             val archives = withContext(ioDispatcher) {
                 runCatching { runtime.archivedBotSessions(botId) }.getOrDefault(emptyList())
             }
-            if (mutableState.value.conversationId == sessionId) {
+            if (mutableState.value.currentWorkspaceId == botId) {
                 mutableState.update {
-                    it.copy(conversation = resolved, archivedBotSessions = archives, error = null)
+                    it.copy(
+                        conversation = resolved,
+                        conversationId = targetSid,
+                        archivedBotSessions = archives,
+                        error = null,
+                    )
                 }
+                modelController.applySessionModel(resolved.sessionModel)
             }
             refreshWorkspacesInternal()
         }

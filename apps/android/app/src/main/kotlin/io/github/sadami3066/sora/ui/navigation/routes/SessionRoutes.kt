@@ -83,7 +83,15 @@ internal fun BotCreateRoute(
                             RemoteBotAdminClient.CAP_BOT_MANAGE,
                         )
                 }
-                .map { RemoteHostTarget(it.deviceId, it.name) }
+                .map {
+                    RemoteHostTarget(
+                        deviceId = it.deviceId,
+                        deviceName = it.name,
+                        platform = it.platform.ifBlank {
+                            io.github.sadami3066.sora.data.relay.resolveDeviceOs(it.platform, it.capabilities)
+                        },
+                    )
+                }
         }
     }
     val localExistingNames = remember(workspaces) {
@@ -280,6 +288,18 @@ internal fun TimersRoute(
             navigator.reset(AppDestination.Chat)
         },
         superRuntime = dependencies.superRuntime,
+        federatedGateway = dependencies.federatedTimerGateway,
+        devicesProvider = { dependencies.relayLive.devices.value },
+        remoteBotsProvider = { dependencies.relayLive.remoteBots.value },
+        localDeviceNameProvider = {
+            dependencies.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
+                ?: android.os.Build.MODEL?.takeIf { it.isNotBlank() }
+                ?: "This phone"
+        },
+        localDeviceIdProvider = {
+            dependencies.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+        },
     )
 }
 
@@ -425,7 +445,7 @@ internal fun WorkspaceSettingsRoute(
             onArchiveAndReset = {
                 when (val res = dependencies.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
                     is RemoteAdminResult.Ok -> {
-                        chatViewModel.reloadBotSessionIfActive(workspaceId)
+                        chatViewModel.resetRemoteBotMirror(workspaceId, res.value.newSessionId)
                         Result.success(Unit)
                     }
                     is RemoteAdminResult.Error ->

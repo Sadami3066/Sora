@@ -225,6 +225,26 @@ internal class SseEventHub(
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.relaySyncEventsFlow.collect { evt ->
+                if (evt.kind == "model_changed" || evt.kind == "capabilities_changed") {
+                    val botWorkspaceId = "remote:${evt.deviceId}:${evt.botId}"
+                    val mirrorSessionId = controller.runtimeHost.botSessionId(botWorkspaceId)
+                    publish(
+                        "sync:${evt.kind}",
+                        SseEventPayload(
+                            type = "sync:${evt.kind}",
+                            sessionId = mirrorSessionId,
+                            botId = botWorkspaceId,
+                            deviceId = evt.deviceId,
+                            providerId = evt.provider,
+                            modelId = evt.modelId,
+                            thinkingLevel = evt.thinkingLevel,
+                        ),
+                    )
+                }
+            }
+        }
+        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
             controller.superHostChangedFlow.collect { tag ->
                 publish(
                     "super_host_changed",

@@ -1,5 +1,6 @@
 package io.github.sadami3066.sora.host.server
 
+import io.github.sadami3066.sora.data.relay.RelaySyncEvent
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.remote.RemoteAdminResult
 import io.github.sadami3066.sora.remote.RemoteControlResult
@@ -262,11 +263,14 @@ internal fun Route.installSessionRoutes(
                     call.respond(status, ApiErrorResponse(res.message))
                 }
                 is RemoteAdminResult.Ok -> {
-                    runCatching { controller.runtimeHost.archiveAndResetBot(bot.id) }
+                    val opened = controller.runtimeHost.resetRemoteMirror(bot.id)
+                    res.value.newSessionId.takeIf { it.isNotBlank() }?.let { peerSid ->
+                        RemoteSessionRegistry.bindPeerSession(opened.sessionId, peerSid)
+                    }
                     call.respond(
                         ResetBotSessionResponse(
                             botId = bot.id,
-                            newSessionId = res.value.newSessionId,
+                            newSessionId = opened.sessionId,
                             archivedId = res.value.archivedId,
                         ),
                     )
@@ -482,7 +486,12 @@ internal fun Route.installSessionRoutes(
             return@get
         }
         val botId = controller.runtimeHost.botIdForSession(sessionId)
-        val file = botId?.let { controller.runtimeHost.botSessionFile(it) }
+        val bot = botId?.let { findLocalOrRemoteBot(controller, it) }
+        val file = when {
+            bot?.remote != null -> File(bot.cwd, "session.jsonl")
+            botId != null -> controller.runtimeHost.botSessionFile(botId)
+            else -> null
+        }
         if (file == null) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Session file not found: $sessionId"))
             return@get
@@ -525,7 +534,14 @@ internal fun Route.installSessionRoutes(
         }
         controller.autoRetryController.cancel(sessionId)
         val cwd = controller.runtimeHost.sessionCwd(sessionId).orEmpty()
-        val expanded = if (rawText.isNotEmpty()) controller.expandPromptCommand(cwd, rawText) else ""
+        if (!controller.isRemoteCwd(cwd)) {
+            controller.ensureConfiguredDefaultModel()
+        }
+        val expanded = if (rawText.isNotEmpty() && !controller.isRemoteCwd(cwd)) {
+            controller.expandPromptCommand(cwd, rawText)
+        } else {
+            rawText
+        }
         val promptLock = promptMutexes.computeIfAbsent(sessionId) { Mutex() }
         val decision = promptLock.withLock {
             val isBusy = sessionId in controller.runtimeHost.busySessionIds.value
@@ -691,6 +707,7 @@ internal fun Route.installSessionRoutes(
         val sessionId = call.parameters["sessionId"].orEmpty()
         controller.autoRetryController.cancel(sessionId)
         controller.runtimeHost.stop(sessionId)
+        RemoteSessionRegistry.abort(sessionId)
         call.respond(HealthResponse(ok = true))
     }
 
@@ -901,23 +918,37 @@ internal fun Route.installSessionRoutes(
                 return@put
             }
             val peerSessionId = RemoteSessionRegistry.peerSessionId(sessionId)
-            if (peerSessionId != null) {
-                when (
-                    val res = controller.remoteBotControlClient.setModel(
-                        deviceId = target.deviceId,
-                        botId = target.botId,
-                        providerId = providerId,
-                        modelId = modelId,
-                        thinkingLevel = thinking,
-                        sessionId = peerSessionId,
+            when (
+                val res = controller.remoteBotControlClient.setModel(
+                    deviceId = target.deviceId,
+                    botId = target.botId,
+                    providerId = providerId,
+                    modelId = modelId,
+                    thinkingLevel = thinking,
+                    sessionId = peerSessionId,
+                )
+            ) {
+                is RemoteControlResult.Ok -> {
+                    val ref = res.value.first
+                    RemoteSessionRegistry.updateRemoteModel(
+                        sessionId = sessionId,
+                        providerId = ref?.providerId ?: providerId,
+                        modelId = ref?.modelId ?: modelId,
+                        thinkingLevel = res.value.second ?: thinking,
+                        peerSessionId = ref?.sessionId,
                     )
-                ) {
-                    is RemoteControlResult.Ok -> call.respond(HealthResponse(ok = true))
-                    is RemoteControlResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
+                    call.respond(HealthResponse(ok = true))
                 }
-            } else {
-                RemoteSessionRegistry.setPendingModel(sessionId, providerId, modelId, thinking)
-                call.respond(HealthResponse(ok = true))
+                is RemoteControlResult.Error -> {
+                    if (res.code in setOf("unsupported", "capability_unsupported")) {
+                        RemoteSessionRegistry.setPendingModel(sessionId, providerId, modelId, thinking)
+                        call.respond(HealthResponse(ok = true))
+                    } else if (res.code == "conflict") {
+                        call.respond(HttpStatusCode.Conflict, ApiErrorResponse(res.message))
+                    } else {
+                        call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
+                    }
+                }
             }
             return@put
         }
@@ -938,6 +969,19 @@ internal fun Route.installSessionRoutes(
                         defaultThinkingLevel = thinking.name,
                     )
                 }
+            }
+            val localBotId = controller.runtimeHost.botIdForSession(sessionId)
+            if (localBotId != null && controller.isRelayLiveInitialized) {
+                controller.relayLive.emitSyncEvent(
+                    RelaySyncEvent(
+                        kind = "model_changed",
+                        botId = localBotId,
+                        sessionId = sessionId,
+                        provider = providerId,
+                        modelId = modelId,
+                        thinkingLevel = thinking.name.lowercase(),
+                    ),
+                )
             }
             call.respond(HealthResponse(ok = true))
         } catch (err: IllegalArgumentException) {
@@ -999,11 +1043,20 @@ private suspend fun buildSessionDetailDto(
     val userTurnOffset = history.subList(0, sliceStart).count {
         it.role == AssistantRole.USER && it.summary == null
     }
+    val cwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
+    val isRemote = !cwd.isNullOrBlank() && controller.isRemoteCwd(cwd)
+    val configuredProviders = if (isRemote) null else controller.configuredProviderIds()
     val model = runCatching { controller.runtimeHost.sessionModel(sessionId) }.getOrNull()
+        ?.takeIf {
+            it.providerId.isNotBlank() &&
+                !it.providerId.equals("remote", ignoreCase = true) &&
+                it.modelId.isNotBlank() &&
+                !it.modelId.equals("remote", ignoreCase = true) &&
+                (configuredProviders == null || (configuredProviders.isNotEmpty() && it.providerId in configuredProviders))
+        }
     val usage = runCatching { controller.runtimeHost.usage(sessionId) }.getOrNull()
     val resolvedBotId = botId ?: controller.runtimeHost.botIdForSession(sessionId)
-    val title = resolvedBotId?.let { controller.botRegistry.findBotById(it)?.name }
-    val cwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
+    val title = resolvedBotId?.let { findLocalOrRemoteBot(controller, it)?.name }
     val triggerPct = controller.settingsStore.current().compactionTriggerPercent
     val queued = runCatching { controller.runtimeHost.queuedInputs(sessionId).map { it.toDto() } }
         .getOrDefault(emptyList())
@@ -1019,7 +1072,8 @@ private suspend fun buildSessionDetailDto(
         botId = botId,
         title = title,
         cwd = cwd,
-        busy = sessionId in controller.runtimeHost.busySessionIds.value,
+        busy = sessionId in controller.runtimeHost.busySessionIds.value ||
+            RemoteSessionRegistry.isPassiveStreaming(sessionId),
         model = model?.let {
             SessionModelDto(it.providerId, it.modelId, it.thinkingLevel.name)
         },
@@ -1049,12 +1103,12 @@ private suspend fun ensureSessionOpen(controller: SoraController, sessionId: Str
         return true
     }
     controller.runtimeHost.botIdForSession(sessionId)?.let { botId ->
-        return runCatching { controller.runtimeHost.openBotSession(botId) }.isSuccess
+        return runCatching { controller.runtimeHost.openBotSession(botId).sessionId == sessionId }.getOrDefault(false)
     }
     val bots = controller.listMergedBots()
     for (bot in bots) {
         if (controller.runtimeHost.botSessionId(bot.id) == sessionId) {
-            return runCatching { controller.runtimeHost.openBotSession(bot.id) }.isSuccess
+            return runCatching { controller.runtimeHost.openBotSession(bot.id).sessionId == sessionId }.getOrDefault(false)
         }
     }
     return false

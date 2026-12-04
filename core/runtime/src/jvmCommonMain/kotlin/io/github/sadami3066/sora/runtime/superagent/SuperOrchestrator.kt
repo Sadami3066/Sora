@@ -40,6 +40,8 @@ import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.timerTriggerFromJsonObject
 import io.github.sadami3066.sora.runtime.toJsonObject
+import io.github.sadami3066.sora.runtime.toSuperTimerItem
+import io.github.sadami3066.sora.runtime.toTimerTrigger
 import io.github.sadami3066.sora.runtime.validationError
 import java.io.File
 import java.time.DayOfWeek
@@ -361,18 +363,19 @@ class SuperOrchestrator(
 
     override suspend fun listSuperTimers(): List<SuperTimerItem> {
         val service = timerService?.invoke() ?: return emptyList()
-        return service.list().map { it.toSuperTimerItem() }
+        return service.list()
+            .filter { it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            .map { it.toSuperTimerItem() }
     }
 
     override suspend fun saveSuperTimer(id: String?, request: SuperTimerSaveRequest): SuperTimerItem? {
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
         val targetBotId = request.targetBotId.trim().ifEmpty { SuperRuntime.SORA_TIMER_TARGET }
-        if (targetBotId != SuperRuntime.SORA_TIMER_TARGET) {
-            val exists = runtimeHost.workspaces().any { it.id == targetBotId && it.remote == null }
-            require(exists) { "Target Bot not found on host: $targetBotId" }
+        require(targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+            "Super timers only support target '${SuperRuntime.SORA_TIMER_TARGET}', got '$targetBotId'"
         }
-        val trigger = parseSuperTimerTrigger(request)
+        val trigger = request.toTimerTrigger()
         if (request.enabled) {
             trigger.validationError(ZonedDateTime.now())?.let { err ->
                 throw IllegalArgumentException(err)
@@ -392,7 +395,9 @@ class SuperOrchestrator(
                 ),
             )
         } else {
-            val existing = service.list().firstOrNull { it.id == cleanId } ?: return null
+            val existing = service.list()
+                .firstOrNull { it.id == cleanId && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+                ?: return null
             service.update(
                 existing.id,
                 TimerPatch(
@@ -411,7 +416,9 @@ class SuperOrchestrator(
     override suspend fun toggleSuperTimer(id: String, enabled: Boolean): SuperTimerItem? {
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
-        val existing = service.list().firstOrNull { it.id == id } ?: return null
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            ?: return null
         val updated = service.update(existing.id, TimerPatch(enabled = enabled)) ?: return null
         emitDirtyIfActive()
         return updated.toSuperTimerItem()
@@ -419,7 +426,9 @@ class SuperOrchestrator(
 
     override suspend fun deleteSuperTimer(id: String): Boolean {
         val service = timerService?.invoke() ?: return false
-        val existing = service.list().firstOrNull { it.id == id } ?: return false
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            ?: return false
         val deleted = service.delete(existing.id)
         if (deleted) emitDirtyIfActive()
         return deleted
@@ -428,84 +437,10 @@ class SuperOrchestrator(
     override suspend fun runSuperTimerNow(id: String): Boolean {
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
-        val existing = service.list().firstOrNull { it.id == id } ?: return false
+        val existing = service.list()
+            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            ?: return false
         return service.runNow(existing.id).isSuccess
-    }
-
-    private fun parseSuperTimerTrigger(req: SuperTimerSaveRequest): TimerTrigger =
-        when (req.triggerType.trim().lowercase(Locale.ROOT)) {
-            "once" -> TimerTrigger.Once(
-                date = LocalDate.parse(req.date?.trim().orEmpty()),
-                time = LocalTime.parse(req.time?.trim().orEmpty()),
-            )
-            "daily" -> TimerTrigger.Daily(LocalTime.parse(req.time?.trim().orEmpty()))
-            "weekly" -> TimerTrigger.Weekly(
-                days = req.days.map { DayOfWeek.of(it) }.toSet(),
-                time = LocalTime.parse(req.time?.trim().orEmpty()),
-            )
-            "cron" -> TimerTrigger.Cron(req.cronExpression?.trim().orEmpty())
-            else -> throw IllegalArgumentException("Invalid triggerType: ${req.triggerType}")
-        }
-
-    private fun Timer.toSuperTimerItem(): SuperTimerItem = when (val tr = trigger) {
-        is TimerTrigger.Once -> SuperTimerItem(
-            id = id,
-            name = name,
-            prompt = prompt,
-            triggerType = "once",
-            date = tr.date.toString(),
-            time = tr.time.toString(),
-            enabled = enabled,
-            targetBotId = targetBotId,
-            nextRunAt = nextRunAt,
-            lastDeliveredAt = lastDeliveredAt,
-            lastError = lastError?.name,
-            createdAt = createdAt,
-            updatedAt = updatedAt,
-        )
-        is TimerTrigger.Daily -> SuperTimerItem(
-            id = id,
-            name = name,
-            prompt = prompt,
-            triggerType = "daily",
-            time = tr.time.toString(),
-            enabled = enabled,
-            targetBotId = targetBotId,
-            nextRunAt = nextRunAt,
-            lastDeliveredAt = lastDeliveredAt,
-            lastError = lastError?.name,
-            createdAt = createdAt,
-            updatedAt = updatedAt,
-        )
-        is TimerTrigger.Weekly -> SuperTimerItem(
-            id = id,
-            name = name,
-            prompt = prompt,
-            triggerType = "weekly",
-            days = tr.days.map { it.value }.sorted(),
-            time = tr.time.toString(),
-            enabled = enabled,
-            targetBotId = targetBotId,
-            nextRunAt = nextRunAt,
-            lastDeliveredAt = lastDeliveredAt,
-            lastError = lastError?.name,
-            createdAt = createdAt,
-            updatedAt = updatedAt,
-        )
-        is TimerTrigger.Cron -> SuperTimerItem(
-            id = id,
-            name = name,
-            prompt = prompt,
-            triggerType = "cron",
-            cronExpression = tr.expression,
-            enabled = enabled,
-            targetBotId = targetBotId,
-            nextRunAt = nextRunAt,
-            lastDeliveredAt = lastDeliveredAt,
-            lastError = lastError?.name,
-            createdAt = createdAt,
-            updatedAt = updatedAt,
-        )
     }
 
     override suspend fun readSuperInstructions(): String =
@@ -582,7 +517,7 @@ class SuperOrchestrator(
         runCatching {
             settingsUpdater?.invoke(snapshot.settings) ?: dispatchTracker.updateSettings(snapshot.settings)
         }
-        val configured = configuredProviderIdsProvider?.invoke().orEmpty()
+        val configured = configuredProviderIdsProvider?.invoke()
         val modelFallback = threadEngine.importSnapshot(
             export = snapshot.router,
             archiveExistingLocal = archiveExistingLocal,

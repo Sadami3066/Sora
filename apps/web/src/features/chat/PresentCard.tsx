@@ -45,11 +45,11 @@ function ImageArtifactCard({
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    if (!client || !item.path) return;
+    if (!client || (!item.path && !item.artifactId)) return;
     let revoked = false;
     let createdUrl: string | null = null;
     void client
-      .fetchSessionArtifact(sessionId, item.path, false)
+      .fetchSessionArtifact(sessionId, item.path ?? "", false, item.artifactId)
       .then((blob) => {
         if (revoked) return;
         createdUrl = URL.createObjectURL(blob);
@@ -63,12 +63,12 @@ function ImageArtifactCard({
       revoked = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [client, item.path, sessionId]);
+  }, [client, item.artifactId, item.path, sessionId]);
 
   const handleDownload = async () => {
-    if (!client || !item.path) return;
+    if (!client || (!item.path && !item.artifactId)) return;
     try {
-      const blob = await client.fetchSessionArtifact(sessionId, item.path, true);
+      const blob = await client.fetchSessionArtifact(sessionId, item.path ?? "", true, item.artifactId);
       triggerBlobDownload(blob, item.name);
     } catch (err) {
       useSessionStore.setState({
@@ -143,9 +143,9 @@ export function PresentCard({
   const client = useConnectionStore((s) => s.client);
 
   const handleDownload = async (item: PresentedItem) => {
-    if (!client || !item.path) return;
+    if (!client || (!item.path && !item.artifactId)) return;
     try {
-      const blob = await client.fetchSessionArtifact(sessionId, item.path, true);
+      const blob = await client.fetchSessionArtifact(sessionId, item.path ?? "", true, item.artifactId);
       triggerBlobDownload(blob, item.name);
     } catch (err) {
       useSessionStore.setState({

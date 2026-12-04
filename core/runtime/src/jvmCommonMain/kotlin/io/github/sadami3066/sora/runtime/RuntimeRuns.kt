@@ -85,6 +85,7 @@ internal class RuntimeRuns(
     private val hasRunningWakeableJobs: (String) -> Boolean = { false },
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val ensureHandleModelConfigured: suspend (RuntimeHandle) -> Unit = {},
 ) {
     private val dispatchQueueLock = Any()
     private val pendingDispatches = ConcurrentHashMap<String, ArrayDeque<PendingSoraDispatch>>()
@@ -327,6 +328,7 @@ internal class RuntimeRuns(
             error("Nothing to retry")
         }
         try {
+            runCatching { ensureHandleModelConfigured(handle) }
             publishCapabilityChanges(handle, start.runId)
             emit(handle, RuntimeEvent.RunStarted(start.runId, System.currentTimeMillis()))
             emitActivity(handle, start.runId, RuntimeActivity.Thinking)
@@ -783,6 +785,7 @@ internal class RuntimeRuns(
         images: List<ImagePart> = emptyList(),
     ) {
         try {
+            runCatching { ensureHandleModelConfigured(handle) }
             publishCapabilityChanges(handle, runId)
             val prompt = if (handle.state.turnSource == TurnSource.USER) text else ""
             emit(handle, RuntimeEvent.RunStarted(runId, System.currentTimeMillis(), prompt))

@@ -148,7 +148,7 @@ describe("UI hygiene guardrails", () => {
     expect(missingInEn).toEqual([]);
     expect(missingInZh).toEqual([]);
 
-    const jargonRe = /\b(SSE|JSONL|RPC|mesh-v2|epoch|Worktree)\b/i;
+    const jargonRe = /\b(SSE|JSONL|RPC|mesh-v2|epoch|Worktree|Orch)\b/i;
     const jargonHits: string[] = [];
     for (const [label, src] of [
       ["zh-CN.ts", zh],

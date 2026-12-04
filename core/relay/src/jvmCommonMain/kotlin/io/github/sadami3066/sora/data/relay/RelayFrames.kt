@@ -30,6 +30,7 @@ internal val RELAY_CAPABILITIES = listOf(
     "bot-controls",
     "sync-events",
     "bot-capabilities",
+    "bot-timers",
     "present-artifacts",
     "memory-v3",
     "super-host",
@@ -118,6 +119,10 @@ data class RemoteHistoryDto(
     val busy: Boolean,
     val messages: List<JsonObject>,
     val seq: Long?,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
+    val usage: io.github.sadami3066.sora.runtime.SessionUsage? = null,
 )
 
 sealed interface RelayServerFrame {
@@ -544,12 +549,23 @@ object RelayFrames {
         val messages = (json["messages"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             .orEmpty()
+        val modelObj = json["model"] as? JsonObject
+        val providerId = modelObj?.string("provider")
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        val modelId = (modelObj?.string("id") ?: modelObj?.string("modelId"))
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        val thinkingLevel = json.string("thinkingLevel")?.takeIf { it.isNotBlank() }
+        val usage = io.github.sadami3066.sora.remote.RemoteBotControlClient.parseUsage(json["usage"] as? JsonObject)
         return RemoteHistoryDto(
             sessionId = sessionId,
             title = json.string("title"),
             busy = json["busy"]?.jsonPrimitive?.booleanOrNull ?: false,
             messages = messages,
             seq = json["seq"]?.jsonPrimitive?.longOrNull,
+            providerId = providerId,
+            modelId = modelId,
+            thinkingLevel = thinkingLevel,
+            usage = usage,
         )
     }
 

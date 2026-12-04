@@ -45,6 +45,7 @@ class AgentRuntimeHost internal constructor(
     private val hasRunningWakeableJobs: (String) -> Boolean = { false },
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val configuredProviderIds: (() -> Set<String>)? = null,
 ) : AgentRuntime {
     constructor(
         homeDir: File,
@@ -65,6 +66,7 @@ class AgentRuntimeHost internal constructor(
         hasRunningWakeableJobs: (String) -> Boolean = { false },
         willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
         selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+        configuredProviderIds: (() -> Set<String>)? = null,
     ) : this(
         homeDir = homeDir,
         botsDir = botsDir,
@@ -83,6 +85,7 @@ class AgentRuntimeHost internal constructor(
         hasRunningWakeableJobs = hasRunningWakeableJobs,
         willAutoRetryFailure = willAutoRetryFailure,
         selfDeviceIdProvider = selfDeviceIdProvider,
+        configuredProviderIds = configuredProviderIds,
     )
 
     private val eventsBuffer = MutableSharedFlow<SessionRuntimeEvent>(
@@ -156,6 +159,7 @@ class AgentRuntimeHost internal constructor(
         hasRunningWakeableJobs = hasRunningWakeableJobs,
         willAutoRetryFailure = willAutoRetryFailure,
         clock = clock,
+        ensureHandleModelConfigured = { handle -> pool.syncHandleModel(handle, forceDefaultForDraft = false) },
     )
 
     private val translator: RuntimeEventTranslator = RuntimeEventTranslator(
@@ -195,6 +199,8 @@ class AgentRuntimeHost internal constructor(
         clock = clock,
         resolveDefaultModel = { botId, cwd -> workspaceAdmin.defaultModelForBot(botId, cwd, modelSettings.read()) },
         pendingInputsStore = pendingInputsStore,
+        providers = providers,
+        configuredProviderIds = configuredProviderIds,
     )
 
     init {
@@ -355,6 +361,9 @@ class AgentRuntimeHost internal constructor(
 
     override suspend fun archiveAndResetBot(botId: String): OpenedSession =
         pool.archiveAndResetBot(botId)
+
+    override suspend fun resetRemoteMirror(botId: String): OpenedSession =
+        pool.resetRemoteMirror(botId)
 
     override suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int) =
         pool.rewindBotSession(botId, beforeUserTurnIndex)

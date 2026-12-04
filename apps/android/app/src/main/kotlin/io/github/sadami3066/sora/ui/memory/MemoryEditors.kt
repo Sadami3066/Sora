@@ -40,8 +40,6 @@ import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdText
@@ -60,6 +58,7 @@ import io.github.sadami3066.sora.runtime.MemoryEventKind
 import io.github.sadami3066.sora.runtime.MemoryItemStatus
 import io.github.sadami3066.sora.runtime.MemorySensitivity
 import io.github.sadami3066.sora.runtime.memory.MemoryLimits
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.DelayedLoadingBlock
 
 private const val EVENT_COUNTER_THRESHOLD = 7_000
@@ -93,17 +92,64 @@ internal fun MemoryBlockEditorSheet(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val visibility = BlockVisibility.entries.firstOrNull { it.name == visibilityName } ?: BlockVisibility.PERSONAL_ONLY
+    val savePayload = BlockEditorPayload(
+        id = block?.id,
+        title = title.trim(),
+        purpose = purpose.trim().ifEmpty { title.trim() },
+        content = content.trim(),
+        existingDomain = initialDomain,
+        existingSensitivity = initialSensitivity,
+        visibility = visibility,
+        pinned = pinned,
+        archived = archived,
+    )
+    val canSave = isBuiltin || title.isNotBlank()
 
-    DdSheet(onDismiss = onDismiss) {
-        DdSheetHeader(
-            title = stringResource(
-                if (block == null) R.string.memory_block_add_title else R.string.memory_block_edit_title,
-            ),
-            onClose = onDismiss,
-        )
+    DdSubPageHost(
+        title = stringResource(
+            if (block == null) R.string.memory_block_add_title else R.string.memory_block_edit_title,
+        ),
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.memory_back),
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+            ) {
+                if (block != null && !isBuiltin) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DdTextAction(
+                            text = stringResource(R.string.memory_delete),
+                            color = colors.danger,
+                            onClick = { confirmDelete = true },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        DdPrimaryButton(
+                            text = stringResource(R.string.memory_save),
+                            enabled = canSave,
+                            onClick = { onSave(savePayload) },
+                            modifier = Modifier.testTag("memory_block_save"),
+                        )
+                    }
+                } else {
+                    DdPrimaryButton(
+                        text = stringResource(R.string.memory_save),
+                        modifier = Modifier.fillMaxWidth().testTag("memory_block_save"),
+                        enabled = canSave,
+                        onClick = { onSave(savePayload) },
+                    )
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = DdSpacing.Xxl)
                 .padding(bottom = DdSpacing.Xxl),
@@ -143,7 +189,7 @@ internal fun MemoryBlockEditorSheet(
                 onValueChange = { content = capTextPreservingWhitespace(it, maxChars) },
                 placeholder = stringResource(R.string.memory_block_content_hint),
                 minHeight = 136.dp,
-                maxHeight = 240.dp,
+                maxHeight = 280.dp,
                 testTag = "memory_block_content",
             )
             if (content.length >= maxChars * 4 / 5) {
@@ -207,46 +253,6 @@ internal fun MemoryBlockEditorSheet(
                     )
                 }
             }
-
-            Spacer(Modifier.height(DdSpacing.Xl))
-            val savePayload = BlockEditorPayload(
-                id = block?.id,
-                title = title.trim(),
-                purpose = purpose.trim().ifEmpty { title.trim() },
-                content = content.trim(),
-                existingDomain = initialDomain,
-                existingSensitivity = initialSensitivity,
-                visibility = visibility,
-                pinned = pinned,
-                archived = archived,
-            )
-            val canSave = isBuiltin || title.isNotBlank()
-            if (block != null && !isBuiltin) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DdTextAction(
-                        text = stringResource(R.string.memory_delete),
-                        color = colors.danger,
-                        onClick = { confirmDelete = true },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    DdPrimaryButton(
-                        text = stringResource(R.string.memory_save),
-                        enabled = canSave,
-                        onClick = { onSave(savePayload) },
-                        modifier = Modifier.testTag("memory_block_save"),
-                    )
-                }
-            } else {
-                DdPrimaryButton(
-                    text = stringResource(R.string.memory_save),
-                    modifier = Modifier.fillMaxWidth().testTag("memory_block_save"),
-                    enabled = canSave,
-                    onClick = { onSave(savePayload) },
-                )
-            }
         }
     }
 
@@ -304,17 +310,60 @@ internal fun MemoryEventEditorSheet(
         mutableStateOf((event?.status ?: MemoryItemStatus.ACTIVE).wire)
     }
     val status = MemoryItemStatus.fromWire(statusWire)
+    val savePayload = EventEditorPayload(
+        id = event?.id,
+        content = content.trim(),
+        eventKind = kind,
+        tags = parseTagsInput(tagsText),
+        pinned = pinned,
+        status = status,
+    )
 
-    DdSheet(onDismiss = onDismiss) {
-        DdSheetHeader(
-            title = stringResource(
-                if (event == null) R.string.memory_event_add_title else R.string.memory_event_edit_title,
-            ),
-            onClose = onDismiss,
-        )
+    DdSubPageHost(
+        title = stringResource(
+            if (event == null) R.string.memory_event_add_title else R.string.memory_event_edit_title,
+        ),
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.memory_back),
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+            ) {
+                if (event != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DdTextAction(
+                            text = stringResource(R.string.memory_delete),
+                            color = colors.danger,
+                            onClick = { onDelete(event.id) },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        DdPrimaryButton(
+                            text = stringResource(R.string.memory_save),
+                            enabled = content.isNotBlank(),
+                            onClick = { onSave(savePayload) },
+                            modifier = Modifier.testTag("memory_event_save"),
+                        )
+                    }
+                } else {
+                    DdPrimaryButton(
+                        text = stringResource(R.string.memory_save),
+                        modifier = Modifier.fillMaxWidth().testTag("memory_event_save"),
+                        enabled = content.isNotBlank(),
+                        onClick = { onSave(savePayload) },
+                    )
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = DdSpacing.Xxl)
                 .padding(bottom = DdSpacing.Xxl),
@@ -324,7 +373,7 @@ internal fun MemoryEventEditorSheet(
                 onValueChange = { content = capTextPreservingWhitespace(it, MemoryLimits.MAX_CONTENT_CHARS) },
                 placeholder = stringResource(R.string.memory_content_hint),
                 minHeight = 112.dp,
-                maxHeight = 200.dp,
+                maxHeight = 240.dp,
                 testTag = "memory_event_content",
             )
             if (content.length >= EVENT_COUNTER_THRESHOLD) {
@@ -449,42 +498,6 @@ internal fun MemoryEventEditorSheet(
                     }
                 }
             }
-
-            Spacer(Modifier.height(DdSpacing.Xl))
-            val savePayload = EventEditorPayload(
-                id = event?.id,
-                content = content.trim(),
-                eventKind = kind,
-                tags = parseTagsInput(tagsText),
-                pinned = pinned,
-                status = status,
-            )
-            if (event != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DdTextAction(
-                        text = stringResource(R.string.memory_delete),
-                        color = colors.danger,
-                        onClick = { onDelete(event.id) },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    DdPrimaryButton(
-                        text = stringResource(R.string.memory_save),
-                        enabled = content.isNotBlank(),
-                        onClick = { onSave(savePayload) },
-                        modifier = Modifier.testTag("memory_event_save"),
-                    )
-                }
-            } else {
-                DdPrimaryButton(
-                    text = stringResource(R.string.memory_save),
-                    modifier = Modifier.fillMaxWidth().testTag("memory_event_save"),
-                    enabled = content.isNotBlank(),
-                    onClick = { onSave(savePayload) },
-                )
-            }
         }
     }
 }
@@ -504,15 +517,15 @@ internal fun MemoryActivitySheet(
     val tomorrowLabel = stringResource(R.string.memory_date_tomorrow)
     val inDaysFormat = stringResource(R.string.memory_date_in_days)
 
-    DdSheet(onDismiss = onDismiss) {
-        DdSheetHeader(
-            title = stringResource(R.string.memory_activity_title),
-            onClose = onDismiss,
-        )
+    DdSubPageHost(
+        title = stringResource(R.string.memory_activity_title),
+        onDismiss = onDismiss,
+        backContentDescription = stringResource(R.string.memory_back),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = DdSpacing.Xxl)
                 .padding(bottom = DdSpacing.Xxl),

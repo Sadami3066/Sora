@@ -113,4 +113,131 @@ class TimerToolsTest {
         assertEquals(true, missingDelete.isError)
         assertTrue(missingDelete.text().contains("Timer not found"))
     }
+
+    @Test
+    fun delegatesFederatedTimerCrudAndCrossDeviceMigration() = runTest {
+        val service = TimerService(runtime, store, backgroundScope)
+        val binding = SessionBinding().apply {
+            bind(BoundSession(sessionId = SuperRuntime.SUPER_THREAD_SESSION_ID, sessionFile = File(root, "super.jsonl").apply { writeText("") }.absolutePath, cwd = root.absolutePath))
+        }
+        val remoteTimers = linkedMapOf(
+            "tmr-remote-1" to FederatedTimerEntry(
+                timer = SuperTimerItem(
+                    id = "tmr-remote-1",
+                    name = "Remote Morning",
+                    prompt = "Sync",
+                    triggerType = "daily",
+                    time = "08:00",
+                    enabled = true,
+                    targetBotId = "home",
+                ),
+                deviceId = "dev-phone",
+                deviceName = "Phone",
+                isRemote = true,
+                targetBotRef = "bot:dev-phone:home",
+            ),
+        )
+        var createCount = 0
+        var deletedId: String? = null
+        val gateway = object : FederatedTimerGateway {
+            override suspend fun listTimers(): List<FederatedTimerEntry> = remoteTimers.values.toList()
+
+            override suspend fun createTimer(
+                targetBotRef: String?,
+                name: String,
+                prompt: String,
+                trigger: TimerTrigger,
+                enabled: Boolean,
+            ): FederatedTimerEntry {
+                if (targetBotRef?.contains("offline") == true) {
+                    throw FederatedTimerException("offline", "Target device is offline")
+                }
+                val newId = "tmr-new-${++createCount}"
+                val entry = FederatedTimerEntry(
+                    timer = SuperTimerItem(
+                        id = newId,
+                        name = name,
+                        prompt = prompt,
+                        triggerType = "daily",
+                        time = "09:00",
+                        enabled = enabled,
+                        targetBotId = "builder",
+                    ),
+                    deviceId = "dev-desktop",
+                    deviceName = "Desktop",
+                    isRemote = true,
+                    targetBotRef = targetBotRef,
+                )
+                remoteTimers[newId] = entry
+                return entry
+            }
+
+            override suspend fun updateTimer(
+                id: String,
+                sourceDeviceId: String?,
+                targetBotRef: String?,
+                name: String?,
+                prompt: String?,
+                trigger: TimerTrigger?,
+                enabled: Boolean?,
+            ): FederatedTimerEntry? {
+                val created = createTimer(targetBotRef ?: "bot:dev-desktop:builder", name ?: "Moved", prompt ?: "Sync", trigger ?: TimerTrigger.Daily(java.time.LocalTime.of(9, 0)), enabled ?: true)
+                remoteTimers.remove(id)
+                return created
+            }
+
+            override suspend fun toggleTimer(id: String, enabled: Boolean, sourceDeviceId: String?): FederatedTimerEntry? = null
+            override suspend fun deleteTimer(id: String, sourceDeviceId: String?): Boolean {
+                deletedId = id
+                return remoteTimers.remove(id) != null
+            }
+            override suspend fun runTimerNow(id: String, sourceDeviceId: String?): Boolean = true
+        }
+
+        val tool = timerTools(
+            service = service,
+            binding = binding,
+            scope = TimerToolScope.SORA_AND_BOTS,
+            hasCalendarTool = false,
+            federatedGateway = gateway,
+        ).single()
+
+        val listed = tool.execute("f1", buildJsonObject { put("action", "list") }, null, null).json()
+        val firstListed = listed.getValue("timers").jsonArray.single().jsonObject
+        assertEquals("bot:dev-phone:home", firstListed.getValue("botId").jsonPrimitive.content)
+        assertEquals("Phone", firstListed.getValue("deviceName").jsonPrimitive.content)
+
+        val offlineErr = tool.execute(
+            "f-err",
+            buildJsonObject {
+                put("action", "create")
+                put("prompt", "Ping")
+                put("frequency", "cron")
+                put("cron", "0 9 * * *")
+                put("botId", "bot:offline:home")
+            },
+            null,
+            null,
+        )
+        assertEquals(true, offlineErr.isError)
+        assertTrue(offlineErr.text().contains("offline"))
+
+        val updated = tool.execute(
+            "f2",
+            buildJsonObject {
+                put("action", "update")
+                put("id", "tmr-remote-1")
+                put("botId", "bot:dev-desktop:builder")
+                put("name", "Moved Check")
+            },
+            null,
+            null,
+        ).json()
+        assertEquals("bot:dev-desktop:builder", updated.getValue("botId").jsonPrimitive.content)
+
+        val movedId = updated.getValue("id").jsonPrimitive.content
+        val del = tool.execute("f3", buildJsonObject { put("action", "delete"); put("id", movedId) }, null, null).json()
+        assertEquals(true, del.getValue("deleted").jsonPrimitive.boolean)
+        assertEquals(movedId, deletedId)
+    }
 }

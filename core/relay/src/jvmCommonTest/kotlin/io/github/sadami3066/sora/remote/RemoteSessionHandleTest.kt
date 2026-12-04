@@ -1573,6 +1573,85 @@ class RemoteSessionHandleTest {
         handle.close()
     }
 
+    @Test
+    fun tracksAndPersistsRealRemoteModelAndUsageInsteadOfRemoteSentinel() = runTest {
+        val deterministicFile = File(cwd, "session.jsonl")
+        val initialCache = RemoteSessionCache.openOrCreate(deterministicFile, cwd)
+        assertEquals("", initialCache.remoteProviderId.orEmpty())
+        val initialSessionId = initialCache.sessionId
+        initialCache.close()
+
+        val transport = FakeRemoteTransport()
+        val eng = engine(transport, backgroundScope)
+        val handle = eng.create(deterministicFile.absolutePath, ModelConfig()) as RemoteSessionHandle
+        assertEquals(initialSessionId, handle.sessionId)
+        assertEquals("", handle.model.provider)
+        assertEquals("", handle.model.id)
+        assertEquals("off", handle.thinkingLevel)
+
+        // Updating model before first message persists across mirror reopen
+        RemoteSessionRegistry.updateRemoteModel(
+            sessionId = handle.sessionId,
+            providerId = "anthropic",
+            modelId = "claude-sonnet-4",
+            thinkingLevel = io.github.sadami3066.sora.runtime.ThinkingLevel.MEDIUM,
+        )
+        runCurrent()
+        assertEquals("anthropic", handle.model.provider)
+        assertEquals("claude-sonnet-4", handle.model.id)
+        assertEquals("medium", handle.thinkingLevel)
+
+        // Settled event updates real model, thinkingLevel, and usage
+        val job = launch { handle.prompt("hi") }
+        runCurrent()
+        val call = transport.calls.last()
+        transport.emit(
+            call.routeId,
+            0,
+            buildJsonObject {
+                put("type", "agent_settled")
+                put(
+                    "model",
+                    buildJsonObject {
+                        put("provider", "openai")
+                        put("id", "gpt-5")
+                        put("name", "GPT-5")
+                    },
+                )
+                put("thinkingLevel", "high")
+                put(
+                    "usage",
+                    buildJsonObject {
+                        put("contextTokens", 1234)
+                        put("contextWindow", 100000)
+                        put("inputTokens", 800)
+                        put("outputTokens", 434)
+                        put("cacheReadTokens", 0)
+                        put("cacheWriteTokens", 0)
+                        put("cost", 0.05)
+                    },
+                )
+            },
+        )
+        runCurrent()
+        assertTrue(job.isCompleted)
+        assertEquals("openai", handle.model.provider)
+        assertEquals("gpt-5", handle.model.id)
+        assertEquals("high", handle.thinkingLevel)
+        assertEquals(1234L, handle.usage()?.contextTokens)
+        handle.close()
+
+        val reopened = RemoteSessionCache.openOrCreate(deterministicFile, cwd)
+        try {
+            assertEquals(initialSessionId, reopened.sessionId)
+            assertEquals("openai", reopened.remoteProviderId)
+            assertEquals("gpt-5", reopened.remoteModelId)
+            assertEquals("high", reopened.remoteThinkingLevel)
+        } finally {
+            reopened.close()
+        }
+    }
+
     private fun engine(transport: FakeRemoteTransport, scope: CoroutineScope): RemoteSessionEngine =
         RemoteSessionEngine(cwd, agentDir, target(transport), transport, scope)
 

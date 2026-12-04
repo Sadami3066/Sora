@@ -192,6 +192,9 @@ export function ChatWorkspace({
     return providers;
   }, [activeBot, providers, remoteProvidersByBot]);
 
+  const remoteModelStateByBot = useBotStore((s) => s.remoteModelStateByBot);
+  const remoteModelState = activeBot?.isRemote ? remoteModelStateByBot[activeBot.id] : undefined;
+
   const hasConfiguredEffectiveProvider = useMemo(
     () => effectiveProviders.some((p) => p.configured),
     [effectiveProviders],
@@ -199,27 +202,41 @@ export function ChatWorkspace({
 
   const currentModel = useMemo(() => {
     if (!hasConfiguredEffectiveProvider) return "";
-    if (transcript?.model) {
-      const pid = transcript.model.split("/")[0];
-      if (effectiveProviders.some((p) => p.id === pid && p.configured)) return transcript.model;
+    const sanitize = (candidate?: string | null): string | null => {
+      const clean = candidate?.trim();
+      if (!clean || !clean.includes("/")) return null;
+      const pid = clean.split("/")[0];
+      if (!pid || pid.toLowerCase() === "remote") return null;
+      if (effectiveProviders.some((p) => p.id === pid && p.configured)) return clean;
+      return null;
+    };
+    const fromTranscript = sanitize(transcript?.model);
+    if (fromTranscript) return fromTranscript;
+    if (activeBot?.isRemote && remoteModelState?.currentProviderId && remoteModelState?.currentModelId) {
+      const fromRemoteState = sanitize(
+        `${remoteModelState.currentProviderId}/${remoteModelState.currentModelId}`,
+      );
+      if (fromRemoteState) return fromRemoteState;
     }
-    if (activeBot?.defaultModel) {
-      const pid = activeBot.defaultModel.split("/")[0];
-      if (effectiveProviders.some((p) => p.id === pid && p.configured)) {
-        return activeBot.defaultModel;
-      }
-    }
+    const fromDefault = sanitize(activeBot?.defaultModel);
+    if (fromDefault) return fromDefault;
     if (hostSettings && !activeBot?.isRemote) {
-      const pid = hostSettings.defaultProvider;
-      if (effectiveProviders.some((p) => p.id === pid && p.configured)) {
-        return `${hostSettings.defaultProvider}/${hostSettings.defaultModel}`;
-      }
+      const fromHost = sanitize(`${hostSettings.defaultProvider}/${hostSettings.defaultModel}`);
+      if (fromHost) return fromHost;
     }
     return "";
-  }, [activeBot, effectiveProviders, hasConfiguredEffectiveProvider, hostSettings, transcript?.model]);
+  }, [
+    activeBot,
+    effectiveProviders,
+    hasConfiguredEffectiveProvider,
+    hostSettings,
+    remoteModelState,
+    transcript?.model,
+  ]);
 
   const currentThinking = normalizeThinkingLevel(
     transcript?.thinking ??
+      (activeBot?.isRemote ? remoteModelState?.currentThinkingLevel : undefined) ??
       activeBot?.defaultThinkingLevel ??
       (activeBot?.isRemote ? "off" : hostSettings?.defaultThinkingLevel),
   );
@@ -302,7 +319,7 @@ export function ChatWorkspace({
   const userNickname = hostSettings?.userNickname?.trim() || "";
   const isHeroEmpty =
     !viewingArchive &&
-    !isLoadingSession &&
+    !(isLoadingSession && !transcript) &&
     !sessionLoadError &&
     turns.length === 0 &&
     !hasLiveRun &&
@@ -379,6 +396,13 @@ export function ChatWorkspace({
       slashCommands={commandsByBot[activeBot.id] ?? []}
       currentModel={currentModel}
       currentThinking={currentThinking}
+      modelsLoading={remoteModelState?.loading}
+      modelsError={remoteModelState?.error}
+      onRetryLoadModels={
+        activeBot.isRemote && client
+          ? () => void loadRemoteBotModels(client, activeBot.id, activeSessionId || undefined)
+          : undefined
+      }
       isRemote={Boolean(activeBot.isRemote)}
       remoteOffline={remoteOffline}
       isBusy={isBusy}
@@ -730,12 +754,9 @@ export function ChatWorkspace({
           {composerElement("docked")}
         </>
       ) : !transcript && isLoadingSession ? (
-        <>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <ChatLoadingSkeleton />
-          </div>
-          {composerElement("docked")}
-        </>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <ChatLoadingSkeleton />
+        </div>
       ) : (
         <>
           <MessageList
@@ -747,7 +768,11 @@ export function ChatWorkspace({
             compactProcess={hostSettings?.processDetail === "compact"}
             dark={dark}
             canRetry={!remoteOffline}
-            canRewind={!activeBot.isRemote && Boolean(activeSessionId)}
+            canRewind={
+              Boolean(activeSessionId) &&
+              (!activeBot.isRemote ||
+                (Boolean(activeBot.online) && Boolean(activeBot.capabilities?.includes("bot-manage"))))
+            }
             hasMoreEarlier={Boolean(transcript?.hasMore)}
             earlierCount={
               transcript?.nextBefore ??

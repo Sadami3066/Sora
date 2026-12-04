@@ -741,7 +741,7 @@ class UnifiedSuperRuntime(
                     epoch = superHost.epoch,
                     hostOnline = liveState == RelayLiveState.Online,
                     lastSyncedAt = superHost.snapshotUpdatedAt ?: _hostStatus.value.lastSyncedAt,
-                    notice = "正在同步 Orch 状态快照…",
+                    notice = "正在同步 Sora 状态快照…",
                 )
                 return@withLock fallbackNotice
             }

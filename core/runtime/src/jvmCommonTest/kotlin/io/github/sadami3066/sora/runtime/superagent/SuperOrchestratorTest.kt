@@ -462,16 +462,15 @@ class SuperOrchestratorTest {
                 targetBotId = SuperRuntime.SORA_TIMER_TARGET,
             ),
         )
-        source.saveSuperTimer(
-            id = null,
-            request = SuperTimerSaveRequest(
+        timerService.create(
+            io.github.sadami3066.sora.runtime.NewTimer(
                 name = "Bot Clean",
                 prompt = "Cleanup",
-                triggerType = "daily",
-                time = "10:00",
+                trigger = io.github.sadami3066.sora.runtime.TimerTrigger.Daily(java.time.LocalTime.of(10, 0)),
                 targetBotId = "home",
             ),
         )
+        assertEquals(listOf("Standup"), source.listSuperTimers().map { it.name })
         source.setBotEnabledInSuper("bot:dev-a:home", false)
 
         val snapshot = source.pauseAndExportForHandover("dev-a", "Phone", epoch = 2L, abortIfBusy = false)

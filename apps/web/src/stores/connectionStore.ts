@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { HostClient } from "../api/hostClient";
+import { normalizeThinkingLevel } from "../api/mappers";
 import type { HostSseEvent } from "../api/types";
 import { translate } from "../i18n";
 import {
@@ -200,11 +201,26 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
 
   if (ev.type === "settings_changed") {
     void settingsStore.refreshSettingsData(client);
-    if (ev.status === "reload") {
+    if (ev.status === "reload" || ev.status === "settings") {
       const activeBotId = useSessionStore.getState().activeBotId;
       if (activeBotId) {
-        void botStore.loadBotCommands(client, activeBotId);
+        if (ev.status === "reload") {
+          void botStore.loadBotCommands(client, activeBotId);
+        }
+        const activeBot = botStore.bots.find((b) => b.id === activeBotId);
+        const sessionState = useSessionStore.getState();
+        const activeSessionId = sessionState.sessionIdByBot[activeBotId] ?? "";
+        const isStreaming = Boolean(
+          sessionState.busyByBot[activeBotId] ||
+            (activeSessionId && streamStore.activeBySession[activeSessionId]?.streaming),
+        );
+        if (activeBot && !activeBot.isRemote && !isStreaming) {
+          void sessionState.loadBotSession(client, activeBotId, locale);
+        }
       }
+      const superStore = useSuperStore.getState();
+      void superStore.refreshSuperModels(client);
+      void superStore.refreshState(client);
     }
     return;
   }
@@ -325,6 +341,46 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
       baseType === "session_updated"
     ) {
       useSuperStore.getState().scheduleRefreshState(client);
+    }
+    return;
+  }
+
+  if (ev.type === "sync:capabilities_changed") {
+    void botStore.refreshBots(client).then((bots) => {
+      sessionStore.syncBots(bots, locale, client);
+    });
+    return;
+  }
+
+  if (ev.type === "sync:model_changed") {
+    const targetBotId = ev.botId;
+    if (targetBotId) {
+      botStore.setRemoteModelSelection(targetBotId, ev.providerId, ev.modelId, ev.thinkingLevel);
+      const validModel =
+        ev.providerId &&
+        ev.modelId &&
+        ev.providerId.toLowerCase() !== "remote" &&
+        ev.modelId.toLowerCase() !== "remote"
+          ? `${ev.providerId}/${ev.modelId}`
+          : undefined;
+      useSessionStore.setState((s) => {
+        const cur = s.transcriptByBot[targetBotId];
+        if (!cur) return s;
+        return {
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [targetBotId]: {
+              ...cur,
+              model: validModel ?? cur.model,
+              thinking: ev.thinkingLevel ? normalizeThinkingLevel(ev.thinkingLevel) : cur.thinking,
+            },
+          },
+        };
+      });
+      if (targetBotId === useSessionStore.getState().activeBotId) {
+        const sid = ev.sessionId ?? useSessionStore.getState().sessionIdByBot[targetBotId];
+        void botStore.loadRemoteBotModels(client, targetBotId, sid || undefined);
+      }
     }
     return;
   }

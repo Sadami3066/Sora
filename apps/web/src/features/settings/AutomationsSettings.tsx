@@ -26,14 +26,18 @@ import { BrandIcon } from "../shared/BrandAssets";
 import { formatTimerSchedule, validateTimerDraft, weekdayLabel } from "./timerSchedule";
 
 const SUPER_ROUTER_TARGET = "super:router";
+const SORA_TARGET = "sora";
 
 function isSuperTarget(targetBotId?: string | null): boolean {
   const clean = (targetBotId ?? "").trim().toLowerCase();
-  return clean === SUPER_ROUTER_TARGET || clean === "sora";
+  return clean === SUPER_ROUTER_TARGET || clean === SORA_TARGET || clean === "super";
+}
+
+function canonicalBotRef(deviceId: string, botId: string): string {
+  return `bot:${deviceId}:${botId}`;
 }
 
 export function AutomationsSettings({
-  scope = "pi",
   onOpenBot,
   onOpenSuperMain,
 }: {
@@ -44,10 +48,13 @@ export function AutomationsSettings({
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
   const locale = useSettingsStore((s) => s.locale);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
   const bots = useBotStore((s) => s.bots);
   const refreshSuperState = useSuperStore((s) => s.refreshState);
 
   const [timers, setTimers] = useState<HostTimerDto[]>([]);
+  const [filterScope, setFilterScope] = useState<"all" | "sora" | "bots">("all");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,9 +74,29 @@ export function AutomationsSettings({
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HostTimerDto | null>(null);
 
-  const isSuperScope = scope === "super";
-  const localBots = useMemo(() => bots.filter((b) => !b.isRemote), [bots]);
-  const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
+  const deviceById = useMemo(
+    () => new Map(relayDevices.map((d) => [d.deviceId, d])),
+    [relayDevices],
+  );
+  const findMatchedBot = useCallback(
+    (timer: Pick<HostTimerDto, "targetBotId" | "deviceId" | "targetBotRef">) => {
+      const targetId = (timer.targetBotId ?? "").trim();
+      const targetRef = (timer.targetBotRef ?? "").trim();
+      return (
+        bots.find((b) => {
+          const remoteId = b.remoteBotId ?? b.id;
+          if (targetRef && b.deviceId && canonicalBotRef(b.deviceId, remoteId) === targetRef) {
+            return true;
+          }
+          if (timer.deviceId && b.deviceId) {
+            return b.deviceId === timer.deviceId && remoteId === targetId;
+          }
+          return !b.isRemote && b.id === targetId;
+        }) ?? null
+      );
+    },
+    [bots],
+  );
 
   const loadTimers = useCallback(async () => {
     if (!client) return;
@@ -77,50 +104,84 @@ export function AutomationsSettings({
     setError(null);
     try {
       const [timerList] = await Promise.all([
-        client.listTimers(scope),
-        isSuperScope ? refreshSuperState(client) : Promise.resolve(),
+        client.listTimers(),
+        refreshSuperState(client),
       ]);
-      const scoped = timerList.filter((item) =>
-        isSuperScope ? isSuperTarget(item.targetBotId) : !isSuperTarget(item.targetBotId),
-      );
-      setTimers(scoped);
+      setTimers(timerList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load timers");
     } finally {
       setLoading(false);
     }
-  }, [client, isSuperScope, refreshSuperState, scope]);
+  }, [client, refreshSuperState]);
 
   useEffect(() => {
     void loadTimers();
   }, [loadTimers]);
 
   const targetOptions = useMemo(() => {
-    if (isSuperScope) {
-      return [{ value: SUPER_ROUTER_TARGET, label: t("auto.targetSuperMain") }];
+    const editingTarget = editingTimer
+      ? isSuperTarget(editingTimer.targetBotId)
+        ? SORA_TARGET
+        : editingTimer.targetBotRef ||
+          (editingTimer.deviceId
+            ? canonicalBotRef(editingTimer.deviceId, editingTimer.targetBotId)
+            : editingTimer.targetBotId)
+      : null;
+
+    const localDeviceLabel = relayStatus?.deviceName?.trim() || t("auto.thisDevice");
+    const opts: Array<{ value: string; label: string; disabled?: boolean }> = [
+      { value: SORA_TARGET, label: t("auto.targetSuperMain") },
+    ];
+
+    for (const bot of bots) {
+      const remoteBotId = bot.remoteBotId ?? bot.id;
+      const value = bot.deviceId ? canonicalBotRef(bot.deviceId, remoteBotId) : bot.id;
+      const dev = bot.deviceId ? deviceById.get(bot.deviceId) : undefined;
+      const devLabel = bot.deviceName?.trim() || dev?.name || localDeviceLabel;
+      const isRemote = Boolean(bot.isRemote);
+      const isOnline = !isRemote || (bot.online !== false && dev?.online !== false);
+      const caps = bot.capabilities ?? dev?.capabilities ?? [];
+      const supportsTimers = !isRemote || caps.includes("bot-timers");
+      const suffix = !isOnline
+        ? t("auto.targetOfflineSuffix")
+        : !supportsTimers
+          ? t("auto.targetUpgradeSuffix")
+          : "";
+      const isCurrentEditingTarget = editingTarget === value;
+      opts.push({
+        value,
+        label: `${bot.name} · ${devLabel}${suffix}`,
+        disabled: !isCurrentEditingTarget && (!isOnline || !supportsTimers),
+      });
     }
-    const opts = localBots.map((b) => ({
-      value: b.id,
-      label: b.name,
-    }));
-    if (editingTimer?.targetBotId && !opts.some((o) => o.value === editingTimer.targetBotId)) {
-      opts.unshift({
-        value: editingTimer.targetBotId,
-        label: botNameById.get(editingTimer.targetBotId) ?? editingTimer.targetBotId,
+
+    if (editingTarget && !opts.some((o) => o.value === editingTarget)) {
+      const matched = editingTimer ? findMatchedBot(editingTimer) : null;
+      const fallbackName = matched?.name ?? editingTimer?.targetBotId ?? editingTarget;
+      const fallbackDev = editingTimer?.deviceName?.trim();
+      opts.push({
+        value: editingTarget,
+        label: fallbackDev ? `${fallbackName} · ${fallbackDev}` : fallbackName,
       });
     }
     return opts;
-  }, [botNameById, editingTimer?.targetBotId, isSuperScope, localBots, t]);
+  }, [bots, deviceById, editingTimer, findMatchedBot, relayStatus?.deviceName, t]);
 
   const resolveTimerTargetLabel = useCallback(
     (timer: HostTimerDto): string | null => {
       if (!timer.targetBotId) return null;
       if (isSuperTarget(timer.targetBotId)) {
-        return t("auto.targetSuperMain");
+        return timer.deviceName
+          ? `${t("auto.targetSuperMain")} · ${timer.deviceName}`
+          : t("auto.targetSuperMain");
       }
-      return botNameById.get(timer.targetBotId) ?? timer.targetBotId;
+      const matched = findMatchedBot(timer);
+      const botLabel = matched?.name ?? timer.targetBotId;
+      const deviceLabel = timer.deviceName?.trim() || matched?.deviceName?.trim();
+      return deviceLabel ? `${botLabel} · ${deviceLabel}` : botLabel;
     },
-    [botNameById, t],
+    [findMatchedBot, t],
   );
 
   const formatTimerError = (code: string): string => {
@@ -142,9 +203,17 @@ export function AutomationsSettings({
     setCronExpression(existing?.cronExpression || "0 9 * * 1-5");
     setEnabledDraft(existing ? existing.enabled : true);
     if (existing?.targetBotId) {
-      setTargetValue(existing.targetBotId);
+      if (isSuperTarget(existing.targetBotId)) {
+        setTargetValue(SORA_TARGET);
+      } else if (existing.targetBotRef) {
+        setTargetValue(existing.targetBotRef);
+      } else if (existing.deviceId) {
+        setTargetValue(canonicalBotRef(existing.deviceId, existing.targetBotId));
+      } else {
+        setTargetValue(existing.targetBotId);
+      }
     } else {
-      setTargetValue(targetOptions[0]?.value ?? (isSuperScope ? SUPER_ROUTER_TARGET : "home"));
+      setTargetValue(targetOptions[0]?.value ?? SORA_TARGET);
     }
     setFormError(null);
     setEditorOpen(true);
@@ -157,9 +226,7 @@ export function AutomationsSettings({
       name.trim() ||
       (trimmedPrompt ? trimmedPrompt.replace(/\s+/g, " ").slice(0, 28) : "");
 
-    const resolvedTarget =
-      targetValue.trim() ||
-      (isSuperScope ? SUPER_ROUTER_TARGET : localBots[0]?.id ?? "home");
+    const resolvedTarget = targetValue.trim() || targetOptions[0]?.value || SORA_TARGET;
 
     const payload: HostSaveTimerRequest = {
       name: trimmedName,
@@ -190,7 +257,7 @@ export function AutomationsSettings({
     setFormError(null);
     try {
       if (editingTimer) {
-        await client.updateTimer(editingTimer.id, payload);
+        await client.updateTimer(editingTimer.id, payload, editingTimer.deviceId);
       } else {
         await client.createTimer(payload);
       }
@@ -209,13 +276,16 @@ export function AutomationsSettings({
       onOpenSuperMain?.();
       return;
     }
-    onOpenBot?.(timer.targetBotId);
+    const matched = findMatchedBot(timer);
+    onOpenBot?.(matched?.id ?? timer.targetBotId);
   };
 
   const filteredTimers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return timers;
     return timers.filter((timer) => {
+      if (filterScope === "sora" && !isSuperTarget(timer.targetBotId)) return false;
+      if (filterScope === "bots" && isSuperTarget(timer.targetBotId)) return false;
+      if (!q) return true;
       const targetLabel = (resolveTimerTargetLabel(timer) ?? "").toLowerCase();
       return (
         timer.name.toLowerCase().includes(q) ||
@@ -223,7 +293,7 @@ export function AutomationsSettings({
         targetLabel.includes(q)
       );
     });
-  }, [query, resolveTimerTargetLabel, timers]);
+  }, [filterScope, query, resolveTimerTargetLabel, timers]);
 
   const activeTimers = useMemo(
     () =>
@@ -241,7 +311,7 @@ export function AutomationsSettings({
   const renderTimerCard = (timer: HostTimerDto) => {
     const targetLabel = resolveTimerTargetLabel(timer);
     return (
-      <Card key={timer.id} className={`space-y-2 p-4 transition-opacity ${timer.enabled ? "" : "opacity-65"}`}>
+      <Card key={`${timer.deviceId ?? "local"}:${timer.id}`} className={`space-y-2 p-4 transition-opacity ${timer.enabled ? "" : "opacity-65"}`}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -284,7 +354,7 @@ export function AutomationsSettings({
               if (!client) return;
               setBusy(true);
               void client
-                .toggleTimer(timer.id, checked)
+                .toggleTimer(timer.id, checked, timer.deviceId)
                 .then(() => loadTimers())
                 .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
                 .finally(() => setBusy(false));
@@ -307,7 +377,7 @@ export function AutomationsSettings({
               if (!client) return;
               setBusy(true);
               void client
-                .runTimerNow(timer.id)
+                .runTimerNow(timer.id, timer.deviceId)
                 .then(() => loadTimers())
                 .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
                 .finally(() => setBusy(false));
@@ -350,6 +420,37 @@ export function AutomationsSettings({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="inline-flex rounded-[7px] p-0.5"
+          style={{
+            background: "var(--pi-chrome)",
+            border: "1px solid var(--pi-canvas-border)",
+          }}
+        >
+          {(["all", "sora", "bots"] as const).map((item) => {
+            const active = filterScope === item;
+            const label =
+              item === "all"
+                ? t("auto.filterAll")
+                : item === "sora"
+                  ? t("auto.filterSora")
+                  : t("auto.filterBots");
+            return (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setFilterScope(item)}
+                className="rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors"
+                style={{
+                  background: active ? "var(--pi-canvas)" : "transparent",
+                  color: active ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="relative min-w-[200px] flex-1">
           <BrandIcon
             name="action/search"
@@ -386,7 +487,7 @@ export function AutomationsSettings({
         <EmptyState
           icon={<IconClock size={20} stroke={1.65} />}
           title={t("auto.emptyTimers")}
-          description={isSuperScope ? t("auto.superEmptyDesc") : undefined}
+          description={t("auto.superEmptyDesc")}
           action={
             <Button variant="secondary" size="sm" onClick={() => openEditor()}>
               <BrandIcon name="action/add" size={14} />
@@ -560,10 +661,11 @@ export function AutomationsSettings({
         onConfirm={() => {
           if (!client || !deleteTarget) return;
           const targetId = deleteTarget.id;
+          const targetDeviceId = deleteTarget.deviceId;
           setDeleteTarget(null);
           setBusy(true);
           void client
-            .deleteTimer(targetId)
+            .deleteTimer(targetId, targetDeviceId)
             .then(() => loadTimers())
             .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
             .finally(() => setBusy(false));

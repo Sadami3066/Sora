@@ -40,6 +40,7 @@ import io.github.sadami3066.sora.runtime.memory.MemoryStore
 import io.github.sadami3066.sora.runtime.memory.memoryTools
 import io.github.sadami3066.sora.runtime.miniappLookup
 import io.github.sadami3066.sora.runtime.presentTool
+import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.runtime.runtimeValue
 import io.github.sadami3066.sora.runtime.text
 import io.github.sadami3066.sora.runtime.thinkingLevelOf
@@ -126,6 +127,7 @@ class SuperThreadEngine(
     private val multiDeviceModeProvider: () -> Boolean = { false },
     private val hostDeviceNameProvider: () -> String = { localDeviceLabel },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val configuredProviderIds: (() -> Set<String>)? = null,
 ) {
     val questionCenter = QuestionCenter()
     val routerDir: File = File(superDir, "router")
@@ -257,6 +259,7 @@ class SuperThreadEngine(
         ensureLoaded()
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             steer(cleanText, images, caller)
             return
@@ -315,6 +318,7 @@ class SuperThreadEngine(
         ensureLoaded()
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             withContext(ioDispatcher) {
                 currentHandle.prompt(cleanText, null, QueueBehavior.FollowUp)
@@ -343,6 +347,7 @@ class SuperThreadEngine(
         val displayBody = cleanPrompt.removePrefix(bodyPrefix).trim().ifEmpty { cleanPrompt }
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             appendLiveUserMessage(displayBody, reminderTitle = title)
             publishMessagesState()
@@ -525,7 +530,7 @@ class SuperThreadEngine(
     suspend fun importSnapshot(
         export: SuperRouterExport,
         archiveExistingLocal: Boolean,
-        configuredProviderIds: Set<String> = emptySet(),
+        configuredProviderIds: Set<String>? = null,
     ): String? {
         return loadMutex.withLock {
             val (jobToWait, currentHandle) = mutex.withLock {
@@ -596,7 +601,7 @@ class SuperThreadEngine(
 
                 val pref = export.modelPreference
                 if (pref != null) {
-                    val providerAvailable = configuredProviderIds.isEmpty() || pref.providerId in configuredProviderIds
+                    val providerAvailable = configuredProviderIds == null || pref.providerId in configuredProviderIds
                     val sdkModel = providers.sdkModel(pref.providerId, pref.modelId)
                     if (providerAvailable && sdkModel != null) {
                         writeModelOverride(pref)
@@ -666,11 +671,25 @@ class SuperThreadEngine(
         _dirty.tryEmit(Unit)
     }
 
+    private suspend fun ensureConfiguredHandleModel(currentHandle: SessionHandle) {
+        val configured = configuredProviderIds?.invoke()
+        if (configured != null && configured.isNotEmpty() && currentHandle.model.provider !in configured) {
+            syncDefaultModel(initialModelConfig())
+        }
+    }
+
     suspend fun syncDefaultModel(config: ModelConfig) {
         loadMutex.withLock {
-            val hasOverride = withContext(ioDispatcher) { readModelOverride() != null }
-            if (hasOverride) return
-            val resolved = providers.resolveConfig(config)
+            val configured = configuredProviderIds?.invoke()
+            val rawOverride = withContext(ioDispatcher) { readModelOverride() }
+            val validOverride = rawOverride?.takeIf {
+                configured == null || configured.isEmpty() || it.providerId in configured
+            }
+            if (validOverride != null) return
+            if (rawOverride != null) {
+                withContext(ioDispatcher) { modelOverrideFile.delete() }
+            }
+            val resolved = resolveConfiguredModel(config)
             val sdkModel = providers.sdkModel(resolved.providerId, resolved.modelId) ?: return
             val currentHandle = mutex.withLock {
                 if (activeTurnJob?.isActive == true) null else handle
@@ -686,6 +705,28 @@ class SuperThreadEngine(
             }
             syncModelState(currentHandle)
         }
+    }
+
+    private fun resolveConfiguredModel(preferred: ModelConfig): ModelConfig {
+        val resolvedPreferred = providers.resolveConfig(preferred)
+        val configured = configuredProviderIds?.invoke()
+        if (configured == null || configured.isEmpty()) return resolvedPreferred
+        if (resolvedPreferred.providerId in configured &&
+            providers.sdkModel(resolvedPreferred.providerId, resolvedPreferred.modelId) != null
+        ) {
+            return resolvedPreferred
+        }
+        val fallbackSummary = providers.summaries.firstOrNull { summary ->
+            summary.id in configured && providers.models(summary.id).isNotEmpty()
+        } ?: return resolvedPreferred
+        val fallbackOption = providers.models(fallbackSummary.id).firstOrNull() ?: return resolvedPreferred
+        return providers.resolveConfig(
+            ModelConfig(
+                providerId = fallbackSummary.id,
+                modelId = fallbackOption.id,
+                thinkingLevel = fallbackOption.thinkingLevels.resolveThinkingLevel(ThinkingLevel.OFF),
+            ),
+        )
     }
 
     suspend fun answerQuestion(requestId: String, answers: List<QuestionAnswer>) {
@@ -705,8 +746,15 @@ class SuperThreadEngine(
             routerDir.mkdirs()
             workspaceDir.mkdirs()
             archiveDir.mkdirs()
-            val override = readModelOverride()
-            val fallbackConfig = override ?: initialModelConfig()
+            val rawOverride = readModelOverride()
+            val configured = configuredProviderIds?.invoke()
+            val override = rawOverride?.takeIf {
+                configured == null || configured.isEmpty() || it.providerId in configured
+            }
+            if (rawOverride != null && override == null) {
+                modelOverrideFile.delete()
+            }
+            val fallbackConfig = override ?: resolveConfiguredModel(initialModelConfig())
             val hasOverride = override != null
             val session = sessionFactory.open(
                 workspaceDir = workspaceDir,
@@ -719,7 +767,7 @@ class SuperThreadEngine(
             if (!hasOverride &&
                 (session.model.provider != fallbackConfig.providerId || session.model.id != fallbackConfig.modelId)
             ) {
-                val resolved = providers.resolveConfig(fallbackConfig)
+                val resolved = resolveConfiguredModel(fallbackConfig)
                 val sdkModel = providers.sdkModel(resolved.providerId, resolved.modelId)
                 if (sdkModel != null) {
                     session.setModel(sdkModel, resolved.thinkingLevel.runtimeValue())
