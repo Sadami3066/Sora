@@ -303,18 +303,15 @@ export function BotCapabilitiesPanel({
           border: "0.5px solid var(--pi-hairline)",
         }}
       >
-        <div className="flex items-start gap-2.5">
-          <div
-            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
-            style={{ background: "var(--pi-accent-soft)", color: "var(--pi-accent)" }}
-          >
-            <IconBrain size={15} stroke={1.8} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-              {t("bot.memorySection")}
-            </h3>
-          </div>
+        <div className="flex items-center gap-2">
+          <IconBrain
+            size={16}
+            stroke={1.7}
+            style={{ color: "var(--pi-ink-secondary)" }}
+          />
+          <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+            {t("bot.memorySection")}
+          </h3>
         </div>
 
         <div
@@ -396,33 +393,26 @@ export function BotCapabilitiesPanel({
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
-              style={{ background: "var(--pi-accent-soft)", color: "var(--pi-accent)" }}
-            >
-              <IconSparkles size={15} stroke={1.8} />
-            </div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-                {t("bot.capabilitiesSection")}
-              </h3>
-              {totalCapabilities > 0 && (
-                <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{
-                    background: "var(--pi-paper)",
-                    color: "var(--pi-ink-secondary)",
-                    border: "0.5px solid var(--pi-hairline)",
-                  }}
-                >
-                  {t("bot.capabilitiesRatio", {
-                    enabled: enabledCapabilities,
-                    total: totalCapabilities,
-                  })}
-                </span>
-              )}
-            </div>
+          <div className="flex items-center gap-2">
+            <IconSparkles
+              size={16}
+              stroke={1.7}
+              style={{ color: "var(--pi-ink-secondary)" }}
+            />
+            <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+              {t("bot.capabilitiesSection")}
+            </h3>
+            {totalCapabilities > 0 && (
+              <span
+                className="text-[12px]"
+                style={{ color: "var(--pi-ink-tertiary)" }}
+              >
+                {t("bot.capabilitiesRatio", {
+                  enabled: enabledCapabilities,
+                  total: totalCapabilities,
+                })}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -668,13 +658,12 @@ export function BotCapabilitiesPanel({
             border: "0.5px solid var(--pi-hairline)",
           }}
         >
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
-              style={{ background: "var(--pi-accent-soft)", color: "var(--pi-accent)" }}
-            >
-              <IconTool size={15} stroke={1.8} />
-            </div>
+          <div className="flex items-center gap-2">
+            <IconTool
+              size={16}
+              stroke={1.7}
+              style={{ color: "var(--pi-ink-secondary)" }}
+            />
             <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
               {t("bot.toolsSection")}
             </h3>

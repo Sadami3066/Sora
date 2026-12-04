@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="group_section_title">Group</string>
-    <string name="group_create">新建 Group</string>
+    <string name="group_section_title">群组</string>
+    <string name="group_create">新建群组</string>
     <string name="group_create_bot">新建 Bot</string>
-    <string name="group_name">Group 名称</string>
+    <string name="group_name">群组名称</string>
     <string name="group_name_placeholder">例如：核心后端重构</string>
-    <string name="group_name_required">请输入 Group 名称</string>
-    <string name="group_brief">项目事宜</string>
-    <string name="group_brief_placeholder">可选：项目目标、约定或注意事项</string>
+    <string name="group_name_required">请输入群组名称</string>
+    <string name="group_brief">项目说明</string>
+    <string name="group_brief_placeholder">目标、约定或上下文（可选）</string>
     <string name="group_working_dir">工作目录</string>
     <string name="group_working_dir_none">默认目录</string>
     <string name="group_working_dir_path_placeholder">目录绝对路径</string>
@@ -21,8 +21,8 @@
     <string name="group_composer_placeholder">发送给全组，或输入 @ 指定成员…</string>
     <string name="group_broadcast_tag">群发</string>
     <string name="group_load_earlier">加载更早消息</string>
-    <string name="group_settings">Group 设置</string>
-    <string name="group_disband">解散 Group</string>
+    <string name="group_settings">群组设置</string>
+    <string name="group_disband">解散群组</string>
     <string name="group_disband_confirm">确认解散「%1$s」？成员 Bot 及其对话记录不会被删除。</string>
     <string name="group_back_to_group">返回 %1$s</string>
     <string name="group_status_queued">排队中</string>
@@ -33,7 +33,7 @@
     <string name="group_retry">重试</string>
     <string name="group_send">发送</string>
     <string name="group_attach_image">添加图片</string>
-    <string name="group_not_found">Group 不存在</string>
+    <string name="group_not_found">群组不存在</string>
     <string name="group_save">保存</string>
     <string name="group_cancel">取消</string>
     <string name="group_back">返回</string>

@@ -2,7 +2,7 @@
 <resources>
     <string name="super_mode_switch_to_super">Switch to Sora mode</string>
     <string name="super_mode_switch_to_normal">Switch to Bot mode</string>
-    <string name="super_drawer_team">Team</string>
+    <string name="super_drawer_team">Assistants</string>
     <string name="super_drawer_team_enabled_count">%1$d</string>
     <string name="super_drawer_workers_active">Active</string>
     <string name="super_drawer_workers_saved">Saved</string>
@@ -16,7 +16,7 @@
     <string name="super_worker_status_idle">Idle</string>
     <string name="super_worker_status_reconnecting">Reconnecting</string>
     <string name="super_worker_status_failed">Failed</string>
-    <string name="super_chat_menu_team">Team</string>
+    <string name="super_chat_menu_team">Assistants</string>
     <string name="super_chat_menu_archive">Archive &amp; reset</string>
     <string name="super_chat_archive_title">Archive and reset chat</string>
     <string name="super_chat_archive_body">Your current conversation will be archived and replaced with a fresh thread.</string>
@@ -52,7 +52,7 @@
         <item>Rules rewritten.</item>
     </string-array>
     <string-array name="super_starter_prompts">
-        <item>Dispatch the team in parallel and bring me one brief: </item>
+        <item>Dispatch assistants in parallel and bring me one brief: </item>
         <item>Design and build an interactive miniapp for: </item>
         <item>Deep-research this topic and compile an actionable brief: </item>
         <item>Break this ambitious goal into an execution roadmap: </item>
@@ -63,8 +63,8 @@
         <item>Synthesize these scattered inputs into a clean doc: </item>
         <item>Track this on a schedule and alert me on shifts: </item>
     </string-array>
-    <string name="super_chat_empty_team_summary">%1$d team members enabled</string>
-    <string name="super_chat_empty_team_action">Set up team</string>
+    <string name="super_chat_empty_team_summary">%1$d assistants active</string>
+    <string name="super_chat_empty_team_action">Manage assistants</string>
     <string name="super_team_idle_slots">Idle · Limit %1$d</string>
     <string name="super_settings_advanced_expand">Show advanced settings</string>
     <string name="super_settings_advanced_collapse">Hide advanced settings</string>
@@ -73,20 +73,20 @@
     <string name="super_chat_worker_approval_title">%1$s needs input</string>
     <string name="super_chat_worker_approval_dismiss">Dismiss</string>
     <string name="super_chat_worker_approval_open">Details</string>
-    <string name="super_team_title">Team</string>
+    <string name="super_team_title">Assistants</string>
     <string name="super_team_back">Back</string>
     <string name="super_team_refresh">Refresh</string>
     <string name="super_team_device_local">This phone</string>
     <string name="super_team_device_offline">Offline</string>
     <string name="super_team_slots">%1$d/%2$d</string>
-    <string name="super_team_unsupported">This device needs an app update to join the team</string>
+    <string name="super_team_unsupported">Update this device to connect</string>
     <string name="super_team_cap_skills">%1$d skills</string>
     <string name="super_team_cap_plugins">%1$d plugins</string>
     <string name="super_team_cap_mcp">%1$d connectors</string>
     <string name="super_team_cap_screen">Screen</string>
     <string name="super_team_cap_miniapp">Miniapps</string>
     <string name="super_team_cap_browser">Browser</string>
-    <string name="super_team_empty">No Bots available to add</string>
+    <string name="super_team_empty">No Bots available</string>
     <string name="super_worker_monitor_title">Task conversation</string>
     <string name="super_worker_monitor_delete">Remove</string>
     <string name="super_worker_monitor_missing">This entry was removed</string>
@@ -107,7 +107,7 @@
     <string name="super_settings_reset_title">Reset Sora settings</string>
     <string name="super_settings_reset_body">Restore Sora settings to defaults?</string>
     <string name="super_settings_reset_confirm">Reset</string>
-    <string name="super_settings_section_concurrency">Team capacity</string>
+    <string name="super_settings_section_concurrency">Assistant capacity</string>
     <string name="super_settings_concurrency_title">Parallel tasks</string>
     <string name="super_settings_concurrency_value">Up to %1$d</string>
     <string name="super_settings_slots_title">Saved tasks per Bot</string>
@@ -122,10 +122,10 @@
     <string name="super_settings_receipt_chars_title">Report length per task</string>
     <string name="super_settings_idle_evict_title">Idle session sleep</string>
     <string name="super_settings_idle_evict_desc">History stays saved</string>
-    <string name="super_settings_section_context">Member context</string>
-    <string name="super_settings_compaction_override_title">Custom member auto-compaction</string>
+    <string name="super_settings_section_context">Assistant context</string>
+    <string name="super_settings_compaction_override_title">Custom assistant auto-compaction</string>
     <string name="super_settings_compaction_override_desc">Uses global threshold when off</string>
-    <string name="super_settings_compaction_threshold_title">Member compaction threshold</string>
+    <string name="super_settings_compaction_threshold_title">Assistant compaction threshold</string>
     <string name="super_settings_compaction_threshold_value">At %1$d%% used</string>
     <string name="super_settings_off">Off</string>
     <string name="super_settings_never_handoff">Wait for me</string>

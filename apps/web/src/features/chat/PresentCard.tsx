@@ -195,9 +195,8 @@ export function PresentCard({
               className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
             >
               <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
+                className="flex h-6 w-6 shrink-0 items-center justify-center"
                 style={{
-                  background: isHtml || isVideo ? "var(--pi-accent-soft)" : "var(--pi-wash)",
                   color: isHtml || isVideo ? "var(--pi-accent)" : "var(--pi-ink-secondary)",
                 }}
               >

@@ -3,11 +3,11 @@
     <string name="group_section_title">Groups</string>
     <string name="group_create">New Group</string>
     <string name="group_create_bot">New Bot</string>
-    <string name="group_name">Group name</string>
+    <string name="group_name">Group Name</string>
     <string name="group_name_placeholder">e.g. Backend refactor</string>
-    <string name="group_name_required">Group name is required</string>
-    <string name="group_brief">Project brief</string>
-    <string name="group_brief_placeholder">Optional: goals, conventions, or notes</string>
+    <string name="group_name_required">Enter a group name</string>
+    <string name="group_brief">Project Notes</string>
+    <string name="group_brief_placeholder">Goals, conventions, or context (optional)</string>
     <string name="group_working_dir">Working directory</string>
     <string name="group_working_dir_none">Default folder</string>
     <string name="group_working_dir_path_placeholder">Absolute directory path</string>
@@ -21,7 +21,7 @@
     <string name="group_composer_placeholder">Message group, or type @ to mention…</string>
     <string name="group_broadcast_tag">All</string>
     <string name="group_load_earlier">Load earlier</string>
-    <string name="group_settings">Group settings</string>
+    <string name="group_settings">Group Settings</string>
     <string name="group_disband">Disband Group</string>
     <string name="group_disband_confirm">Disband \"%1$s\"? Member Bots and their chat histories will be kept.</string>
     <string name="group_back_to_group">Back to %1$s</string>

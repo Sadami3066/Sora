@@ -2,7 +2,7 @@
 <resources>
     <string name="super_mode_switch_to_super">切换到 Sora 模式</string>
     <string name="super_mode_switch_to_normal">切换到 Bot 模式</string>
-    <string name="super_drawer_team">团队</string>
+    <string name="super_drawer_team">助手名单</string>
     <string name="super_drawer_team_enabled_count">%1$d</string>
     <string name="super_drawer_workers_active">进行中</string>
     <string name="super_drawer_workers_saved">已保留</string>
@@ -16,7 +16,7 @@
     <string name="super_worker_status_idle">已完成</string>
     <string name="super_worker_status_reconnecting">等待重连</string>
     <string name="super_worker_status_failed">失败</string>
-    <string name="super_chat_menu_team">团队</string>
+    <string name="super_chat_menu_team">助手名单</string>
     <string name="super_chat_menu_archive">归档并重置</string>
     <string name="super_chat_archive_title">归档并重置对话</string>
     <string name="super_chat_archive_body">当前对话内容将归档保存，并开启一段干净的新对话。</string>
@@ -52,7 +52,7 @@
         <item>规则已重写。</item>
     </string-array>
     <string-array name="super_starter_prompts">
-        <item>拉团队分头开干，最后汇总给我：</item>
+        <item>让助手分头开干，最后汇总给我：</item>
         <item>按我的想法做一个可交互小程序：</item>
         <item>深挖这个议题，出一份可落地的研报：</item>
         <item>把这个复杂目标拆解成可执行路线：</item>
@@ -63,8 +63,8 @@
         <item>把这些零散资料整合成一份正式文档：</item>
         <item>定时追踪这条线索，关键节点叫我：</item>
     </string-array>
-    <string name="super_chat_empty_team_summary">已启用 %1$d 个团队成员</string>
-    <string name="super_chat_empty_team_action">设置团队成员</string>
+    <string name="super_chat_empty_team_summary">已接入 %1$d 个助手</string>
+    <string name="super_chat_empty_team_action">管理助手名单</string>
     <string name="super_team_idle_slots">空闲 · 上限 %1$d</string>
     <string name="super_settings_advanced_expand">展开高级设置</string>
     <string name="super_settings_advanced_collapse">收起高级设置</string>
@@ -73,20 +73,20 @@
     <string name="super_chat_worker_approval_title">%1$s 需要确认</string>
     <string name="super_chat_worker_approval_dismiss">忽略</string>
     <string name="super_chat_worker_approval_open">查看详情</string>
-    <string name="super_team_title">团队</string>
+    <string name="super_team_title">助手名单</string>
     <string name="super_team_back">返回</string>
     <string name="super_team_refresh">刷新</string>
     <string name="super_team_device_local">本机</string>
     <string name="super_team_device_offline">离线</string>
     <string name="super_team_slots">%1$d/%2$d</string>
-    <string name="super_team_unsupported">该设备版本较旧，暂不支持加入团队</string>
+    <string name="super_team_unsupported">当前设备版本暂不支持接入</string>
     <string name="super_team_cap_skills">%1$d 技能</string>
     <string name="super_team_cap_plugins">%1$d 插件</string>
     <string name="super_team_cap_mcp">%1$d 连接器</string>
     <string name="super_team_cap_screen">屏幕</string>
     <string name="super_team_cap_miniapp">小程序</string>
     <string name="super_team_cap_browser">浏览器</string>
-    <string name="super_team_empty">暂无可加入的 Bot</string>
+    <string name="super_team_empty">暂无可接入的 Bot</string>
     <string name="super_worker_monitor_title">任务对话</string>
     <string name="super_worker_monitor_delete">移除记录</string>
     <string name="super_worker_monitor_missing">该记录已移除</string>
@@ -122,10 +122,10 @@
     <string name="super_settings_receipt_chars_title">单条汇报字数上限</string>
     <string name="super_settings_idle_evict_title">空闲会话休眠</string>
     <string name="super_settings_idle_evict_desc">休眠后保留对话记录</string>
-    <string name="super_settings_section_context">成员上下文</string>
-    <string name="super_settings_compaction_override_title">单独设置成员自动压缩</string>
+    <string name="super_settings_section_context">助手上下文</string>
+    <string name="super_settings_compaction_override_title">单独设置助手自动压缩</string>
     <string name="super_settings_compaction_override_desc">关闭时跟随全局阈值</string>
-    <string name="super_settings_compaction_threshold_title">成员压缩触发阈值</string>
+    <string name="super_settings_compaction_threshold_title">助手压缩触发阈值</string>
     <string name="super_settings_compaction_threshold_value">已用 %1$d%%</string>
     <string name="super_settings_off">关闭</string>
     <string name="super_settings_never_handoff">始终等待我</string>
