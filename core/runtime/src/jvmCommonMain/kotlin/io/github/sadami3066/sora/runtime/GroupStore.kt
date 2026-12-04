@@ -208,6 +208,10 @@ class GroupStore(
         list += stored
         list.sortWith(compareBy<GroupMessage> { it.seq }.thenBy { it.createdAt }.thenBy { it.id })
         writeMessagesLocked(message.groupId, list)
+        val snippet = SessionJsonlHistoryOps.normalizePreviewText(stored.text)
+        if (snippet.isNotEmpty()) {
+            updateGroupPreviewLocked(stored.groupId, snippet, stored.createdAt)
+        }
         stored
     }
 
@@ -233,7 +237,27 @@ class GroupStore(
         }
         list[msgIdx] = msg.copy(replies = replies)
         writeMessagesLocked(reply.groupId, list)
+        if (resolved.text.isNotBlank()) {
+            val snippet = SessionJsonlHistoryOps.normalizePreviewText("${resolved.botName}: ${resolved.text}")
+            if (snippet.isNotEmpty()) {
+                updateGroupPreviewLocked(resolved.groupId, snippet, resolved.updatedAt)
+            }
+        }
         resolved
+    }
+
+    private fun updateGroupPreviewLocked(groupId: String, preview: String, ts: Long) {
+        val groups = readGroupsLocked().toMutableList()
+        val idx = groups.indexOfFirst { it.id == groupId }
+        if (idx < 0) return
+        val g = groups[idx]
+        if ((g.lastMessageAt ?: 0L) > ts) return
+        groups[idx] = g.copy(
+            lastMessagePreview = preview,
+            lastMessageAt = ts,
+            updatedAt = maxOf(g.updatedAt, ts),
+        )
+        writeGroupsLocked(groups)
     }
 
     private fun mergeMessageLocked(prev: GroupMessage, incoming: GroupMessage): GroupMessage {
@@ -345,6 +369,8 @@ class GroupStore(
             put("version", g.version)
             put("createdAt", g.createdAt)
             put("updatedAt", g.updatedAt)
+            g.lastMessagePreview?.takeIf { it.isNotBlank() }?.let { put("lastMessagePreview", it) }
+            g.lastMessageAt?.takeIf { it > 0L }?.let { put("lastMessageAt", it) }
         }
 
         fun decodeGroup(obj: JsonObject): ProjectGroup? {
@@ -368,6 +394,8 @@ class GroupStore(
                 version = obj["version"]?.jsonPrimitive?.longOrNull ?: 1L,
                 createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                 updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                lastMessagePreview = obj.str("lastMessagePreview"),
+                lastMessageAt = obj["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
             )
         }
 

@@ -1062,6 +1062,9 @@ class SoraController(
                     }
                     _relaySyncEventsBridge.tryEmit(evt)
                     _relayDevicesChangedBridge.tryEmit("sync:${evt.kind}:${evt.botId}:${evt.sessionId.orEmpty()}")
+                    if (evt.lastMessagePreview != null || evt.lastMessageAt != null) {
+                        notifyBotsChanged("remote-preview")
+                    }
                 }
             }
         }
@@ -1121,6 +1124,11 @@ class SoraController(
                     }
                     notifyBotsChanged("groups")
                 }
+            }
+        }
+        scope.launch {
+            runtimeHost.botPreviews.drop(1).collect {
+                notifyBotsChanged("preview")
             }
         }
         val initialRelayAccount = relayStore.read()

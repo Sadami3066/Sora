@@ -88,6 +88,8 @@ data class BotDto(
     val capabilities: List<String> = emptyList(),
     val groupId: String? = null,
     val groupName: String? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
 )
 
 @Serializable
@@ -1567,6 +1569,8 @@ data class ProjectGroupDto(
     val version: Long = 1L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
 )
 
 @Serializable
@@ -1691,6 +1695,8 @@ internal fun io.github.sadami3066.sora.runtime.ProjectGroup.toDto(): ProjectGrou
     version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    lastMessagePreview = lastMessagePreview,
+    lastMessageAt = lastMessageAt,
 )
 
 internal fun io.github.sadami3066.sora.runtime.GroupReplyQuestion.toDto(): GroupReplyQuestionDto = GroupReplyQuestionDto(

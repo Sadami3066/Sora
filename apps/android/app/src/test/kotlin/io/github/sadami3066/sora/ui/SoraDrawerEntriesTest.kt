@@ -33,10 +33,17 @@ class SoraDrawerEntriesTest {
     )
 
     @Test
-    fun emitsLocalWorkspacesFlatUnderHeaderWithFirstMarker() {
+    fun emitsEmptyGroupActionBeforeWorkspacesHeaderWhenNoGroups() {
         val result = buildDrawerEntries(workspaces = listOf(localHome, localCustom))
 
-        assertEquals(DrawerEntry.WorkspacesHeader, result.first())
+        assertEquals(
+            listOf(
+                DrawerEntry.GroupsHeader,
+                DrawerEntry.EmptyGroupAction,
+                DrawerEntry.WorkspacesHeader,
+            ),
+            result.take(3),
+        )
         val entries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
         assertEquals(listOf("home", "bot-1"), entries.map { it.workspace.id })
         assertEquals(listOf(true, false), entries.map { it.first })
@@ -47,7 +54,7 @@ class SoraDrawerEntriesTest {
         val remote = remoteWorkspace(online = true, botId = "ops", botName = "Ops")
         val result = buildDrawerEntries(workspaces = listOf(localCustom, remote))
 
-        assertEquals(DrawerEntry.WorkspacesHeader, result.first())
+        assertEquals(DrawerEntry.GroupsHeader, result.first())
         val entries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
         assertEquals(listOf(localCustom.id, remote.id), entries.map { it.workspace.id })
         assertEquals(listOf(true, false), entries.map { it.first })
@@ -55,19 +62,39 @@ class SoraDrawerEntriesTest {
     }
 
     @Test
-    fun ordersOnlineRemotesBeforeOfflineAndKeepsAllVisible() {
+    fun ordersPinnedOnlineAndMostRecentBotsAndFormatsTimestamps() {
         val offlinePhone = remoteWorkspace("dev-off", "Aaron Tablet", online = false)
         val zetaPhone = remoteWorkspace("dev-zeta", "Zeta Phone", online = true)
+            .copy(lastMessagePreview = "Recent reply", lastMessageAt = 2_000L)
         val alphaPhone = remoteWorkspace("dev-alpha", "Alpha Phone", online = true)
+            .copy(lastMessageAt = 1_000L)
+        val pinnedOffline = remoteWorkspace("dev-pin", "Pinned Offline", online = false)
         val result = buildDrawerEntries(
-            workspaces = listOf(localHome, offlinePhone, zetaPhone, alphaPhone),
+            workspaces = listOf(localHome, offlinePhone, alphaPhone, zetaPhone, pinnedOffline),
+            pinnedWorkspaceIds = setOf(pinnedOffline.id),
         )
 
         assertEquals(
-            listOf("home", "remote:dev-alpha:home", "remote:dev-zeta:home", "remote:dev-off:home"),
+            listOf(
+                pinnedOffline.id,
+                zetaPhone.id,
+                alphaPhone.id,
+                localHome.id,
+                offlinePhone.id,
+            ),
             result.filterIsInstance<DrawerEntry.WorkspaceEntry>().map { it.workspace.id },
         )
         assertEquals(result.size, result.map { it.key }.toSet().size)
+        val nowMs = 1_764_800_000_000L
+        assertEquals(
+            "Yesterday",
+            formatCompactRelativeTimestamp(
+                timestamp = nowMs - 86_400_000L,
+                yesterdayLabel = "Yesterday",
+                nowMs = nowMs,
+                zoneId = java.time.ZoneOffset.UTC,
+            ),
+        )
     }
 
     @Test

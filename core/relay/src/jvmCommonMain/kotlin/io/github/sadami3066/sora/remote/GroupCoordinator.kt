@@ -116,10 +116,12 @@ class GroupCoordinator(
                     is GroupRelayPushEvent.GroupsSynced -> applyExternalGroupsSnapshot(push.groups)
                     is GroupRelayPushEvent.MessageChanged -> {
                         val stored = groupStore.appendOrMergeMessage(push.message)
+                        emitGroupsSnapshotOnly()
                         eventsFlow.tryEmit(GroupRuntimeEvent.MessageAdded(stored.groupId, stored))
                     }
                     is GroupRelayPushEvent.ReplyChanged -> {
                         val stored = groupStore.upsertReply(push.reply) ?: return@collect
+                        if (stored.text.isNotBlank()) emitGroupsSnapshotOnly()
                         eventsFlow.tryEmit(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
                     }
                 }
@@ -407,6 +409,7 @@ class GroupCoordinator(
         } else {
             groupStore.appendOrMergeMessage(draft)
         }
+        emitGroupsSnapshotOnly()
         eventsFlow.tryEmit(GroupRuntimeEvent.MessageAdded(groupId, persisted))
 
         for (reply in persisted.replies) {
@@ -930,6 +933,7 @@ class GroupCoordinator(
     ): GroupReply? {
         val stored = groupStore.upsertReply(reply)
         if (stored != null) {
+            if (stored.text.isNotBlank()) emitGroupsSnapshotOnly()
             eventsFlow.tryEmit(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
             if (syncRelayImmediate) {
                 lastRelaySyncAt[replyKey(stored)] = clock()
@@ -937,6 +941,14 @@ class GroupCoordinator(
             }
         }
         return stored
+    }
+
+    private suspend fun emitGroupsSnapshotOnly() {
+        val next = groupStore.listGroups()
+        if (next != groupsState.value) {
+            groupsState.value = next
+            eventsFlow.tryEmit(GroupRuntimeEvent.GroupsChanged(next))
+        }
     }
 
     private fun cancelTrailingDeltaSync(reply: GroupReply) {

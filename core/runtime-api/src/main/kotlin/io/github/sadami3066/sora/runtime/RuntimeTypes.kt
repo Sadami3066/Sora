@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -56,6 +57,11 @@ data class ArchivedSessionSummary(
     val preview: String = "",
 )
 
+data class BotMessagePreview(
+    val text: String,
+    val timestamp: Long,
+)
+
 data class RemoteBotRef(
     val deviceId: String,
     val deviceName: String,
@@ -76,6 +82,8 @@ data class RuntimeWorkspace(
     val remote: RemoteBotRef? = null,
     val defaultModel: ModelConfig? = null,
     val enabledInSuper: Boolean = true,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
 )
 
 data class OpenedSession(
@@ -509,6 +517,9 @@ interface ConversationQueries {
 
     val interruptedRuns: StateFlow<List<InterruptedRun>>
 
+    val botPreviews: StateFlow<Map<String, BotMessagePreview>>
+        get() = EMPTY_BOT_PREVIEWS
+
     suspend fun workspaces(): List<RuntimeWorkspace>
 
     fun botSessionId(botId: String): String?
@@ -530,6 +541,8 @@ interface ConversationQueries {
     private companion object {
         val EMPTY_DISPATCH_RESULTS: SharedFlow<BotDispatchTurnResult> =
             MutableSharedFlow<BotDispatchTurnResult>().asSharedFlow()
+        val EMPTY_BOT_PREVIEWS: StateFlow<Map<String, BotMessagePreview>> =
+            MutableStateFlow(emptyMap<String, BotMessagePreview>())
     }
 }
 

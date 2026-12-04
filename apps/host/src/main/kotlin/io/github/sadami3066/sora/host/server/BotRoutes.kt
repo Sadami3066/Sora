@@ -751,6 +751,8 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
         capabilities = controller.localPlatformCapabilities(),
         groupId = group?.id,
         groupName = group?.name,
+        lastMessagePreview = ws.lastMessagePreview,
+        lastMessageAt = ws.lastMessageAt,
     )
 }
 
@@ -797,6 +799,8 @@ private fun toRemoteBotDto(
         capabilities = rb.capabilities,
         groupId = group?.id,
         groupName = group?.name,
+        lastMessagePreview = rb.lastMessagePreview,
+        lastMessageAt = rb.lastMessageAt,
     )
 }
 

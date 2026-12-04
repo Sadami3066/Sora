@@ -71,6 +71,32 @@ export function replyStreamKey(groupId: string, messageId: string, botRef: strin
   return `${groupId}:${messageId}:${botRef}`;
 }
 
+function truncateGroupPreview(raw: string): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length <= 120 ? clean : `${clean.slice(0, 119).trimEnd()}…`;
+}
+
+function patchGroupPreview(
+  groups: ProjectGroupDto[],
+  groupId: string,
+  rawPreview: string,
+  ts: number,
+): ProjectGroupDto[] {
+  const snippet = truncateGroupPreview(rawPreview);
+  if (!snippet || !Number.isFinite(ts) || ts <= 0) return groups;
+  return groups.map((g) => {
+    if (g.id !== groupId) return g;
+    if ((g.lastMessageAt ?? 0) > ts) return g;
+    return {
+      ...g,
+      lastMessagePreview: snippet,
+      lastMessageAt: ts,
+      updatedAt: Math.max(g.updatedAt, ts),
+    };
+  });
+}
+
 function mergeMessages(
   existing: GroupMessageDto[],
   incoming: GroupMessageDto[],
@@ -259,6 +285,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
 
   applyMessageAdded: (message) =>
     set((s) => ({
+      groups: patchGroupPreview(s.groups, message.groupId, message.text, message.createdAt),
       messagesByGroup: {
         ...s.messagesByGroup,
         [message.groupId]: mergeMessages(s.messagesByGroup[message.groupId] ?? [], [message]),
@@ -278,7 +305,11 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       if (isTerminal || reply.text.length >= (nextStream[key]?.length ?? 0)) {
         delete nextStream[key];
       }
+      const nextGroups = reply.text.trim()
+        ? patchGroupPreview(s.groups, reply.groupId, `${reply.botName}: ${reply.text}`, reply.updatedAt)
+        : s.groups;
       return {
+        groups: nextGroups,
         streamingTextByKey: nextStream,
         messagesByGroup: {
           ...s.messagesByGroup,

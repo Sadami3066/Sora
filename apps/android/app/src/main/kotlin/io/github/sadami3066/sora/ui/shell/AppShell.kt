@@ -1107,6 +1107,7 @@ internal fun AppShell(
                             remoteModelsLoading = remoteModelsLoading,
                             remoteThinkingLevels = remoteModelsSnapshot?.thinkingLevels.orEmpty(),
                             remotePresentContext = remotePresentContext,
+                            localDeviceName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }.orEmpty(),
                             actions = ChatScreenActions(
                                 onInputChange = chatViewModel::onInputChange,
                                 onSend = ::submitChatInput,

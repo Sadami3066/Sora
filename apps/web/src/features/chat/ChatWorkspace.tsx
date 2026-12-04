@@ -529,13 +529,13 @@ export function ChatWorkspace({
             </span>
           </button>
 
-          {activeBot.isRemote && activeBot.deviceName && (
+          {(activeBot.deviceName || (!activeBot.isRemote && hostSettings?.deviceName)) && (
             <span
-              className="hidden items-center gap-1.5 text-[11.5px] whitespace-nowrap md:inline-flex"
+              className="hidden items-center gap-1.5 text-[11.5px] whitespace-nowrap sm:inline-flex"
               style={{ color: "var(--pi-ink-tertiary)" }}
             >
-              <StatusDot tone={activeBot.online ? "success" : "neutral"} />
-              <span>{activeBot.deviceName}</span>
+              <StatusDot tone={activeBot.isRemote && !activeBot.online ? "neutral" : "success"} />
+              <span>{activeBot.deviceName || hostSettings?.deviceName}</span>
             </span>
           )}
         </div>

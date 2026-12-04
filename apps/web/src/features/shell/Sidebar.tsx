@@ -10,6 +10,7 @@ import {
 import type { HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { windowToggleMaximize } from "../../platform/bridge";
+import { formatRelativeTimestamp } from "../../lib/formatRelativeTime";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -127,7 +128,6 @@ export function Sidebar({
   const inbox = useSuperStore((s) => s.inbox);
   const unreadInboxCount = useSuperStore((s) => s.unreadInboxCount);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
-  const relayStatus = useSettingsStore((s) => s.relayStatus);
   const groups = useGroupStore((s) => s.groups);
   const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
 
@@ -141,20 +141,7 @@ export function Sidebar({
   const [toolsOpen, setToolsOpen] = useState<boolean>(() => readStoredToolsOpen());
   const [resetTarget, setResetTarget] = useState<HostBotDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HostBotDto | null>(null);
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  const createMenuRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; w: number } | null>(null);
-
-  useEffect(() => {
-    if (!createMenuOpen) return undefined;
-    const onDocDown = (e: MouseEvent) => {
-      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
-        setCreateMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocDown);
-    return () => document.removeEventListener("mousedown", onDocDown);
-  }, [createMenuOpen]);
 
   const deviceById = useMemo(
     () => new Map(relayDevices.map((d) => [d.deviceId, d])),
@@ -162,18 +149,26 @@ export function Sidebar({
   );
   const orderedBots = useMemo(() => {
     const visible = bots.filter((b) => !b.groupId);
-    const locals = visible.filter((b) => !b.isRemote);
-    const remotes = visible
-      .filter((b) => b.isRemote)
-      .toSorted((a, b) => {
-        const onlineDiff = Number(Boolean(b.online)) - Number(Boolean(a.online));
-        if (onlineDiff !== 0) return onlineDiff;
-        const devCmp = (a.deviceName || a.deviceId || "").localeCompare(b.deviceName || b.deviceId || "");
-        if (devCmp !== 0) return devCmp;
-        return a.name.localeCompare(b.name);
-      });
-    return [...locals, ...remotes];
+    return visible.toSorted((a, b) => {
+      const aPinned = a.isHome ? 1 : 0;
+      const bPinned = b.isHome ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      const aOnline = a.isRemote ? Boolean(a.online) : true;
+      const bOnline = b.isRemote ? Boolean(b.online) : true;
+      if (aOnline !== bOnline) return Number(bOnline) - Number(aOnline);
+      const aTs = a.lastMessageAt ?? 0;
+      const bTs = b.lastMessageAt ?? 0;
+      if (aTs !== bTs) return bTs - aTs;
+      return a.name.localeCompare(b.name);
+    });
   }, [bots]);
+  const orderedGroups = useMemo(
+    () =>
+      groups.toSorted(
+        (a, b) => (b.lastMessageAt ?? b.updatedAt ?? 0) - (a.lastMessageAt ?? a.updatedAt ?? 0),
+      ),
+    [groups],
+  );
   const enabledTeamCount = useMemo(
     () => bots.filter((b) => b.enabledInSuper !== false).length,
     [bots],
@@ -262,11 +257,10 @@ export function Sidebar({
     const busy = Boolean(busyByBot[bot.id] || bot.busy || dispatchStatus);
     const unread = Boolean(unreadByBot[bot.id]) && !selected;
     const peerDevice = bot.deviceId ? deviceById.get(bot.deviceId) : undefined;
-    const deviceLabel = isRemote
-      ? bot.deviceName || peerDevice?.name || bot.deviceId || ""
-      : bot.deviceName || relayStatus?.deviceName || t("auto.thisDevice");
     const devicePlatform = isRemote ? peerDevice?.platform : desktopEnv?.platform;
     const deviceCaps = bot.capabilities ?? peerDevice?.capabilities;
+    const preview = bot.lastMessagePreview?.trim() || "";
+    const timeText = formatRelativeTimestamp(bot.lastMessageAt, locale);
 
     return (
       <ContextMenu
@@ -277,7 +271,7 @@ export function Sidebar({
               type="button"
               disabled={offline}
               onClick={() => onSelectBot(bot.id)}
-              className={`flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left transition-colors ${
+              className={`flex min-h-[54px] min-w-0 flex-1 items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-colors ${
                 offline ? "opacity-55" : "hover:bg-[var(--pi-hover)]"
               }`}
               style={{
@@ -292,59 +286,80 @@ export function Sidebar({
                   isHome={bot.isHome}
                   isRemote={bot.isRemote}
                   dark={dark}
-                  size={24}
+                  size={36}
                 />
               </div>
 
-              <div className="min-w-0 flex-1 pr-5">
-                <div
-                  className="truncate text-[13px] leading-[1.3]"
-                  style={{
-                    color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-                    fontWeight: selected ? 600 : 480,
-                  }}
-                >
-                  {bot.name}
-                </div>
-                <div
-                  className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-[1.25]"
-                  style={{ color: "var(--pi-ink-tertiary)" }}
-                >
-                  <DevicePlatformIcon
-                    platform={devicePlatform}
-                    capabilities={deviceCaps}
-                    size={11}
-                  />
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{
-                      background: online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
-                    }}
-                  />
-                  <span className="truncate">{deviceLabel}</span>
-                </div>
-              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span
+                      className="truncate text-[13.5px] leading-[1.3]"
+                      style={{
+                        color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+                        fontWeight: selected ? 600 : 500,
+                      }}
+                    >
+                      {bot.name}
+                    </span>
+                    <span
+                      className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
+                    >
+                      <DevicePlatformIcon
+                        platform={devicePlatform}
+                        capabilities={deviceCaps}
+                        size={12.5}
+                      />
+                      <span
+                        className="absolute bottom-0 left-0 h-[6px] w-[6px] rounded-full"
+                        style={{
+                          background: online ? "#22C55E" : "#EF4444",
+                          boxShadow: "0 0 0 1.5px var(--pi-canvas)",
+                        }}
+                      />
+                    </span>
+                  </div>
 
-              <div className="flex shrink-0 items-center gap-1 pr-5">
-                {hasQuestion ? (
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ background: "var(--pi-warning)" }}
-                    title={t("notify.questionBody")}
-                  />
-                ) : busy ? (
-                  <IconLoader2
-                    size={13}
-                    stroke={2}
-                    className="animate-spin"
-                    style={{ color: "var(--pi-accent)" }}
-                  />
-                ) : unread ? (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ background: "var(--pi-accent)" }}
-                  />
-                ) : null}
+                  <div className="flex shrink-0 items-center gap-1.5 transition-opacity group-hover:opacity-0">
+                    {hasQuestion ? (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ background: "var(--pi-warning)" }}
+                        title={t("notify.questionBody")}
+                      />
+                    ) : busy ? (
+                      <IconLoader2
+                        size={12.5}
+                        stroke={2}
+                        className="animate-spin"
+                        style={{ color: "var(--pi-accent)" }}
+                      />
+                    ) : unread ? (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ background: "var(--pi-accent)" }}
+                      />
+                    ) : null}
+                    {timeText && (
+                      <span
+                        className="text-[11px] leading-none tabular-nums"
+                        style={{ color: "var(--pi-ink-tertiary)" }}
+                      >
+                        {timeText}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {preview && (
+                  <div
+                    className="mt-0.5 truncate text-[12px] leading-[1.3]"
+                    style={{ color: "var(--pi-ink-tertiary)" }}
+                  >
+                    {preview}
+                  </div>
+                )}
               </div>
             </button>
 
@@ -749,114 +764,120 @@ export function Sidebar({
             </div>
 
             <div className="pi-scroll-shadow min-h-0 flex-1 overflow-y-auto">
-              <div className="space-y-1 px-2.5 pt-2 pb-3">
-                <div className="flex items-center justify-between px-1.5">
-                  <span
-                    className="text-[11px] font-semibold tracking-wide"
-                    style={{ color: "var(--pi-ink-tertiary)" }}
-                  >
-                    {t("nav.localBots")}
-                  </span>
-                  <div ref={createMenuRef} className="relative">
+              <div className="space-y-3 px-2.5 pt-2 pb-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-1.5">
+                    <span
+                      className="text-[11px] font-semibold tracking-wide"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
+                    >
+                      {t("group.sectionTitle")}
+                    </span>
                     <IconButton
                       size="sm"
-                      label={t("nav.createBot")}
-                      onClick={() => setCreateMenuOpen((v) => !v)}
+                      label={t("group.create")}
+                      onClick={onOpenCreateGroup}
                     >
                       <BrandIcon name="action/add" size={13.5} />
                     </IconButton>
-                    {createMenuOpen && (
-                      <div
-                        className="absolute top-full right-0 z-30 mt-1 w-36 rounded-[10px] p-1 shadow-lg"
-                        style={{
-                          background: "var(--pi-surface)",
-                          border: "0.5px solid var(--pi-hairline)",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCreateMenuOpen(false);
-                            onOpenCreateBot();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
-                          style={{ color: "var(--pi-ink)" }}
-                        >
-                          <BrandIcon name="action/add" size={13} />
-                          <span>{t("group.createBot")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCreateMenuOpen(false);
-                            onOpenCreateGroup();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
-                          style={{ color: "var(--pi-ink)" }}
-                        >
-                          <BrandIcon name="chat/new_chat" size={13} />
-                          <span>{t("group.create")}</span>
-                        </button>
-                      </div>
-                    )}
                   </div>
+
+                  {orderedGroups.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={onOpenCreateGroup}
+                      className="flex h-9 w-full items-center gap-2 rounded-[9px] px-2.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
+                    >
+                      <BrandIcon name="action/add" size={13.5} />
+                      <span className="truncate">{t("group.create")}</span>
+                    </button>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {orderedGroups.map((group) => {
+                        const selected =
+                          (activeView === "group" || activeView === "group-settings") &&
+                          selectedGroupId === group.id;
+                        const gPreview = group.lastMessagePreview?.trim() || "";
+                        const gTime = formatRelativeTimestamp(group.lastMessageAt, locale);
+                        return (
+                          <div key={group.id} className="group relative flex items-center">
+                            <button
+                              type="button"
+                              onClick={() => onSelectGroup(group.id)}
+                              className="flex min-h-[54px] min-w-0 flex-1 items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--pi-hover)]"
+                              style={{
+                                background: selected ? "var(--pi-wash)" : "transparent",
+                              }}
+                            >
+                              <GroupAvatar group={group} bots={bots} dark={dark} size={36} />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className="min-w-0 flex-1 truncate text-[13.5px] leading-[1.3]"
+                                    style={{
+                                      color: "var(--pi-ink)",
+                                      fontWeight: selected ? 600 : 500,
+                                    }}
+                                  >
+                                    {group.name}
+                                  </span>
+                                  {gTime && (
+                                    <span
+                                      className="shrink-0 text-[11px] leading-none tabular-nums transition-opacity group-hover:opacity-0"
+                                      style={{ color: "var(--pi-ink-tertiary)" }}
+                                    >
+                                      {gTime}
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  className="mt-0.5 truncate text-[12px] leading-[1.3]"
+                                  style={{ color: "var(--pi-ink-tertiary)" }}
+                                >
+                                  {gPreview || t("group.memberCount", { count: group.memberBotRefs.length })}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t("group.settings")}
+                              title={t("group.settings")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenGroupSettings(group);
+                              }}
+                              className="pi-hover-reveal absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] transition-opacity hover:bg-[var(--pi-hover)]"
+                              style={{ color: "var(--pi-ink-tertiary)" }}
+                            >
+                              <BrandIcon name="system/settings" size={13} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                {groups.length > 0 && (
-                  <div className="space-y-0.5 pb-1">
-                    {groups.map((group) => {
-                      const selected =
-                        (activeView === "group" || activeView === "group-settings") &&
-                        selectedGroupId === group.id;
-                      return (
-                        <div key={group.id} className="group relative flex items-center">
-                          <button
-                            type="button"
-                            onClick={() => onSelectGroup(group.id)}
-                            className="flex min-h-[38px] min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 pr-8 text-left transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background: selected ? "var(--pi-wash)" : "transparent",
-                            }}
-                          >
-                            <GroupAvatar group={group} bots={bots} dark={dark} size={22} />
-                            <div className="min-w-0 flex-1">
-                              <div
-                                className="truncate text-[13px] leading-[1.3]"
-                                style={{
-                                  color: "var(--pi-ink)",
-                                  fontWeight: selected ? 600 : 500,
-                                }}
-                              >
-                                {group.name}
-                              </div>
-                              <div
-                                className="truncate text-[10.5px] leading-[1.2]"
-                                style={{ color: "var(--pi-ink-tertiary)" }}
-                              >
-                                {t("group.memberCount", { count: group.memberBotRefs.length })}
-                              </div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t("group.settings")}
-                            title={t("group.settings")}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenGroupSettings(group);
-                            }}
-                            className="pi-hover-reveal absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] transition-opacity hover:bg-[var(--pi-hover)]"
-                            style={{ color: "var(--pi-ink-tertiary)" }}
-                          >
-                            <BrandIcon name="system/settings" size={13} />
-                          </button>
-                        </div>
-                      );
-                    })}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-1.5">
+                    <span
+                      className="text-[11px] font-semibold tracking-wide"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
+                    >
+                      {t("nav.localBots")}
+                    </span>
+                    <IconButton
+                      size="sm"
+                      label={t("nav.createBot")}
+                      onClick={() => onOpenCreateBot()}
+                    >
+                      <BrandIcon name="action/add" size={13.5} />
+                    </IconButton>
                   </div>
-                )}
 
-                <div className="space-y-0.5">{orderedBots.map(renderBotRow)}</div>
+                  <div className="space-y-0.5">{orderedBots.map(renderBotRow)}</div>
+                </div>
               </div>
             </div>
 

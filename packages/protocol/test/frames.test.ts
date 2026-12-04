@@ -1294,6 +1294,8 @@ describe('protocol validation', () => {
       version: 2,
       createdAt: 1_700_000_000_000,
       updatedAt: 1_700_000_001_000,
+      lastMessagePreview: 'Coder: Implemented store and routes.',
+      lastMessageAt: 1_700_000_002_000,
     }
     const sampleReply = {
       messageId: 'gmsg_1',

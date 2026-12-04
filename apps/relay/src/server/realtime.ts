@@ -506,6 +506,18 @@ export function createRealtimeHub(
     if (frame.provider !== undefined) outbound.provider = frame.provider
     if (frame.modelId !== undefined) outbound.modelId = frame.modelId
     if (frame.thinkingLevel !== undefined) outbound.thinkingLevel = frame.thinkingLevel
+    if (frame.lastMessagePreview !== undefined) outbound.lastMessagePreview = frame.lastMessagePreview
+    if (frame.lastMessageAt !== undefined) outbound.lastMessageAt = frame.lastMessageAt
+    if (frame.lastMessagePreview !== undefined || frame.lastMessageAt !== undefined) {
+      connection.bots = connection.bots.map((bot) => {
+        if (bot.id !== frame.botId) return bot
+        return {
+          ...bot,
+          ...(frame.lastMessagePreview !== undefined ? { lastMessagePreview: frame.lastMessagePreview } : {}),
+          ...(frame.lastMessageAt !== undefined ? { lastMessageAt: frame.lastMessageAt } : {}),
+        }
+      })
+    }
     for (const target of connections.values()) {
       if (
         target !== connection &&

@@ -289,6 +289,13 @@ describe('relay groups-v1', () => {
     expect(page1.messages.map((m) => m.id)).toEqual(['gmsg_2'])
     expect(page1.messages[0]?.replies.find((r) => r.botRef === botA)?.text).toBe('Completed step 1.')
 
+    const refreshedGroups = (await (
+      await fetch(`${harness.baseUrl}/v1/groups`, { headers: auth(phone.token) })
+    ).json()) as { groups: Array<{ id: string; lastMessagePreview?: string; lastMessageAt?: number }> }
+    const updatedGroupA = refreshedGroups.groups.find((g) => g.id === created.group.id)
+    expect(updatedGroupA?.lastMessagePreview).toContain('Completed step 1.')
+    expect(typeof updatedGroupA?.lastMessageAt).toBe('number')
+
     const page2 = (await (
       await fetch(`${harness.baseUrl}/v1/groups/${created.group.id}/messages?limit=1&before=${page1.nextBefore}`, {
         headers: auth(phone.token),

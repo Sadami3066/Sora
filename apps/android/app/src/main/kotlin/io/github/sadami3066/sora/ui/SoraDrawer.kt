@@ -93,12 +93,40 @@ import io.github.sadami3066.sora.ui.common.workspaceMenuActions
 import io.github.sadami3066.sora.ui.common.workspaceRowMeta
 import io.github.sadami3066.sora.ui.groups.GroupAvatar
 import io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val DRAWER_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val DRAWER_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd")
+
+internal fun formatCompactRelativeTimestamp(
+    timestamp: Long?,
+    yesterdayLabel: String,
+    nowMs: Long = System.currentTimeMillis(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String? {
+    if (timestamp == null || timestamp <= 0L) return null
+    val zdt = Instant.ofEpochMilli(timestamp).atZone(zoneId)
+    val today = LocalDate.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
+    val date = zdt.toLocalDate()
+    return when {
+        date == today -> zdt.format(DRAWER_TIME_FORMATTER)
+        date == today.minusDays(1) -> yesterdayLabel
+        else -> zdt.format(DRAWER_DATE_FORMATTER)
+    }
+}
 
 internal sealed interface DrawerEntry {
     val key: String
 
     data object GroupsHeader : DrawerEntry {
         override val key: String = "groups_header"
+    }
+
+    data object EmptyGroupAction : DrawerEntry {
+        override val key: String = "groups_empty_action"
     }
 
     data class GroupEntry(val group: ProjectGroup, val first: Boolean) : DrawerEntry {
@@ -119,29 +147,38 @@ internal fun buildDrawerEntries(
     relayOnline: Boolean = true,
     groups: List<ProjectGroup> = emptyList(),
     selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    pinnedWorkspaceIds: Set<String> = emptySet(),
 ): List<DrawerEntry> = buildList {
     val groupedRefs = groups.flatMapTo(mutableSetOf()) { it.memberBotRefs }
-    if (groups.isNotEmpty()) {
-        add(DrawerEntry.GroupsHeader)
-        groups.forEachIndexed { index, group ->
+    add(DrawerEntry.GroupsHeader)
+    if (groups.isEmpty()) {
+        add(DrawerEntry.EmptyGroupAction)
+    } else {
+        val sortedGroups = groups.sortedWith(
+            compareByDescending<ProjectGroup> { it.lastMessageAt ?: it.updatedAt }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.id },
+        )
+        sortedGroups.forEachIndexed { index, group ->
             add(DrawerEntry.GroupEntry(group = group, first = index == 0))
         }
     }
-    val visibleWorkspaces = workspaces.filter { ws ->
-        ws.isHome || canonicalBotRefForWorkspace(ws, selfDeviceId) !in groupedRefs
-    }
-    val localWorkspaces = visibleWorkspaces.filter { it.remote == null }
-    val remoteWorkspaces = visibleWorkspaces
-        .filter { it.remote != null }
+    val visibleWorkspaces = workspaces
+        .filter { ws ->
+            ws.isHome || canonicalBotRefForWorkspace(ws, selfDeviceId) !in groupedRefs
+        }
         .sortedWith(
-            compareByDescending<RuntimeWorkspace> { relayOnline && it.remote?.online == true }
+            compareByDescending<RuntimeWorkspace> { it.id in pinnedWorkspaceIds }
+                .thenByDescending { it.remote == null || (relayOnline && it.remote?.online == true) }
+                .thenByDescending { it.lastMessageAt ?: 0L }
+                .thenBy { it.remote != null }
+                .thenByDescending { it.isHome }
                 .thenBy { it.remote?.deviceName?.takeIf { n -> n.isNotBlank() }?.lowercase() ?: it.remote?.deviceId.orEmpty() }
                 .thenBy { it.name.lowercase() }
                 .thenBy { it.id },
         )
     add(DrawerEntry.WorkspacesHeader)
-    val allWorkspaces = localWorkspaces + remoteWorkspaces
-    allWorkspaces.forEachIndexed { index, workspace ->
+    visibleWorkspaces.forEachIndexed { index, workspace ->
         add(DrawerEntry.WorkspaceEntry(workspace = workspace, first = index == 0))
     }
 }
@@ -198,19 +235,17 @@ fun SoraDrawer(
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
-    val orderedWorkspaces = remember(workspaces, pinnedWorkspaceIds) {
-        workspaces.filter { it.id in pinnedWorkspaceIds } + workspaces.filterNot { it.id in pinnedWorkspaceIds }
-    }
     var featuresExpanded by rememberSaveable { mutableStateOf(false) }
     val workspaceByRef = remember(workspaces, selfDeviceId) {
         workspaces.associateBy { canonicalBotRefForWorkspace(it, selfDeviceId) }
     }
-    val entries = remember(orderedWorkspaces, relayOnline, groups, selfDeviceId) {
+    val entries = remember(workspaces, pinnedWorkspaceIds, relayOnline, groups, selfDeviceId) {
         buildDrawerEntries(
-            workspaces = orderedWorkspaces,
+            workspaces = workspaces,
             relayOnline = relayOnline,
             groups = groups,
             selfDeviceId = selfDeviceId,
+            pinnedWorkspaceIds = pinnedWorkspaceIds,
         )
     }
     val enabledTeamCount = remember(superBlueprints) {
@@ -280,6 +315,11 @@ fun SoraDrawer(
                         modifier = Modifier.animateItem(),
                     )
 
+                    DrawerEntry.EmptyGroupAction -> DrawerEmptyGroupRow(
+                        onClick = onCreateGroup,
+                        modifier = Modifier.animateItem(),
+                    )
+
                     is DrawerEntry.GroupEntry -> DrawerGroupRow(
                         group = entry.group,
                         memberWorkspaces = entry.group.memberBotRefs.mapNotNull { workspaceByRef[it] },
@@ -292,7 +332,6 @@ fun SoraDrawer(
 
                     DrawerEntry.WorkspacesHeader -> DrawerWorkspacesHeader(
                         onCreateBot = onCreateWorkspace,
-                        onCreateGroup = onCreateGroup,
                         modifier = Modifier.animateItem(),
                     )
 
@@ -499,6 +538,46 @@ private fun DrawerGroupsHeader(
 }
 
 @Composable
+private fun DrawerEmptyGroupRow(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = soraColors()
+    DdPressable(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = DdSpacing.Xs)
+            .testTag("drawer_group_empty_create"),
+        shape = DdShapes.Medium,
+        background = colors.wash.copy(alpha = 0.6f),
+        contentDescription = stringResource(R.string.group_create),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 42.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DdIcon(
+                icon = DdIcons.Plus,
+                tint = colors.inkSecondary,
+                size = 15.dp,
+            )
+            Text(
+                text = stringResource(R.string.group_create),
+                style = DdType.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DrawerGroupRow(
     group: ProjectGroup,
     memberWorkspaces: List<RuntimeWorkspace>,
@@ -511,6 +590,12 @@ private fun DrawerGroupRow(
     val colors = soraColors()
     var menuOpen by remember { mutableStateOf(false) }
     val rowBg = if (active) colors.accentSoft else Color.Transparent
+    val yesterdayLabel = stringResource(R.string.relative_yesterday)
+    val timestampText = remember(group.lastMessageAt, group.updatedAt, yesterdayLabel) {
+        formatCompactRelativeTimestamp(group.lastMessageAt ?: group.updatedAt, yesterdayLabel)
+    }
+    val subtitleText = group.lastMessagePreview?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.group_member_count, group.memberBotRefs.size)
 
     Box(modifier = modifier.fillMaxWidth().padding(top = if (first) DdSpacing.Xs else 2.dp)) {
         DdPressable(
@@ -522,29 +607,47 @@ private fun DrawerGroupRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                    .heightIn(min = 54.dp)
+                    .padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GroupAvatar(members = memberWorkspaces, size = 30.dp)
+                GroupAvatar(members = memberWorkspaces, size = 40.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = group.name,
+                            modifier = Modifier.weight(1f),
+                            style = DdType.label.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (active) colors.accent else colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (timestampText != null) {
+                            Text(
+                                text = timestampText,
+                                style = DdType.micro.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = colors.inkTertiary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     Text(
-                        text = group.name,
-                        style = DdType.label.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (active) colors.accent else colors.ink,
+                        text = subtitleText,
+                        modifier = Modifier.padding(top = 2.dp),
+                        style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = stringResource(R.string.group_member_count, group.memberBotRefs.size),
-                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                        color = colors.inkTertiary,
-                        maxLines = 1,
                     )
                 }
                 DdIconButton(
@@ -578,15 +681,13 @@ private fun DrawerGroupRow(
 @Composable
 private fun DrawerWorkspacesHeader(
     onCreateBot: () -> Unit,
-    onCreateGroup: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
-    var createMenuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 40.dp)
             .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -597,48 +698,15 @@ private fun DrawerWorkspacesHeader(
             color = colors.inkTertiary,
             maxLines = 1,
         )
-        Box {
-            DdPressable(
-                onClick = { createMenuOpen = true },
-                modifier = Modifier
-                    .heightIn(min = 44.dp)
-                    .padding(end = DdSpacing.Xs)
-                    .testTag("drawer_workspace_create"),
-                shape = DdShapes.Small,
-                contentDescription = stringResource(R.string.drawer_workspace_create_short),
-            ) {
-                Text(
-                    text = stringResource(R.string.drawer_workspace_create_short),
-                    modifier = Modifier.padding(horizontal = DdSpacing.Sm, vertical = 5.dp),
-                    style = DdType.bodySmall.copy(fontSize = 12.sp),
-                    color = colors.inkTertiary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            DdMenu(
-                expanded = createMenuOpen,
-                onDismissRequest = { createMenuOpen = false },
-                menuWidth = 168.dp,
-            ) {
-                DdMenuItem(
-                    text = stringResource(R.string.group_create_bot),
-                    icon = DdIcons.Sparkles,
-                    onClick = {
-                        createMenuOpen = false
-                        onCreateBot()
-                    },
-                )
-                DdMenuItem(
-                    text = stringResource(R.string.group_create),
-                    icon = DdIcons.Workspace,
-                    onClick = {
-                        createMenuOpen = false
-                        onCreateGroup()
-                    },
-                )
-            }
-        }
+        DdIconButton(
+            icon = DdIcons.Plus,
+            onClick = onCreateBot,
+            contentDescription = stringResource(R.string.workspace_create),
+            modifier = Modifier.testTag("drawer_workspace_create"),
+            size = 36.dp,
+            iconSize = 15.dp,
+            tint = colors.inkTertiary,
+        )
     }
 }
 
@@ -725,61 +793,83 @@ private fun DrawerWorkspaceRow(
                 )
                 .graphicsLayer { alpha = if (meta.offline) DdAlpha.Disabled else 1f }
                 .testTag("workspace_${workspace.id}")
-                .padding(start = 10.dp, end = DdSpacing.None),
+                .padding(start = 10.dp, end = DdSpacing.None, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BotAvatar(workspace = workspace, size = 30.dp)
+            BotAvatar(workspace = workspace, size = 40.dp)
             Spacer(Modifier.width(10.dp))
+            val remote = workspace.remote
+            val deviceOnline = remote == null || (relayOnline && remote.online)
+            val platformIcon = if (remote != null) {
+                remoteDevicePlatformIcon(remote.devicePlatform)
+            } else {
+                DdIcons.Mobile
+            }
+            val yesterdayLabel = stringResource(R.string.relative_yesterday)
+            val timestampText = remember(workspace.lastMessageAt, yesterdayLabel) {
+                formatCompactRelativeTimestamp(workspace.lastMessageAt, yesterdayLabel)
+            }
+            val previewText = workspace.lastMessagePreview?.takeIf { it.isNotBlank() }
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = workspace.name,
-                    style = DdType.label.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = when {
-                        meta.offline -> colors.inkTertiary
-                        active -> colors.accent
-                        else -> colors.ink
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val remote = workspace.remote
-                val deviceOnline = remote == null || (relayOnline && remote.online)
-                val deviceLabel = meta.sourceDevice?.takeIf { it.isNotBlank() }
-                    ?: remote?.deviceId
-                    ?: localDeviceName.ifBlank { stringResource(R.string.workspace_device_local) }
-                val platformIcon = if (remote != null) {
-                    remoteDevicePlatformIcon(remote.devicePlatform)
-                } else {
-                    DdIcons.Mobile
-                }
                 Row(
-                    modifier = Modifier.padding(top = 1.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    DdIcon(
-                        icon = platformIcon,
-                        tint = colors.inkTertiary,
-                        size = 11.dp,
-                    )
-                    Box(
-                        Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(if (deviceOnline) colors.success else colors.inkTertiary),
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = workspace.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = DdType.label.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = when {
+                                meta.offline -> colors.inkTertiary
+                                active -> colors.accent
+                                else -> colors.ink
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Box(Modifier.size(16.dp)) {
+                            DdIcon(
+                                icon = platformIcon,
+                                tint = if (deviceOnline) colors.inkTertiary else colors.inkTertiary.copy(alpha = 0.65f),
+                                size = 13.dp,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFFEF4444))
+                                    .border(1.dp, colors.paper, CircleShape),
+                            )
+                        }
+                    }
+                    if (timestampText != null) {
+                        Text(
+                            text = timestampText,
+                            style = DdType.micro.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                if (previewText != null) {
                     Text(
-                        text = if (meta.offline) {
-                            stringResource(R.string.workspace_remote_offline_annotation, deviceLabel)
-                        } else {
-                            deviceLabel
-                        },
-                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                        color = colors.inkTertiary,
+                        text = previewText,
+                        modifier = Modifier.padding(top = 2.dp),
+                        style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

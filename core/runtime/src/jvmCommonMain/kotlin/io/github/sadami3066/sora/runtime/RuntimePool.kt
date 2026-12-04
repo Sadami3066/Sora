@@ -36,6 +36,7 @@ internal class RuntimePool(
     private val providers: ProviderDirectory? = null,
     private val configuredProviderIds: (() -> Set<String>)? = null,
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val onBotPreviewDirty: (String) -> Unit = {},
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val closingFiles = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -267,6 +268,7 @@ internal class RuntimePool(
         if (!truncated) {
             throw IllegalArgumentException("User turn $beforeUserTurnIndex was not found")
         }
+        onBotPreviewDirty(workspace.id)
         openBotSession(workspace.id)
         emitListChanged()
     }

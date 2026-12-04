@@ -86,6 +86,8 @@ internal class RuntimeRuns(
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ensureHandleModelConfigured: suspend (RuntimeHandle) -> Unit = {},
+    private val updateBotPreview: (String, BotMessagePreview?) -> Unit = { _, _ -> },
+    private val refreshBotPreviewFromDisk: (String) -> Unit = {},
 ) {
     private val dispatchQueueLock = Any()
     private val pendingDispatches = ConcurrentHashMap<String, ArrayDeque<PendingSoraDispatch>>()
@@ -561,7 +563,7 @@ internal class RuntimeRuns(
         text: String,
         images: List<ImagePart>,
     ) {
-        val turn = beginTurn(sessionId, TurnSource.USER)
+        val turn = beginTurn(sessionId, TurnSource.USER, promptPreview = text)
         if (turn != null) {
             runTurn(turn.handle, turn.start.runId, text, images)
             return
@@ -571,6 +573,7 @@ internal class RuntimeRuns(
         emitQueueChanged(handle, handle.state.runId.orEmpty())
         try {
             handle.session.prompt(text, images, kind.behavior())
+            recordPromptPreview(handle.botId, text)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -645,7 +648,19 @@ internal class RuntimeRuns(
         publishBusy()
         publishActiveRun(handle)
         recordRunStart(handle, source, promptPreview)
+        if (!promptPreview.isNullOrBlank()) {
+            recordPromptPreview(handle.botId, promptPreview)
+        }
         goalDriver?.noteTurn(handle.session.sessionId, source)
+    }
+
+    private fun recordPromptPreview(botId: String?, rawText: String) {
+        val id = botId?.takeIf { it.isNotBlank() } ?: return
+        if (rawText.trimStart().startsWith(SessionJsonlHistoryOps.BOT_UPDATE_PREFIX)) return
+        val normalized = SessionJsonlHistoryOps.normalizePreviewText(rawText)
+        if (normalized.isNotEmpty()) {
+            updateBotPreview(id, BotMessagePreview(normalized, clock()))
+        }
     }
 
     private suspend fun recordRunStart(
@@ -698,6 +713,14 @@ internal class RuntimeRuns(
         publishBusy()
         publishActiveRun(handle)
         emitActivity(handle, runId, null)
+        handle.botId?.let { botId ->
+            val cleanSummary = SessionJsonlHistoryOps.normalizePreviewText(summaryText)
+            if (cleanSummary.isNotEmpty()) {
+                updateBotPreview(botId, BotMessagePreview(cleanSummary, clock()))
+            } else {
+                refreshBotPreviewFromDisk(botId)
+            }
+        }
         emit(handle, RuntimeEvent.SessionListChanged())
         try {
             runLedger.clear(runId)
@@ -896,6 +919,7 @@ internal class RuntimeRuns(
     }
 
     internal suspend fun emitBotReset(botId: String, newSessionId: String) {
+        refreshBotPreviewFromDisk(botId)
         eventsBuffer.emit(SessionRuntimeEvent(newSessionId, RuntimeEvent.BotSessionReset(botId, newSessionId)))
     }
 

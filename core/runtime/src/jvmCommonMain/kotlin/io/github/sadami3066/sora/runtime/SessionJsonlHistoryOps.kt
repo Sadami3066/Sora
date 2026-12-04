@@ -1,9 +1,11 @@
 package io.github.sadami3066.sora.runtime
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -19,6 +21,9 @@ import kotlinx.serialization.json.jsonObject
 object SessionJsonlHistoryOps {
     internal const val SORA_DISPATCH_PREFIX = "[From Sora]"
     internal const val BOT_UPDATE_PREFIX = "[Bot update]"
+    const val MAX_PREVIEW_CHARS = 120
+    private const val PREVIEW_TAIL_BYTES = 24 * 1024L
+    private val WHITESPACE_RE = Regex("\\s+")
     private val lineJson = Json { ignoreUnknownKeys = true }
 
     data class ArchiveDigest(
@@ -91,6 +96,93 @@ object SessionJsonlHistoryOps {
             }
         }
         return false
+    }
+
+    fun normalizePreviewText(raw: String, maxChars: Int = MAX_PREVIEW_CHARS): String {
+        val clean = raw
+            .trim()
+            .removePrefix(SORA_DISPATCH_PREFIX)
+            .trim()
+            .replace(WHITESPACE_RE, " ")
+        if (clean.isEmpty()) return ""
+        return if (clean.length <= maxChars) clean else clean.take(maxChars - 1).trimEnd() + "…"
+    }
+
+    private fun extractMessageTextForPreview(msg: JsonObject): String {
+        val content = msg["content"] ?: return ""
+        return when (content) {
+            is JsonPrimitive -> content.contentOrNull.orEmpty()
+            is JsonArray -> content.mapNotNull { block ->
+                val bObj = block as? JsonObject ?: return@mapNotNull null
+                if ((bObj["type"] as? JsonPrimitive)?.contentOrNull == "text") {
+                    (bObj["text"] as? JsonPrimitive)?.contentOrNull
+                } else {
+                    null
+                }
+            }.joinToString(" ")
+            else -> ""
+        }
+    }
+
+    private fun parseEntryTimestampMs(obj: JsonObject, msg: JsonObject, fallbackMs: Long): Long {
+        fun parsePrimitive(elem: kotlinx.serialization.json.JsonElement?): Long? {
+            val prim = elem as? JsonPrimitive ?: return null
+            val asLong = prim.contentOrNull?.toLongOrNull()
+            if (asLong != null && asLong > 0L) return asLong
+            val raw = prim.contentOrNull?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            return runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()?.takeIf { it > 0L }
+        }
+        return parsePrimitive(msg["timestamp"])
+            ?: parsePrimitive(obj["timestamp"])
+            ?: fallbackMs
+    }
+
+    /**
+     * Reads only the tail of [file] (at most 24 KB) to return the newest user/assistant text snippet.
+     */
+    fun readLastMessagePreview(file: File): BotMessagePreview? {
+        if (!file.isFile) return null
+        val fileLen = runCatching { file.length() }.getOrDefault(0L)
+        if (fileLen <= 0L) return null
+        val fallbackTs = runCatching { file.lastModified() }.getOrDefault(0L)
+        val tailText = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val start = maxOf(0L, fileLen - PREVIEW_TAIL_BYTES)
+                raf.seek(start)
+                val size = (fileLen - start).toInt()
+                val buf = ByteArray(size)
+                raf.readFully(buf)
+                val raw = String(buf, Charsets.UTF_8)
+                if (start > 0L) {
+                    val nl = raw.indexOf('\n')
+                    if (nl >= 0 && nl + 1 < raw.length) raw.substring(nl + 1) else ""
+                } else {
+                    raw
+                }
+            }
+        }.getOrDefault("")
+        if (tailText.isEmpty()) return null
+        val lines = tailText.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.isEmpty()) return null
+        val parsed = lines.map(::parseLineObject)
+        val omitted = collectOmittedEntryIds(parsed)
+        for (i in parsed.indices.reversed()) {
+            val obj = parsed[i] ?: continue
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "message") continue
+            val entryId = (obj["id"] as? JsonPrimitive)?.contentOrNull
+            if (entryId != null && entryId in omitted) continue
+            val msg = obj["message"] as? JsonObject ?: continue
+            val role = (msg["role"] as? JsonPrimitive)?.contentOrNull ?: continue
+            if (role != "user" && role != "assistant") continue
+            val rawText = extractMessageTextForPreview(msg)
+            if (role == "user" && rawText.trimStart().startsWith(BOT_UPDATE_PREFIX)) continue
+            val clean = normalizePreviewText(rawText)
+            if (clean.isEmpty()) continue
+            val ts = parseEntryTimestampMs(obj, msg, fallbackTs)
+            return BotMessagePreview(text = clean, timestamp = ts)
+        }
+        return null
     }
 
     fun summarizeArchiveFile(file: File): ArchiveDigest {

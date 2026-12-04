@@ -136,6 +136,8 @@ export interface BotCapabilitiesSummary {
   disabledBaseTools?: string[]
 }
 
+export const MAX_PREVIEW_TEXT_LENGTH = 120
+
 export interface BotInfo {
   id: string
   name: string
@@ -143,6 +145,8 @@ export interface BotInfo {
   intro?: string
   enabledInSuper?: boolean
   busy?: boolean
+  lastMessagePreview?: string
+  lastMessageAt?: number
   capabilities?: BotCapabilitiesSummary
 }
 
@@ -195,6 +199,8 @@ export interface SyncEventFrame {
   provider?: string
   modelId?: string
   thinkingLevel?: string
+  lastMessagePreview?: string
+  lastMessageAt?: number
   ts: number
 }
 
@@ -376,6 +382,8 @@ export interface GroupRecordWire {
   version: number
   createdAt: number
   updatedAt: number
+  lastMessagePreview?: string | null
+  lastMessageAt?: number | null
 }
 
 export const GROUP_REPLY_STATUSES = [
@@ -820,6 +828,13 @@ function parseSyncEvent(value: Record<string, unknown>, requireDeviceId: boolean
   if (value.thinkingLevel !== undefined) {
     frame.thinkingLevel = requireBoundedString(value, 'thinkingLevel', 32, true)
   }
+  if (typeof value.lastMessagePreview === 'string') {
+    const clean = value.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+    if (clean !== '') frame.lastMessagePreview = clean
+  }
+  if (typeof value.lastMessageAt === 'number' && Number.isFinite(value.lastMessageAt) && value.lastMessageAt >= 0) {
+    frame.lastMessageAt = value.lastMessageAt
+  }
   return frame
 }
 
@@ -1016,6 +1031,13 @@ function requireBots(value: unknown, tolerantAvatars: boolean): BotInfo[] {
       bot.busy = entry.busy
     } else if (entry.busy !== undefined && entry.busy !== null && !tolerantAvatars) {
       throw new ProtocolError('bot.busy must be a boolean')
+    }
+    if (typeof entry.lastMessagePreview === 'string') {
+      const clean = entry.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+      if (clean !== '') bot.lastMessagePreview = clean
+    }
+    if (typeof entry.lastMessageAt === 'number' && Number.isFinite(entry.lastMessageAt) && entry.lastMessageAt >= 0) {
+      bot.lastMessageAt = entry.lastMessageAt
     }
     return bot
   })
@@ -2080,7 +2102,7 @@ export function parseGroupRecord(value: unknown): GroupRecordWire {
   const version = requireNumber(value, 'version')
   const createdAt = requireNumber(value, 'createdAt')
   const updatedAt = requireNumber(value, 'updatedAt')
-  return {
+  const out: GroupRecordWire = {
     id,
     name,
     projectBrief,
@@ -2090,6 +2112,13 @@ export function parseGroupRecord(value: unknown): GroupRecordWire {
     createdAt,
     updatedAt,
   }
+  if (typeof value.lastMessagePreview === 'string' && value.lastMessagePreview.trim() !== '') {
+    out.lastMessagePreview = value.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+  }
+  if (typeof value.lastMessageAt === 'number' && Number.isFinite(value.lastMessageAt) && value.lastMessageAt >= 0) {
+    out.lastMessageAt = value.lastMessageAt
+  }
+  return out
 }
 
 export function parseGroupReply(value: unknown): GroupReplyWire {

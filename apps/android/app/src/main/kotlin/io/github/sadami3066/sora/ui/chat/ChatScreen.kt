@@ -264,6 +264,7 @@ fun ChatScreen(
     remoteModelsLoading: Boolean = false,
     remoteThinkingLevels: List<ThinkingLevel> = emptyList(),
     remotePresentContext: RemotePresentContext? = null,
+    localDeviceName: String = "",
     returnToGroupName: String? = null,
     onReturnToGroup: (() -> Unit)? = null,
 ) {
@@ -540,6 +541,7 @@ fun ChatScreen(
         }
         ChatTopBar(
             activeBot = activeBot,
+            localDeviceName = localDeviceName,
             returnToGroupName = returnToGroupName,
             onReturnToGroup = onReturnToGroup,
             state = ChatTopBarState(

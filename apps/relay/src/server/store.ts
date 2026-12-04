@@ -145,7 +145,19 @@ export class RelayStore {
         PRIMARY KEY (message_id, bot_ref)
       );
     `)
+    this.ensureGroupsPreviewColumns()
     this.ensureValidExistingSuperHost()
+  }
+
+  private ensureGroupsPreviewColumns(): void {
+    const cols = this.db.prepare('PRAGMA table_info(groups)').all() as Array<{ name?: string }>
+    const existing = new Set(cols.map((c) => c.name))
+    if (!existing.has('last_message_preview')) {
+      this.db.exec('ALTER TABLE groups ADD COLUMN last_message_preview TEXT')
+    }
+    if (!existing.has('last_message_at')) {
+      this.db.exec('ALTER TABLE groups ADD COLUMN last_message_at INTEGER')
+    }
   }
 
   close(): void {
@@ -593,7 +605,7 @@ export class RelayStore {
   listGroups(): GroupRecordWire[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, last_message_preview, last_message_at
          FROM groups WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
       )
       .all() as unknown as GroupRow[]
@@ -603,7 +615,7 @@ export class RelayStore {
   getGroup(id: string): GroupRecordWire | null {
     const row = this.db
       .prepare(
-        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, last_message_preview, last_message_at
          FROM groups WHERE id = ? AND deleted_at IS NULL`,
       )
       .get(id) as unknown as GroupRow | undefined
@@ -919,6 +931,16 @@ export class RelayStore {
           now,
         )
       }
+      const msgPreview = formatGroupPreviewSnippet(input.text)
+      if (msgPreview) {
+        this.db
+          .prepare(
+            `UPDATE groups
+             SET last_message_preview = ?, last_message_at = ?, updated_at = MAX(updated_at, ?)
+             WHERE id = ? AND deleted_at IS NULL`,
+          )
+          .run(msgPreview, now, now, groupId)
+      }
       const msgRow = this.db
         .prepare(
           `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
@@ -1021,6 +1043,18 @@ export class RelayStore {
           input.error ?? null,
           nextTs,
         )
+      const replySnippet = formatGroupPreviewSnippet(
+        input.text.trim() ? `${input.botName}: ${input.text}` : '',
+      )
+      if (replySnippet) {
+        this.db
+          .prepare(
+            `UPDATE groups
+             SET last_message_preview = ?, last_message_at = ?, updated_at = MAX(updated_at, ?)
+             WHERE id = ? AND deleted_at IS NULL`,
+          )
+          .run(replySnippet, nextTs, nextTs, groupId)
+      }
       const saved = this.db
         .prepare(
           `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
@@ -1100,6 +1134,8 @@ interface GroupRow {
   version: number
   created_at: number
   updated_at: number
+  last_message_preview: string | null
+  last_message_at: number | null
 }
 
 interface GroupMessageRow {
@@ -1188,8 +1224,14 @@ function safeParseNullableJson(raw: string | null): unknown | null {
   }
 }
 
+function formatGroupPreviewSnippet(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim()
+  if (!clean) return ''
+  return clean.length <= 120 ? clean : `${clean.slice(0, 119).trimEnd()}…`
+}
+
 function toGroupRecord(row: GroupRow): GroupRecordWire {
-  return {
+  const out: GroupRecordWire = {
     id: row.id,
     name: row.name,
     projectBrief: row.project_brief,
@@ -1202,6 +1244,13 @@ function toGroupRecord(row: GroupRow): GroupRecordWire {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
+  if (typeof row.last_message_preview === 'string' && row.last_message_preview.trim() !== '') {
+    out.lastMessagePreview = row.last_message_preview
+  }
+  if (typeof row.last_message_at === 'number' && Number.isFinite(row.last_message_at) && row.last_message_at > 0) {
+    out.lastMessageAt = row.last_message_at
+  }
+  return out
 }
 
 function toGroupReply(row: GroupReplyRow): GroupReplyWire {

@@ -20,6 +20,8 @@ data class ProjectGroup(
     val version: Long = 1L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
 )
 
 enum class GroupReplyStatus {

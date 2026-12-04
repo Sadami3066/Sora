@@ -178,6 +178,8 @@ class RelayLive(
                     botCapabilities = bot.capabilities,
                     platform = device.platform,
                     busy = bot.busy,
+                    lastMessagePreview = bot.lastMessagePreview,
+                    lastMessageAt = bot.lastMessageAt,
                 )
             }
         }
@@ -262,6 +264,31 @@ class RelayLive(
         collectorScope.launch { accounts.allowRemote.collect { value -> _allowRemote.value = value; reconcile() } }
         collectorScope.launch { socket.state.collect { value -> onSocketState(value) } }
         collectorScope.launch { socket.frames.collect { frame -> onFrame(frame) } }
+        collectorScope.launch {
+            var previous: Map<String, io.github.sadami3066.sora.runtime.BotMessagePreview> = emptyMap()
+            var seeded = false
+            host.botPreviews.collect { current ->
+                if (!seeded) {
+                    seeded = true
+                    previous = current
+                    return@collect
+                }
+                for ((botId, preview) in current) {
+                    if (previous[botId] != preview) {
+                        emitSyncEvent(
+                            RelaySyncEvent(
+                                kind = "bot_activity",
+                                botId = botId,
+                                lastMessagePreview = preview.text,
+                                lastMessageAt = preview.timestamp,
+                                ts = preview.timestamp,
+                            ),
+                        )
+                    }
+                }
+                previous = current
+            }
+        }
     }
 
     fun stop() {
@@ -472,6 +499,8 @@ class RelayLive(
                 provider = event.provider,
                 modelId = event.modelId,
                 thinkingLevel = event.thinkingLevel,
+                lastMessagePreview = event.lastMessagePreview,
+                lastMessageAt = event.lastMessageAt,
                 ts = event.ts,
             ),
         )
@@ -685,6 +714,8 @@ class RelayLive(
                     intro = workspace.intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH).orEmpty(),
                     enabledInSuper = workspace.enabledInSuper,
                     busy = activeSid != null && activeSid in busyIds,
+                    lastMessagePreview = workspace.lastMessagePreview,
+                    lastMessageAt = workspace.lastMessageAt,
                     capabilities = summary,
                 )
             }
@@ -914,6 +945,31 @@ class RelayLive(
                 }
             }
             is RelayServerFrame.SyncEvent -> {
+                if (frame.lastMessagePreview != null || frame.lastMessageAt != null) {
+                    val incomingPreview = frame.lastMessagePreview
+                    val incomingTs = frame.lastMessageAt
+                    devicesMutex.withLock {
+                        val updated = _devices.value.map { device ->
+                            if (device.deviceId != frame.deviceId) {
+                                device
+                            } else {
+                                device.copy(
+                                    bots = device.bots.map { bot ->
+                                        if (bot.id != frame.botId) {
+                                            bot
+                                        } else {
+                                            bot.copy(
+                                                lastMessagePreview = incomingPreview ?: bot.lastMessagePreview,
+                                                lastMessageAt = incomingTs ?: bot.lastMessageAt,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        _devices.value = updated
+                    }
+                }
                 val syncEvent = frame.toEvent()
                 if (!_syncEvents.tryEmit(syncEvent)) {
                     scope.launch { _syncEvents.emit(syncEvent) }

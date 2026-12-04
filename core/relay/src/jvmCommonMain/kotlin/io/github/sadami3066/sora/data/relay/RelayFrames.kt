@@ -75,6 +75,8 @@ data class RelayBot(
     val intro: String = "",
     val enabledInSuper: Boolean? = null,
     val busy: Boolean? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
     val capabilities: RelayBotCapabilities? = null,
 )
 
@@ -119,6 +121,8 @@ data class RelaySyncEvent(
     val provider: String? = null,
     val modelId: String? = null,
     val thinkingLevel: String? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
     val ts: Long = System.currentTimeMillis(),
 )
 
@@ -215,6 +219,8 @@ sealed interface RelayServerFrame {
         val provider: String? = null,
         val modelId: String? = null,
         val thinkingLevel: String? = null,
+        val lastMessagePreview: String? = null,
+        val lastMessageAt: Long? = null,
         val ts: Long = 0L,
     ) : RelayServerFrame {
         fun toEvent(): RelaySyncEvent = RelaySyncEvent(
@@ -227,6 +233,8 @@ sealed interface RelayServerFrame {
             provider = provider,
             modelId = modelId,
             thinkingLevel = thinkingLevel,
+            lastMessagePreview = lastMessagePreview,
+            lastMessageAt = lastMessageAt,
             ts = ts,
         )
     }
@@ -324,6 +332,8 @@ object RelayFrames {
         provider: String? = null,
         modelId: String? = null,
         thinkingLevel: String? = null,
+        lastMessagePreview: String? = null,
+        lastMessageAt: Long? = null,
         ts: Long = System.currentTimeMillis(),
     ): JsonObject = buildJsonObject {
         put("type", "sync_event")
@@ -335,6 +345,8 @@ object RelayFrames {
         provider?.takeIf { it.isNotBlank() }?.let { put("provider", it) }
         modelId?.takeIf { it.isNotBlank() }?.let { put("modelId", it) }
         thinkingLevel?.takeIf { it.isNotBlank() }?.let { put("thinkingLevel", it) }
+        lastMessagePreview?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { put("lastMessagePreview", it) }
+        lastMessageAt?.takeIf { it > 0L }?.let { put("lastMessageAt", it) }
         put("ts", ts)
     }
 
@@ -517,6 +529,8 @@ object RelayFrames {
                     provider = json.string("provider"),
                     modelId = json.string("modelId"),
                     thinkingLevel = json.string("thinkingLevel"),
+                    lastMessagePreview = json.string("lastMessagePreview")?.take(120),
+                    lastMessageAt = json["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
                     ts = json["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
                 )
             }
@@ -788,6 +802,8 @@ object RelayFrames {
             intro = json.string("intro")?.trim()?.take(MAX_BOT_INTRO_LENGTH).orEmpty(),
             enabledInSuper = json["enabledInSuper"]?.jsonPrimitive?.booleanOrNull,
             busy = json["busy"]?.jsonPrimitive?.booleanOrNull,
+            lastMessagePreview = json.string("lastMessagePreview")?.take(120),
+            lastMessageAt = json["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
             capabilities = parseBotCapabilities(json["capabilities"]),
         )
     }
@@ -820,6 +836,10 @@ object RelayFrames {
                 bot.intro.trim().take(MAX_BOT_INTRO_LENGTH).takeIf { it.isNotEmpty() }?.let { put("intro", it) }
                 bot.enabledInSuper?.let { put("enabledInSuper", it) }
                 bot.busy?.let { put("busy", it) }
+                bot.lastMessagePreview?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let {
+                    put("lastMessagePreview", it)
+                }
+                bot.lastMessageAt?.takeIf { it > 0L }?.let { put("lastMessageAt", it) }
                 bot.capabilities?.let { cap ->
                     put(
                         "capabilities",

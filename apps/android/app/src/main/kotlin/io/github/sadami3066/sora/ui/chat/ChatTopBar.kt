@@ -77,6 +77,7 @@ internal fun ChatTopBar(
     actions: ChatTopBarActions,
     modifier: Modifier = Modifier,
     activeBot: RuntimeWorkspace? = null,
+    localDeviceName: String = "",
     returnToGroupName: String? = null,
     onReturnToGroup: (() -> Unit)? = null,
 ) {
@@ -145,13 +146,24 @@ internal fun ChatTopBar(
                         ) {
                             BotAvatar(workspace = activeBot, size = 24.dp)
                             if (remote == null) {
-                                Text(
-                                    text = activeBot.name,
-                                    style = DdType.label.copy(fontSize = 16.sp),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val localSubtitle = localDeviceName.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.workspace_device_local)
+                                Column {
+                                    Text(
+                                        text = activeBot.name,
+                                        style = DdType.label.copy(fontSize = 15.sp, lineHeight = 19.sp),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = localSubtitle,
+                                        style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                        color = colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             } else {
                                 Column {
                                     Text(

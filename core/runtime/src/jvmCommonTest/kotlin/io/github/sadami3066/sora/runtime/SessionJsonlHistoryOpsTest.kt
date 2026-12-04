@@ -118,4 +118,34 @@ class SessionJsonlHistoryOpsTest {
         assertTrue(remaining.any { it.contains("a-0") })
         assertFalse(remaining.any { it.contains("real second prompt") })
     }
+
+    @Test
+    fun readLastMessagePreviewReadsTailInO1AndSkipsInternalEntries() {
+        val emptyFile = File(tempDir, "empty.jsonl").apply { writeText("") }
+        assertEquals(null, SessionJsonlHistoryOps.readLastMessagePreview(emptyFile))
+        assertEquals(null, SessionJsonlHistoryOps.readLastMessagePreview(File(tempDir, "missing.jsonl")))
+
+        val longFiller = "x".repeat(400)
+        val bigFile = File(tempDir, "large.jsonl").apply {
+            bufferedWriter().use { w ->
+                w.write("""{"type":"session","version":3,"id":"s-big","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/ws"}""")
+                w.newLine()
+                repeat(120) { i ->
+                    w.write("""{"type":"message","id":"m-$i","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"old $i $longFiller"}}""")
+                    w.newLine()
+                }
+                w.write("""{"type":"message","id":"u-last","timestamp":"2026-01-02T01:02:03Z","message":{"role":"user","content":"[From Sora]\nLatest   ${"very-long-word-".repeat(12)}"}}""")
+                w.newLine()
+                w.write("""{"type":"message","id":"a-think","timestamp":"2026-01-02T01:02:04Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"internal thought"}]}}""")
+                w.newLine()
+                w.write("""{"type":"message","id":"u-upd","timestamp":"2026-01-02T01:02:05Z","message":{"role":"user","content":"[Bot update] ok"}}""")
+                w.newLine()
+            }
+        }
+        val preview = SessionJsonlHistoryOps.readLastMessagePreview(bigFile)!!
+        assertTrue(preview.text.startsWith("Latest "))
+        assertTrue(preview.text.endsWith("…"))
+        assertTrue(preview.text.length <= SessionJsonlHistoryOps.MAX_PREVIEW_CHARS)
+        assertTrue(preview.timestamp > 0L)
+    }
 }

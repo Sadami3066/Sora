@@ -44,6 +44,8 @@ export interface HostBotDto {
   capabilities?: string[];
   groupId?: string | null;
   groupName?: string | null;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
 }
 
 export interface HostSlashCommandDto {
@@ -433,6 +435,8 @@ export interface ProjectGroupDto {
   version: number;
   createdAt: number;
   updatedAt: number;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
 }
 
 export type GroupReplyStatus =

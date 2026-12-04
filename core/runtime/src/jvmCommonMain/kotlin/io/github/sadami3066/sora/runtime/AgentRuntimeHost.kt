@@ -118,6 +118,9 @@ class AgentRuntimeHost internal constructor(
     private val activeRunState = MutableStateFlow<Map<String, ActiveRunSnapshot>>(emptyMap())
     override val activeRuns: StateFlow<Map<String, ActiveRunSnapshot>> = activeRunState.asStateFlow()
 
+    private val botPreviewState = MutableStateFlow<Map<String, BotMessagePreview>>(emptyMap())
+    override val botPreviews: StateFlow<Map<String, BotMessagePreview>> = botPreviewState.asStateFlow()
+
     override val interruptedRuns: StateFlow<List<InterruptedRun>> = runLedger.interruptedRuns
 
     private val mutex = Mutex()
@@ -163,6 +166,8 @@ class AgentRuntimeHost internal constructor(
         willAutoRetryFailure = willAutoRetryFailure,
         clock = clock,
         ensureHandleModelConfigured = { handle -> pool.syncHandleModel(handle, forceDefaultForDraft = false) },
+        updateBotPreview = ::setBotPreview,
+        refreshBotPreviewFromDisk = ::refreshBotPreviewAsync,
     )
 
     private val translator: RuntimeEventTranslator = RuntimeEventTranslator(
@@ -205,6 +210,7 @@ class AgentRuntimeHost internal constructor(
         providers = providers,
         configuredProviderIds = configuredProviderIds,
         resolveWorkingDir = resolveWorkingDir,
+        onBotPreviewDirty = ::refreshBotPreviewAsync,
     )
 
     init {
@@ -277,7 +283,41 @@ class AgentRuntimeHost internal constructor(
             }
         }
         started = true
+        backgroundScope.launch(Dispatchers.IO) { seedLocalBotPreviews() }
         scheduleArmedGoalRecovery()
+    }
+
+    private fun setBotPreview(botId: String, preview: BotMessagePreview?) {
+        val current = botPreviewState.value
+        botPreviewState.value = if (preview == null) {
+            current - botId
+        } else {
+            current + (botId to preview)
+        }
+    }
+
+    private fun refreshBotPreviewAsync(botId: String) {
+        backgroundScope.launch(Dispatchers.IO) {
+            val preview = SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(botId))
+            setBotPreview(botId, preview)
+        }
+    }
+
+    private suspend fun seedLocalBotPreviews() {
+        val list = runCatching { workspaceAdmin.list() }.getOrDefault(emptyList())
+        val current = botPreviewState.value.toMutableMap()
+        var changed = false
+        for (ws in list) {
+            if (ws.remote != null || current.containsKey(ws.id)) continue
+            val parsed = SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(ws.id))
+            if (parsed != null) {
+                current[ws.id] = parsed
+                changed = true
+            }
+        }
+        if (changed) {
+            botPreviewState.value = current
+        }
     }
 
     override suspend fun ensureStarted() {
@@ -326,7 +366,35 @@ class AgentRuntimeHost internal constructor(
         }
     }
 
-    override suspend fun workspaces(): List<RuntimeWorkspace> = workspaceAdmin.list()
+    override suspend fun workspaces(): List<RuntimeWorkspace> {
+        val list = workspaceAdmin.list()
+        val cached = botPreviewState.value
+        val missingLocal = list.filter { it.remote == null && !cached.containsKey(it.id) }
+        val resolved = if (missingLocal.isNotEmpty()) {
+            val loaded = withContext(Dispatchers.IO) {
+                missingLocal.mapNotNull { ws ->
+                    SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(ws.id))?.let { ws.id to it }
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                val merged = cached + loaded
+                botPreviewState.value = merged
+                merged
+            } else {
+                cached
+            }
+        } else {
+            cached
+        }
+        return list.map { ws ->
+            if (ws.remote != null) {
+                ws
+            } else {
+                val p = resolved[ws.id]
+                if (p == null) ws else ws.copy(lastMessagePreview = p.text, lastMessageAt = p.timestamp)
+            }
+        }
+    }
 
     fun botRootDir(botId: String): File = workspaceAdmin.botRootDir(botId)
 
