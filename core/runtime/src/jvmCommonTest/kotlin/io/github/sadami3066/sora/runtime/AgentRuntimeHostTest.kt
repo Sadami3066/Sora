@@ -621,6 +621,53 @@ class AgentRuntimeHostTest {
         }
     }
 
+    @Test
+    fun openBotSessionAndReconfigureRebindCwdWhenResolveWorkingDirChanges() = runTest {
+        val projectDir = Files.createTempDirectory("group-project").toFile()
+        var groupProjectPath: String? = null
+        val fixture = Fixture(
+            scope = backgroundScope,
+            resolveWorkingDir = { ws ->
+                if (ws.id == "coder" && groupProjectPath != null) groupProjectPath!! else ws.cwd
+            },
+        )
+        try {
+            val botSandbox = File(fixture.botsDir, "coder/workspace").apply { mkdirs() }
+            fixture.workspaces.add(
+                RuntimeWorkspace(
+                    id = "coder",
+                    name = "Coder",
+                    cwd = botSandbox.absolutePath,
+                ),
+            )
+            // Initial draft opens in sandbox cwd
+            val initial = fixture.host.openBotSession("coder")
+            assertEquals(botSandbox.absolutePath, initial.cwd)
+            assertEquals(1, fixture.engine.createCount)
+
+            // Joining a group with workingDir rebinds even draft session to projectDir
+            groupProjectPath = projectDir.absolutePath
+            val afterJoin = fixture.host.openBotSession("coder")
+            assertEquals(projectDir.absolutePath, afterJoin.cwd)
+            assertEquals(2, fixture.engine.createCount)
+            assertEquals(initial.sessionId, afterJoin.sessionId)
+
+            // No-op reconfigure keeps same session handle when cwd hasn't changed
+            fixture.host.reconfigureBotSession("coder")
+            assertEquals(2, fixture.engine.createCount)
+
+            // Leaving/disbanding group rebinds back to sandbox cwd
+            groupProjectPath = null
+            fixture.host.reconfigureBotSession("coder")
+            val afterLeave = fixture.host.openBotSession("coder")
+            assertEquals(botSandbox.absolutePath, afterLeave.cwd)
+            assertEquals(3, fixture.engine.createCount)
+        } finally {
+            fixture.close()
+            projectDir.deleteRecursively()
+        }
+    }
+
     private fun activityChanges(events: List<SessionRuntimeEvent>): List<RuntimeActivity?> =
         events.map { it.event }.filterIsInstance<RuntimeEvent.ActivityChanged>().map { it.activity }
 
@@ -665,6 +712,7 @@ class AgentRuntimeHostTest {
         scope: CoroutineScope,
         val providers: ProviderDirectory = FakeProviderDirectory(),
         configuredProviderIds: (() -> Set<String>)? = null,
+        resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     ) {
         var now: Long = 0L
 
@@ -689,6 +737,7 @@ class AgentRuntimeHostTest {
             keepHandleAlive = { false },
             clock = { now },
             configuredProviderIds = configuredProviderIds,
+            resolveWorkingDir = resolveWorkingDir,
         )
 
         fun persistBotFile(botId: String): File =

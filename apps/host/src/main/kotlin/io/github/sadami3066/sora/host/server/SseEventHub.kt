@@ -31,6 +31,7 @@ internal val LOW_PRIORITY_SSE_EVENTS = setOf(
     "super_reasoning_delta",
     "super_activity_changed",
     "super_usage_changed",
+    "group_reply_delta",
 )
 
 internal data class SseReplayFrame(
@@ -302,6 +303,51 @@ internal class SseEventHub(
                     "bots_changed",
                     SseEventPayload(type = "bots_changed", status = tag),
                 )
+            }
+        }
+        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.groupCoordinator.events.collect { evt ->
+                when (evt) {
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged -> publish(
+                        "groups_changed",
+                        SseEventPayload(
+                            type = "groups_changed",
+                            payload = json.encodeToString(
+                                kotlinx.serialization.builtins.ListSerializer(ProjectGroupDto.serializer()),
+                                evt.groups.map { it.toDto() },
+                            ),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.MessageAdded -> publish(
+                        "group_message_added",
+                        SseEventPayload(
+                            type = "group_message_added",
+                            groupId = evt.groupId,
+                            messageId = evt.message.id,
+                            payload = json.encodeToString(GroupMessageDto.serializer(), evt.message.toDto()),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.ReplyUpdated -> publish(
+                        "group_reply_updated",
+                        SseEventPayload(
+                            type = "group_reply_updated",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            botRef = evt.reply.botRef,
+                            payload = json.encodeToString(GroupReplyDto.serializer(), evt.reply.toDto()),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.ReplyTextDelta -> publish(
+                        "group_reply_delta",
+                        SseEventPayload(
+                            type = "group_reply_delta",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            botRef = evt.botRef,
+                            delta = evt.delta,
+                        ),
+                    )
+                }
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {

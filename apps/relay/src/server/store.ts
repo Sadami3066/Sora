@@ -1,7 +1,29 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { SuperHostInfo } from '@sora/protocol'
+import type {
+  ErrorCode,
+  GroupMessageWire,
+  GroupRecordWire,
+  GroupReplyStatusWire,
+  GroupReplyWire,
+  GroupWorkingDirWire,
+  SuperHostInfo,
+} from '@sora/protocol'
+import { GROUP_REPLY_STATUSES } from '@sora/protocol'
+
+export class GroupStoreError extends Error {
+  readonly status: number
+  readonly code: ErrorCode
+
+  constructor(status: number, code: ErrorCode, message: string) {
+    super(message)
+    this.name = 'GroupStoreError'
+    this.status = status
+    this.code = code
+  }
+}
 
 export interface AccountRecord {
   id: string
@@ -79,6 +101,48 @@ export class RelayStore {
         nickname TEXT NOT NULL DEFAULT '',
         avatar_data_url TEXT,
         updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        project_brief TEXT NOT NULL DEFAULT '',
+        working_dir_device_id TEXT,
+        working_dir_path TEXT,
+        member_bot_refs_json TEXT NOT NULL DEFAULT '[]',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS group_messages (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        sender_device_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        images_json TEXT NOT NULL DEFAULT '[]',
+        target_bot_refs_json TEXT NOT NULL DEFAULT '[]',
+        is_broadcast INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_messages_group_seq
+        ON group_messages(group_id, seq DESC);
+      CREATE TABLE IF NOT EXISTS group_replies (
+        message_id TEXT NOT NULL,
+        group_id TEXT NOT NULL,
+        bot_ref TEXT NOT NULL,
+        bot_name TEXT NOT NULL,
+        bot_avatar TEXT,
+        device_id TEXT NOT NULL,
+        session_id TEXT,
+        run_id TEXT,
+        status TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        cards_json TEXT NOT NULL DEFAULT '[]',
+        pending_question_json TEXT,
+        error TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (message_id, bot_ref)
       );
     `)
     this.ensureValidExistingSuperHost()
@@ -525,6 +589,474 @@ export class RelayStore {
       this.db.prepare('DELETE FROM super_host WHERE singleton_id = 1').run()
     }
   }
+
+  listGroups(): GroupRecordWire[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at
+         FROM groups WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as unknown as GroupRow[]
+    return rows.map(toGroupRecord)
+  }
+
+  getGroup(id: string): GroupRecordWire | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at
+         FROM groups WHERE id = ? AND deleted_at IS NULL`,
+      )
+      .get(id) as unknown as GroupRow | undefined
+    return row ? toGroupRecord(row) : null
+  }
+
+  createGroup(
+    input: {
+      id?: string
+      name: string
+      projectBrief?: string
+      workingDir?: GroupWorkingDirWire | null
+      memberBotRefs?: string[]
+    },
+    now: number,
+  ): GroupRecordWire {
+    const name = typeof input.name === 'string' ? input.name.trim().slice(0, 64) : ''
+    if (!name) throw new GroupStoreError(400, 'bad_request', 'group name is required')
+    const id = input.id?.trim() || `grp_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const projectBrief = typeof input.projectBrief === 'string' ? input.projectBrief.slice(0, 32 * 1024) : ''
+    const workingDir = normalizeWorkingDirInput(input.workingDir)
+    const initialRefs = normalizeMemberRefsInput(input.memberBotRefs ?? [])
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = this.db.prepare('SELECT id FROM groups WHERE id = ?').get(id)
+      if (existing) {
+        throw new GroupStoreError(409, 'already_exists', `group already exists: ${id}`)
+      }
+      this.assertBotRefsAvailableLocked(id, initialRefs)
+      this.db
+        .prepare(
+          `INSERT INTO groups (id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`,
+        )
+        .run(
+          id,
+          name,
+          projectBrief,
+          workingDir?.deviceId ?? null,
+          workingDir?.path ?? null,
+          JSON.stringify(initialRefs),
+          now,
+          now,
+        )
+      const created = this.getGroup(id)!
+      this.db.exec('COMMIT')
+      return created
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  updateGroup(
+    id: string,
+    patch: {
+      name?: string
+      projectBrief?: string
+      workingDir?: GroupWorkingDirWire | null
+    },
+    now: number,
+  ): GroupRecordWire {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getGroup(id)
+      if (!current) throw new GroupStoreError(404, 'not_found', `group not found: ${id}`)
+      let nextName = current.name
+      if (patch.name !== undefined) {
+        const clean = patch.name.trim().slice(0, 64)
+        if (!clean) throw new GroupStoreError(400, 'bad_request', 'group name must not be empty')
+        nextName = clean
+      }
+      const nextBrief =
+        patch.projectBrief !== undefined ? patch.projectBrief.slice(0, 32 * 1024) : current.projectBrief
+      const nextWorkingDir =
+        patch.workingDir !== undefined ? normalizeWorkingDirInput(patch.workingDir) : (current.workingDir ?? null)
+      const nextVersion = current.version + 1
+      this.db
+        .prepare(
+          `UPDATE groups
+           SET name = ?, project_brief = ?, working_dir_device_id = ?, working_dir_path = ?, version = ?, updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        )
+        .run(
+          nextName,
+          nextBrief,
+          nextWorkingDir?.deviceId ?? null,
+          nextWorkingDir?.path ?? null,
+          nextVersion,
+          Math.max(now, current.updatedAt),
+          id,
+        )
+      const updated = this.getGroup(id)!
+      this.db.exec('COMMIT')
+      return updated
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  deleteGroup(id: string, now: number): boolean {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getGroup(id)
+      if (!current) {
+        this.db.exec('COMMIT')
+        return false
+      }
+      this.db
+        .prepare(
+          `UPDATE groups
+           SET deleted_at = ?, member_bot_refs_json = '[]', version = version + 1, updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        )
+        .run(now, Math.max(now, current.updatedAt), id)
+      this.db.exec('COMMIT')
+      return true
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  inviteGroupMembers(groupId: string, rawRefs: string[], now: number): GroupRecordWire {
+    const refs = normalizeMemberRefsInput(rawRefs)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getGroup(groupId)
+      if (!current) throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
+      this.assertBotRefsAvailableLocked(groupId, refs)
+      const merged = [...current.memberBotRefs]
+      for (const ref of refs) {
+        if (!merged.includes(ref)) merged.push(ref)
+      }
+      if (merged.length > 64) {
+        throw new GroupStoreError(400, 'bad_request', 'group exceeds 64 members')
+      }
+      this.db
+        .prepare(
+          `UPDATE groups SET member_bot_refs_json = ?, version = version + 1, updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        )
+        .run(JSON.stringify(merged), Math.max(now, current.updatedAt), groupId)
+      const updated = this.getGroup(groupId)!
+      this.db.exec('COMMIT')
+      return updated
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  kickGroupMember(groupId: string, botRef: string, now: number): GroupRecordWire {
+    const cleanRef = botRef.trim()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getGroup(groupId)
+      if (!current) throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
+      const next = current.memberBotRefs.filter((r) => r !== cleanRef)
+      if (next.length !== current.memberBotRefs.length) {
+        this.db
+          .prepare(
+            `UPDATE groups SET member_bot_refs_json = ?, version = version + 1, updated_at = ?
+             WHERE id = ? AND deleted_at IS NULL`,
+          )
+          .run(JSON.stringify(next), Math.max(now, current.updatedAt), groupId)
+      }
+      const updated = this.getGroup(groupId)!
+      this.db.exec('COMMIT')
+      return updated
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  listGroupMessages(
+    groupId: string,
+    limit = 40,
+    beforeSeq?: number | null,
+  ): { messages: GroupMessageWire[]; hasMore: boolean; nextBefore: number | null } {
+    if (!this.getGroup(groupId)) {
+      throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
+    }
+    const clampedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+    const fetchLimit = clampedLimit + 1
+    const rows =
+      beforeSeq !== undefined && beforeSeq !== null
+        ? (this.db
+            .prepare(
+              `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+               FROM group_messages WHERE group_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
+            )
+            .all(groupId, beforeSeq, fetchLimit) as unknown as GroupMessageRow[])
+        : (this.db
+            .prepare(
+              `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+               FROM group_messages WHERE group_id = ? ORDER BY seq DESC LIMIT ?`,
+            )
+            .all(groupId, fetchLimit) as unknown as GroupMessageRow[])
+    const hasMore = rows.length > clampedLimit
+    const slice = hasMore ? rows.slice(0, clampedLimit) : rows
+    const ordered = [...slice].reverse()
+    const messageIds = ordered.map((m) => m.id)
+    const repliesByMsg = new Map<string, GroupReplyWire[]>()
+    if (messageIds.length > 0) {
+      const placeholders = messageIds.map(() => '?').join(',')
+      const replyRows = this.db
+        .prepare(
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+           FROM group_replies WHERE message_id IN (${placeholders}) ORDER BY bot_name ASC, bot_ref ASC`,
+        )
+        .all(...messageIds) as unknown as GroupReplyRow[]
+      for (const rr of replyRows) {
+        const list = repliesByMsg.get(rr.message_id) ?? []
+        list.push(toGroupReply(rr))
+        repliesByMsg.set(rr.message_id, list)
+      }
+    }
+    const messages = ordered.map((row) => toGroupMessage(row, repliesByMsg.get(row.id) ?? []))
+    const nextBefore = hasMore && messages.length > 0 ? messages[0]!.seq : null
+    return { messages, hasMore, nextBefore }
+  }
+
+  createGroupMessage(
+    groupId: string,
+    input: {
+      id?: string
+      senderDeviceId: string
+      text: string
+      images?: unknown[]
+      targetBotRefs: string[]
+      isBroadcast: boolean
+      initialReplies: Array<{
+        botRef: string
+        botName: string
+        botAvatar?: string | null
+        deviceId: string
+        status: GroupReplyStatusWire
+        error?: string | null
+      }>
+    },
+    now: number,
+  ): GroupMessageWire {
+    const id = input.id?.trim() || `gmsg_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!this.getGroup(groupId)) {
+        throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
+      }
+      const existingRow = this.db
+        .prepare(
+          `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+           FROM group_messages WHERE id = ? AND group_id = ?`,
+        )
+        .get(id, groupId) as unknown as GroupMessageRow | undefined
+      if (existingRow) {
+        const replyRows = this.db
+          .prepare(
+            `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+             FROM group_replies WHERE message_id = ? ORDER BY bot_name ASC, bot_ref ASC`,
+          )
+          .all(id) as unknown as GroupReplyRow[]
+        this.db.exec('COMMIT')
+        return toGroupMessage(existingRow, replyRows.map(toGroupReply))
+      }
+      const seqRow = this.db
+        .prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM group_messages WHERE group_id = ?')
+        .get(groupId) as { next_seq: number }
+      const seq = seqRow.next_seq
+      this.db
+        .prepare(
+          `INSERT INTO group_messages (id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          groupId,
+          seq,
+          input.senderDeviceId,
+          input.text,
+          JSON.stringify(input.images ?? []),
+          JSON.stringify(input.targetBotRefs),
+          input.isBroadcast ? 1 : 0,
+          now,
+        )
+      const insertReply = this.db.prepare(
+        `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, '', '[]', NULL, ?, ?)`,
+      )
+      for (const r of input.initialReplies) {
+        insertReply.run(
+          id,
+          groupId,
+          r.botRef,
+          r.botName,
+          r.botAvatar ?? null,
+          r.deviceId,
+          r.status,
+          r.error ?? null,
+          now,
+        )
+      }
+      const msgRow = this.db
+        .prepare(
+          `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+           FROM group_messages WHERE id = ?`,
+        )
+        .get(id) as unknown as GroupMessageRow
+      const replyRows = this.db
+        .prepare(
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+           FROM group_replies WHERE message_id = ? ORDER BY bot_name ASC, bot_ref ASC`,
+        )
+        .all(id) as unknown as GroupReplyRow[]
+      this.db.exec('COMMIT')
+      return toGroupMessage(msgRow, replyRows.map(toGroupReply))
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  upsertGroupReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+    input: {
+      botName: string
+      botAvatar?: string | null
+      deviceId: string
+      sessionId?: string | null
+      runId?: string | null
+      status: GroupReplyStatusWire
+      text: string
+      cards?: unknown[]
+      pendingQuestion?: unknown | null
+      error?: string | null
+      updatedAt?: number
+    },
+    now: number,
+  ): GroupReplyWire {
+    if (!(GROUP_REPLY_STATUSES as readonly string[]).includes(input.status)) {
+      throw new GroupStoreError(400, 'bad_request', `invalid reply status: ${input.status}`)
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const msg = this.db
+        .prepare('SELECT id FROM group_messages WHERE id = ? AND group_id = ?')
+        .get(messageId, groupId)
+      if (!msg) {
+        throw new GroupStoreError(404, 'not_found', `group message not found: ${messageId}`)
+      }
+      const existing = this.db
+        .prepare(
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+           FROM group_replies WHERE message_id = ? AND bot_ref = ?`,
+        )
+        .get(messageId, botRef) as unknown as GroupReplyRow | undefined
+      const incomingTs =
+        typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) && input.updatedAt > 0
+          ? Math.floor(input.updatedAt)
+          : now
+      if (existing && existing.updated_at > incomingTs && !(isTerminalStatus(input.status) && !isTerminalStatus(existing.status))) {
+        this.db.exec('COMMIT')
+        return toGroupReply(existing)
+      }
+      const nextTs = existing && existing.updated_at >= incomingTs ? existing.updated_at + 1 : incomingTs
+      this.db
+        .prepare(
+          `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(message_id, bot_ref) DO UPDATE SET
+             bot_name = excluded.bot_name,
+             bot_avatar = excluded.bot_avatar,
+             device_id = excluded.device_id,
+             session_id = excluded.session_id,
+             run_id = excluded.run_id,
+             status = excluded.status,
+             text = excluded.text,
+             cards_json = excluded.cards_json,
+             pending_question_json = excluded.pending_question_json,
+             error = excluded.error,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          messageId,
+          groupId,
+          botRef,
+          input.botName,
+          input.botAvatar ?? null,
+          input.deviceId,
+          input.sessionId ?? null,
+          input.runId ?? null,
+          input.status,
+          input.text,
+          JSON.stringify(input.cards ?? []),
+          input.pendingQuestion === undefined || input.pendingQuestion === null
+            ? null
+            : JSON.stringify(input.pendingQuestion),
+          input.error ?? null,
+          nextTs,
+        )
+      const saved = this.db
+        .prepare(
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+           FROM group_replies WHERE message_id = ? AND bot_ref = ?`,
+        )
+        .get(messageId, botRef) as unknown as GroupReplyRow
+      this.db.exec('COMMIT')
+      return toGroupReply(saved)
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
+  }
+
+  private assertBotRefsAvailableLocked(targetGroupId: string, refs: string[]): void {
+    if (refs.length === 0) return
+    const activeGroups = this.db
+      .prepare('SELECT id, name, member_bot_refs_json FROM groups WHERE deleted_at IS NULL AND id != ?')
+      .all(targetGroupId) as Array<{ id: string; name: string; member_bot_refs_json: string }>
+    const ownerByRef = new Map<string, string>()
+    for (const grp of activeGroups) {
+      const members = safeParseStringArray(grp.member_bot_refs_json)
+      for (const m of members) ownerByRef.set(m, grp.name)
+    }
+    for (const ref of refs) {
+      if (isHomeBotRef(ref)) {
+        throw new GroupStoreError(400, 'bad_request', `default home bot cannot join a group: ${ref}`)
+      }
+      const existingGroup = ownerByRef.get(ref)
+      if (existingGroup) {
+        throw new GroupStoreError(409, 'conflict', `bot ${ref} already belongs to group "${existingGroup}"`)
+      }
+    }
+  }
 }
 
 export interface SuperSnapshotRecord {
@@ -555,5 +1087,154 @@ function toDevice(row: DeviceRow): DeviceRecord {
     createdAt: row.created_at,
     lastSeen: row.last_seen,
     revoked: row.revoked !== 0,
+  }
+}
+
+interface GroupRow {
+  id: string
+  name: string
+  project_brief: string
+  working_dir_device_id: string | null
+  working_dir_path: string | null
+  member_bot_refs_json: string
+  version: number
+  created_at: number
+  updated_at: number
+}
+
+interface GroupMessageRow {
+  id: string
+  group_id: string
+  seq: number
+  sender_device_id: string
+  text: string
+  images_json: string
+  target_bot_refs_json: string
+  is_broadcast: number
+  created_at: number
+}
+
+interface GroupReplyRow {
+  message_id: string
+  group_id: string
+  bot_ref: string
+  bot_name: string
+  bot_avatar: string | null
+  device_id: string
+  session_id: string | null
+  run_id: string | null
+  status: string
+  text: string
+  cards_json: string
+  pending_question_json: string | null
+  error: string | null
+  updated_at: number
+}
+
+function isHomeBotRef(botRef: string): boolean {
+  const lower = botRef.trim().toLowerCase()
+  return lower === 'home' || lower.endsWith(':home')
+}
+
+function isTerminalStatus(status: string): boolean {
+  return status === 'done' || status === 'error' || status === 'aborted' || status === 'offline'
+}
+
+function normalizeWorkingDirInput(input?: GroupWorkingDirWire | null): GroupWorkingDirWire | null {
+  if (!input) return null
+  const deviceId = typeof input.deviceId === 'string' ? input.deviceId.trim() : ''
+  const dirPath = typeof input.path === 'string' ? input.path.trim() : ''
+  if (!deviceId || !dirPath) return null
+  return { deviceId, path: dirPath.slice(0, 4096) }
+}
+
+function normalizeMemberRefsInput(refs: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of refs) {
+    if (typeof raw !== 'string') continue
+    const clean = raw.trim()
+    if (!clean || clean.length > 256 || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
+}
+
+function safeParseStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function safeParseJsonArray(raw: string): unknown[] {
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function safeParseNullableJson(raw: string | null): unknown | null {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function toGroupRecord(row: GroupRow): GroupRecordWire {
+  return {
+    id: row.id,
+    name: row.name,
+    projectBrief: row.project_brief,
+    workingDir:
+      row.working_dir_device_id && row.working_dir_path
+        ? { deviceId: row.working_dir_device_id, path: row.working_dir_path }
+        : null,
+    memberBotRefs: safeParseStringArray(row.member_bot_refs_json),
+    version: row.version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function toGroupReply(row: GroupReplyRow): GroupReplyWire {
+  const reply: GroupReplyWire = {
+    messageId: row.message_id,
+    groupId: row.group_id,
+    botRef: row.bot_ref,
+    botName: row.bot_name,
+    botAvatar: row.bot_avatar,
+    deviceId: row.device_id,
+    sessionId: row.session_id,
+    runId: row.run_id,
+    status: row.status as GroupReplyStatusWire,
+    text: row.text,
+    cards: safeParseJsonArray(row.cards_json),
+    pendingQuestion: safeParseNullableJson(row.pending_question_json),
+    error: row.error,
+    updatedAt: row.updated_at,
+  }
+  return reply
+}
+
+function toGroupMessage(row: GroupMessageRow, replies: GroupReplyWire[]): GroupMessageWire {
+  return {
+    id: row.id,
+    groupId: row.group_id,
+    seq: row.seq,
+    senderDeviceId: row.sender_device_id,
+    text: row.text,
+    images: safeParseJsonArray(row.images_json),
+    targetBotRefs: safeParseStringArray(row.target_bot_refs_json),
+    isBroadcast: row.is_broadcast !== 0,
+    createdAt: row.created_at,
+    replies,
   }
 }

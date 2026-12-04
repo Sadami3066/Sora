@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import { browserHide, subscribeBrowserOpenTabRequest } from "../platform/bridge";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
+import { useGroupStore } from "../stores/groupStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 import { IconButton, Input, SplitHandle } from "../ui";
@@ -147,6 +148,8 @@ export function WorkbenchDock({
   const activeBotId = useSessionStore((s) => s.activeBotId);
   const sessionIdByBot = useSessionStore((s) => s.sessionIdByBot);
   const bots = useBotStore((s) => s.bots);
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const isElectron = Boolean(desktopEnv?.isElectron);
 
@@ -182,13 +185,21 @@ export function WorkbenchDock({
     });
   }, [isElectron]);
 
-  const botId = activeBotId || bots[0]?.id || "home";
-  const activeSessionId = sessionIdByBot[botId] ?? null;
+  const activeGroup =
+    activeView === "group" && selectedGroupId
+      ? groups.find((g) => g.id === selectedGroupId) ?? null
+      : null;
+  const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? null;
+  const useGroupWorkspace = Boolean(activeGroup && activeGroup.workingDir);
+  const botId = useGroupWorkspace ? `group:${activeGroup!.id}` : activeBotId || bots[0]?.id || "home";
+  const activeSessionId = useGroupWorkspace ? null : (sessionIdByBot[botId] ?? null);
   const activeBot = bots.find((b) => b.id === botId);
   const baseCtx = {
     botId,
     sessionId: activeSessionId,
-    isRemote: Boolean(activeBot?.isRemote),
+    isRemote: useGroupWorkspace
+      ? Boolean(localDeviceId && activeGroup!.workingDir!.deviceId !== localDeviceId)
+      : Boolean(activeBot?.isRemote),
     activeView,
   };
   const available = getAvailableWorkbenchPanels(baseCtx, isElectron);

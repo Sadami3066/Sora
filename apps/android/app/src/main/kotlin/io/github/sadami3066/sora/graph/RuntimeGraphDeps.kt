@@ -17,6 +17,7 @@ import io.github.sadami3066.sora.runtime.JobRegistry
 import io.github.sadami3066.sora.runtime.MiniappStore
 import io.github.sadami3066.sora.runtime.McpConfigStore
 import io.github.sadami3066.sora.runtime.ModelConfigStore
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderCatalog
 import io.github.sadami3066.sora.runtime.QuestionCenter
 import io.github.sadami3066.sora.remote.RemoteAgentTransport
@@ -79,4 +80,7 @@ internal class RuntimeGraphDeps(
         io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator.NOOP
     },
     val federatedTimerGateway: () -> io.github.sadami3066.sora.runtime.FederatedTimerGateway? = { null },
+    val resolveWorkingDir: suspend (botId: String, defaultCwd: String) -> String = { _, cwd -> cwd },
+    val groupPromptSections: suspend (botId: String, sandboxDir: String) -> Map<String, String> = { _, _ -> emptyMap() },
+    val groupInfoForBotRef: (botRef: String) -> ProjectGroup? = { null },
 )

@@ -199,6 +199,11 @@ internal fun AppShell(
     val remoteBots by graph.relayLive.remoteBots.collectAsStateWithLifecycle()
     val remoteDevices by graph.remoteTransport.devices.collectAsStateWithLifecycle()
     val relayState by graph.relayLive.state.collectAsStateWithLifecycle()
+    val groupCoordinator = graph.groupCoordinator
+    val groups by remember(groupCoordinator) {
+        groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    }.collectAsStateWithLifecycle()
+    var returnToGroupId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(remoteBots) { chatViewModel.refreshWorkspaces() }
     val updateUi by graph.updateManager.ui.collectAsStateWithLifecycle()
     val appLanguage = remember(context) { LanguagePreferences(context).read() }
@@ -661,6 +666,7 @@ internal fun AppShell(
 
     fun selectSora() {
         drawerOpen = false
+        returnToGroupId = null
         optimisticIsSora = true
         scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(SORA_CHAT_TARGET) }
         if (navigator.current != AppDestination.Chat) {
@@ -668,8 +674,9 @@ internal fun AppShell(
         }
     }
 
-    fun selectBot(botId: String) {
+    fun selectBot(botId: String, fromGroupId: String? = null) {
         drawerOpen = false
+        returnToGroupId = fromGroupId
         optimisticIsSora = false
         scope.launch(Dispatchers.IO) { graph.appPreferences.setActiveChatTarget(botId) }
         chatViewModel.closeArchive()
@@ -677,6 +684,10 @@ internal fun AppShell(
         if (navigator.current != AppDestination.Chat) {
             navigator.reset(AppDestination.Chat)
         }
+    }
+
+    fun openBotFromGroup(botId: String, groupId: String) {
+        selectBot(botId, fromGroupId = groupId)
     }
 
     fun openDispatchedBot(botId: String, deviceId: String) {
@@ -1601,10 +1612,29 @@ internal fun AppShell(
                             processDetail = uiPreferences.processDetail,
                             chatFontScale = uiPreferences.chatFontScale,
                             voiceLanguage = appLanguage,
+                            returnToGroupName = returnToGroupId?.let { gid ->
+                                val group = groups.firstOrNull { it.id == gid }
+                                val ws = activeWorkspace
+                                val selfDevId = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                                if (group != null && ws != null) {
+                                    val ref = io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace(ws, selfDevId)
+                                    if (ref in group.memberBotRefs) group.name else null
+                                } else {
+                                    null
+                                }
+                            },
+                            onReturnToGroup = returnToGroupId?.let { gid ->
+                                { navigator.push(AppDestination.GroupChat(gid)) }
+                            },
                         )
                     }
                 },
             ) { destination ->
+                val selfDeviceIdNow = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                val localDeviceNameNow = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
+                    ?: android.os.Build.MODEL.orEmpty()
                 AppRouteContent(
                     destination = destination,
                     host = AppRouteHost(
@@ -1636,16 +1666,23 @@ internal fun AppShell(
                         ),
                         onOpenChat = ::openChat,
                         onSelectSora = ::selectSora,
-                        onSelectBot = ::selectBot,
+                        onSelectBot = { botId -> selectBot(botId) },
                         onOpenMiniappCreate = ::openMiniappCreate,
                         onOpenFile = openWorkspaceFile,
                         onOpenAssistantSettings = { navigator.push(AppDestination.AndroidSettings) },
                         pluginImportUri = pluginImportUri,
                         onPluginImportHandled = { pluginImportUri = null },
+                        onOpenBotFromGroup = ::openBotFromGroup,
+                        selfDeviceId = selfDeviceIdNow,
+                        localDeviceName = localDeviceNameNow,
                     ),
                 )
             }
 
+            val selfDeviceIdDrawer = graph.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+            val activeGroupId = (navigator.current as? AppDestination.GroupChat)?.groupId
+                ?: (navigator.current as? AppDestination.GroupSettings)?.groupId
             val drawerState = ShellDrawerState(
                 open = drawerOpen,
                 workspaces = state.workspaces,
@@ -1670,6 +1707,9 @@ internal fun AppShell(
                 localDeviceName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
                     ?: android.os.Build.MODEL.orEmpty(),
                 userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
+                groups = groups,
+                activeGroupId = activeGroupId,
+                selfDeviceId = selfDeviceIdDrawer,
             )
             val drawerActions = ShellDrawerActions(
                 onNavigate = { destination -> drawerOpen = false; navigator.push(destination) },
@@ -1681,7 +1721,19 @@ internal fun AppShell(
                     navigator.push(AppDestination.SuperTeam)
                 },
                 onOpenDispatchedBot = ::openDispatchedBot,
-                onSelectBot = ::selectBot,
+                onSelectBot = { botId -> selectBot(botId) },
+                onSelectGroup = { groupId ->
+                    drawerOpen = false
+                    navigator.push(AppDestination.GroupChat(groupId))
+                },
+                onCreateGroup = {
+                    drawerOpen = false
+                    navigator.push(AppDestination.GroupCreate)
+                },
+                onGroupSettings = { groupId ->
+                    drawerOpen = false
+                    navigator.push(AppDestination.GroupSettings(groupId))
+                },
                 onResetBot = { id ->
                     drawerOpen = false
                     overlays.remoteOpSubmitting = false

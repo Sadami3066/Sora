@@ -3,8 +3,17 @@ package io.github.sadami3066.sora.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.sadami3066.sora.data.relay.RelayLiveState
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.groups.GroupChatScreen
+import io.github.sadami3066.sora.ui.groups.GroupCreateScreen
+import io.github.sadami3066.sora.ui.groups.GroupSettingsScreen
+import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.sadami3066.sora.ui.mcp.McpScreen
 import io.github.sadami3066.sora.ui.navigation.routes.AgentSettingsRoute
 import io.github.sadami3066.sora.ui.navigation.routes.AndroidSettingsRoute
@@ -261,5 +270,66 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             superRuntime = dependencies.superRuntime,
             onBack = onBack,
         )
+
+        AppDestination.GroupCreate -> {
+            val coordinator = dependencies.groupCoordinator
+            val groupsFlow = remember(coordinator) { coordinator?.groups ?: MutableStateFlow(emptyList<ProjectGroup>()) }
+            val groups by groupsFlow.collectAsStateWithLifecycle()
+            val remoteDevices by dependencies.remoteTransport.devices.collectAsStateWithLifecycle()
+            GroupCreateScreen(
+                coordinator = coordinator,
+                workspaces = host.chat.workspaces,
+                groups = groups,
+                selfDeviceId = host.selfDeviceId,
+                localDeviceName = host.localDeviceName,
+                remoteDevices = remoteDevices,
+                onCreated = { groupId ->
+                    host.navigator.pop()
+                    host.navigator.push(AppDestination.GroupChat(groupId))
+                },
+                onBack = onBack,
+            )
+        }
+
+        is AppDestination.GroupChat -> {
+            val coordinator = dependencies.groupCoordinator
+            val groupsFlow = remember(coordinator) { coordinator?.groups ?: MutableStateFlow(emptyList<ProjectGroup>()) }
+            val groups by groupsFlow.collectAsStateWithLifecycle()
+            val relayState by dependencies.relayLive.state.collectAsStateWithLifecycle()
+            val group = groups.firstOrNull { it.id == destination.groupId }
+            GroupChatScreen(
+                group = group,
+                coordinator = coordinator,
+                workspaces = host.chat.workspaces,
+                selfDeviceId = host.selfDeviceId,
+                localDeviceName = host.localDeviceName,
+                relayState = relayState,
+                remoteTransport = dependencies.remoteTransport,
+                remoteArtifactClient = dependencies.remoteArtifactClient,
+                onOpenMemberBot = host.onOpenBotFromGroup,
+                onOpenSettings = { groupId -> host.navigator.push(AppDestination.GroupSettings(groupId)) },
+                onOpenFile = host.onOpenFile,
+                onBack = onBack,
+            )
+        }
+
+        is AppDestination.GroupSettings -> {
+            val coordinator = dependencies.groupCoordinator
+            val groupsFlow = remember(coordinator) { coordinator?.groups ?: MutableStateFlow(emptyList<ProjectGroup>()) }
+            val groups by groupsFlow.collectAsStateWithLifecycle()
+            val remoteDevices by dependencies.remoteTransport.devices.collectAsStateWithLifecycle()
+            val group = groups.firstOrNull { it.id == destination.groupId }
+            GroupSettingsScreen(
+                group = group,
+                coordinator = coordinator,
+                workspaces = host.chat.workspaces,
+                groups = groups,
+                selfDeviceId = host.selfDeviceId,
+                localDeviceName = host.localDeviceName,
+                remoteDevices = remoteDevices,
+                onDisbanded = host.onOpenChat,
+                onBack = onBack,
+            )
+        }
     }
 }

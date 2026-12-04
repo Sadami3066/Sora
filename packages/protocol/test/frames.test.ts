@@ -1282,4 +1282,99 @@ describe('protocol validation', () => {
       ).toThrow(RouteValidationError)
     }
   })
+
+  it('encodes and parses groups-v1 frames and bot route group tags', () => {
+    const sampleGroup = {
+      id: 'grp_alpha',
+      name: 'Sora Project',
+      projectBrief: 'Build minimalist Group mode',
+      workingDir: { deviceId: 'dev-pc', path: '/workspace/Sora' },
+      memberBotRefs: ['bot:dev-pc:coder', 'bot:dev-phone:helper'],
+      version: 2,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_001_000,
+    }
+    const sampleReply = {
+      messageId: 'gmsg_1',
+      groupId: 'grp_alpha',
+      botRef: 'bot:dev-pc:coder',
+      botName: 'Coder',
+      botAvatar: null,
+      deviceId: 'dev-pc',
+      sessionId: 'sess-1',
+      runId: 'run-1',
+      status: 'done' as const,
+      text: 'Implemented store and routes.',
+      cards: [{ type: 'file', path: 'store.ts' }],
+      pendingQuestion: null,
+      error: null,
+      updatedAt: 1_700_000_002_000,
+    }
+    const sampleMessage = {
+      id: 'gmsg_1',
+      groupId: 'grp_alpha',
+      seq: 1,
+      senderDeviceId: 'dev-phone',
+      text: 'Ship Step 1',
+      images: [],
+      targetBotRefs: ['bot:dev-pc:coder'],
+      isBroadcast: false,
+      createdAt: 1_700_000_001_500,
+      replies: [sampleReply],
+    }
+
+    const hello = parseServerFrame({
+      type: 'hello_ok',
+      accountId: 'acc-1',
+      devices: [],
+      memoryVersion: 0,
+      capabilities: ['groups-v1'],
+      groups: [sampleGroup],
+    })
+    expect(hello).toMatchObject({ type: 'hello_ok', groups: [sampleGroup] })
+
+    const groupsChanged = parseServerFrame({ type: 'groups_changed', groups: [sampleGroup] })
+    expect(decodeFrameLine('server', encodeFrame(groupsChanged).trimEnd())).toEqual(groupsChanged)
+
+    const msgChanged = parseServerFrame({
+      type: 'group_message_changed',
+      groupId: 'grp_alpha',
+      message: sampleMessage,
+    })
+    expect(decodeFrameLine('server', encodeFrame(msgChanged).trimEnd())).toEqual(msgChanged)
+
+    const replyChanged = parseServerFrame({
+      type: 'group_reply_changed',
+      groupId: 'grp_alpha',
+      messageId: 'gmsg_1',
+      reply: sampleReply,
+    })
+    expect(decodeFrameLine('server', encodeFrame(replyChanged).trimEnd())).toEqual(replyChanged)
+
+    const promptRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-grp-prompt',
+      to: 'dev-pc',
+      method: 'bot.prompt',
+      params: { botId: 'coder', text: 'hi', groupId: 'grp_alpha', groupMessageId: 'gmsg_1' },
+    })
+    expect(promptRoute).toMatchObject({
+      type: 'route',
+      method: 'bot.prompt',
+      params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1' },
+    })
+
+    const followUpRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-grp-follow',
+      to: 'dev-pc',
+      method: 'bot.follow_up',
+      params: { botId: 'coder', text: 'next', groupId: 'grp_alpha', groupMessageId: 'gmsg_2' },
+    })
+    expect(followUpRoute).toMatchObject({
+      type: 'route',
+      method: 'bot.follow_up',
+      params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_2' },
+    })
+  })
 })

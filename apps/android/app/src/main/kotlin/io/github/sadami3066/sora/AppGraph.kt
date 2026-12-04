@@ -49,6 +49,10 @@ import io.github.sadami3066.sora.graph.ServiceGraphDeps
 import io.github.sadami3066.sora.plugin.manager.PluginHostManager
 import io.github.sadami3066.sora.host.AndroidHostAccessController
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
+import io.github.sadami3066.sora.runtime.GroupStore
+import io.github.sadami3066.sora.runtime.ProjectGroup
+import io.github.sadami3066.sora.remote.GroupBotTarget
+import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
 import io.github.sadami3066.sora.runtime.AssistantMessage
@@ -181,7 +185,75 @@ class AppGraph(context: Context) : AppDependencies {
     private val remoteBots = MutableStateFlow<List<io.github.sadami3066.sora.data.relay.RemoteBot>>(emptyList())
     private val remoteHydrateLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val cachedRelayDeviceId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    @Volatile
+    private var cachedLocalBots: List<io.github.sadami3066.sora.runtime.RuntimeWorkspace> = emptyList()
     private val profileAvatarStore by lazy { io.github.sadami3066.sora.data.ProfileAvatarStore(appContext) }
+
+    private fun currentSelfDeviceId(): String =
+        (if (relayLiveLazy.isInitialized()) relayLive.currentAccount()?.deviceId else null)
+            ?.takeIf { it.isNotBlank() }
+            ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
+            ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+
+    private val groupStore by lazy { GroupStore(File(agentDir, "groups")) }
+
+    private val groupCoordinatorLazy = lazy {
+        GroupCoordinator(
+            scope = scope,
+            groupStore = groupStore,
+            runtimeHost = host,
+            questionCenter = dataGraph.questionCenter,
+            botsProvider = {
+                val selfId = currentSelfDeviceId()
+                val selfName = localDeviceDisplayName()
+                val localWorkspaces = cachedLocalBots.ifEmpty {
+                    listOf(
+                        io.github.sadami3066.sora.runtime.RuntimeWorkspace(
+                            id = AgentRuntimeHost.HOME_ID,
+                            name = "Sora",
+                            cwd = homeDir.absolutePath,
+                            isHome = true,
+                        ),
+                    )
+                }
+                val local = localWorkspaces.map { ws ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(selfId, ws.id),
+                        botId = ws.id,
+                        botName = ws.name,
+                        botAvatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(ws.avatar),
+                        deviceId = selfId,
+                        deviceName = selfName,
+                        isLocal = true,
+                        isHome = ws.isHome,
+                        online = true,
+                        cwd = ws.cwd,
+                    )
+                }
+                val remote = remoteBots.value.map { rb ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId),
+                        botId = rb.botId,
+                        botName = rb.botName,
+                        botAvatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(rb.avatar),
+                        deviceId = rb.deviceId,
+                        deviceName = rb.deviceName,
+                        isLocal = false,
+                        isHome = rb.botId == AgentRuntimeHost.HOME_ID,
+                        online = rb.online,
+                        cwd = io.github.sadami3066.sora.data.relay.RemoteWorkspaces.directory(remoteWorkspaceRoot, rb).absolutePath,
+                    )
+                }
+                local + remote
+            },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            selfDeviceNameProvider = ::localDeviceDisplayName,
+            relayGateway = relayLive,
+            remoteTransport = remoteTransport,
+        )
+    }
+
+    override val groupCoordinator: GroupCoordinator by groupCoordinatorLazy
 
     override val relayMemorySync: io.github.sadami3066.sora.data.relay.RelayMemorySync by lazy {
         val client = io.github.sadami3066.sora.data.relay.RelayMemoryClient(
@@ -268,6 +340,23 @@ class AppGraph(context: Context) : AppDependencies {
             expandSkillPrompt = ::expandRemotePromptSkills,
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
             timerService = { serviceGraph.timerService },
+            resolveWorkingDir = { ws ->
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+            },
+            resolveGroupWorkingDir = { groupId ->
+                groupCoordinator.resolveWorkingDirForGroup(groupId)
+            },
+            onGroupTurnDispatched = { sessionId, botId, groupId, groupMessageId, queued ->
+                scope.launch {
+                    groupCoordinator.onGroupTurnDispatched(
+                        sessionId = sessionId,
+                        botId = botId,
+                        groupId = groupId,
+                        groupMessageId = groupMessageId,
+                        queued = queued,
+                    )
+                }
+            },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -279,6 +368,7 @@ class AppGraph(context: Context) : AppDependencies {
                 var seededProfileAccountId: String? = null
                 live.state.collect { st ->
                     if (st == io.github.sadami3066.sora.data.relay.RelayLiveState.Online) {
+                        scope.launch { runCatching { groupCoordinator.syncGroupsFromRelay() } }
                         val accId = live.currentAccount()?.accountId
                         if (accId != null && accId != seededProfileAccountId && live.userProfile.value == null) {
                             seededProfileAccountId = accId
@@ -712,6 +802,13 @@ class AppGraph(context: Context) : AppDependencies {
             }
         }
         scope.launch {
+            groupCoordinator.groups.collect {
+                if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
+                    runCatching { superRuntime.refreshBlueprints() }
+                }
+            }
+        }
+        scope.launch {
             dataGraph.credentials.authKinds.collect {
                 if (dataGraph.credentials.preloaded.value) {
                     runCatching { reconcileModelSelection() }
@@ -723,6 +820,7 @@ class AppGraph(context: Context) : AppDependencies {
             var previousLocalBots: Map<String, io.github.sadami3066.sora.runtime.RuntimeWorkspace> = emptyMap()
             dataGraph.workspaceStore.workspaces.collect { workspaces ->
                 val localBots = workspaces.filter { it.remote == null }
+                cachedLocalBots = localBots
                 val currentById = localBots.associateBy { it.id }
                 if (!seenInitial) {
                     seenInitial = true
@@ -740,13 +838,12 @@ class AppGraph(context: Context) : AppDependencies {
                         )
                     }
                     runCatching { serviceGraph.timerService.deleteByTarget(ws.id) }
-                    val selfId = relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                        ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
-                        ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                    val selfId = currentSelfDeviceId()
                     val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
                     if (runtimeGraph.isBotDispatchTrackerInitialized) {
                         runCatching { runtimeGraph.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId) }
                     }
+                    runCatching { groupCoordinator.removeBotReferences(canonicalRef) }
                 }
                 if (relayLiveLazy.isInitialized()) {
                     relayLive.refreshBots()
@@ -966,11 +1063,7 @@ class AppGraph(context: Context) : AppDependencies {
         remoteDispatchGateway = { remoteBotDispatchClient },
         remoteBotsProvider = ::remoteBotBlueprints,
         localDeviceNameProvider = ::localDeviceDisplayName,
-        selfDeviceIdProvider = {
-            relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
-                ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-        },
+        selfDeviceIdProvider = ::currentSelfDeviceId,
         memoryDeviceIdProvider = { cachedRelayDeviceId.get() },
         multiDeviceSuperModeProvider = {
             unifiedSuperRuntimeLazy.isInitialized() && unifiedSuperRuntime.isMultiDeviceMode()
@@ -981,6 +1074,19 @@ class AppGraph(context: Context) : AppDependencies {
         },
         memoryConsolidationCoordinator = { relayMemorySync },
         federatedTimerGateway = { federatedTimerGateway },
+        resolveWorkingDir = { botId, defaultCwd ->
+            groupCoordinator.resolveWorkingDirForLocalBot(botId, defaultCwd)
+        },
+        groupPromptSections = { botId, sandboxDir ->
+            groupCoordinator.buildGroupPromptSections(botId, sandboxDir)
+        },
+        groupInfoForBotRef = { botRef ->
+            if (groupCoordinatorLazy.isInitialized()) {
+                groupCoordinator.groups.value.firstOrNull { botRef in it.memberBotRefs }
+            } else {
+                null
+            }
+        },
     )
 
     private fun localDeviceDisplayName(): String =
@@ -1002,8 +1108,14 @@ class AppGraph(context: Context) : AppDependencies {
                 disabledBaseTools = c.disabledBaseTools,
             )
         } ?: BotCapabilitiesSummary()
+        val ref = SuperRuntime.canonicalBotRef(bot.deviceId, bot.botId)
+        val group = if (groupCoordinatorLazy.isInitialized()) {
+            groupCoordinator.groups.value.firstOrNull { ref in it.memberBotRefs }
+        } else {
+            null
+        }
         BotBlueprint(
-            ref = SuperRuntime.canonicalBotRef(bot.deviceId, bot.botId),
+            ref = ref,
             botId = bot.botId,
             name = bot.botName,
             avatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(bot.avatar),
@@ -1014,6 +1126,9 @@ class AppGraph(context: Context) : AppDependencies {
             capabilities = caps,
             enabledInSuper = true,
             defaultModel = null,
+            groupId = group?.id,
+            groupName = group?.name,
+            groupWorkingDir = group?.workingDir?.path,
         )
     }
 

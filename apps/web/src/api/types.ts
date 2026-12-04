@@ -42,6 +42,8 @@ export interface HostBotDto {
   remoteBotId?: string | null;
   online?: boolean;
   capabilities?: string[];
+  groupId?: string | null;
+  groupName?: string | null;
 }
 
 export interface HostSlashCommandDto {
@@ -411,7 +413,117 @@ export interface HostSseEvent {
   thinkingLevel?: string | null;
   usage?: HostUsageDto | null;
   capabilitiesDelta?: HostCapabilitiesDeltaDto | null;
+  groupId?: string | null;
+  messageId?: string | null;
+  delta?: string | null;
   timestamp?: number;
+}
+
+export interface GroupWorkingDirDto {
+  deviceId: string;
+  path: string;
+}
+
+export interface ProjectGroupDto {
+  id: string;
+  name: string;
+  projectBrief: string;
+  workingDir?: GroupWorkingDirDto | null;
+  memberBotRefs: string[];
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type GroupReplyStatus =
+  | "pending"
+  | "queued"
+  | "running"
+  | "done"
+  | "offline"
+  | "error"
+  | "aborted";
+
+export interface GroupReplyQuestionOptionDto {
+  label: string;
+  description?: string | null;
+}
+
+export interface GroupReplyUserQuestionDto {
+  id: string;
+  header?: string | null;
+  question: string;
+  options: GroupReplyQuestionOptionDto[];
+  multiSelect?: boolean;
+}
+
+export interface GroupReplyQuestionDto {
+  requestId: string;
+  sessionId: string;
+  toolCallId?: string;
+  questions: GroupReplyUserQuestionDto[];
+}
+
+export interface GroupReplyDto {
+  messageId: string;
+  groupId: string;
+  botRef: string;
+  botName: string;
+  botAvatar?: string | null;
+  deviceId: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  status: GroupReplyStatus;
+  text: string;
+  cards: unknown[];
+  pendingQuestion?: GroupReplyQuestionDto | null;
+  error?: string | null;
+  updatedAt: number;
+}
+
+export interface GroupMessageImageDto {
+  data: string;
+  mimeType: string;
+  name?: string | null;
+}
+
+export interface GroupMessageDto {
+  id: string;
+  groupId: string;
+  seq: number;
+  senderDeviceId: string;
+  text: string;
+  images: GroupMessageImageDto[];
+  targetBotRefs: string[];
+  isBroadcast: boolean;
+  createdAt: number;
+  replies: GroupReplyDto[];
+}
+
+export interface GroupFeedPageDto {
+  messages: GroupMessageDto[];
+  hasMore: boolean;
+  nextBefore?: number | null;
+}
+
+export interface CreateGroupRequest {
+  name: string;
+  projectBrief?: string;
+  workingDir?: GroupWorkingDirDto | null;
+  memberBotRefs?: string[];
+}
+
+export interface UpdateGroupRequest {
+  name?: string;
+  projectBrief?: string;
+  workingDir?: GroupWorkingDirDto | null;
+  clearWorkingDir?: boolean;
+}
+
+export interface SendGroupMessageRequest {
+  text: string;
+  images?: GroupMessageImageDto[];
+  targetBotRefs?: string[];
 }
 
 export interface ToolTraceItem {

@@ -202,7 +202,25 @@ sealed interface AppDestination {
         override val depth: Int = 1
     }
 
+    data object GroupCreate : AppDestination {
+        override val routeKey: String = GROUP_CREATE_ROUTE
+        override val depth: Int = 1
+    }
+
+    data class GroupChat(val groupId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId"
+        override val depth: Int = 1
+    }
+
+    data class GroupSettings(val groupId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId$GROUP_SETTINGS_SUFFIX"
+        override val depth: Int = 1
+    }
+
     companion object {
+        private const val GROUP_CREATE_ROUTE = "groups/create"
+        private const val GROUP_PREFIX = "groups/"
+        private const val GROUP_SETTINGS_SUFFIX = "/settings"
         private const val FILES_PREFIX = "files/"
         private const val REMOTE_FILES_PREFIX = "remote-files/"
         private const val BOT_CREATE_ROUTE = "bots/create"
@@ -270,6 +288,17 @@ sealed interface AppDestination {
             routeKey == Plugins.routeKey -> Plugins
             routeKey == Relay.routeKey -> Relay
             routeKey == SuperTeam.routeKey -> SuperTeam
+            routeKey == GROUP_CREATE_ROUTE -> GroupCreate
+
+            routeKey.startsWith(GROUP_PREFIX) && routeKey.endsWith(GROUP_SETTINGS_SUFFIX) -> {
+                val id = routeKey.removePrefix(GROUP_PREFIX).removeSuffix(GROUP_SETTINGS_SUFFIX)
+                GroupSettings(id).takeIf { id.isNotBlank() && '/' !in id }
+            }
+
+            routeKey.startsWith(GROUP_PREFIX) -> {
+                val id = routeKey.removePrefix(GROUP_PREFIX)
+                GroupChat(id).takeIf { id.isNotBlank() && '/' !in id }
+            }
 
             routeKey == Miniapp.routeKey -> Miniapp
             routeKey.startsWith(MINIAPP_DETAIL_PREFIX) -> {

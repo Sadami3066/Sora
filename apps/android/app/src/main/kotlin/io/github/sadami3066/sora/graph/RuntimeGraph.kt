@@ -242,8 +242,24 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             StorageMountInfo(name = mount.name, description = mount.description, path = mount.path)
         }
 
-    private fun policyFor(binding: SessionBinding): WorkspaceToolPolicy =
-        resolvedPolicy(binding.current()?.cwd.orEmpty())
+    @Volatile
+    private var botSandboxCwdById: Map<String, String> = emptyMap()
+
+    private fun policyCwdFor(botId: String?, fallbackCwd: String): String {
+        val id = botId?.trim().orEmpty()
+        if (id.isEmpty()) return fallbackCwd
+        botSandboxCwdById[id]?.takeIf { it.isNotBlank() }?.let { return it }
+        return if (id == AgentRuntimeHost.HOME_ID) {
+            deps.homeDir.absolutePath
+        } else {
+            File(File(deps.botsDir, id), "workspace").absolutePath
+        }
+    }
+
+    private fun policyFor(binding: SessionBinding): WorkspaceToolPolicy {
+        val current = binding.current()
+        return resolvedPolicy(policyCwdFor(current?.botId, current?.cwd.orEmpty()))
+    }
 
     private fun resolvedPolicy(cwd: String): WorkspaceToolPolicy {
         val stored = deps.workspaceToolPolicies.policyForCwd(cwd)
@@ -331,7 +347,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         val mcpServers: Set<String>,
     )
 
-    private val engineFactory: suspend (File, String?) -> SessionEngine = { cwd, _ ->
+    private val engineFactory: suspend (File, String?) -> SessionEngine = { cwd, botId ->
         val remote = deps.remoteTarget(cwd.absolutePath)
         if (remote == null && isRemoteCwd(cwd)) {
             error("This bot is not available from its device right now. Connect the device again to continue.")
@@ -347,7 +363,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                 onPassiveRuntimeEvent = { event -> conversationStore.ingestRemoteEvent(event) },
             )
         } else {
-            localEngine(cwd)
+            localEngine(cwd, botId)
         }
     }
 
@@ -380,9 +396,10 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         superSettingsLoaded = true
     }
 
-    private suspend fun localEngine(cwd: File): PiSessionEngine {
+    private suspend fun localEngine(cwd: File, botId: String? = null): PiSessionEngine {
         ensurePreferencesLoaded()
-        val exclusions = exclusionsFor(cwd.absolutePath)
+        val policyCwd = policyCwdFor(botId, cwd.absolutePath)
+        val exclusions = exclusionsFor(policyCwd)
         return PiSessionEngine(
             workspace = cwd,
             agentDir = deps.agentDir,
@@ -397,16 +414,19 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             pluginPromptOverrides = { deps.pluginManager().promptOverrides(exclusions.plugins) },
             excludedSkills = exclusions.skills,
             excludedMcpServers = exclusions.mcpServers,
-            excludedSkillsProvider = { exclusionsFor(cwd.absolutePath).skills },
-            excludedMcpServersProvider = { exclusionsFor(cwd.absolutePath).mcpServers },
+            excludedSkillsProvider = { exclusionsFor(policyCwd).skills },
+            excludedMcpServersProvider = { exclusionsFor(policyCwd).mcpServers },
             toolContext = appToolContext,
             memory = memoryStore,
-            memoryScope = { resolvedPolicy(cwd.absolutePath).effectiveMemoryScope() },
+            memoryScope = { resolvedPolicy(policyCwd).effectiveMemoryScope() },
             awaitMemoryReady = { memoryAgentService.awaitHighPriority(1_500L) },
             hooks = pluginRuntimeHooks(),
             enableReadOnlyQueryTools = true,
             compactionSettingsProvider = {
                 CompactionSettings(enabled = true, triggerRatio = compactionTriggerPercent / 100.0)
+            },
+            extraSystemPromptSectionsProvider = {
+                botId?.let { deps.groupPromptSections(it, policyCwd) }.orEmpty()
             },
         )
     }
@@ -495,6 +515,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             },
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
             configuredProviderIds = deps.configuredProviderIds,
+            resolveWorkingDir = { ws -> deps.resolveWorkingDir(ws.id, ws.cwd) },
         )
     }
 
@@ -512,7 +533,10 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         }
         if (host.isSessionMemoryExcluded(sessionId)) return true
         val cwd = host.sessionCwd(sessionId) ?: return false
-        return resolvedPolicy(cwd).effectiveMemoryScope() == MemoryAccessScope.OFF
+        val botId = host.botIdForSession(sessionId)
+            ?: io.github.sadami3066.sora.runtime.AgentRuntime.parseBotSessionId(sessionId)
+        val policyCwd = policyCwdFor(botId, cwd)
+        return resolvedPolicy(policyCwd).effectiveMemoryScope() == MemoryAccessScope.OFF
     }
 
     private suspend fun readMemoryAgentGuidance(): String? = withContext(Dispatchers.IO) {
@@ -683,6 +707,11 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
 
     init {
         deps.scope.launch {
+            deps.workspaceStore.workspaces.collect { items ->
+                botSandboxCwdById = items.filter { it.remote == null }.associate { it.id to it.cwd }
+            }
+        }
+        deps.scope.launch {
             host.events.collect { sessionEvent ->
                 when (sessionEvent.event) {
                     is RuntimeEvent.RunStarted -> {
@@ -756,11 +785,14 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         val allMcp = installedMcpServers().sorted()
         val screenCapable = deps.hostEnvironment.current().capabilities.hasScreenControl
         val busySessions = host.busySessionIds.value
-        return host.workspaces().filter { it.remote == null }.map { ws ->
+        val localWorkspaces = host.workspaces().filter { it.remote == null }
+        botSandboxCwdById = localWorkspaces.associate { it.id to it.cwd }
+        return localWorkspaces.map { ws ->
             val policy = resolvedPolicy(ws.cwd)
             val exclusions = exclusionsFor(ws.cwd)
             val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
             val botSessionId = host.botSessionId(ws.id)
+            val group = deps.groupInfoForBotRef(canonicalRef)
             BotBlueprint(
                 ref = canonicalRef,
                 botId = ws.id,
@@ -786,6 +818,9 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                 enabledInSuper = ws.enabledInSuper && botDispatchTracker.isBotEnabled(canonicalRef, selfId),
                 defaultModel = ws.defaultModel,
                 busy = botSessionId != null && botSessionId in busySessions,
+                groupId = group?.id,
+                groupName = group?.name,
+                groupWorkingDir = group?.workingDir?.path,
             )
         }
     }

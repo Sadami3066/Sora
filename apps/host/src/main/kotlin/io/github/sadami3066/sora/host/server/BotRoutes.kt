@@ -242,7 +242,11 @@ internal fun Route.installBotRoutes(controller: SoraController) {
         val remote = controller.findRemoteBotByWorkspaceId(id)
         if (remote != null) {
             when (val res = controller.remoteBotAdminClient.deleteBot(remote.deviceId, remote.botId)) {
-                is RemoteAdminResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteAdminResult.Ok -> {
+                    val canonicalRef = SuperRuntime.canonicalBotRef(remote.deviceId, remote.botId)
+                    runCatching { controller.groupCoordinator.removeBotReferences(canonicalRef) }
+                    call.respond(HealthResponse(ok = true))
+                }
                 is RemoteAdminResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
             }
             return@delete
@@ -267,6 +271,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             } else {
                 val selfId = controller.currentSelfDeviceId()
                 val canonicalRef = SuperRuntime.canonicalBotRef(selfId, removed.id)
+                runCatching { controller.groupCoordinator.removeBotReferences(canonicalRef) }
                 runCatching {
                     controller.botDispatchTracker.ensure()
                     controller.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId)
@@ -724,6 +729,7 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
     val busy = (activeSessionId != null && activeSessionId in controller.runtimeHost.busySessionIds.value) ||
         (controller.isBotDispatchTrackerInitialized &&
             controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null)
+    val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
     return BotDto(
         id = ws.id,
         name = ws.name,
@@ -743,6 +749,8 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
         deviceName = controller.settingsStore.current().deviceName,
         online = true,
         capabilities = controller.localPlatformCapabilities(),
+        groupId = group?.id,
+        groupName = group?.name,
     )
 }
 
@@ -768,6 +776,7 @@ private fun toRemoteBotDto(
             activeMirrorSid in controller.runtimeHost.busySessionIds.value ||
                 RemoteSessionRegistry.isPassiveStreaming(activeMirrorSid)
             ))
+    val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
     return BotDto(
         id = workspaceId,
         name = rb.botName,
@@ -786,6 +795,8 @@ private fun toRemoteBotDto(
         remoteBotId = rb.botId,
         online = rb.online,
         capabilities = rb.capabilities,
+        groupId = group?.id,
+        groupName = group?.name,
     )
 }
 

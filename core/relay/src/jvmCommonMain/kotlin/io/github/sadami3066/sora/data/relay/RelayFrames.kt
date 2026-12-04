@@ -1,11 +1,17 @@
 package io.github.sadami3066.sora.data.relay
 
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupStore
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionOption
 import io.github.sadami3066.sora.runtime.UserQuestion
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -32,6 +38,7 @@ internal val RELAY_CAPABILITIES = listOf(
     "bot-capabilities",
     "bot-timers",
     "present-artifacts",
+    "groups-v1",
     "memory-v3",
     "super-host",
     "mesh-v2",
@@ -43,6 +50,7 @@ internal val RELAY_CAPABILITIES_READONLY = listOf(
     "bot-approval",
     "bot-live-sync",
     "sync-events",
+    "groups-v1",
     "memory-v3",
     "mesh-v2",
 )
@@ -133,6 +141,7 @@ sealed interface RelayServerFrame {
         val capabilities: List<String> = emptyList(),
         val superHost: RelaySuperHostInfo? = null,
         val profile: RelayUserProfile? = null,
+        val groups: List<ProjectGroup>? = null,
     ) : RelayServerFrame
 
     data class Presence(
@@ -178,6 +187,21 @@ sealed interface RelayServerFrame {
 
     data class ProfileChanged(
         val profile: RelayUserProfile,
+    ) : RelayServerFrame
+
+    data class GroupsChanged(
+        val groups: List<ProjectGroup>,
+    ) : RelayServerFrame
+
+    data class GroupMessageChanged(
+        val groupId: String,
+        val message: GroupMessage,
+    ) : RelayServerFrame
+
+    data class GroupReplyChanged(
+        val groupId: String,
+        val messageId: String,
+        val reply: GroupReply,
     ) : RelayServerFrame
 
     data class SyncEvent(
@@ -368,6 +392,7 @@ object RelayFrames {
                 capabilities = parseStrings(json["capabilities"]),
                 superHost = parseSuperHostInfo(json["superHost"]),
                 profile = parseUserProfile(json["profile"]),
+                groups = (json["groups"] as? JsonArray)?.let(::parseGroupsArray),
             )
 
             "presence" -> RelayServerFrame.Presence(
@@ -418,6 +443,26 @@ object RelayFrames {
                 RelayServerFrame.ProfileChanged(profile = parsed)
             }
 
+            "groups_changed" -> {
+                val arr = json["groups"] as? JsonArray ?: return null
+                RelayServerFrame.GroupsChanged(groups = parseGroupsArray(arr))
+            }
+
+            "group_message_changed" -> {
+                val groupId = json.string("groupId") ?: return null
+                val msgObj = json["message"] as? JsonObject ?: return null
+                val msg = GroupStore.decodeMessage(msgObj) ?: return null
+                RelayServerFrame.GroupMessageChanged(groupId = groupId, message = msg)
+            }
+
+            "group_reply_changed" -> {
+                val groupId = json.string("groupId") ?: return null
+                val messageId = json.string("messageId") ?: return null
+                val replyObj = json["reply"] as? JsonObject ?: return null
+                val reply = GroupStore.decodeReply(replyObj) ?: return null
+                RelayServerFrame.GroupReplyChanged(groupId = groupId, messageId = messageId, reply = reply)
+            }
+
             "sync_event" -> {
                 val deviceId = json.string("deviceId") ?: return null
                 val kind = json.string("kind")?.takeIf { it in SYNC_EVENT_KINDS } ?: return null
@@ -454,6 +499,9 @@ object RelayFrames {
             snapshotUpdatedAt = obj["snapshotUpdatedAt"]?.jsonPrimitive?.longOrNull,
         )
     }
+
+    fun parseGroupsArray(array: JsonArray): List<ProjectGroup> =
+        array.mapNotNull { el -> (el as? JsonObject)?.let(GroupStore::decodeGroup) }
 
     fun parseUserProfile(element: JsonElement?): RelayUserProfile? {
         val obj = element as? JsonObject ?: return null

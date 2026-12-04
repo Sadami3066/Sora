@@ -79,7 +79,9 @@ import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.BotDispatchRecord
 import io.github.sadami3066.sora.runtime.BotDispatchStatus
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.common.AvatarBadge
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.PiBrandMark
@@ -89,9 +91,19 @@ import io.github.sadami3066.sora.ui.common.resolveSuperModePillStyle
 import io.github.sadami3066.sora.ui.common.superModeShimmer
 import io.github.sadami3066.sora.ui.common.workspaceMenuActions
 import io.github.sadami3066.sora.ui.common.workspaceRowMeta
+import io.github.sadami3066.sora.ui.groups.GroupAvatar
+import io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace
 
 internal sealed interface DrawerEntry {
     val key: String
+
+    data object GroupsHeader : DrawerEntry {
+        override val key: String = "groups_header"
+    }
+
+    data class GroupEntry(val group: ProjectGroup, val first: Boolean) : DrawerEntry {
+        override val key: String = "group_${group.id}"
+    }
 
     data object WorkspacesHeader : DrawerEntry {
         override val key: String = "workspaces_header"
@@ -105,9 +117,21 @@ internal sealed interface DrawerEntry {
 internal fun buildDrawerEntries(
     workspaces: List<RuntimeWorkspace>,
     relayOnline: Boolean = true,
+    groups: List<ProjectGroup> = emptyList(),
+    selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
 ): List<DrawerEntry> = buildList {
-    val localWorkspaces = workspaces.filter { it.remote == null }
-    val remoteWorkspaces = workspaces
+    val groupedRefs = groups.flatMapTo(mutableSetOf()) { it.memberBotRefs }
+    if (groups.isNotEmpty()) {
+        add(DrawerEntry.GroupsHeader)
+        groups.forEachIndexed { index, group ->
+            add(DrawerEntry.GroupEntry(group = group, first = index == 0))
+        }
+    }
+    val visibleWorkspaces = workspaces.filter { ws ->
+        ws.isHome || canonicalBotRefForWorkspace(ws, selfDeviceId) !in groupedRefs
+    }
+    val localWorkspaces = visibleWorkspaces.filter { it.remote == null }
+    val remoteWorkspaces = visibleWorkspaces
         .filter { it.remote != null }
         .sortedWith(
             compareByDescending<RuntimeWorkspace> { relayOnline && it.remote?.online == true }
@@ -165,6 +189,12 @@ fun SoraDrawer(
     superBlueprints: List<BotBlueprint> = emptyList(),
     localDeviceName: String = "",
     userSubtitle: String = "",
+    groups: List<ProjectGroup> = emptyList(),
+    activeGroupId: String? = null,
+    selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    onSelectGroup: (String) -> Unit = {},
+    onCreateGroup: () -> Unit = {},
+    onGroupSettings: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
@@ -172,10 +202,15 @@ fun SoraDrawer(
         workspaces.filter { it.id in pinnedWorkspaceIds } + workspaces.filterNot { it.id in pinnedWorkspaceIds }
     }
     var featuresExpanded by rememberSaveable { mutableStateOf(false) }
-    val entries = remember(orderedWorkspaces, relayOnline) {
+    val workspaceByRef = remember(workspaces, selfDeviceId) {
+        workspaces.associateBy { canonicalBotRefForWorkspace(it, selfDeviceId) }
+    }
+    val entries = remember(orderedWorkspaces, relayOnline, groups, selfDeviceId) {
         buildDrawerEntries(
             workspaces = orderedWorkspaces,
             relayOnline = relayOnline,
+            groups = groups,
+            selfDeviceId = selfDeviceId,
         )
     }
     val enabledTeamCount = remember(superBlueprints) {
@@ -240,8 +275,24 @@ fun SoraDrawer(
         ) {
             items(entries, key = { it.key }) { entry ->
                 when (entry) {
+                    DrawerEntry.GroupsHeader -> DrawerGroupsHeader(
+                        onCreateGroup = onCreateGroup,
+                        modifier = Modifier.animateItem(),
+                    )
+
+                    is DrawerEntry.GroupEntry -> DrawerGroupRow(
+                        group = entry.group,
+                        memberWorkspaces = entry.group.memberBotRefs.mapNotNull { workspaceByRef[it] },
+                        first = entry.first,
+                        active = entry.group.id == activeGroupId,
+                        onClick = { onSelectGroup(entry.group.id) },
+                        onSettings = { onGroupSettings(entry.group.id) },
+                        modifier = Modifier.animateItem(),
+                    )
+
                     DrawerEntry.WorkspacesHeader -> DrawerWorkspacesHeader(
-                        onCreate = onCreateWorkspace,
+                        onCreateBot = onCreateWorkspace,
+                        onCreateGroup = onCreateGroup,
                         modifier = Modifier.animateItem(),
                     )
 
@@ -251,7 +302,7 @@ fun SoraDrawer(
                         localDeviceName = localDeviceName,
                         relayOnline = relayOnline,
                         first = entry.first,
-                        active = !isSoraActive && entry.workspace.id == activeWorkspaceId,
+                        active = !isSoraActive && activeGroupId == null && entry.workspace.id == activeWorkspaceId,
                         pinned = entry.workspace.id in pinnedWorkspaceIds,
                         busy = entry.workspace.id in busyBotIds,
                         hasTimer = entry.workspace.id in timerBotIds,
@@ -417,11 +468,121 @@ private fun DrawerSoraEntryCard(
 }
 
 @Composable
-private fun DrawerWorkspacesHeader(
-    onCreate: () -> Unit,
+private fun DrawerGroupsHeader(
+    onCreateGroup: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .padding(start = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.group_section_title),
+            modifier = Modifier.weight(1f),
+            style = DdType.chip,
+            color = colors.inkTertiary,
+            maxLines = 1,
+        )
+        DdIconButton(
+            icon = DdIcons.Plus,
+            onClick = onCreateGroup,
+            contentDescription = stringResource(R.string.group_create),
+            size = 36.dp,
+            iconSize = 15.dp,
+            tint = colors.inkTertiary,
+        )
+    }
+}
+
+@Composable
+private fun DrawerGroupRow(
+    group: ProjectGroup,
+    memberWorkspaces: List<RuntimeWorkspace>,
+    first: Boolean,
+    active: Boolean,
+    onClick: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = soraColors()
+    var menuOpen by remember { mutableStateOf(false) }
+    val rowBg = if (active) colors.accentSoft else Color.Transparent
+
+    Box(modifier = modifier.fillMaxWidth().padding(top = if (first) DdSpacing.Xs else 2.dp)) {
+        DdPressable(
+            onClick = onClick,
+            shape = DdShapes.Medium,
+            background = rowBg,
+            contentDescription = group.name,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GroupAvatar(members = memberWorkspaces, size = 30.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        style = DdType.label.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (active) colors.accent else colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(R.string.group_member_count, group.memberBotRefs.size),
+                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                    )
+                }
+                DdIconButton(
+                    icon = DdIcons.More,
+                    onClick = { menuOpen = true },
+                    contentDescription = stringResource(R.string.group_settings),
+                    size = 40.dp,
+                    iconSize = 17.dp,
+                    tint = colors.inkTertiary,
+                )
+            }
+        }
+        DdMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            offset = DpOffset(x = 52.dp, y = DdSpacing.None),
+            menuWidth = 180.dp,
+        ) {
+            DdMenuItem(
+                text = stringResource(R.string.group_settings),
+                icon = DdIcons.Settings,
+                onClick = {
+                    menuOpen = false
+                    onSettings()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerWorkspacesHeader(
+    onCreateBot: () -> Unit,
+    onCreateGroup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = soraColors()
+    var createMenuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -436,23 +597,47 @@ private fun DrawerWorkspacesHeader(
             color = colors.inkTertiary,
             maxLines = 1,
         )
-        DdPressable(
-            onClick = onCreate,
-            modifier = Modifier
-                .heightIn(min = 44.dp)
-                .padding(end = DdSpacing.Xs)
-                .testTag("drawer_workspace_create"),
-            shape = DdShapes.Small,
-            contentDescription = stringResource(R.string.drawer_workspace_create_short),
-        ) {
-            Text(
-                text = stringResource(R.string.drawer_workspace_create_short),
-                modifier = Modifier.padding(horizontal = DdSpacing.Sm, vertical = 5.dp),
-                style = DdType.bodySmall.copy(fontSize = 12.sp),
-                color = colors.inkTertiary,
-                maxLines = 1,
-                softWrap = false,
-            )
+        Box {
+            DdPressable(
+                onClick = { createMenuOpen = true },
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .padding(end = DdSpacing.Xs)
+                    .testTag("drawer_workspace_create"),
+                shape = DdShapes.Small,
+                contentDescription = stringResource(R.string.drawer_workspace_create_short),
+            ) {
+                Text(
+                    text = stringResource(R.string.drawer_workspace_create_short),
+                    modifier = Modifier.padding(horizontal = DdSpacing.Sm, vertical = 5.dp),
+                    style = DdType.bodySmall.copy(fontSize = 12.sp),
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            DdMenu(
+                expanded = createMenuOpen,
+                onDismissRequest = { createMenuOpen = false },
+                menuWidth = 168.dp,
+            ) {
+                DdMenuItem(
+                    text = stringResource(R.string.group_create_bot),
+                    icon = DdIcons.Sparkles,
+                    onClick = {
+                        createMenuOpen = false
+                        onCreateBot()
+                    },
+                )
+                DdMenuItem(
+                    text = stringResource(R.string.group_create),
+                    icon = DdIcons.Workspace,
+                    onClick = {
+                        createMenuOpen = false
+                        onCreateGroup()
+                    },
+                )
+            }
         }
     }
 }

@@ -13,6 +13,9 @@ import {
   type BotInfo,
   type ClientFrame,
   type DeviceInfo,
+  type GroupMessageWire,
+  type GroupRecordWire,
+  type GroupReplyWire,
   type HelloFrame,
   type HelloOkFrame,
   type InboundRouteFrame,
@@ -36,6 +39,9 @@ export interface RealtimeHub {
   broadcastMemoryChanged(version: number, excludeDeviceId?: string): void
   broadcastSuperHostChanged(superHost: SuperHostInfo | null, reason: SuperHostChangeReason): void
   broadcastProfileChanged(profile: UserProfileDto): void
+  broadcastGroupsChanged(groups: GroupRecordWire[]): void
+  broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire): void
+  broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire): void
   disconnectDevice(deviceId: string): void
   notifyDeviceRenamed(deviceId: string, name: string): void
 }
@@ -272,6 +278,7 @@ export function createRealtimeHub(
       capabilities: [...RELAY_CAPABILITIES],
       superHost: currentSuperHost,
       profile: store.getUserProfile(),
+      groups: store.listGroups(),
     }
     send(connection, body)
     if (assignedHost?.assigned) {
@@ -716,6 +723,21 @@ export function createRealtimeHub(
     broadcastProfileChanged(profile: { nickname: string; avatarDataUrl: string | null; updatedAt: number }) {
       for (const connection of connections.values()) {
         send(connection, { type: 'profile_changed', profile })
+      }
+    },
+    broadcastGroupsChanged(groups: GroupRecordWire[]) {
+      for (const connection of connections.values()) {
+        send(connection, { type: 'groups_changed', groups })
+      }
+    },
+    broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire) {
+      for (const connection of connections.values()) {
+        send(connection, { type: 'group_message_changed', groupId, message })
+      }
+    },
+    broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire) {
+      for (const connection of connections.values()) {
+        send(connection, { type: 'group_reply_changed', groupId, messageId, reply })
       }
     },
     disconnectDevice(deviceId: string) {

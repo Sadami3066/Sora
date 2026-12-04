@@ -12,6 +12,7 @@ export const RELAY_CAPABILITIES = [
   'bot-capabilities',
   'bot-timers',
   'present-artifacts',
+  'groups-v1',
   'memory-v3',
   'super-host',
   'mesh-v2',
@@ -343,6 +344,81 @@ export interface ProfileChangedFrame {
   profile: UserProfileDto
 }
 
+export interface GroupWorkingDirWire {
+  deviceId: string
+  path: string
+}
+
+export interface GroupRecordWire {
+  id: string
+  name: string
+  projectBrief: string
+  workingDir?: GroupWorkingDirWire | null
+  memberBotRefs: string[]
+  version: number
+  createdAt: number
+  updatedAt: number
+}
+
+export const GROUP_REPLY_STATUSES = [
+  'pending',
+  'queued',
+  'running',
+  'done',
+  'offline',
+  'error',
+  'aborted',
+] as const
+export type GroupReplyStatusWire = (typeof GROUP_REPLY_STATUSES)[number]
+
+export interface GroupReplyWire {
+  messageId: string
+  groupId: string
+  botRef: string
+  botName: string
+  botAvatar?: string | null
+  deviceId: string
+  sessionId?: string | null
+  runId?: string | null
+  status: GroupReplyStatusWire
+  text: string
+  cards?: unknown[]
+  pendingQuestion?: unknown | null
+  error?: string | null
+  updatedAt: number
+}
+
+export interface GroupMessageWire {
+  id: string
+  groupId: string
+  seq: number
+  senderDeviceId: string
+  text: string
+  images?: unknown[]
+  targetBotRefs: string[]
+  isBroadcast: boolean
+  createdAt: number
+  replies: GroupReplyWire[]
+}
+
+export interface GroupsChangedFrame {
+  type: 'groups_changed'
+  groups: GroupRecordWire[]
+}
+
+export interface GroupMessageChangedFrame {
+  type: 'group_message_changed'
+  groupId: string
+  message: GroupMessageWire
+}
+
+export interface GroupReplyChangedFrame {
+  type: 'group_reply_changed'
+  groupId: string
+  messageId: string
+  reply: GroupReplyWire
+}
+
 export interface HelloOkFrame {
   type: 'hello_ok'
   accountId: string
@@ -351,6 +427,7 @@ export interface HelloOkFrame {
   capabilities?: string[]
   superHost?: SuperHostInfo | null
   profile?: UserProfileDto | null
+  groups?: GroupRecordWire[]
 }
 
 export interface PresenceFrame {
@@ -388,6 +465,9 @@ export type ServerFrame =
   | MemoryChangedFrame
   | SuperHostChangedFrame
   | ProfileChangedFrame
+  | GroupsChangedFrame
+  | GroupMessageChangedFrame
+  | GroupReplyChangedFrame
   | PongFrame
 
 export class ProtocolError extends Error {
@@ -548,6 +628,10 @@ export function parseServerFrame(value: unknown): ServerFrame {
       if (value.profile !== undefined) {
         frame.profile = value.profile === null ? null : parseUserProfile(value.profile)
       }
+      if (value.groups !== undefined) {
+        if (!Array.isArray(value.groups)) throw new ProtocolError('hello_ok.groups must be an array')
+        frame.groups = value.groups.map((item) => parseGroupRecord(item))
+      }
       return frame
     }
     case 'presence': {
@@ -602,6 +686,31 @@ export function parseServerFrame(value: unknown): ServerFrame {
         type: 'profile_changed',
         profile: parseUserProfile(value.profile),
       }
+    case 'groups_changed': {
+      if (!Array.isArray(value.groups)) throw new ProtocolError('groups_changed.groups must be an array')
+      return {
+        type: 'groups_changed',
+        groups: value.groups.map((item) => parseGroupRecord(item)),
+      }
+    }
+    case 'group_message_changed': {
+      const groupId = requireIdentifier(value, 'groupId')
+      return {
+        type: 'group_message_changed',
+        groupId,
+        message: parseGroupMessage(value.message),
+      }
+    }
+    case 'group_reply_changed': {
+      const groupId = requireIdentifier(value, 'groupId')
+      const messageId = requireIdentifier(value, 'messageId')
+      return {
+        type: 'group_reply_changed',
+        groupId,
+        messageId,
+        reply: parseGroupReply(value.reply),
+      }
+    }
     case 'pong':
       return { type: 'pong' }
     default:
@@ -1150,6 +1259,21 @@ function validateRouteParams(
       }
       if (params.thinkingLevel !== undefined && params.thinkingLevel !== null) {
         requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
+      }
+      if (params.groupId !== undefined && params.groupId !== null) {
+        requireRouteIdentifier(params, 'groupId', routeId)
+      }
+      if (params.groupMessageId !== undefined && params.groupMessageId !== null) {
+        requireRouteIdentifier(params, 'groupMessageId', routeId)
+      }
+      return params
+    }
+    case 'bot.follow_up': {
+      if (params.groupId !== undefined && params.groupId !== null) {
+        requireRouteIdentifier(params, 'groupId', routeId)
+      }
+      if (params.groupMessageId !== undefined && params.groupMessageId !== null) {
+        requireRouteIdentifier(params, 'groupMessageId', routeId)
       }
       return params
     }
@@ -1802,6 +1926,130 @@ function parseUserProfile(value: unknown): UserProfileDto {
   }
   const updatedAt = requireNumber(value, 'updatedAt')
   return { nickname, avatarDataUrl, updatedAt }
+}
+
+function parseGroupWorkingDir(value: unknown): GroupWorkingDirWire {
+  if (!isRecord(value)) throw new ProtocolError('workingDir must be an object')
+  return {
+    deviceId: requireIdentifier(value, 'deviceId'),
+    path: requireBoundedString(value, 'path', 4096),
+  }
+}
+
+export function parseGroupRecord(value: unknown): GroupRecordWire {
+  if (!isRecord(value)) throw new ProtocolError('group must be an object')
+  const id = requireIdentifier(value, 'id')
+  const name = requireBoundedString(value, 'name', 64)
+  const projectBrief =
+    typeof value.projectBrief === 'string'
+      ? value.projectBrief.slice(0, 32 * 1024)
+      : ''
+  let workingDir: GroupWorkingDirWire | null = null
+  if (value.workingDir !== undefined && value.workingDir !== null) {
+    workingDir = parseGroupWorkingDir(value.workingDir)
+  }
+  if (!Array.isArray(value.memberBotRefs)) {
+    throw new ProtocolError('group.memberBotRefs must be an array')
+  }
+  const memberBotRefs = value.memberBotRefs.map((ref, idx) => {
+    if (typeof ref !== 'string' || ref.trim() === '' || ref.length > 256) {
+      throw new ProtocolError(`group.memberBotRefs[${idx}] must be a non-empty string`)
+    }
+    return ref.trim()
+  })
+  const version = requireNumber(value, 'version')
+  const createdAt = requireNumber(value, 'createdAt')
+  const updatedAt = requireNumber(value, 'updatedAt')
+  return {
+    id,
+    name,
+    projectBrief,
+    workingDir,
+    memberBotRefs,
+    version,
+    createdAt,
+    updatedAt,
+  }
+}
+
+export function parseGroupReply(value: unknown): GroupReplyWire {
+  if (!isRecord(value)) throw new ProtocolError('groupReply must be an object')
+  const messageId = requireIdentifier(value, 'messageId')
+  const groupId = requireIdentifier(value, 'groupId')
+  const botRef = requireBoundedString(value, 'botRef', 256)
+  const botName = requireBoundedString(value, 'botName', 128, true)
+  const deviceId = requireIdentifier(value, 'deviceId')
+  const status = value.status
+  if (typeof status !== 'string' || !(GROUP_REPLY_STATUSES as readonly string[]).includes(status)) {
+    throw new ProtocolError('groupReply.status is invalid')
+  }
+  const text = typeof value.text === 'string' ? value.text : ''
+  const updatedAt = requireNumber(value, 'updatedAt')
+  const reply: GroupReplyWire = {
+    messageId,
+    groupId,
+    botRef,
+    botName,
+    deviceId,
+    status: status as GroupReplyStatusWire,
+    text,
+    updatedAt,
+  }
+  if (value.botAvatar !== undefined) {
+    reply.botAvatar = typeof value.botAvatar === 'string' ? value.botAvatar : null
+  }
+  if (value.sessionId !== undefined) {
+    reply.sessionId = typeof value.sessionId === 'string' ? value.sessionId : null
+  }
+  if (value.runId !== undefined) {
+    reply.runId = typeof value.runId === 'string' ? value.runId : null
+  }
+  if (Array.isArray(value.cards)) {
+    reply.cards = value.cards
+  }
+  if (value.pendingQuestion !== undefined) {
+    reply.pendingQuestion = value.pendingQuestion
+  }
+  if (value.error !== undefined) {
+    reply.error = typeof value.error === 'string' ? value.error : null
+  }
+  return reply
+}
+
+export function parseGroupMessage(value: unknown): GroupMessageWire {
+  if (!isRecord(value)) throw new ProtocolError('groupMessage must be an object')
+  const id = requireIdentifier(value, 'id')
+  const groupId = requireIdentifier(value, 'groupId')
+  const seq = requireNumber(value, 'seq')
+  const senderDeviceId = requireIdentifier(value, 'senderDeviceId')
+  const text = typeof value.text === 'string' ? value.text : ''
+  if (!Array.isArray(value.targetBotRefs)) {
+    throw new ProtocolError('groupMessage.targetBotRefs must be an array')
+  }
+  const targetBotRefs = value.targetBotRefs.map((ref, idx) => {
+    if (typeof ref !== 'string' || ref.trim() === '' || ref.length > 256) {
+      throw new ProtocolError(`groupMessage.targetBotRefs[${idx}] must be a non-empty string`)
+    }
+    return ref.trim()
+  })
+  const isBroadcast = requireBoolean(value, 'isBroadcast')
+  const createdAt = requireNumber(value, 'createdAt')
+  const replies = Array.isArray(value.replies) ? value.replies.map((r) => parseGroupReply(r)) : []
+  const msg: GroupMessageWire = {
+    id,
+    groupId,
+    seq,
+    senderDeviceId,
+    text,
+    targetBotRefs,
+    isBroadcast,
+    createdAt,
+    replies,
+  }
+  if (Array.isArray(value.images)) {
+    msg.images = value.images
+  }
+  return msg
 }
 
 function validateOptionalExpectedEpoch(params: Record<string, unknown>, routeId: string): void {

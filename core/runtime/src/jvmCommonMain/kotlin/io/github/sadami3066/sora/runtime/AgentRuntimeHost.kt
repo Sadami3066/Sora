@@ -46,6 +46,7 @@ class AgentRuntimeHost internal constructor(
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
     private val configuredProviderIds: (() -> Set<String>)? = null,
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
 ) : AgentRuntime {
     constructor(
         homeDir: File,
@@ -67,6 +68,7 @@ class AgentRuntimeHost internal constructor(
         willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
         selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
         configuredProviderIds: (() -> Set<String>)? = null,
+        resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     ) : this(
         homeDir = homeDir,
         botsDir = botsDir,
@@ -86,6 +88,7 @@ class AgentRuntimeHost internal constructor(
         willAutoRetryFailure = willAutoRetryFailure,
         selfDeviceIdProvider = selfDeviceIdProvider,
         configuredProviderIds = configuredProviderIds,
+        resolveWorkingDir = resolveWorkingDir,
     )
 
     private val eventsBuffer = MutableSharedFlow<SessionRuntimeEvent>(
@@ -201,6 +204,7 @@ class AgentRuntimeHost internal constructor(
         pendingInputsStore = pendingInputsStore,
         providers = providers,
         configuredProviderIds = configuredProviderIds,
+        resolveWorkingDir = resolveWorkingDir,
     )
 
     init {
@@ -397,6 +401,11 @@ class AgentRuntimeHost internal constructor(
     }
 
     override suspend fun reloadSession(sessionId: String): String = pool.reload(sessionId)
+
+    override suspend fun reconfigureBotSession(botId: String) {
+        val sid = pool.botSessionId(botId) ?: return
+        pool.reconfigureSession(sid)
+    }
 
     suspend fun reloadMcp() {
         val needsReconfigure = mcp.reload()

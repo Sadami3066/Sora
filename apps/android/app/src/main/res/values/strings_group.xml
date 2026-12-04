@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_section_title">Group</string>
+    <string name="group_create">新建 Group</string>
+    <string name="group_create_bot">新建 Bot</string>
+    <string name="group_name">Group 名称</string>
+    <string name="group_name_placeholder">例如：核心后端重构</string>
+    <string name="group_name_required">请输入 Group 名称</string>
+    <string name="group_brief">项目事宜</string>
+    <string name="group_brief_placeholder">可选：项目目标、约定或注意事项</string>
+    <string name="group_working_dir">工作目录</string>
+    <string name="group_working_dir_none">不统一绑定（沿用各自目录）</string>
+    <string name="group_working_dir_path_placeholder">目录绝对路径</string>
+    <string name="group_members">成员</string>
+    <string name="group_member_count">%1$d 个成员</string>
+    <string name="group_invite">邀请成员</string>
+    <string name="group_kick">移出</string>
+    <string name="group_no_eligible_bots">暂无可邀请的 Bot</string>
+    <string name="group_empty_members">暂无成员，请先在设置中邀请 Bot</string>
+    <string name="group_empty_messages">发送消息可群发全部成员，输入 @ 可指定成员</string>
+    <string name="group_composer_placeholder">发送给全组，或输入 @ 指定成员…</string>
+    <string name="group_broadcast_tag">群发</string>
+    <string name="group_load_earlier">加载更早消息</string>
+    <string name="group_settings">Group 设置</string>
+    <string name="group_disband">解散 Group</string>
+    <string name="group_disband_confirm">确认解散「%1$s」？成员 Bot 及其对话记录不会被删除。</string>
+    <string name="group_back_to_group">返回 %1$s</string>
+    <string name="group_status_queued">排队中</string>
+    <string name="group_status_running">处理中</string>
+    <string name="group_status_offline">离线</string>
+    <string name="group_status_error">失败</string>
+    <string name="group_status_aborted">已停止</string>
+    <string name="group_retry">重试</string>
+    <string name="group_send">发送</string>
+    <string name="group_attach_image">添加图片</string>
+    <string name="group_not_found">Group 不存在</string>
+    <string name="group_save">保存</string>
+    <string name="group_cancel">取消</string>
+    <string name="group_back">返回</string>
+</resources>

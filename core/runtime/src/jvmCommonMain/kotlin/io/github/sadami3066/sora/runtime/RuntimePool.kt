@@ -35,6 +35,7 @@ internal class RuntimePool(
     private val pendingInputsStore: PendingInputsStore? = null,
     private val providers: ProviderDirectory? = null,
     private val configuredProviderIds: (() -> Set<String>)? = null,
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val closingFiles = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -56,10 +57,16 @@ internal class RuntimePool(
     suspend fun openBotSession(botId: String): OpenedSession {
         val workspace = workspaceOrNull(botId)
             ?: throw NoSuchElementException("Bot not found: $botId")
+        var reconfigureSessionId: String? = null
         val opened = mutex.withLock {
             val existingId = botSessionIds[workspace.id]
             val existingHandle = existingId?.let { handles[it] }
             if (existingHandle != null) {
+                val desiredCwd = if (workspace.remote == null) resolveWorkingDir(workspace) else workspace.cwd
+                if (existingHandle.cwd != desiredCwd) {
+                    reconfigureSessionId = existingHandle.session.sessionId
+                    return@withLock null
+                }
                 existingHandle.touch(clock())
                 lastOpenedSessionId = existingHandle.session.sessionId
                 return@withLock OpenedSession(
@@ -69,8 +76,9 @@ internal class RuntimePool(
                     botId = workspace.id,
                 )
             }
+            val effectiveCwd = if (workspace.remote == null) resolveWorkingDir(workspace) else workspace.cwd
             val file = if (workspace.remote == null) {
-                File(workspace.cwd).mkdirs()
+                File(effectiveCwd).mkdirs()
                 botSessionFileFor(workspace.id)
             } else {
                 File(workspace.cwd).mkdirs()
@@ -79,7 +87,7 @@ internal class RuntimePool(
             file.parentFile?.mkdirs()
             closingFiles[file.absolutePath]?.await()
             val sessionFile = file.absolutePath
-            val handle = attach(workspace.cwd, sessionFile, workspace.id)
+            val handle = attach(effectiveCwd, sessionFile, workspace.id)
             handle.touch(clock())
             lastOpenedSessionId = handle.session.sessionId
             OpenedSession(
@@ -89,8 +97,32 @@ internal class RuntimePool(
                 botId = workspace.id,
             )
         }
+        val targetReconfigureId = reconfigureSessionId
+        if (targetReconfigureId != null) {
+            reconfigureSession(targetReconfigureId)
+            val refreshed = mutex.withLock {
+                val handle = handles[targetReconfigureId]
+                if (handle != null) {
+                    handle.touch(clock())
+                    lastOpenedSessionId = handle.session.sessionId
+                    OpenedSession(
+                        sessionId = handle.session.sessionId,
+                        filePath = handle.session.sessionFile,
+                        cwd = handle.cwd,
+                        botId = workspace.id,
+                    )
+                } else {
+                    null
+                }
+            }
+            if (refreshed != null) {
+                sweepIdleHandles()
+                return refreshed
+            }
+            return openBotSession(botId)
+        }
         sweepIdleHandles()
-        return opened
+        return opened ?: error("Bot session open failed: $botId")
     }
 
     suspend fun openAdhocDirectorySession(cwd: File, sessionFile: File? = null): OpenedSession {
@@ -339,11 +371,17 @@ internal class RuntimePool(
                     mutex.withLock {
                         if (!commands.ownsReconfigure(sessionId, token)) return@withLock
                         val handle = handles[sessionId] ?: return@withLock
-                        if (!isPersistedSession(handle)) {
+                        val workspace = handle.botId?.let { workspaceOrNull(it) }
+                        val desiredCwd = if (workspace != null && workspace.remote == null) {
+                            resolveWorkingDir(workspace)
+                        } else {
+                            handle.cwd
+                        }
+                        if (!isPersistedSession(handle) && handle.cwd == desiredCwd) {
                             draftHandleToRefresh = handle
                             return@withLock
                         }
-                        val cwd = handle.cwd
+                        val cwd = desiredCwd
                         val file = handle.session.sessionFile
                         val botId = handle.botId
                         val selected = lastOpenedSessionId == sessionId

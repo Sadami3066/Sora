@@ -264,6 +264,8 @@ fun ChatScreen(
     remoteModelsLoading: Boolean = false,
     remoteThinkingLevels: List<ThinkingLevel> = emptyList(),
     remotePresentContext: RemotePresentContext? = null,
+    returnToGroupName: String? = null,
+    onReturnToGroup: (() -> Unit)? = null,
 ) {
     val (
         onInputChange, onSend, onStop, onOpenDrawer, onManageProviders, onReload,
@@ -538,6 +540,8 @@ fun ChatScreen(
         }
         ChatTopBar(
             activeBot = activeBot,
+            returnToGroupName = returnToGroupName,
+            onReturnToGroup = onReturnToGroup,
             state = ChatTopBarState(
                 reminderCount = reminderCount,
                 reloading = reloading,

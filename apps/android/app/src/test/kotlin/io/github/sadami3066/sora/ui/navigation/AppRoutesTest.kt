@@ -34,6 +34,9 @@ class AppRoutesTest {
         AppDestination.PluginPage("demo-plugin", "home"),
         AppDestination.WorkspaceSettings("workspace-1"),
         AppDestination.SuperTeam,
+        AppDestination.GroupCreate,
+        AppDestination.GroupChat("grp-1"),
+        AppDestination.GroupSettings("grp-1"),
     )
     private val detailDestinations = allDestinations.filter {
         it is AppDestination.PluginPage ||
@@ -43,7 +46,7 @@ class AppRoutesTest {
 
     @Test
     fun allRoutesRoundTripThroughRouteKey() {
-        assertEquals(26, allDestinations.size)
+        assertEquals(29, allDestinations.size)
         allDestinations.forEach { assertEquals(it, AppDestination.fromRouteKey(it.routeKey)) }
     }
 

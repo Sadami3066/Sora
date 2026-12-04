@@ -21,6 +21,7 @@ import {
   seedNotificationBaselines,
 } from "../platform/notifications";
 import { useBotStore } from "./botStore";
+import { useGroupStore } from "./groupStore";
 import { useSessionStore } from "./sessionStore";
 import { useSettingsStore } from "./settingsStore";
 import { useStreamStore } from "./streamStore";
@@ -65,6 +66,12 @@ function reconcileAllBots(client: HostClient): void {
   void sup.refreshHost(client);
   void sup.refreshState(client);
   void sup.refreshInbox(client);
+  void useGroupStore.getState().refreshGroups(client).then(() => {
+    const selectedGroupId = useGroupStore.getState().selectedGroupId;
+    if (selectedGroupId) {
+      void useGroupStore.getState().loadMessages(client, selectedGroupId);
+    }
+  });
 }
 
 function resolveBotLabel(botId: string | undefined, locale: "zh-CN" | "en"): string {
@@ -221,6 +228,57 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
       const superStore = useSuperStore.getState();
       void superStore.refreshSuperModels(client);
       void superStore.refreshState(client);
+    }
+    return;
+  }
+
+  if (ev.type === "groups_changed") {
+    const groupStore = useGroupStore.getState();
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").ProjectGroupDto[];
+        groupStore.applyGroupsChanged(parsed);
+      } catch {
+        void groupStore.refreshGroups(client);
+      }
+    } else {
+      void groupStore.refreshGroups(client);
+    }
+    void botStore.refreshBots(client).then((freshBots) => {
+      sessionStore.syncBots(freshBots, locale, client);
+    });
+    return;
+  }
+
+  if (ev.type === "group_message_added") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").GroupMessageDto;
+        useGroupStore.getState().applyMessageAdded(parsed);
+      } catch {
+        if (ev.groupId) void useGroupStore.getState().loadMessages(client, ev.groupId);
+      }
+    } else if (ev.groupId) {
+      void useGroupStore.getState().loadMessages(client, ev.groupId);
+    }
+    return;
+  }
+
+  if (ev.type === "group_reply_updated") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").GroupReplyDto;
+        useGroupStore.getState().applyReplyUpdated(parsed);
+      } catch {
+        if (ev.groupId) void useGroupStore.getState().loadMessages(client, ev.groupId);
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "group_reply_delta") {
+    if (ev.groupId && ev.messageId && ev.botRef && ev.delta) {
+      useGroupStore.getState().applyReplyDelta(ev.groupId, ev.messageId, ev.botRef, ev.delta);
     }
     return;
   }
@@ -576,6 +634,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
     }
     useStreamStore.getState().resetAll();
     useSuperStore.getState().reset();
+    useGroupStore.getState().reset();
     set({ status: "connecting", error: null, sseConnected: false, sseLost: false });
 
     const env = await getDesktopEnv().catch(() => null);
@@ -628,6 +687,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
       await Promise.all([
         sessionStore.refreshQuestions(client),
         useSuperStore.getState().refreshInbox(client),
+        useGroupStore.getState().refreshGroups(client).catch(() => []),
       ]);
       if (gen !== connectGeneration) return;
 
@@ -737,6 +797,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
     }
     useStreamStore.getState().resetAll();
     useSuperStore.getState().reset();
+    useGroupStore.getState().reset();
     resetNotificationBaselines();
   },
 }));

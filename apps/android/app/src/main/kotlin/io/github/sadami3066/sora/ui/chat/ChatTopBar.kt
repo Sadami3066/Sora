@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdMenu
@@ -76,6 +77,8 @@ internal fun ChatTopBar(
     actions: ChatTopBarActions,
     modifier: Modifier = Modifier,
     activeBot: RuntimeWorkspace? = null,
+    returnToGroupName: String? = null,
+    onReturnToGroup: (() -> Unit)? = null,
 ) {
     val colors = soraColors()
     var menuOpen by remember { mutableStateOf(false) }
@@ -91,15 +94,45 @@ internal fun ChatTopBar(
                 .fillMaxSize()
                 .padding(horizontal = TopBarEdge),
             leading = {
-                DdIconButton(
-                    icon = DdIcons.Menu,
-                    onClick = actions.onMenu,
-                    contentDescription = stringResource(R.string.assistant_menu),
-                    modifier = Modifier.testTag("assistant_menu"),
-                    size = TopBarIconButtonSize,
-                    iconSize = 20.dp,
-                    tint = colors.inkSecondary,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DdIconButton(
+                        icon = DdIcons.Menu,
+                        onClick = actions.onMenu,
+                        contentDescription = stringResource(R.string.assistant_menu),
+                        modifier = Modifier.testTag("assistant_menu"),
+                        size = TopBarIconButtonSize,
+                        iconSize = 20.dp,
+                        tint = colors.inkSecondary,
+                    )
+                    if (!returnToGroupName.isNullOrBlank() && onReturnToGroup != null) {
+                        DdPressable(
+                            onClick = onReturnToGroup,
+                            shape = CircleShape,
+                            background = colors.accentSoft,
+                            contentDescription = stringResource(R.string.group_back_to_group, returnToGroupName),
+                            modifier = Modifier.padding(start = 2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                DdIcon(
+                                    icon = DdIcons.ArrowLeft,
+                                    tint = colors.accent,
+                                    size = 13.dp,
+                                )
+                                Text(
+                                    text = returnToGroupName,
+                                    style = DdType.micro.copy(fontSize = 11.5.sp),
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             },
             center = {
                 if (activeBot != null) {

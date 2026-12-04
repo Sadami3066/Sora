@@ -82,6 +82,8 @@ class BotRegistry(
         return (listOf(home) + extras).also { cachedBots = it }
     }
 
+    fun listCachedBots(): List<RuntimeWorkspace> = cachedBots
+
     suspend fun findBotById(id: String): RuntimeWorkspace? {
         val needle = id.trim()
         if (needle.isEmpty()) return null

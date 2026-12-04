@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_section_title">Groups</string>
+    <string name="group_create">New Group</string>
+    <string name="group_create_bot">New Bot</string>
+    <string name="group_name">Group name</string>
+    <string name="group_name_placeholder">e.g. Backend refactor</string>
+    <string name="group_name_required">Group name is required</string>
+    <string name="group_brief">Project brief</string>
+    <string name="group_brief_placeholder">Optional: goals, conventions, or notes</string>
+    <string name="group_working_dir">Working directory</string>
+    <string name="group_working_dir_none">Unbound (keep each Bot workspace)</string>
+    <string name="group_working_dir_path_placeholder">Absolute directory path</string>
+    <string name="group_members">Members</string>
+    <string name="group_member_count">%1$d members</string>
+    <string name="group_invite">Invite members</string>
+    <string name="group_kick">Remove</string>
+    <string name="group_no_eligible_bots">No eligible Bots to invite</string>
+    <string name="group_empty_members">No members yet — invite Bots in settings</string>
+    <string name="group_empty_messages">Messages reach all members by default, or use @ to target</string>
+    <string name="group_composer_placeholder">Message group, or type @ to mention…</string>
+    <string name="group_broadcast_tag">All</string>
+    <string name="group_load_earlier">Load earlier</string>
+    <string name="group_settings">Group settings</string>
+    <string name="group_disband">Disband Group</string>
+    <string name="group_disband_confirm">Disband \"%1$s\"? Member Bots and their chat histories will be kept.</string>
+    <string name="group_back_to_group">Back to %1$s</string>
+    <string name="group_status_queued">Queued</string>
+    <string name="group_status_running">Running</string>
+    <string name="group_status_offline">Offline</string>
+    <string name="group_status_error">Failed</string>
+    <string name="group_status_aborted">Stopped</string>
+    <string name="group_retry">Retry</string>
+    <string name="group_send">Send</string>
+    <string name="group_attach_image">Add image</string>
+    <string name="group_not_found">Group not found</string>
+    <string name="group_save">Save</string>
+    <string name="group_cancel">Cancel</string>
+    <string name="group_back">Back</string>
+</resources>

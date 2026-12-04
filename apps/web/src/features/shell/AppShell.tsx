@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { HostBotDto } from "../../api/types";
+import type { HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import {
   consumePendingDesktopNavigateCommand,
@@ -11,6 +11,7 @@ import { isShortcutBlockedByTarget } from "../../platform/shortcuts";
 import { useDesignPreviewStore } from "../../mock/designPreviewStore";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useStreamStore } from "../../stores/streamStore";
@@ -21,6 +22,9 @@ import { WorkbenchDock } from "../../workbench/WorkbenchDock";
 import { BotCreateView } from "../bots/BotCreateView";
 import { BotSettingsView } from "../bots/BotSettingsView";
 import { ChatWorkspace } from "../chat/ChatWorkspace";
+import { GroupCreateView } from "../groups/GroupCreateView";
+import { GroupSettingsView } from "../groups/GroupSettingsView";
+import { GroupWorkspace } from "../groups/GroupWorkspace";
 import {
   ManagementWorkspace,
   normalizeManagementSection,
@@ -32,7 +36,15 @@ import { DesktopTitlebar } from "./DesktopTitlebar";
 import { Sidebar } from "./Sidebar";
 import { ThemeAtmosphereBackdrop } from "./ThemeAtmosphereBackdrop";
 
-export type MainViewId = "chat" | "super" | "bot-create" | "bot-settings" | "management";
+export type MainViewId =
+  | "chat"
+  | "super"
+  | "group"
+  | "group-create"
+  | "group-settings"
+  | "bot-create"
+  | "bot-settings"
+  | "management";
 
 export function AppShell() {
   const { t } = useI18n();
@@ -81,6 +93,12 @@ export function AppShell() {
     deviceName: string;
   } | null>(null);
   const [settingsBotId, setSettingsBotId] = useState<string | null>(null);
+  const [returnToGroupId, setReturnToGroupId] = useState<string | null>(null);
+  const [settingsGroupId, setSettingsGroupId] = useState<string | null>(null);
+
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
+  const setSelectedGroupId = useGroupStore((s) => s.setSelectedGroupId);
 
   const activeRunsBySession = useStreamStore((s) => s.activeBySession);
 
@@ -94,7 +112,23 @@ export function AppShell() {
     [bots, settingsBotId],
   );
 
+  const selectedGroup = useMemo(
+    () => (selectedGroupId ? groups.find((g) => g.id === selectedGroupId) ?? null : null),
+    [groups, selectedGroupId],
+  );
+
+  const settingsGroup = useMemo(
+    () => (settingsGroupId ? groups.find((g) => g.id === settingsGroupId) ?? null : null),
+    [groups, settingsGroupId],
+  );
+
+  const returnToGroup = useMemo(
+    () => (returnToGroupId ? groups.find((g) => g.id === returnToGroupId) ?? null : null),
+    [groups, returnToGroupId],
+  );
+
   const openSuper = useCallback(() => {
+    setReturnToGroupId(null);
     setReturnView("super");
     setActiveView("super");
     if (client) {
@@ -104,7 +138,8 @@ export function AppShell() {
   }, [client, refreshSuperState, refreshSuperTeam]);
 
   const openBotChat = useCallback(
-    (botId?: string) => {
+    (botId?: string, fromGroupId: string | null = null) => {
+      setReturnToGroupId(fromGroupId);
       setReturnView("chat");
       setActiveView("chat");
       if (client && botId) {
@@ -112,6 +147,29 @@ export function AppShell() {
       }
     },
     [client, locale, selectBot],
+  );
+
+  const openGroup = useCallback(
+    (groupId: string) => {
+      setReturnToGroupId(null);
+      setSelectedGroupId(groupId);
+      setReturnView("chat");
+      setActiveView("group");
+    },
+    [setSelectedGroupId],
+  );
+
+  const openCreateGroup = useCallback(() => {
+    setActiveView("group-create");
+  }, []);
+
+  const openGroupSettings = useCallback(
+    (group: ProjectGroupDto) => {
+      setSelectedGroupId(group.id);
+      setSettingsGroupId(group.id);
+      setActiveView("group-settings");
+    },
+    [setSelectedGroupId],
   );
 
   const openCreateBot = useCallback(
@@ -136,7 +194,10 @@ export function AppShell() {
     if (activeView === "bot-settings" && !settingsBot) {
       setActiveView(returnView);
     }
-  }, [activeView, returnView, settingsBot]);
+    if ((activeView === "group" || activeView === "group-settings") && !selectedGroup && !settingsGroup) {
+      setActiveView("chat");
+    }
+  }, [activeView, returnView, selectedGroup, settingsBot, settingsGroup]);
 
   useEffect(() => {
     if (activeView === "super") {
@@ -411,6 +472,9 @@ export function AppShell() {
           onOpenSearch={() => setPaletteOpen(true)}
           onOpenCreateBot={openCreateBot}
           onOpenBotSettings={openBotSettings}
+          onSelectGroup={openGroup}
+          onOpenCreateGroup={openCreateGroup}
+          onOpenGroupSettings={openGroupSettings}
         />
 
         <div
@@ -471,6 +535,23 @@ export function AppShell() {
                   onOpenBot={(botId) => openBotChat(botId)}
                   onOpenSuperMain={openSuper}
                 />
+              ) : activeView === "group-create" ? (
+                <GroupCreateView
+                  onCancel={() => setActiveView(selectedGroup ? "group" : "chat")}
+                  onCreated={(gid) => openGroup(gid)}
+                />
+              ) : activeView === "group-settings" && settingsGroup ? (
+                <GroupSettingsView
+                  group={settingsGroup}
+                  onBack={() => setActiveView("group")}
+                  onDisbanded={() => setActiveView("chat")}
+                />
+              ) : activeView === "group" && selectedGroup ? (
+                <GroupWorkspace
+                  group={selectedGroup}
+                  onOpenBot={(botId) => openBotChat(botId, selectedGroup.id)}
+                  onOpenSettings={() => openGroupSettings(selectedGroup)}
+                />
               ) : activeView === "bot-create" ? (
                 <BotCreateView
                   targetDeviceId={createBotTargetDevice?.deviceId}
@@ -496,6 +577,8 @@ export function AppShell() {
                 <ChatWorkspace
                   onOpenBotSettings={openBotSettings}
                   onOpenProvidersSettings={() => openManagement("providers")}
+                  returnToGroup={returnToGroup ? { id: returnToGroup.id, name: returnToGroup.name } : null}
+                  onReturnToGroup={returnToGroup ? () => openGroup(returnToGroup.id) : undefined}
                 />
               )}
             </div>

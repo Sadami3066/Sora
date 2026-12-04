@@ -468,6 +468,8 @@ interface SessionCommands {
 
     suspend fun reloadSession(sessionId: String): String
 
+    suspend fun reconfigureBotSession(botId: String) = Unit
+
     suspend fun send(sessionId: String, text: String, images: List<ImagePart> = emptyList())
 
     suspend fun steer(sessionId: String, text: String, images: List<ImagePart> = emptyList())

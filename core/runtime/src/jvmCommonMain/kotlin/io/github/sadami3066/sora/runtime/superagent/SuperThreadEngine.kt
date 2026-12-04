@@ -1333,6 +1333,12 @@ class SuperThreadEngine(
                 append(" | device: ").append(deviceLabel)
                 append(" | online=").append(if (bot.online) "yes" else "no")
                 append(" | state=").append(if (bot.busy) "busy" else "idle")
+                bot.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
+                    append(" | group=").append(groupName)
+                    bot.groupWorkingDir?.takeIf { it.isNotBlank() }?.let { dir ->
+                        append(" (").append(dir).append(")")
+                    }
+                }
                 if (bot.intro.isNotBlank()) {
                     append("\n  intro: ").append(bot.intro.trim())
                 }

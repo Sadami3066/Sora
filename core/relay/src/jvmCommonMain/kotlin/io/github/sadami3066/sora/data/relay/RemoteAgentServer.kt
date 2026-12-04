@@ -113,6 +113,9 @@ class RemoteAgentServer(
     private val expandSkillPrompt: suspend (String, String) -> String = { _, text -> text },
     private val timerService: () -> TimerService? = { null },
     private val hostEpoch: Long = System.currentTimeMillis(),
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
+    private val onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     private val feeds = ConcurrentHashMap<String, Feed>()
     private val botWatchers = ConcurrentHashMap<String, BotWatcher>()
@@ -366,6 +369,7 @@ class RemoteAgentServer(
         }
         val response = buildJsonObject {
             put("sessionId", sessionId)
+            put("queued", alreadyBusy)
             if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
                 put("model", serializeModelRef(respProvider, respModelId, respDisplayName))
             }
@@ -373,6 +377,11 @@ class RemoteAgentServer(
         }
         recordIdempotent(frame, response, sessionId = sessionId)
         respondOk(frame.id, response)
+        val groupId = frame.params.string("groupId").trim()
+        val groupMessageId = frame.params.string("groupMessageId").trim()
+        if (groupId.isNotEmpty() && groupMessageId.isNotEmpty()) {
+            onGroupTurnDispatched(sessionId, botId, groupId, groupMessageId, alreadyBusy)
+        }
         if (alreadyBusy) {
             if (text.isNotBlank() || images.isNotEmpty()) {
                 emitFeedEvents(
@@ -581,6 +590,13 @@ class RemoteAgentServer(
             )
         }
         try {
+            val resolvedBotId = botId.ifBlank { sessionBots[sessionId].orEmpty() }
+            val groupId = frame.params.string("groupId").trim()
+            val groupMessageId = frame.params.string("groupMessageId").trim()
+            if (groupId.isNotEmpty() && groupMessageId.isNotEmpty() && resolvedBotId.isNotEmpty()) {
+                val busyNow = host.busySessionIds.value.contains(sessionId) || feeds[sessionId]?.active == true
+                onGroupTurnDispatched(sessionId, resolvedBotId, groupId, groupMessageId, busyNow)
+            }
             host.followUp(sessionId, text, images)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -3326,12 +3342,21 @@ class RemoteAgentServer(
 
     private suspend fun requireWorkspaceCwd(frame: RelayServerFrame.Route): String? {
         val botId = frame.params.string("botId").trim()
+        if (botId.startsWith("group:")) {
+            val groupId = botId.removePrefix("group:")
+            val groupCwd = resolveGroupWorkingDir(groupId)?.trim().orEmpty()
+            if (groupCwd.isEmpty()) {
+                reject(frame, "not_found", "Group working directory is unavailable")
+                return null
+            }
+            return groupCwd
+        }
         if (botId.isEmpty() || bots().none { bot -> bot.id == botId }) {
             reject(frame, "bot_not_found", if (botId.isEmpty()) "botId is required" else "bot $botId is not available")
             return null
         }
         val workspace = localWorkspaceById(botId)
-        val cwd = workspace?.cwd?.trim().orEmpty()
+        val cwd = workspace?.let { resolveWorkingDir(it) }?.trim().orEmpty()
         if (cwd.isEmpty()) {
             reject(frame, "not_found", "Workspace directory is unavailable")
             return null

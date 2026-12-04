@@ -5,8 +5,14 @@ import io.github.sadami3066.sora.data.BundledSkillNames
 import io.github.sadami3066.sora.data.WorkspaceToolPolicyStore
 import io.github.sadami3066.sora.remote.RemoteStreamClosed
 import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionCenter
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
@@ -73,8 +79,12 @@ class RelayLive(
     private val platform: String = "android",
     private val osTag: String = "",
     private val profileApi: RelayProfileApi = RelayClient(platform = platform, appVersion = appVersion),
+    private val groupsApi: RelayGroupsApi = (profileApi as? RelayGroupsApi) ?: RelayClient(platform = platform, appVersion = appVersion),
     timerService: () -> io.github.sadami3066.sora.runtime.TimerService? = { null },
-) {
+    resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    resolveGroupWorkingDir: suspend (String) -> String? = { null },
+    onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
     private val devicesMutex = Mutex()
@@ -96,6 +106,9 @@ class RelayLive(
         installedCapabilities = installedCapabilities,
         expandSkillPrompt = expandSkillPrompt,
         timerService = timerService,
+        resolveWorkingDir = resolveWorkingDir,
+        resolveGroupWorkingDir = resolveGroupWorkingDir,
+        onGroupTurnDispatched = onGroupTurnDispatched,
     )
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
@@ -115,6 +128,12 @@ class RelayLive(
 
     private val _userProfile = MutableStateFlow<RelayUserProfile?>(null)
     val userProfile: StateFlow<RelayUserProfile?> = _userProfile.asStateFlow()
+
+    private val _groups = MutableStateFlow<List<ProjectGroup>>(emptyList())
+    override val relayGroups: StateFlow<List<ProjectGroup>> = _groups.asStateFlow()
+
+    private val _groupPushEvents = MutableSharedFlow<GroupRelayPushEvent>(extraBufferCapacity = SYNC_EVENT_BUFFER)
+    override val relayGroupPushEvents: SharedFlow<GroupRelayPushEvent> = _groupPushEvents.asSharedFlow()
 
     @Volatile
     private var superServer: RemoteSuperServer? = null
@@ -256,7 +275,86 @@ class RelayLive(
         _relayCapabilities.value = emptyList()
         _devices.value = emptyList()
         _userProfile.value = null
+        _groups.value = emptyList()
         _state.value = RelayLiveState.Disabled
+    }
+
+    override fun isRelayGroupsOnline(): Boolean =
+        started && _state.value == RelayLiveState.Online && "groups-v1" in _relayCapabilities.value
+
+    private suspend fun relayAuth(): Pair<RelayAccount, String>? {
+        val current = account ?: accounts.read() ?: return null
+        val tok = accounts.token() ?: return null
+        return current to tok
+    }
+
+    override suspend fun fetchGroupsRemote(): List<ProjectGroup>? {
+        val (acc, tok) = relayAuth() ?: return null
+        val list = groupsApi.listGroups(acc, tok)
+        _groups.value = list
+        return list
+    }
+
+    override suspend fun createGroupRemote(
+        id: String?,
+        name: String,
+        projectBrief: String,
+        workingDir: GroupWorkingDir?,
+        memberBotRefs: List<String>,
+    ): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.createGroup(acc, tok, id, name, projectBrief, workingDir, memberBotRefs)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun updateGroupRemote(
+        groupId: String,
+        name: String?,
+        projectBrief: String?,
+        workingDir: GroupWorkingDir?,
+        clearWorkingDir: Boolean,
+    ): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.updateGroup(acc, tok, groupId, name, projectBrief, workingDir, clearWorkingDir)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun deleteGroupRemote(groupId: String): List<ProjectGroup>? {
+        val (acc, tok) = relayAuth() ?: return null
+        val groups = groupsApi.deleteGroup(acc, tok, groupId)
+        _groups.value = groups
+        return groups
+    }
+
+    override suspend fun inviteGroupMembersRemote(groupId: String, botRefs: List<String>): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.inviteGroupMembers(acc, tok, groupId, botRefs)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun kickGroupMemberRemote(groupId: String, botRef: String): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.kickGroupMember(acc, tok, groupId, botRef)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun listGroupMessagesRemote(groupId: String, limit: Int, beforeSeq: Long?): GroupFeedPage? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.listGroupMessages(acc, tok, groupId, limit, beforeSeq)
+    }
+
+    override suspend fun createGroupMessageRemote(groupId: String, message: GroupMessage): GroupMessage? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.createGroupMessage(acc, tok, groupId, message)
+    }
+
+    override suspend fun upsertGroupReplyRemote(reply: GroupReply): GroupReply? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.upsertGroupReply(acc, tok, reply)
     }
 
     fun reconnectNow(forceCycle: Boolean = false) {
@@ -716,6 +814,12 @@ class RelayLive(
                 _relayCapabilities.value = frame.capabilities
                 _superHost.value = frame.superHost
                 _userProfile.value = frame.profile
+                frame.groups?.let { synced ->
+                    _groups.value = synced
+                    if (!_groupPushEvents.tryEmit(GroupRelayPushEvent.GroupsSynced(synced))) {
+                        scope.launch { _groupPushEvents.emit(GroupRelayPushEvent.GroupsSynced(synced)) }
+                    }
+                }
                 val currentAccount = account
                 val self = currentAccount?.deviceId
                 val selfDevice = frame.devices.firstOrNull { it.deviceId == self }
@@ -785,6 +889,24 @@ class RelayLive(
             }
             is RelayServerFrame.ProfileChanged -> {
                 _userProfile.value = frame.profile
+            }
+            is RelayServerFrame.GroupsChanged -> {
+                _groups.value = frame.groups
+                if (!_groupPushEvents.tryEmit(GroupRelayPushEvent.GroupsSynced(frame.groups))) {
+                    scope.launch { _groupPushEvents.emit(GroupRelayPushEvent.GroupsSynced(frame.groups)) }
+                }
+            }
+            is RelayServerFrame.GroupMessageChanged -> {
+                val ev = GroupRelayPushEvent.MessageChanged(frame.groupId, frame.message)
+                if (!_groupPushEvents.tryEmit(ev)) {
+                    scope.launch { _groupPushEvents.emit(ev) }
+                }
+            }
+            is RelayServerFrame.GroupReplyChanged -> {
+                val ev = GroupRelayPushEvent.ReplyChanged(frame.groupId, frame.messageId, frame.reply)
+                if (!_groupPushEvents.tryEmit(ev)) {
+                    scope.launch { _groupPushEvents.emit(ev) }
+                }
             }
             is RelayServerFrame.SyncEvent -> {
                 val syncEvent = frame.toEvent()

@@ -1,6 +1,13 @@
 package io.github.sadami3066.sora.data.relay
 
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 
 interface RelayAccountStore {
     val account: Flow<RelayAccount?>
@@ -65,4 +72,115 @@ interface RelayProfileApi {
         clearAvatar: Boolean = false,
         updatedAt: Long? = null,
     ): RelayUserProfile
+}
+
+data class RelayGroupMutationResult(
+    val group: ProjectGroup,
+    val groups: List<ProjectGroup>?,
+)
+
+sealed interface GroupRelayPushEvent {
+    data class GroupsSynced(val groups: List<ProjectGroup>) : GroupRelayPushEvent
+    data class MessageChanged(val groupId: String, val message: GroupMessage) : GroupRelayPushEvent
+    data class ReplyChanged(
+        val groupId: String,
+        val messageId: String,
+        val reply: GroupReply,
+    ) : GroupRelayPushEvent
+}
+
+interface RelayGroupsApi {
+    suspend fun listGroups(account: RelayAccount, token: String): List<ProjectGroup>
+
+    suspend fun createGroup(
+        account: RelayAccount,
+        token: String,
+        id: String? = null,
+        name: String,
+        projectBrief: String = "",
+        workingDir: GroupWorkingDir? = null,
+        memberBotRefs: List<String> = emptyList(),
+    ): RelayGroupMutationResult
+
+    suspend fun updateGroup(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        name: String? = null,
+        projectBrief: String? = null,
+        workingDir: GroupWorkingDir? = null,
+        clearWorkingDir: Boolean = false,
+    ): RelayGroupMutationResult
+
+    suspend fun deleteGroup(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+    ): List<ProjectGroup>
+
+    suspend fun inviteGroupMembers(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        botRefs: List<String>,
+    ): RelayGroupMutationResult
+
+    suspend fun kickGroupMember(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        botRef: String,
+    ): RelayGroupMutationResult
+
+    suspend fun listGroupMessages(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        limit: Int = 40,
+        beforeSeq: Long? = null,
+    ): GroupFeedPage
+
+    suspend fun createGroupMessage(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        message: GroupMessage,
+    ): GroupMessage
+
+    suspend fun upsertGroupReply(
+        account: RelayAccount,
+        token: String,
+        reply: GroupReply,
+    ): GroupReply
+}
+
+interface GroupRelayGateway {
+    val relayGroups: StateFlow<List<ProjectGroup>>
+    val relayGroupPushEvents: SharedFlow<GroupRelayPushEvent>
+
+    fun isRelayGroupsOnline(): Boolean
+
+    suspend fun fetchGroupsRemote(): List<ProjectGroup>?
+    suspend fun createGroupRemote(
+        id: String? = null,
+        name: String,
+        projectBrief: String = "",
+        workingDir: GroupWorkingDir? = null,
+        memberBotRefs: List<String> = emptyList(),
+    ): RelayGroupMutationResult?
+
+    suspend fun updateGroupRemote(
+        groupId: String,
+        name: String? = null,
+        projectBrief: String? = null,
+        workingDir: GroupWorkingDir? = null,
+        clearWorkingDir: Boolean = false,
+    ): RelayGroupMutationResult?
+
+    suspend fun deleteGroupRemote(groupId: String): List<ProjectGroup>?
+    suspend fun inviteGroupMembersRemote(groupId: String, botRefs: List<String>): RelayGroupMutationResult?
+    suspend fun kickGroupMemberRemote(groupId: String, botRef: String): RelayGroupMutationResult?
+    suspend fun listGroupMessagesRemote(groupId: String, limit: Int = 40, beforeSeq: Long? = null): GroupFeedPage?
+    suspend fun createGroupMessageRemote(groupId: String, message: GroupMessage): GroupMessage?
+    suspend fun upsertGroupReplyRemote(reply: GroupReply): GroupReply?
 }

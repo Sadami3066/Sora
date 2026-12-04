@@ -60,8 +60,10 @@ import io.github.sadami3066.sora.plugin.host.services.PluginPageRequest
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.BotDispatchRecord
 import io.github.sadami3066.sora.runtime.JobSnapshot
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SessionUsage
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.SoraDrawer
 import io.github.sadami3066.sora.ui.common.chat.AttachmentPreviewDialog
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
@@ -151,6 +153,9 @@ data class ShellDrawerState(
     val canCreateRemoteBotDeviceIds: Set<String> = emptySet(),
     val localDeviceName: String = "",
     val userSubtitle: String = "",
+    val groups: List<ProjectGroup> = emptyList(),
+    val activeGroupId: String? = null,
+    val selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
 )
 
 data class ShellDrawerActions(
@@ -170,6 +175,9 @@ data class ShellDrawerActions(
     val onDeleteWorkspace: (String) -> Unit = {},
     val onOpenRemoteFiles: (RuntimeWorkspace) -> Unit = {},
     val onSettings: () -> Unit = {},
+    val onSelectGroup: (String) -> Unit = {},
+    val onCreateGroup: () -> Unit = {},
+    val onGroupSettings: (String) -> Unit = {},
 )
 
 fun resolveOverlays(state: ShellOverlayState): List<ShellOverlay> = buildList {
@@ -566,6 +574,12 @@ private fun ShellDrawerHost(
                 superBlueprints = state.superBlueprints,
                 localDeviceName = state.localDeviceName,
                 userSubtitle = state.userSubtitle,
+                groups = state.groups,
+                activeGroupId = state.activeGroupId,
+                selfDeviceId = state.selfDeviceId,
+                onSelectGroup = actions.onSelectGroup,
+                onCreateGroup = actions.onCreateGroup,
+                onGroupSettings = actions.onGroupSettings,
             )
         }
     }

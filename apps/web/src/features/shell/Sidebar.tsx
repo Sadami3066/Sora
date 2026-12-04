@@ -7,12 +7,13 @@ import {
   IconPlugConnected,
   IconRefresh,
 } from "@tabler/icons-react";
-import type { HostBotDto } from "../../api/types";
+import type { HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { windowToggleMaximize } from "../../platform/bridge";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSuperStore } from "../../stores/superStore";
@@ -25,6 +26,7 @@ import {
   SplitHandle,
 } from "../../ui";
 import type { ManagementSectionId } from "../management/ManagementWorkspace";
+import { GroupAvatar } from "../groups/GroupAvatar";
 import { BotAvatar, BrandIcon, DevicePlatformIcon, PiBrandMark } from "../shared/BrandAssets";
 import type { MainViewId } from "./AppShell";
 
@@ -87,6 +89,9 @@ export function Sidebar({
   onOpenSearch,
   onOpenCreateBot,
   onOpenBotSettings,
+  onSelectGroup,
+  onOpenCreateGroup,
+  onOpenGroupSettings,
 }: {
   open: boolean;
   hideHeader?: boolean;
@@ -99,6 +104,9 @@ export function Sidebar({
   onOpenSearch: () => void;
   onOpenCreateBot: (target?: { deviceId: string; deviceName: string }) => void;
   onOpenBotSettings: (bot: HostBotDto) => void;
+  onSelectGroup: (groupId: string) => void;
+  onOpenCreateGroup: () => void;
+  onOpenGroupSettings: (group: ProjectGroupDto) => void;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
@@ -120,6 +128,8 @@ export function Sidebar({
   const unreadInboxCount = useSuperStore((s) => s.unreadInboxCount);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
 
   const isElectron = Boolean(desktopEnv?.isElectron);
   const isMac = desktopEnv?.platform === "darwin";
@@ -131,15 +141,29 @@ export function Sidebar({
   const [toolsOpen, setToolsOpen] = useState<boolean>(() => readStoredToolsOpen());
   const [resetTarget, setResetTarget] = useState<HostBotDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HostBotDto | null>(null);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; w: number } | null>(null);
+
+  useEffect(() => {
+    if (!createMenuOpen) return undefined;
+    const onDocDown = (e: MouseEvent) => {
+      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
+        setCreateMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [createMenuOpen]);
 
   const deviceById = useMemo(
     () => new Map(relayDevices.map((d) => [d.deviceId, d])),
     [relayDevices],
   );
   const orderedBots = useMemo(() => {
-    const locals = bots.filter((b) => !b.isRemote);
-    const remotes = bots
+    const visible = bots.filter((b) => !b.groupId);
+    const locals = visible.filter((b) => !b.isRemote);
+    const remotes = visible
       .filter((b) => b.isRemote)
       .toSorted((a, b) => {
         const onlineDiff = Number(Boolean(b.online)) - Number(Boolean(a.online));
@@ -415,7 +439,22 @@ export function Sidebar({
         <div className="my-0.5 h-[0.5px] w-6" style={{ background: "var(--pi-hairline)" }} />
 
         <div className="flex max-h-[300px] flex-col items-center gap-1.5 overflow-y-auto py-0.5">
-          {bots.slice(0, 12).map((bot) => {
+          {groups.slice(0, 8).map((group) => {
+            const selected = activeView === "group" && group.id === selectedGroupId;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                title={group.name}
+                onClick={() => onSelectGroup(group.id)}
+                className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{ background: selected ? "var(--pi-wash)" : "transparent" }}
+              >
+                <GroupAvatar group={group} bots={bots} dark={dark} size={20} />
+              </button>
+            );
+          })}
+          {orderedBots.slice(0, 12).map((bot) => {
             const selected = activeView === "chat" && bot.id === activeBotId;
             const offline = Boolean(bot.isRemote && !bot.online);
             const busy = Boolean(busyByBot[bot.id] || bot.busy || dispatchedBotIds.has(bot.id));
@@ -718,14 +757,105 @@ export function Sidebar({
                   >
                     {t("nav.localBots")}
                   </span>
-                  <IconButton
-                    size="sm"
-                    label={t("nav.createBot")}
-                    onClick={() => onOpenCreateBot()}
-                  >
-                    <BrandIcon name="action/add" size={13.5} />
-                  </IconButton>
+                  <div ref={createMenuRef} className="relative">
+                    <IconButton
+                      size="sm"
+                      label={t("nav.createBot")}
+                      onClick={() => setCreateMenuOpen((v) => !v)}
+                    >
+                      <BrandIcon name="action/add" size={13.5} />
+                    </IconButton>
+                    {createMenuOpen && (
+                      <div
+                        className="absolute top-full right-0 z-30 mt-1 w-36 rounded-[10px] p-1 shadow-lg"
+                        style={{
+                          background: "var(--pi-surface)",
+                          border: "0.5px solid var(--pi-hairline)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            onOpenCreateBot();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
+                          style={{ color: "var(--pi-ink)" }}
+                        >
+                          <BrandIcon name="action/add" size={13} />
+                          <span>{t("group.createBot")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            onOpenCreateGroup();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
+                          style={{ color: "var(--pi-ink)" }}
+                        >
+                          <BrandIcon name="nav/chat" size={13} />
+                          <span>{t("group.create")}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {groups.length > 0 && (
+                  <div className="space-y-0.5 pb-1">
+                    {groups.map((group) => {
+                      const selected =
+                        (activeView === "group" || activeView === "group-settings") &&
+                        selectedGroupId === group.id;
+                      return (
+                        <div key={group.id} className="group relative flex items-center">
+                          <button
+                            type="button"
+                            onClick={() => onSelectGroup(group.id)}
+                            className="flex min-h-[38px] min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 pr-8 text-left transition-colors hover:bg-[var(--pi-hover)]"
+                            style={{
+                              background: selected ? "var(--pi-wash)" : "transparent",
+                            }}
+                          >
+                            <GroupAvatar group={group} bots={bots} dark={dark} size={22} />
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className="truncate text-[13px] leading-[1.3]"
+                                style={{
+                                  color: "var(--pi-ink)",
+                                  fontWeight: selected ? 600 : 500,
+                                }}
+                              >
+                                {group.name}
+                              </div>
+                              <div
+                                className="truncate text-[10.5px] leading-[1.2]"
+                                style={{ color: "var(--pi-ink-tertiary)" }}
+                              >
+                                {t("group.memberCount", { count: group.memberBotRefs.length })}
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t("group.settings")}
+                            title={t("group.settings")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenGroupSettings(group);
+                            }}
+                            className="pi-hover-reveal absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] transition-opacity hover:bg-[var(--pi-hover)]"
+                            style={{ color: "var(--pi-ink-tertiary)" }}
+                          >
+                            <BrandIcon name="system/settings" size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="space-y-0.5">{orderedBots.map(renderBotRow)}</div>
               </div>
             </div>

@@ -116,6 +116,9 @@ data class BotBlueprint(
     val enabledInSuper: Boolean = true,
     val defaultModel: ModelConfig? = null,
     val busy: Boolean = false,
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val groupWorkingDir: String? = null,
 ) {
     fun isOnDevice(targetDeviceId: String): Boolean = deviceId == targetDeviceId
 }

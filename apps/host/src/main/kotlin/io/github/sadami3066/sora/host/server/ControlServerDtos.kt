@@ -86,6 +86,8 @@ data class BotDto(
     val remoteBotId: String? = null,
     val online: Boolean = true,
     val capabilities: List<String> = emptyList(),
+    val groupId: String? = null,
+    val groupName: String? = null,
 )
 
 @Serializable
@@ -1089,6 +1091,9 @@ data class SseEventPayload(
     val thinkingLevel: String? = null,
     val usage: SessionUsageDto? = null,
     val capabilitiesDelta: CapabilitiesDeltaDto? = null,
+    val groupId: String? = null,
+    val messageId: String? = null,
+    val delta: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
 )
 
@@ -1528,3 +1533,196 @@ internal fun parseControlModelSpec(raw: String): ModelConfig? {
         thinkingLevel = ThinkingLevel.OFF,
     )
 }
+
+@Serializable
+data class GroupWorkingDirDto(
+    val deviceId: String,
+    val path: String,
+)
+
+@Serializable
+data class ProjectGroupDto(
+    val id: String,
+    val name: String,
+    val projectBrief: String = "",
+    val workingDir: GroupWorkingDirDto? = null,
+    val memberBotRefs: List<String> = emptyList(),
+    val version: Long = 1L,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class GroupReplyQuestionOptionDto(
+    val label: String,
+    val description: String? = null,
+)
+
+@Serializable
+data class GroupReplyUserQuestionDto(
+    val id: String,
+    val header: String? = null,
+    val question: String,
+    val options: List<GroupReplyQuestionOptionDto> = emptyList(),
+    val multiSelect: Boolean = false,
+)
+
+@Serializable
+data class GroupReplyQuestionDto(
+    val requestId: String,
+    val sessionId: String,
+    val toolCallId: String = "",
+    val questions: List<GroupReplyUserQuestionDto> = emptyList(),
+)
+
+@Serializable
+data class GroupReplyDto(
+    val messageId: String,
+    val groupId: String,
+    val botRef: String,
+    val botName: String,
+    val botAvatar: String? = null,
+    val deviceId: String,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val status: String,
+    val text: String = "",
+    val cards: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+    val pendingQuestion: GroupReplyQuestionDto? = null,
+    val error: String? = null,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class GroupMessageImageDto(
+    val data: String,
+    val mimeType: String,
+    val name: String? = null,
+)
+
+@Serializable
+data class GroupMessageDto(
+    val id: String,
+    val groupId: String,
+    val seq: Long = 0L,
+    val senderDeviceId: String,
+    val text: String = "",
+    val images: List<GroupMessageImageDto> = emptyList(),
+    val targetBotRefs: List<String> = emptyList(),
+    val isBroadcast: Boolean = true,
+    val createdAt: Long = 0L,
+    val replies: List<GroupReplyDto> = emptyList(),
+)
+
+@Serializable
+data class GroupFeedPageDto(
+    val messages: List<GroupMessageDto> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextBefore: Long? = null,
+)
+
+@Serializable
+data class CreateGroupRequest(
+    val name: String,
+    val projectBrief: String = "",
+    val workingDir: GroupWorkingDirDto? = null,
+    val memberBotRefs: List<String> = emptyList(),
+)
+
+@Serializable
+data class UpdateGroupRequest(
+    val name: String? = null,
+    val projectBrief: String? = null,
+    val workingDir: GroupWorkingDirDto? = null,
+    val clearWorkingDir: Boolean = false,
+)
+
+@Serializable
+data class InviteGroupMembersRequest(
+    val botRefs: List<String> = emptyList(),
+)
+
+@Serializable
+data class SendGroupMessageRequest(
+    val text: String = "",
+    val images: List<GroupMessageImageDto> = emptyList(),
+    val targetBotRefs: List<String> = emptyList(),
+)
+
+@Serializable
+data class RetryGroupReplyRequest(
+    val botRef: String,
+)
+
+@Serializable
+data class AnswerGroupQuestionRequest(
+    val botRef: String,
+    val answers: List<QuestionAnswerDto> = emptyList(),
+)
+
+@Serializable
+data class CancelGroupQuestionRequest(
+    val botRef: String,
+)
+
+internal fun io.github.sadami3066.sora.runtime.ProjectGroup.toDto(): ProjectGroupDto = ProjectGroupDto(
+    id = id,
+    name = name,
+    projectBrief = projectBrief,
+    workingDir = workingDir?.let { GroupWorkingDirDto(deviceId = it.deviceId, path = it.path) },
+    memberBotRefs = memberBotRefs,
+    version = version,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupReplyQuestion.toDto(): GroupReplyQuestionDto = GroupReplyQuestionDto(
+    requestId = requestId,
+    sessionId = sessionId,
+    toolCallId = toolCallId,
+    questions = questions.map { q ->
+        GroupReplyUserQuestionDto(
+            id = q.id,
+            header = q.header,
+            question = q.question,
+            options = q.options.map { o -> GroupReplyQuestionOptionDto(label = o.label, description = o.description) },
+            multiSelect = q.multiSelect,
+        )
+    },
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupReply.toDto(): GroupReplyDto = GroupReplyDto(
+    messageId = messageId,
+    groupId = groupId,
+    botRef = botRef,
+    botName = botName,
+    botAvatar = botAvatar,
+    deviceId = deviceId,
+    sessionId = sessionId,
+    runId = runId,
+    status = status.wireValue(),
+    text = text,
+    cards = cards,
+    pendingQuestion = pendingQuestion?.toDto(),
+    error = error,
+    updatedAt = updatedAt,
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupMessage.toDto(): GroupMessageDto = GroupMessageDto(
+    id = id,
+    groupId = groupId,
+    seq = seq,
+    senderDeviceId = senderDeviceId,
+    text = text,
+    images = images.map { GroupMessageImageDto(data = it.data, mimeType = it.mimeType, name = it.name) },
+    targetBotRefs = targetBotRefs,
+    isBroadcast = isBroadcast,
+    createdAt = createdAt,
+    replies = replies.map { it.toDto() },
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupFeedPage.toDto(): GroupFeedPageDto = GroupFeedPageDto(
+    messages = messages.map { it.toDto() },
+    hasMore = hasMore,
+    nextBefore = nextBefore,
+)

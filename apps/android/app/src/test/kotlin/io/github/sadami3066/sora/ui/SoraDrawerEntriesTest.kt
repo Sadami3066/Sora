@@ -1,7 +1,9 @@
 package io.github.sadami3066.sora.ui
 
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -65,6 +67,32 @@ class SoraDrawerEntriesTest {
             listOf("home", "remote:dev-alpha:home", "remote:dev-zeta:home", "remote:dev-off:home"),
             result.filterIsInstance<DrawerEntry.WorkspaceEntry>().map { it.workspace.id },
         )
+        assertEquals(result.size, result.map { it.key }.toSet().size)
+    }
+
+    @Test
+    fun hidesGroupedBotsOutsideKeepsHomeAndShowsGroupEntries() {
+        val remoteOps = remoteWorkspace("pc-1", "Desktop", botId = "ops", botName = "Ops")
+        val group = ProjectGroup(
+            id = "grp-1",
+            name = "Backend",
+            memberBotRefs = listOf(
+                SuperRuntime.canonicalBotRef("local", "bot-1"),
+                SuperRuntime.canonicalBotRef("pc-1", "ops"),
+                SuperRuntime.canonicalBotRef("local", "home"),
+            ),
+        )
+        val result = buildDrawerEntries(
+            workspaces = listOf(localHome, localCustom, remoteOps),
+            groups = listOf(group),
+            selfDeviceId = "local",
+        )
+
+        assertEquals(DrawerEntry.GroupsHeader, result.first())
+        val groupEntries = result.filterIsInstance<DrawerEntry.GroupEntry>()
+        assertEquals(listOf("grp-1"), groupEntries.map { it.group.id })
+        val workspaceEntries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf("home"), workspaceEntries.map { it.workspace.id })
         assertEquals(result.size, result.map { it.key }.toSet().size)
     }
 }

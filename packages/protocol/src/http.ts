@@ -1,4 +1,15 @@
-import type { DeviceInfo, DevicePlatform, ErrorCode, SuperHostInfo, UserProfileDto } from './frames.ts'
+import type {
+  DeviceInfo,
+  DevicePlatform,
+  ErrorCode,
+  GroupMessageWire,
+  GroupRecordWire,
+  GroupReplyStatusWire,
+  GroupReplyWire,
+  GroupWorkingDirWire,
+  SuperHostInfo,
+  UserProfileDto,
+} from './frames.ts'
 
 export interface HealthResponse {
   ok: boolean
@@ -83,4 +94,80 @@ export interface UpdateUserProfileRequest {
   nickname?: string
   avatarDataUrl?: string | null
   updatedAt?: number
+}
+
+export interface GroupListResponse {
+  groups: GroupRecordWire[]
+}
+
+export interface GroupResponse {
+  group: GroupRecordWire
+  groups?: GroupRecordWire[]
+}
+
+export interface DeleteGroupResponse {
+  deleted: string
+  groups: GroupRecordWire[]
+}
+
+export interface CreateGroupRequest {
+  id?: string
+  name: string
+  projectBrief?: string
+  workingDir?: GroupWorkingDirWire | null
+  memberBotRefs?: string[]
+}
+
+export interface UpdateGroupRequest {
+  name?: string
+  projectBrief?: string
+  workingDir?: GroupWorkingDirWire | null
+}
+
+export interface InviteGroupMembersRequest {
+  botRefs: string[]
+}
+
+export interface GroupFeedPageResponse {
+  messages: GroupMessageWire[]
+  hasMore: boolean
+  nextBefore: number | null
+}
+
+export interface CreateGroupMessageRequest {
+  id?: string
+  text: string
+  images?: unknown[]
+  targetBotRefs: string[]
+  isBroadcast: boolean
+  initialReplies: Array<{
+    botRef: string
+    botName: string
+    botAvatar?: string | null
+    deviceId: string
+    status: GroupReplyStatusWire
+    error?: string | null
+  }>
+}
+
+export interface GroupMessageResponse {
+  message: GroupMessageWire
+}
+
+export interface UpsertGroupReplyRequest {
+  botName: string
+  botAvatar?: string | null
+  deviceId: string
+  sessionId?: string | null
+  runId?: string | null
+  status: GroupReplyStatusWire
+  text: string
+  cards?: unknown[]
+  pendingQuestion?: unknown | null
+  error?: string | null
+  updatedAt?: number
+}
+
+export interface GroupReplyResponse {
+  reply: GroupReplyWire
 }

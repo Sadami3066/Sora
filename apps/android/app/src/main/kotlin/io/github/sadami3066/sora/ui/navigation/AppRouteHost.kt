@@ -51,6 +51,9 @@ internal class AppRouteHost(
     val onOpenAssistantSettings: () -> Unit,
     val pluginImportUri: String? = null,
     val onPluginImportHandled: () -> Unit = {},
+    val onOpenBotFromGroup: (botId: String, groupId: String) -> Unit = { botId, _ -> onSelectBot(botId) },
+    val selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    val localDeviceName: String = "",
 ) {
     fun back() {
         navigator.pop()

@@ -293,6 +293,7 @@ class LocalControlServer(
                         }
 
                         installBotRoutes(controller)
+                        installGroupRoutes(controller)
                         installRemoteDeviceRoutes(controller)
                         installWorkspaceFileRoutes(controller)
                         installIndependentFsRoutes(controller)

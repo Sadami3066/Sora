@@ -17,6 +17,8 @@ import io.github.sadami3066.sora.data.relay.RemoteCapabilitiesInventory
 import io.github.sadami3066.sora.data.relay.RemoteCommandSpec
 import io.github.sadami3066.sora.data.relay.RemoteWorkspaces
 import io.github.sadami3066.sora.data.toProviderConfig
+import io.github.sadami3066.sora.remote.GroupBotTarget
+import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
 import io.github.sadami3066.sora.remote.RemoteAgentTransport
 import io.github.sadami3066.sora.remote.RemoteArtifactClient
@@ -44,6 +46,7 @@ import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.EncryptedFileSecretStore
 import io.github.sadami3066.sora.runtime.GoalPhase
 import io.github.sadami3066.sora.runtime.GoalService
+import io.github.sadami3066.sora.runtime.GroupStore
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.InstallationIdStore
 import io.github.sadami3066.sora.runtime.JobRegistry
@@ -578,9 +581,63 @@ class SoraController(
             },
             selfDeviceIdProvider = ::currentSelfDeviceId,
             configuredProviderIds = ::configuredProviderIds,
+            resolveWorkingDir = { ws ->
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+            },
         )
     }
     val runtimeHost: AgentRuntimeHost by runtimeHostLazy
+
+    val groupStore: GroupStore by lazy {
+        GroupStore(File(paths.homeDir, "groups"))
+    }
+    private val groupCoordinatorLazy = lazy {
+        GroupCoordinator(
+            scope = scope,
+            groupStore = groupStore,
+            runtimeHost = runtimeHost,
+            questionCenter = questionCenter,
+            botsProvider = {
+                val selfId = currentSelfDeviceId()
+                val selfName = settingsStore.current().deviceName
+                val local = botRegistry.listCachedBots().map { ws ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(selfId, ws.id),
+                        botId = ws.id,
+                        botName = ws.name,
+                        botAvatar = AvatarCodec.normalizeToDataUrl(ws.avatar),
+                        deviceId = selfId,
+                        deviceName = selfName,
+                        isLocal = true,
+                        isHome = ws.isHome,
+                        online = true,
+                        cwd = ws.cwd,
+                    )
+                }
+                val remote = _remoteBots.value.map { rb ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId),
+                        botId = rb.botId,
+                        botName = rb.botName,
+                        botAvatar = AvatarCodec.normalizeToDataUrl(rb.avatar),
+                        deviceId = rb.deviceId,
+                        deviceName = rb.deviceName,
+                        isLocal = false,
+                        isHome = rb.botId == "home",
+                        online = rb.online,
+                        cwd = RemoteWorkspaces.directory(remoteWorkspaceRoot, rb).absolutePath,
+                    )
+                }
+                local + remote
+            },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            selfDeviceNameProvider = { settingsStore.current().deviceName },
+            relayGateway = relayLive,
+            remoteTransport = remoteTransport,
+        )
+    }
+    val groupCoordinator: GroupCoordinator by groupCoordinatorLazy
+    val isGroupCoordinatorInitialized: Boolean get() = groupCoordinatorLazy.isInitialized()
 
     private val jobRegistryLazy = lazy {
         JobRegistry(
@@ -615,7 +672,7 @@ class SoraController(
             jobRegistryProvider = { jobRegistry },
             goalServiceProvider = { goalService },
             isBaseToolEnabled = { binding, toolName ->
-                resolvePolicyForCwdSync(binding.current()?.cwd).first.isBaseToolEnabled(toolName)
+                resolvePolicyForBindingSync(binding).first.isBaseToolEnabled(toolName)
             },
             supportsPlugins = false,
         )
@@ -885,6 +942,15 @@ class SoraController(
             platform = AppBrand.RELAY_PLATFORM_CLI,
             osTag = platform.profile.os.id,
             timerService = { timerService },
+            resolveWorkingDir = { ws ->
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+            },
+            resolveGroupWorkingDir = { groupId ->
+                groupCoordinator.resolveWorkingDirForGroup(groupId)
+            },
+            onGroupTurnDispatched = { sid, botId, gid, msgId, queued ->
+                groupCoordinator.onGroupTurnDispatched(sid, botId, gid, msgId, queued)
+            },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -905,6 +971,7 @@ class SoraController(
                 live.state.collect { state ->
                     _relayDevicesChangedBridge.tryEmit("state:${state.name.lowercase()}")
                     if (state == io.github.sadami3066.sora.data.relay.RelayLiveState.Online) {
+                        scope.launch { runCatching { groupCoordinator.syncGroupsFromRelay() } }
                         val accId = live.currentAccount()?.accountId
                         if (accId != null && accId != seededProfileAccountId && live.userProfile.value == null) {
                             val cur = settingsStore.current()
@@ -1035,6 +1102,17 @@ class SoraController(
         }
         credentials.preloadAll()
         ensureConfiguredDefaultModel()
+        runCatching { groupCoordinator.listGroups() }
+        scope.launch {
+            groupCoordinator.events.collect { evt ->
+                if (evt is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged) {
+                    if (superOrchestratorLazy.isInitialized()) {
+                        runCatching { superOrchestrator.refreshBlueprints() }
+                    }
+                    notifyBotsChanged("groups")
+                }
+            }
+        }
         val initialRelayAccount = relayStore.read()
         cachedRelayDeviceId = initialRelayAccount?.deviceId
         cachedDeviceId = initialRelayAccount?.deviceId ?: installationId.get()
@@ -1330,6 +1408,9 @@ class SoraController(
             promptAppDataDir = paths.homeDir,
             promptResourceCwd = cwd.absolutePath.toPath(),
             extraSkillDirs = externalSkillDirs,
+            extraSystemPromptSectionsProvider = {
+                botId?.let { groupCoordinator.buildGroupPromptSections(it, ownerCwd) }.orEmpty()
+            },
         )
     }
 
@@ -1342,6 +1423,12 @@ class SoraController(
         return policy.effectiveBrowserTools(defaultEnabled = true)
     }
 
+    private fun policyCwdForBinding(binding: SessionBinding): String? =
+        binding.current()?.botId?.let { botRegistry.findCachedBotById(it)?.cwd } ?: binding.current()?.cwd
+
+    private fun resolvePolicyForBindingSync(binding: SessionBinding): Pair<WorkspaceToolPolicy, Boolean> =
+        resolvePolicyForCwdSync(policyCwdForBinding(binding))
+
     fun resolveOwnerCwd(cwd: String?): String? =
         cwd?.takeIf { it.isNotBlank() }?.let { paths.normalizePath(it) }
 
@@ -1349,7 +1436,7 @@ class SoraController(
         botRegistry.resolvePolicySync(resolveOwnerCwd(cwd))
 
     private fun builtInTools(binding: SessionBinding): List<CodingTool> = buildList {
-        val (policy, _) = resolvePolicyForCwdSync(binding.current()?.cwd)
+        val (policy, _) = resolvePolicyForBindingSync(binding)
         if (policy.isBaseToolEnabled("present")) {
             add(
                 presentTool(
@@ -1377,7 +1464,7 @@ class SoraController(
                 desktopBrowserTools(
                     bridge = desktopBrowserBridge,
                     binding = binding,
-                    isAllowed = { isBrowserToolAllowedForCwd(binding.current()?.cwd) },
+                    isAllowed = { isBrowserToolAllowedForCwd(policyCwdForBinding(binding)) },
                 ),
             )
         }
@@ -1406,10 +1493,10 @@ class SoraController(
                     store = memoryStore,
                     agentService = memoryAgentService,
                     scope = {
-                        resolvePolicyForCwdSync(binding.current()?.cwd).first.effectiveMemoryScope()
+                        resolvePolicyForBindingSync(binding).first.effectiveMemoryScope()
                     },
                     allowDispatch = {
-                        val (p, isHome) = resolvePolicyForCwdSync(binding.current()?.cwd)
+                        val (p, isHome) = resolvePolicyForBindingSync(binding)
                         p.effectiveMemoryDispatch(isHome)
                     },
                     sessionId = { binding.current()?.sessionId },
@@ -1540,9 +1627,13 @@ class SoraController(
     private suspend fun buildRemoteBlueprints(): List<io.github.sadami3066.sora.runtime.BotBlueprint> {
         botDispatchTracker.ensure()
         val selfId = currentSelfDeviceId()
+        val groupsByBotRef = groupCoordinator.groups.value
+            .flatMap { g -> g.memberBotRefs.map { ref -> ref to g } }
+            .toMap()
         return _remoteBots.value.map { rb ->
             val caps = rb.botCapabilities
             val canonicalRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId)
+            val group = groupsByBotRef[canonicalRef]
             val enabled = botDispatchTracker.isBotEnabled(canonicalRef, selfId)
             val busy = botDispatchTracker.activeDispatchForBot(canonicalRef) != null
             io.github.sadami3066.sora.runtime.BotBlueprint(
@@ -1568,6 +1659,9 @@ class SoraController(
                 ),
                 enabledInSuper = enabled,
                 busy = busy,
+                groupId = group?.id,
+                groupName = group?.name,
+                groupWorkingDir = group?.workingDir?.takeIf { it.deviceId == rb.deviceId }?.path,
             )
         }
     }
@@ -1578,6 +1672,9 @@ class SoraController(
         val bots = botRegistry.listAllBots()
         val deviceName = settingsStore.current().deviceName
         val disabledExt = settingsStore.current().disabledExtensions.toSet()
+        val groupsByBotRef = groupCoordinator.groups.value
+            .flatMap { g -> g.memberBotRefs.map { ref -> ref to g } }
+            .toMap()
         return bots.map { ws ->
             val resolved = botRegistry.resolveForCwd(File(ws.cwd))
             val ext = extensionRegistry.snapshot(ws.cwd)
@@ -1585,6 +1682,7 @@ class SoraController(
             val allMcp = ext.mcp.servers.filterValues { it.enabled }.keys.sorted()
             val exclusions = exclusionsForCwd(ws.cwd, resolved.policy, disabledExt)
             val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
+            val group = groupsByBotRef[canonicalRef]
             val enabled = ws.enabledInSuper && botDispatchTracker.isBotEnabled(canonicalRef, selfId)
             val activeSessionId = if (runtimeHostLazy.isInitialized()) runtimeHost.botSessionId(ws.id) else null
             val busy = (activeSessionId != null && activeSessionId in runtimeHost.busySessionIds.value) ||
@@ -1613,6 +1711,9 @@ class SoraController(
                 enabledInSuper = enabled,
                 defaultModel = ws.defaultModel ?: settingsStore.read(),
                 busy = busy,
+                groupId = group?.id,
+                groupName = group?.name,
+                groupWorkingDir = group?.workingDir?.takeIf { it.deviceId == selfId }?.path,
             )
         }
     }
@@ -1642,7 +1743,8 @@ class SoraController(
             return false
         }
         if (runtimeHost.isSessionMemoryExcluded(sessionId)) return true
-        val cwd = runtimeHost.sessionCwd(sessionId) ?: return false
+        val botSandbox = runtimeHost.botIdForSession(sessionId)?.let { botRegistry.findBotById(it)?.cwd }
+        val cwd = botSandbox ?: runtimeHost.sessionCwd(sessionId) ?: return false
         val ownerCwd = resolveOwnerCwd(cwd) ?: cwd
         return botRegistry.policyForCwd(ownerCwd).effectiveMemoryScope() == MemoryAccessScope.OFF
     }

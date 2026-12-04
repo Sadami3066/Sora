@@ -72,9 +72,13 @@ function resolveGreetingKeys(): GreetingPair {
 export function ChatWorkspace({
   onOpenBotSettings,
   onOpenProvidersSettings,
+  returnToGroup,
+  onReturnToGroup,
 }: {
   onOpenBotSettings: (bot: HostBotDto) => void;
   onOpenProvidersSettings: () => void;
+  returnToGroup?: { id: string; name: string } | null;
+  onReturnToGroup?: () => void;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
@@ -489,6 +493,20 @@ export function ChatWorkspace({
         className="pi-workspace-header flex h-[46px] shrink-0 items-center justify-between gap-2 px-5"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          {returnToGroup && onReturnToGroup && (
+            <button
+              type="button"
+              onClick={onReturnToGroup}
+              className="flex h-[26px] shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-[var(--pi-hover)]"
+              style={{
+                color: "var(--pi-accent)",
+                background: "var(--pi-accent-soft)",
+              }}
+            >
+              <BrandIcon name="navigation/back" size={13} />
+              <span className="max-w-[120px] truncate">{returnToGroup.name}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenBotSettings(activeBot)}

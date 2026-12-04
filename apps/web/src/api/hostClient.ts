@@ -1755,4 +1755,110 @@ export class HostClient {
       60_000,
     );
   }
+
+  listGroups(refresh = false): Promise<import("./types").ProjectGroupDto[]> {
+    return this.request(`/api/v1/groups${refresh ? "?refresh=1" : ""}`);
+  }
+
+  createGroup(req: import("./types").CreateGroupRequest): Promise<import("./types").ProjectGroupDto> {
+    return this.request("/api/v1/groups", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  updateGroup(
+    groupId: string,
+    req: import("./types").UpdateGroupRequest,
+  ): Promise<import("./types").ProjectGroupDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(req),
+    });
+  }
+
+  deleteGroup(groupId: string): Promise<HostHealthDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  inviteGroupMembers(groupId: string, botRefs: string[]): Promise<import("./types").ProjectGroupDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ botRefs }),
+    });
+  }
+
+  kickGroupMember(groupId: string, botRef: string): Promise<import("./types").ProjectGroupDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(botRef)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  listGroupMessages(
+    groupId: string,
+    limit = 40,
+    beforeSeq?: number,
+  ): Promise<import("./types").GroupFeedPageDto> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (beforeSeq !== undefined) params.set("before", String(beforeSeq));
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/messages?${params.toString()}`);
+  }
+
+  sendGroupMessage(
+    groupId: string,
+    req: import("./types").SendGroupMessageRequest,
+  ): Promise<import("./types").GroupMessageDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  retryGroupReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/retry`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef }),
+      },
+    );
+  }
+
+  answerGroupQuestion(
+    groupId: string,
+    messageId: string,
+    requestId: string,
+    botRef: string,
+    answers: Array<{ questionId: string; selected: string[]; custom?: string | null; skipped?: boolean }>,
+  ): Promise<HostHealthDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/questions/${encodeURIComponent(requestId)}/answer`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef, answers }),
+      },
+    );
+  }
+
+  cancelGroupQuestion(
+    groupId: string,
+    messageId: string,
+    requestId: string,
+    botRef: string,
+  ): Promise<HostHealthDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/questions/${encodeURIComponent(requestId)}/cancel`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef }),
+      },
+    );
+  }
 }

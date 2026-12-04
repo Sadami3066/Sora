@@ -1176,4 +1176,160 @@ export class MockHostClient extends HostClient {
   override async listMarketEntries(): Promise<HostMarketCatalogResponse> {
     return { entries: [], source: "mock", fetchedAt: Date.now(), stale: false };
   }
+
+  private mockGroups: import("../api/types").ProjectGroupDto[] = [];
+  private mockGroupMessages: Record<string, import("../api/types").GroupMessageDto[]> = {};
+
+  override async listGroups(): Promise<import("../api/types").ProjectGroupDto[]> {
+    return clone(this.mockGroups);
+  }
+
+  override async createGroup(
+    req: import("../api/types").CreateGroupRequest,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const now = Date.now();
+    const created: import("../api/types").ProjectGroupDto = {
+      id: `grp_mock_${now}`,
+      name: req.name.trim(),
+      projectBrief: req.projectBrief ?? "",
+      workingDir: req.workingDir ?? null,
+      memberBotRefs: req.memberBotRefs ?? [],
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.mockGroups = [...this.mockGroups, created];
+    return clone(created);
+  }
+
+  override async updateGroup(
+    groupId: string,
+    req: import("../api/types").UpdateGroupRequest,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const idx = this.mockGroups.findIndex((g) => g.id === groupId);
+    if (idx < 0) throw new Error(`Group not found: ${groupId}`);
+    const prev = this.mockGroups[idx];
+    const next: import("../api/types").ProjectGroupDto = {
+      ...prev,
+      name: req.name ?? prev.name,
+      projectBrief: req.projectBrief ?? prev.projectBrief,
+      workingDir: req.clearWorkingDir ? null : (req.workingDir ?? prev.workingDir ?? null),
+      version: prev.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async deleteGroup(groupId: string): Promise<HostHealthDto> {
+    this.mockGroups = this.mockGroups.filter((g) => g.id !== groupId);
+    delete this.mockGroupMessages[groupId];
+    return { ok: true, version: "mock" };
+  }
+
+  override async inviteGroupMembers(
+    groupId: string,
+    botRefs: string[],
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const cur = this.mockGroups.find((g) => g.id === groupId);
+    if (!cur) throw new Error(`Group not found: ${groupId}`);
+    const next: import("../api/types").ProjectGroupDto = {
+      ...cur,
+      memberBotRefs: Array.from(new Set([...cur.memberBotRefs, ...botRefs])),
+      version: cur.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async kickGroupMember(
+    groupId: string,
+    botRef: string,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const cur = this.mockGroups.find((g) => g.id === groupId);
+    if (!cur) throw new Error(`Group not found: ${groupId}`);
+    const next: import("../api/types").ProjectGroupDto = {
+      ...cur,
+      memberBotRefs: cur.memberBotRefs.filter((r) => r !== botRef),
+      version: cur.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async listGroupMessages(
+    groupId: string,
+  ): Promise<import("../api/types").GroupFeedPageDto> {
+    return {
+      messages: clone(this.mockGroupMessages[groupId] ?? []),
+      hasMore: false,
+      nextBefore: null,
+    };
+  }
+
+  override async sendGroupMessage(
+    groupId: string,
+    req: import("../api/types").SendGroupMessageRequest,
+  ): Promise<import("../api/types").GroupMessageDto> {
+    const group = this.mockGroups.find((g) => g.id === groupId);
+    const refs = req.targetBotRefs?.length ? req.targetBotRefs : (group?.memberBotRefs ?? []);
+    const now = Date.now();
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const created: import("../api/types").GroupMessageDto = {
+      id: `gmsg_mock_${now}`,
+      groupId,
+      seq: list.length + 1,
+      senderDeviceId: "local",
+      text: req.text,
+      images: req.images ?? [],
+      targetBotRefs: refs,
+      isBroadcast: !(req.targetBotRefs && req.targetBotRefs.length > 0),
+      createdAt: now,
+      replies: refs.map((botRef) => ({
+        messageId: `gmsg_mock_${now}`,
+        groupId,
+        botRef,
+        botName: botRef.split(":").pop() ?? botRef,
+        deviceId: "local",
+        status: "done",
+        text: `Mock reply to: ${req.text}`,
+        cards: [],
+        updatedAt: now,
+      })),
+    };
+    this.mockGroupMessages[groupId] = [...list, created];
+    return clone(created);
+  }
+
+  override async retryGroupReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const msg = (this.mockGroupMessages[groupId] ?? []).find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    return (
+      existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        status: "done",
+        text: "",
+        cards: [],
+        updatedAt: Date.now(),
+      }
+    );
+  }
+
+  override async answerGroupQuestion(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
+  }
+
+  override async cancelGroupQuestion(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
+  }
 }
