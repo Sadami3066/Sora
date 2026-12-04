@@ -7,7 +7,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -69,37 +68,47 @@ internal fun BotAvatar(
         value = if (hasCustomImage) loadAvatarFile(avatar) else null
     }
 
+    val shape = squircleShape(size)
     if (presetId != null && loadedPreset != null) {
-        // Transparent Sora Bot silhouettes render unclipped and slightly larger so their organic shapes breathe cleanly.
-        val visualSize = size * 1.18f
+        val imageMod = modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (!colors.dark) {
+                    Modifier.border(0.5.dp, colors.hairline, shape)
+                } else {
+                    Modifier
+                },
+            )
         Image(
             bitmap = loadedPreset!!,
             contentDescription = name,
-            modifier = modifier.size(visualSize),
-            contentScale = ContentScale.Fit,
+            modifier = imageMod,
+            contentScale = ContentScale.Crop,
         )
     } else if (loadedCustom != null) {
         val custom = loadedCustom!!
         if (custom.transparent) {
-            val visualSize = size * 1.15f
             Image(
                 bitmap = custom.bitmap,
                 contentDescription = name,
-                modifier = modifier.size(visualSize),
-                contentScale = ContentScale.Fit,
+                modifier = modifier
+                    .size(size)
+                    .clip(shape),
+                contentScale = ContentScale.Crop,
             )
         } else {
             Box(
                 modifier = modifier
                     .size(size)
-                    .clip(CircleShape)
-                    .border(1.dp, colors.hairline, CircleShape),
+                    .clip(shape)
+                    .border(0.5.dp, colors.hairline, shape),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
                     bitmap = custom.bitmap,
                     contentDescription = name,
-                    modifier = Modifier.size(size).clip(CircleShape),
+                    modifier = Modifier.size(size).clip(shape),
                     contentScale = ContentScale.Crop,
                 )
             }

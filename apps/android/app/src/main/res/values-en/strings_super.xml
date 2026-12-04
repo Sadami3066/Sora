@@ -158,4 +158,5 @@
     <string name="super_host_offline_takeover_body">The previous host is offline. “%1$s” will continue from the most recently synced history. Continue?</string>
     <string name="super_host_confirm_switch">Set as host</string>
     <string name="super_host_model_fallback">Previous model (%1$s) isn\'t configured on this device. Switched to the default model.</string>
+    <string name="super_app_icon_section">App icon</string>
 </resources>

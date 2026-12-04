@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconCheck } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
+import { BOT_AVATAR_PRESETS, getBotPresetUrl } from "../../lib/botAvatarPresets";
 import {
   FONT_STYLES,
   resolveThemePalette,
@@ -274,12 +275,15 @@ export function AppearanceSettings() {
   const appearance = useSettingsStore((s) => s.appearance);
   const fontStyle = useSettingsStore((s) => s.fontStyle);
   const customAccent = useSettingsStore((s) => s.customAccent);
+  const dark = useSettingsStore((s) => s.dark);
+  const soraAvatarPresetId = useSettingsStore((s) => s.soraAvatarPresetId);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
 
   const setThemePreset = useSettingsStore((s) => s.setThemePreset);
   const setAppearance = useSettingsStore((s) => s.setAppearance);
   const setFontStyle = useSettingsStore((s) => s.setFontStyle);
   const setCustomAccent = useSettingsStore((s) => s.setCustomAccent);
+  const setSoraAvatarPresetId = useSettingsStore((s) => s.setSoraAvatarPresetId);
   const resetAppearance = useSettingsStore((s) => s.resetAppearance);
   const patchHostSettings = useSettingsStore((s) => s.patchHostSettings);
 
@@ -435,6 +439,46 @@ export function AppearanceSettings() {
                 />
                 <span>{effectiveHex.toUpperCase()}</span>
               </label>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 py-3.5">
+            <div className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+              {t("settings.soraAppIcon")}
+            </div>
+
+            <div className="grid grid-cols-6 gap-2 sm:grid-cols-8">
+              {BOT_AVATAR_PRESETS.map((preset) => {
+                const selected = soraAvatarPresetId === preset.id;
+                const label = locale === "en" ? preset.labelEn : preset.labelZh;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-label={label}
+                    aria-pressed={selected}
+                    title={label}
+                    onClick={() => setSoraAvatarPresetId(preset.id)}
+                    className="flex h-11 w-full items-center justify-center rounded-[12px] transition-transform duration-150 hover:scale-[1.06] active:scale-[0.96]"
+                    style={{
+                      background: selected ? "var(--pi-accent-soft)" : "transparent",
+                      boxShadow: selected
+                        ? "inset 0 0 0 1.5px var(--pi-accent)"
+                        : "inset 0 0 0 1px var(--pi-hairline)",
+                    }}
+                  >
+                    <img
+                      src={getBotPresetUrl(preset.id, dark)}
+                      alt={label}
+                      width={34}
+                      height={34}
+                      draggable={false}
+                      className="h-[34px] w-[34px] rounded-[26%] object-cover"
+                      style={{ border: dark ? undefined : "0.5px solid var(--pi-hairline)" }}
+                    />
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

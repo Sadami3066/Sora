@@ -10,6 +10,7 @@ import {
   detectBotAvatarPresetId,
   getBotPresetUrl,
 } from "../../lib/botAvatarPresets";
+import { useSettingsStore } from "../../stores/settingsStore";
 
 export type DeviceOsKind = "macos" | "windows" | "linux" | "android" | "ios" | "desktop";
 
@@ -84,25 +85,29 @@ export function PiBrandMark({
   dark: boolean;
   className?: string;
 }) {
+  const soraAvatarPresetId = useSettingsStore((s) => s.soraAvatarPresetId);
   const [failed, setFailed] = useState(false);
-  const src = getBotPresetUrl("02-star", dark);
+  const src = getBotPresetUrl(soraAvatarPresetId, dark);
 
   useEffect(() => {
     setFailed(false);
   }, [src]);
 
   if (!failed) {
-    const visualSize = Math.round(size * 1.16);
     return (
       <img
         src={src}
         alt="Sora"
-        width={visualSize}
-        height={visualSize}
+        width={size}
+        height={size}
         draggable={false}
         onError={() => setFailed(true)}
-        className={`shrink-0 object-contain select-none ${className}`}
-        style={{ width: visualSize, height: visualSize }}
+        className={`shrink-0 rounded-[26%] object-cover select-none ${className}`}
+        style={{
+          width: size,
+          height: size,
+          border: dark ? undefined : "0.5px solid var(--pi-hairline)",
+        }}
       />
     );
   }
@@ -192,8 +197,9 @@ export function PiMascot({
   dark: boolean;
   className?: string;
 }) {
+  const soraAvatarPresetId = useSettingsStore((s) => s.soraAvatarPresetId);
   const [failed, setFailed] = useState(false);
-  const src = getBotPresetUrl("02-star", dark);
+  const src = getBotPresetUrl(soraAvatarPresetId, dark);
   const isActive = mood === "thinking" || mood === "waiting";
   const accentColor = mood === "alert" ? "var(--pi-warning)" : "var(--pi-accent)";
 
@@ -202,17 +208,20 @@ export function PiMascot({
   }, [src]);
 
   if (!failed) {
-    const visualSize = Math.round(size * 1.15);
     return (
       <img
         src={src}
         alt="Sora"
-        width={visualSize}
-        height={visualSize}
+        width={size}
+        height={size}
         draggable={false}
         onError={() => setFailed(true)}
-        className={`shrink-0 object-contain select-none ${isActive ? "pi-dot-breathe" : ""} ${className}`}
-        style={{ width: visualSize, height: visualSize }}
+        className={`shrink-0 rounded-[26%] object-cover select-none ${isActive ? "pi-dot-breathe" : ""} ${className}`}
+        style={{
+          width: size,
+          height: size,
+          border: dark ? undefined : "0.5px solid var(--pi-hairline)",
+        }}
       />
     );
   }
@@ -397,7 +406,7 @@ export function BotAvatar({
   isRemote: _isRemote,
   dark,
   size = 24,
-  rounded = "rounded-full",
+  rounded = "rounded-[26%]",
 }: {
   avatar?: string | null;
   name: string;
@@ -409,7 +418,7 @@ export function BotAvatar({
 }) {
   const explicitPresetId = detectBotAvatarPresetId(avatar);
   const hasCustomImage = Boolean(avatar && avatar.trim().length > 0 && !explicitPresetId);
-  const isTransparentPreset = !hasCustomImage;
+  const isPreset = !hasCustomImage;
   const resolvedSrc = explicitPresetId
     ? getBotPresetUrl(explicitPresetId, dark)
     : hasCustomImage
@@ -423,22 +432,6 @@ export function BotAvatar({
   }, [resolvedSrc]);
 
   if (resolvedSrc && !broken) {
-    if (isTransparentPreset) {
-      // Transparent silhouettes look cleanest without circular clipping/borders and slightly larger.
-      const visualSize = Math.round(size * 1.18);
-      return (
-        <img
-          src={resolvedSrc}
-          alt={name}
-          width={visualSize}
-          height={visualSize}
-          draggable={false}
-          onError={() => setBroken(true)}
-          className="shrink-0 object-contain select-none"
-          style={{ width: visualSize, height: visualSize }}
-        />
-      );
-    }
     return (
       <img
         src={resolvedSrc}
@@ -447,8 +440,12 @@ export function BotAvatar({
         height={size}
         draggable={false}
         onError={() => setBroken(true)}
-        className={`shrink-0 object-cover ${rounded}`}
-        style={{ width: size, height: size, border: "1px solid var(--pi-hairline)" }}
+        className={`shrink-0 object-cover select-none ${rounded}`}
+        style={{
+          width: size,
+          height: size,
+          border: isPreset && dark ? undefined : "0.5px solid var(--pi-hairline)",
+        }}
       />
     );
   }

@@ -31,7 +31,7 @@ export function GroupAvatar({
   if (members.length === 0) {
     return (
       <span
-        className="inline-flex shrink-0 items-center justify-center rounded-[7px]"
+        className="inline-flex shrink-0 items-center justify-center rounded-[26%]"
         style={{
           width: size,
           height: size,
@@ -40,7 +40,7 @@ export function GroupAvatar({
           color: "var(--pi-ink-secondary)",
         }}
       >
-        <BrandIcon name="nav/chat" size={Math.round(size * 0.56)} />
+        <BrandIcon name="chat/new_chat" size={Math.round(size * 0.54)} />
       </span>
     );
   }
@@ -53,7 +53,7 @@ export function GroupAvatar({
         isHome={members[0].isHome}
         dark={dark}
         size={size}
-        rounded="rounded-[7px]"
+        rounded="rounded-[26%]"
       />
     );
   }
@@ -61,7 +61,7 @@ export function GroupAvatar({
   const cellSize = Math.max(8, Math.floor((size - 3) / 2));
   return (
     <span
-      className="grid shrink-0 grid-cols-2 place-items-center gap-[1px] overflow-hidden rounded-[7px] p-[1px]"
+      className="grid shrink-0 grid-cols-2 place-items-center gap-[1px] overflow-hidden rounded-[26%] p-[1px]"
       style={{
         width: size,
         height: size,

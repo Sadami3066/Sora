@@ -131,6 +131,7 @@ internal fun SuperSettingsRoute(
     onBack: () -> Unit,
     onOpenTeam: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val preferences by dependencies.appPreferences.preferences.collectAsStateWithLifecycle(
         initialValue = UiPreferences(),
     )
@@ -264,6 +265,15 @@ internal fun SuperSettingsRoute(
                 patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(receiptMaxChars = value),
                 transform = { it.copy(receiptMaxChars = value) },
             )
+        },
+        onSoraAvatarPresetChange = { presetId ->
+            scope.launch {
+                dependencies.appPreferences.setSoraAvatarPresetId(presetId)
+                io.github.sadami3066.sora.data.AppIconController.applyIcon(
+                    context,
+                    presetId,
+                )
+            }
         },
         onResetDefaults = ::resetSuperDefaults,
         onOpenInstructions = { showInstructions = true },
@@ -452,6 +462,7 @@ internal fun MemorySettingsRoute(
 
 @Composable
 internal fun ChatSettingsRoute(dependencies: AppDependencies, scope: CoroutineScope, onBack: () -> Unit) {
+    val context = LocalContext.current
     val preferences by dependencies.appPreferences.preferences.collectAsStateWithLifecycle(
         initialValue = UiPreferences(),
     )

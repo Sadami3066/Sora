@@ -158,4 +158,5 @@
     <string name="super_host_offline_takeover_body">原主设备当前离线。切换后将从最近同步的记录在「%1$s」上继续对话，是否继续？</string>
     <string name="super_host_confirm_switch">设为主设备</string>
     <string name="super_host_model_fallback">原模型（%1$s）未在此设备配置，已自动切换为当前设备默认模型。</string>
+    <string name="super_app_icon_section">应用图标</string>
 </resources>

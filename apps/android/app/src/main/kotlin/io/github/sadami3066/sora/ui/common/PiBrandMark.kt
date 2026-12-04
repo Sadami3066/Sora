@@ -1,18 +1,26 @@
 package io.github.sadami3066.sora.ui.common
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.design.soraColors
+
+internal val LocalSoraAvatarPresetId = staticCompositionLocalOf {
+    BotAvatarPresets.DEFAULT_SORA_PRESET_ID
+}
 
 @Composable
 internal fun PiBrandMark(
@@ -21,19 +29,31 @@ internal fun PiBrandMark(
     contentDescription: String? = null,
     forceDarkAsset: Boolean = false,
 ) {
-    val dark = forceDarkAsset || soraColors().dark
+    val colors = soraColors()
+    val dark = forceDarkAsset || colors.dark
     val context = LocalContext.current
-    val starBitmap by produceState<ImageBitmap?>(initialValue = null, dark) {
-        value = BotAvatarPresets.loadAssetImageBitmap(context, "02-star", dark)
+    val presetId = BotAvatarPresets.normalizeSoraPresetId(LocalSoraAvatarPresetId.current)
+    val starBitmap by produceState<ImageBitmap?>(initialValue = null, presetId, dark) {
+        value = BotAvatarPresets.loadAssetImageBitmap(context, presetId, dark)
     }
-    val visualSize = size * 1.15f
+    val shape = squircleShape(size)
+    val clippedModifier = modifier
+        .size(size)
+        .clip(shape)
+        .then(
+            if (!dark) {
+                Modifier.border(0.5.dp, colors.hairline, shape)
+            } else {
+                Modifier
+            },
+        )
     val bitmap = starBitmap
     if (bitmap != null) {
         Image(
             bitmap = bitmap,
             contentDescription = contentDescription,
-            modifier = modifier.size(visualSize),
-            contentScale = ContentScale.Fit,
+            modifier = clippedModifier,
+            contentScale = ContentScale.Crop,
         )
     } else {
         Image(
@@ -41,8 +61,8 @@ internal fun PiBrandMark(
                 if (dark) R.drawable.pi_brand_bot_dark else R.drawable.pi_brand_bot_light,
             ),
             contentDescription = contentDescription,
-            modifier = modifier.size(size),
-            contentScale = ContentScale.Fit,
+            modifier = clippedModifier,
+            contentScale = ContentScale.Crop,
         )
     }
 }

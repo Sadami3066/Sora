@@ -875,6 +875,7 @@ export const zhCN = {
   "settings.accentColor": "强调色",
   "settings.accentColorDesc": "自定义按钮、选中态与高亮边框颜色",
   "settings.accentDefault": "预设默认",
+  "settings.soraAppIcon": "应用图标",
   "settings.resetAppearance": "重置为默认外观",
   "settings.fontStyleDesc": "选择界面与对话正文的英文字体风格",
   "settings.chatFontScaleDesc": "等比缩放消息正文、表格与代码块字号",

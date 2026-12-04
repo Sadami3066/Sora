@@ -39,6 +39,7 @@ data class UiPreferences(
     val processDetail: ProcessDetail = ProcessDetail.DETAILED,
     val compactionTriggerPercent: Int = COMPACTION_TRIGGER_DEFAULT,
     val activeChatTarget: String = DEFAULT_CHAT_TARGET,
+    val soraAvatarPresetId: String = DEFAULT_SORA_AVATAR_PRESET_ID,
     val superStallTimeoutMinutes: Int = SUPER_STALL_TIMEOUT_DEFAULT_MINUTES,
     val superQuestionTimeoutMinutes: Int = SUPER_QUESTION_TIMEOUT_DEFAULT_MINUTES,
     val superCoalesceWindowMs: Long = SUPER_COALESCE_WINDOW_DEFAULT_MS,
@@ -57,6 +58,7 @@ fun UiPreferences.toSuperRuntimeSettings(): SuperRuntimeSettings = SuperRuntimeS
 
 const val SORA_CHAT_TARGET = SuperRuntime.SORA_TIMER_TARGET
 const val DEFAULT_CHAT_TARGET = "home"
+const val DEFAULT_SORA_AVATAR_PRESET_ID = "01-star"
 
 const val CHAT_FONT_SCALE_MIN = 0.85f
 const val CHAT_FONT_SCALE_MAX = 1.4f
@@ -128,6 +130,7 @@ class AppPreferences(context: Context) {
     private val processDetailKey = stringPreferencesKey("process_detail")
     private val compactionTriggerPercentKey = intPreferencesKey("compaction_trigger_percent")
     private val activeChatTargetKey = stringPreferencesKey("active_chat_target")
+    private val soraAvatarPresetIdKey = stringPreferencesKey("sora_avatar_preset_id")
     private val superStallTimeoutMinutesKey = intPreferencesKey("super_stall_timeout_minutes")
     private val superQuestionTimeoutMinutesKey = intPreferencesKey("super_question_timeout_minutes")
     private val superCoalesceWindowMsKey = longPreferencesKey("super_coalesce_window_ms")
@@ -151,6 +154,8 @@ class AppPreferences(context: Context) {
                 ),
                 activeChatTarget = values[activeChatTargetKey]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: DEFAULT_CHAT_TARGET,
+                soraAvatarPresetId = values[soraAvatarPresetIdKey]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: DEFAULT_SORA_AVATAR_PRESET_ID,
                 superStallTimeoutMinutes = normalizeSuperStallTimeoutMinutes(
                     values[superStallTimeoutMinutesKey] ?: SUPER_STALL_TIMEOUT_DEFAULT_MINUTES,
                 ),
@@ -202,6 +207,13 @@ class AppPreferences(context: Context) {
         val clean = target.trim().ifEmpty { DEFAULT_CHAT_TARGET }
         store.edit { values ->
             values[activeChatTargetKey] = clean
+        }
+    }
+
+    suspend fun setSoraAvatarPresetId(presetId: String) {
+        val clean = presetId.trim().ifEmpty { DEFAULT_SORA_AVATAR_PRESET_ID }
+        store.edit { values ->
+            values[soraAvatarPresetIdKey] = clean
         }
     }
 

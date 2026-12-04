@@ -794,7 +794,7 @@ export function Sidebar({
                           className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
                           style={{ color: "var(--pi-ink)" }}
                         >
-                          <BrandIcon name="nav/chat" size={13} />
+                          <BrandIcon name="chat/new_chat" size={13} />
                           <span>{t("group.create")}</span>
                         </button>
                       </div>

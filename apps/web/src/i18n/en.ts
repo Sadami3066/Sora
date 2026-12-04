@@ -877,6 +877,7 @@ export const en: Record<I18nKey, string> = {
   "settings.accentColor": "Accent color",
   "settings.accentColorDesc": "Customize highlights, active states, and primary controls",
   "settings.accentDefault": "Preset default",
+  "settings.soraAppIcon": "App icon",
   "settings.resetAppearance": "Reset to defaults",
   "settings.fontStyleDesc": "Choose the display font for menus and conversation text",
   "settings.chatFontScaleDesc": "Scale message text, tables, and code blocks smoothly",

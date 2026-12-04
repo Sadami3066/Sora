@@ -47,6 +47,8 @@ import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.SuperHostCandidate
 import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperHostStatus
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
 
 @Composable
 fun SuperSettingsScreen(
@@ -58,6 +60,7 @@ fun SuperSettingsScreen(
     onResetDefaults: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onSoraAvatarPresetChange: (String) -> Unit = {},
     onOpenInstructions: (() -> Unit)? = null,
     onOpenTeam: (() -> Unit)? = null,
     hostStatus: SuperHostStatus = SuperHostStatus(),
@@ -255,6 +258,23 @@ fun SuperSettingsScreen(
                     rowTag = "super_receipt_chars",
                     optionTag = { chars -> "super_receipt_chars_$chars" },
                     enabled = controlsEnabled,
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+
+            DdSectionLabel(
+                text = stringResource(R.string.super_app_icon_section),
+                modifier = Modifier.padding(start = DdSpacing.Xs),
+            )
+            DdGroupCard {
+                BotPresetAvatarGrid(
+                    selectedPresetId = BotAvatarPresets.normalizeSoraPresetId(preferences.soraAvatarPresetId),
+                    onSelect = onSoraAvatarPresetChange,
+                    title = "",
+                    modifier = Modifier.padding(
+                        horizontal = DdSpacing.RowHorizontal,
+                        vertical = DdSpacing.Md,
+                    ),
                 )
             }
             Spacer(Modifier.height(DdSpacing.Huge))

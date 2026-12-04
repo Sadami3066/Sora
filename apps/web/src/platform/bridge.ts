@@ -226,6 +226,7 @@ interface ElectronPreloadBridge {
   revealInFileManager(absPath: string): Promise<void>;
   setLanguage(locale: "zh-CN" | "en"): Promise<void>;
   setThemeAppearance(dark: boolean, surfaceColor: string, inkColor: string): Promise<void>;
+  setAppIcon?(presetId: string): Promise<void>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<boolean>;
   windowClose(): Promise<void>;
@@ -435,6 +436,12 @@ export async function syncNativeThemeAppearance(
   const native = getElectronBridge();
   if (!native) return;
   await native.setThemeAppearance(dark, surfaceColor, inkColor);
+}
+
+export async function syncNativeAppIcon(presetId: string): Promise<void> {
+  const native = getElectronBridge();
+  if (!native?.setAppIcon) return;
+  await native.setAppIcon(presetId);
 }
 
 export async function windowMinimize(): Promise<void> {

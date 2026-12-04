@@ -9,7 +9,12 @@ import type {
   HostSettingsDto,
 } from "../api/types";
 import { resolveLocale, type AppLanguagePreference, type ResolvedLocale } from "../i18n";
-import { syncNativeLanguage } from "../platform/bridge";
+import {
+  DEFAULT_SORA_AVATAR_PRESET_ID,
+  normalizeSoraAvatarPresetId,
+  type BotAvatarPresetId,
+} from "../lib/botAvatarPresets";
+import { syncNativeAppIcon, syncNativeLanguage } from "../platform/bridge";
 import {
   applyThemeTokens,
   normalizeThemePresetId,
@@ -44,6 +49,7 @@ export interface SettingsStoreState {
   appearance: AppearanceMode;
   fontStyle: FontStyleId;
   customAccent: string | null;
+  soraAvatarPresetId: BotAvatarPresetId;
   browserSearchEngine: BrowserSearchEngine;
   browserHomepage: string;
   languagePref: AppLanguagePreference;
@@ -63,6 +69,7 @@ export interface SettingsStoreState {
   setAppearance: (appearance: AppearanceMode) => void;
   setFontStyle: (font: FontStyleId) => void;
   setCustomAccent: (hex: string | null) => void;
+  setSoraAvatarPresetId: (presetId: BotAvatarPresetId) => void;
   setBrowserSearchEngine: (engine: BrowserSearchEngine) => void;
   setBrowserHomepage: (url: string) => void;
   resetAppearance: () => void;
@@ -103,6 +110,23 @@ export interface SettingsStoreState {
 
 const initialLanguagePref = readStored<AppLanguagePreference>("sora:language", "system");
 const initialCustomAccent = readStored<string>("sora:customAccent", "") || null;
+const initialSoraAvatarPresetId = normalizeSoraAvatarPresetId(
+  readStored<string>("sora:appIconPreset", DEFAULT_SORA_AVATAR_PRESET_ID),
+);
+
+function applyAppIconPreference(presetId: BotAvatarPresetId): void {
+  if (typeof document !== "undefined") {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (link) {
+      link.href = `/brand/sora_icon_${presetId}.png`;
+    }
+  }
+  void syncNativeAppIcon(presetId);
+}
+
+if (typeof window !== "undefined") {
+  applyAppIconPreference(initialSoraAvatarPresetId);
+}
 const initialSearchEngine = readStored<BrowserSearchEngine>(
   "sora:browserSearchEngine",
   "google",
@@ -122,6 +146,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   appearance: readStored<AppearanceMode>("sora:appearance", "system"),
   fontStyle: readStored<FontStyleId>("sora:fontStyle", "manrope"),
   customAccent: initialCustomAccent,
+  soraAvatarPresetId: initialSoraAvatarPresetId,
   browserSearchEngine: initialSearchEngine,
   browserHomepage: initialBrowserHomepage,
   languagePref: initialLanguagePref,
@@ -170,6 +195,13 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     writeStored("sora:customAccent", clean ?? "");
     set({ customAccent: clean });
     get().applyLocalTheme();
+  },
+
+  setSoraAvatarPresetId: (presetId) => {
+    const normalized = normalizeSoraAvatarPresetId(presetId);
+    writeStored("sora:appIconPreset", normalized);
+    set({ soraAvatarPresetId: normalized });
+    applyAppIconPreference(normalized);
   },
 
   setBrowserSearchEngine: (browserSearchEngine) => {

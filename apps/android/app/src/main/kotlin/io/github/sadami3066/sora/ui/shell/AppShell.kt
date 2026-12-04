@@ -71,6 +71,7 @@ import io.github.sadami3066.sora.ui.chat.ChatScreenOverlay
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
 import io.github.sadami3066.sora.ui.chat.CommandItem
 import io.github.sadami3066.sora.ui.common.LocalHapticsEnabled
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.rememberAvatarBitmap
 import io.github.sadami3066.sora.ui.common.shareChooser
@@ -959,7 +960,10 @@ internal fun AppShell(
 
     val motionEnabled = LocalDdMotionEnabled.current
     val drawerParallaxShape = remember { RoundedCornerShape(24.dp) }
-    CompositionLocalProvider(LocalHapticsEnabled provides true) {
+    CompositionLocalProvider(
+        LocalHapticsEnabled provides true,
+        LocalSoraAvatarPresetId provides uiPreferences.soraAvatarPresetId,
+    ) {
         Box(Modifier.fillMaxSize().background(colors.paper)) {
             val reminderCount = remember(timers, state.currentWorkspaceId) {
                 timers.count { it.enabled && it.targetBotId == state.currentWorkspaceId }
