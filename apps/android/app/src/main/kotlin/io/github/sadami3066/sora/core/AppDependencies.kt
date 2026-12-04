@@ -176,6 +176,9 @@ interface FeatureDependencies {
     val groupCoordinator: io.github.sadami3066.sora.remote.GroupCoordinator?
         get() = null
 
+    val localDeviceFileSystem: io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler?
+        get() = null
+
     val superHostCandidates: kotlinx.coroutines.flow.StateFlow<List<io.github.sadami3066.sora.runtime.SuperHostCandidate>>
         get() = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 

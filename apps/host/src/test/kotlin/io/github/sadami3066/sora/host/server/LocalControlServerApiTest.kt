@@ -1157,6 +1157,27 @@ class LocalControlServerApiTest {
             assertEquals(200, resp.code)
         }
 
+        // 5b. cross-device filesystem roots & local device-mode list/mkdir
+        http.newCall(authReq(port, "/api/v1/fs/roots").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val rootsArr = obj["roots"]!!.jsonArray
+            assertTrue(rootsArr.isNotEmpty())
+        }
+        val devFolder = File(workbenchRoot, "device-mode-sub")
+        http.newCall(
+            authReq(port, "/api/v1/fs/mkdir")
+                .post("""{"deviceId":"local","path":"${devFolder.absolutePath.replace("\\", "\\\\")}"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+        }
+        val encodedDevDir = java.net.URLEncoder.encode(workbenchRoot.absolutePath, "UTF-8")
+        http.newCall(authReq(port, "/api/v1/fs/list?deviceId=local&path=$encodedDevDir").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("device-mode-sub"))
+        }
+
         // 6. standalone terminal create & list
         val termId = http.newCall(
             authReq(port, "/api/v1/terminals")

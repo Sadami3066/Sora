@@ -10,6 +10,7 @@ import type {
   HostCompactResponse,
   HostCustomModelDto,
   HostCustomProviderDto,
+  HostDeviceFsRootsResponse,
   HostDoctorReportDto,
   HostFsListResponse,
   HostFsReadResponse,
@@ -1118,7 +1119,17 @@ export class MockHostClient extends HostClient {
     };
   }
 
-  override async listFs(root: string, relPath = ""): Promise<HostFsListResponse> {
+  override async getFsRoots(deviceId?: string | null): Promise<HostDeviceFsRootsResponse> {
+    return {
+      deviceId: deviceId || "local",
+      roots: [
+        { id: "home", label: "Home", path: "/Users/sora", kind: "home" },
+        { id: "sora", label: "Sora", path: "/Users/sora/Sora", kind: "sora" },
+      ],
+    };
+  }
+
+  override async listFs(root: string, relPath = "", _deviceId?: string | null): Promise<HostFsListResponse> {
     return {
       root,
       path: relPath,
@@ -1130,7 +1141,7 @@ export class MockHostClient extends HostClient {
     };
   }
 
-  override async readFs(root: string, relPath: string): Promise<HostFsReadResponse> {
+  override async readFs(root: string, relPath: string, _deviceId?: string | null): Promise<HostFsReadResponse> {
     return {
       root,
       path: relPath,

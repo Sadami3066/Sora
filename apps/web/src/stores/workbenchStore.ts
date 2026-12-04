@@ -4,6 +4,7 @@ import { browserCloseTab } from "../platform/bridge";
 
 const WIDTH_STORAGE_KEY = "sora:workbenchWidth";
 const WORKBENCH_ROOT_STORAGE_KEY = "sora:workbenchRoot";
+const WORKBENCH_DEVICE_STORAGE_KEY = "sora:workbenchDeviceId";
 const DEFAULT_WIDTH = 520;
 const MIN_WIDTH = 360;
 const MAX_WIDTH = 1080;
@@ -12,6 +13,15 @@ function readInitialRoot(): string {
   if (typeof window === "undefined") return "";
   try {
     return window.localStorage.getItem(WORKBENCH_ROOT_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function readInitialDeviceId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(WORKBENCH_DEVICE_STORAGE_KEY) ?? "";
   } catch {
     return "";
   }
@@ -34,7 +44,7 @@ function readInitialWidth(): number {
 
 export function previewTargetKey(target: OpenPreviewTarget): string {
   if (target.source === "fs") {
-    return `fs:${target.root}:${target.path}`;
+    return `fs:${target.deviceId ?? "local"}:${target.root}:${target.path}`;
   }
   return target.source === "workspace"
     ? `ws:${target.botId}:${target.path}`
@@ -78,6 +88,7 @@ export interface WorkbenchStoreState {
   activeFileKey: string | null;
   overlayCount: number;
   workbenchRoot: string;
+  workbenchDeviceId: string;
   openPanel: (panelId: string, payload?: Record<string, unknown>) => void;
   addTab: (panelId: string, payload?: Record<string, unknown>) => void;
   replaceTab: (tabId: string, panelId: string, payload?: Record<string, unknown>) => void;
@@ -95,6 +106,7 @@ export interface WorkbenchStoreState {
   pushOverlay: () => void;
   popOverlay: () => void;
   setWorkbenchRoot: (root: string) => void;
+  setWorkbenchTarget: (deviceId: string, root: string) => void;
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>((set) => ({
@@ -109,6 +121,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set) => ({
   activeFileKey: null,
   overlayCount: 0,
   workbenchRoot: readInitialRoot(),
+  workbenchDeviceId: readInitialDeviceId(),
 
   openPanel: (panelId, payload) =>
     set((s) => {
@@ -378,5 +391,27 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set) => ({
       }
     }
     set({ workbenchRoot: clean, openFiles: [], activeFileKey: null, filesViewMode: "tree" });
+  },
+
+  setWorkbenchTarget: (deviceId, root) => {
+    const cleanDevice = deviceId.trim();
+    const cleanRoot = root.trim();
+    if (typeof window !== "undefined") {
+      try {
+        if (cleanDevice) window.localStorage.setItem(WORKBENCH_DEVICE_STORAGE_KEY, cleanDevice);
+        else window.localStorage.removeItem(WORKBENCH_DEVICE_STORAGE_KEY);
+        if (cleanRoot) window.localStorage.setItem(WORKBENCH_ROOT_STORAGE_KEY, cleanRoot);
+        else window.localStorage.removeItem(WORKBENCH_ROOT_STORAGE_KEY);
+      } catch {
+        void 0;
+      }
+    }
+    set({
+      workbenchDeviceId: cleanDevice,
+      workbenchRoot: cleanRoot,
+      openFiles: [],
+      activeFileKey: null,
+      filesViewMode: "tree",
+    });
   },
 }));

@@ -148,6 +148,17 @@ class HostFiles(
 
     fun delete(file: File): Boolean = runCatching { fileSystem().delete(file.absolutePath.toPath()) }.isSuccess
 
+    fun mkdir(directory: File): Boolean {
+        ensureDirectories(directory)
+        return isDirectory(directory)
+    }
+
+    fun rename(source: File, target: File): Boolean = runCatching {
+        target.parentFile?.let(::ensureDirectories)
+        fileSystem().atomicMove(source.absolutePath.toPath(), target.absolutePath.toPath())
+        true
+    }.getOrDefault(false)
+
     private fun fileSystem(): FileSystem = hostEnvironment().current().files
 
     private fun ensureDirectories(directory: File) {

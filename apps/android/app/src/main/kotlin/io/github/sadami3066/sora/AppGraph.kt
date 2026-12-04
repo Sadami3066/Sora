@@ -357,6 +357,7 @@ class AppGraph(context: Context) : AppDependencies {
                     )
                 }
             },
+            deviceFileHandler = localDeviceFileSystem,
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -599,6 +600,15 @@ class AppGraph(context: Context) : AppDependencies {
                     ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
             },
             localDeviceNameProvider = ::localDeviceDisplayName,
+        )
+    }
+
+    override val localDeviceFileSystem: io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler by lazy {
+        io.github.sadami3066.sora.data.AndroidDeviceFileSystemHandler(
+            privateHomeDir = dataGraph.homeDir,
+            hostFiles = dataGraph.hostFiles,
+            storageMounts = dataGraph.storageMountStore,
+            stagingDir = File(appContext.cacheDir, "device-fs-staging"),
         )
     }
 

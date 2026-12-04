@@ -69,4 +69,11 @@
     <string name="files_remote_op_failed">Action failed. Try again.</string>
     <string name="files_name_error_empty">Name cannot be empty</string>
     <string name="files_name_error_invalid">Name cannot contain / or ..</string>
+    <string name="files_device_local">This device</string>
+    <string name="files_choose_folder_title">Select folder</string>
+    <string name="files_choose_current_folder">Select this folder</string>
+    <string name="files_empty_folders">No subfolders here</string>
+    <string name="files_default_folder">Default folder</string>
+    <string name="files_switch_folder">Choose</string>
+    <string name="files_clear_folder">Clear</string>
 </resources>

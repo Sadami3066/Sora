@@ -84,6 +84,7 @@ class RelayLive(
     resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     resolveGroupWorkingDir: suspend (String) -> String? = { null },
     onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    deviceFileHandler: DeviceFileSystemHandler? = null,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
@@ -109,7 +110,11 @@ class RelayLive(
         resolveWorkingDir = resolveWorkingDir,
         resolveGroupWorkingDir = resolveGroupWorkingDir,
         onGroupTurnDispatched = onGroupTurnDispatched,
+        allowRemote = { _allowRemote.value },
+        deviceFileHandler = deviceFileHandler,
     )
+
+    private val serverHasDeviceFs: Boolean = deviceFileHandler != null
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
     val state: StateFlow<RelayLiveState> = _state.asStateFlow()
@@ -754,7 +759,7 @@ class RelayLive(
 
     private suspend fun helloFrame(current: RelayAccount): JsonObject {
         val baseCaps = if (_allowRemote.value) {
-            RELAY_CAPABILITIES
+            if (serverHasDeviceFs) RELAY_CAPABILITIES else RELAY_CAPABILITIES.filterNot { it == "device-fs" }
         } else {
             RELAY_CAPABILITIES_READONLY
         }

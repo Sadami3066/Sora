@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { IconFolderCog, IconFolderPlus, IconGitBranch, IconMessageForward, IconUpload } from "@tabler/icons-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconFolderPlus, IconGitBranch, IconMessageForward, IconUpload } from "@tabler/icons-react";
 import { classifyAttachmentKind, formatAttachmentSize } from "../api/mappers";
 import { HostApiError } from "../api/hostClient";
 import type { HostGitStatusResponse, HostWorkspaceFileEntryDto } from "../api/types";
-import { BrandIcon } from "../features/shared/BrandAssets";
+import { BrandIcon, DevicePlatformIcon } from "../features/shared/BrandAssets";
+import { DeviceFolderPickerDialog } from "../features/shared/DeviceFolderPickerDialog";
 import { useI18n } from "../i18n";
-import { pickWorkspaceDirectory, revealInFileManager } from "../platform/bridge";
+import { revealInFileManager } from "../platform/bridge";
+import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { SUPER_SESSION_ID, useSuperStore } from "../stores/superStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 import { Button, ConfirmDialog, ContextMenu, ContextMenuItem, ContextMenuSeparator, Dialog, IconButton, Input } from "../ui";
@@ -51,10 +54,39 @@ export default function FilesPanel({
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
-  const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
+  const desktopEnv = useConnectionStore((s) => s.desktopEnv);
+  const isElectron = Boolean(desktopEnv?.isElectron);
+  const bots = useBotStore((s) => s.bots);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const hostSettings = useSettingsStore((s) => s.hostSettings);
   const workbenchRoot = useWorkbenchStore((s) => s.workbenchRoot);
+  const workbenchDeviceId = useWorkbenchStore((s) => s.workbenchDeviceId);
   const setWorkbenchRoot = useWorkbenchStore((s) => s.setWorkbenchRoot);
+  const setWorkbenchTarget = useWorkbenchStore((s) => s.setWorkbenchTarget);
   const openFileInPreview = useWorkbenchStore((s) => s.openFileInPreview);
+
+  const localBot = bots.find((b) => !b.isRemote);
+  const localDeviceId = localBot?.deviceId || relayStatus?.deviceId || "";
+  const isRemoteWorkbench = Boolean(
+    workbenchDeviceId && workbenchDeviceId !== "local" && workbenchDeviceId !== localDeviceId,
+  );
+  const apiDeviceId = isRemoteWorkbench ? workbenchDeviceId : null;
+  const activeDeviceMeta = useMemo(() => {
+    if (!isRemoteWorkbench) {
+      return {
+        label: localBot?.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
+        platform: desktopEnv?.platform,
+        capabilities: undefined,
+      };
+    }
+    const relay = relayDevices.find((d) => d.deviceId === workbenchDeviceId);
+    return {
+      label: relay?.name || workbenchDeviceId,
+      platform: relay?.platform,
+      capabilities: relay?.capabilities,
+    };
+  }, [desktopEnv?.platform, hostSettings?.deviceName, isRemoteWorkbench, localBot?.deviceName, relayDevices, t, workbenchDeviceId]);
 
   const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
   const composerTargetKey = context.activeView === "super" ? SUPER_SESSION_ID : activeBotId;
@@ -69,7 +101,6 @@ export default function FilesPanel({
   const [searchEntries, setSearchEntries] = useState<HostWorkspaceFileEntryDto[] | null>(null);
 
   const [rootDialogOpen, setRootDialogOpen] = useState(false);
-  const [rootDraft, setRootDraft] = useState("");
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirDraft, setMkdirDraft] = useState("");
   const [newFileOpen, setNewFileOpen] = useState(false);
@@ -108,18 +139,22 @@ export default function FilesPanel({
       setLoading(true);
       setError(null);
       try {
-        const res = await client.listFs(workbenchRoot, relPath);
+        const res = await client.listFs(workbenchRoot, relPath, apiDeviceId);
         if (loadSeqRef.current !== seq) return;
         setEntries(res.entries);
         setCurrentPath(res.path);
-        void client
-          .getFsGitStatus(workbenchRoot)
-          .then((st) => {
-            if (loadSeqRef.current === seq) setGitStatus(st);
-          })
-          .catch(() => {
-            if (loadSeqRef.current === seq) setGitStatus(null);
-          });
+        if (isRemoteWorkbench) {
+          setGitStatus(null);
+        } else {
+          void client
+            .getFsGitStatus(workbenchRoot)
+            .then((st) => {
+              if (loadSeqRef.current === seq) setGitStatus(st);
+            })
+            .catch(() => {
+              if (loadSeqRef.current === seq) setGitStatus(null);
+            });
+        }
       } catch (err) {
         if (loadSeqRef.current !== seq) return;
         setError(err instanceof Error ? err.message : "Failed to load files");
@@ -129,7 +164,7 @@ export default function FilesPanel({
         }
       }
     },
-    [client, workbenchRoot],
+    [apiDeviceId, client, isRemoteWorkbench, workbenchRoot],
   );
 
   useEffect(() => {
@@ -138,7 +173,7 @@ export default function FilesPanel({
     setSearchEntries(null);
     setGitStatus(null);
     void loadDir("");
-  }, [workbenchRoot, loadDir]);
+  }, [workbenchRoot, apiDeviceId, loadDir]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -149,7 +184,7 @@ export default function FilesPanel({
     let cancelled = false;
     const timer = setTimeout(() => {
       void client
-        .searchFs(workbenchRoot, trimmed, currentPath)
+        .searchFs(workbenchRoot, trimmed, currentPath, apiDeviceId)
         .then((res) => {
           if (!cancelled) setSearchEntries(res.entries);
         })
@@ -161,7 +196,7 @@ export default function FilesPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, currentPath, query, workbenchRoot]);
+  }, [apiDeviceId, client, currentPath, query, workbenchRoot]);
 
   const segments = currentPath ? currentPath.split("/").filter(Boolean) : [];
   const visibleEntries = searchEntries ?? entries;
@@ -176,6 +211,7 @@ export default function FilesPanel({
     if (!workbenchRoot) return;
     openFileInPreview({
       source: "fs",
+      deviceId: apiDeviceId,
       root: workbenchRoot,
       path: entry.path,
       name: entry.name,
@@ -212,6 +248,7 @@ export default function FilesPanel({
         try {
           await client.uploadFs({
             root: workbenchRoot,
+            deviceId: apiDeviceId,
             path: item.rel,
             dataBase64: item.dataBase64,
             overwrite,
@@ -247,15 +284,7 @@ export default function FilesPanel({
     }
   };
 
-  const handleChangeRoot = async () => {
-    if (isElectron) {
-      const picked = await pickWorkspaceDirectory(t("files.chooseRootTitle"));
-      if (picked) {
-        setWorkbenchRoot(picked);
-        return;
-      }
-    }
-    setRootDraft(workbenchRoot);
+  const handleChangeRoot = () => {
     setModalError(null);
     setRootDialogOpen(true);
   };
@@ -269,7 +298,7 @@ export default function FilesPanel({
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => void handleChangeRoot()}
+            onClick={handleChangeRoot}
             title={workbenchRoot || t("files.chooseRoot")}
             className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[7px] px-2 py-1 text-left text-[11.5px] transition-colors hover:bg-[var(--pi-hover)]"
             style={{
@@ -279,7 +308,20 @@ export default function FilesPanel({
               fontFamily: "var(--pi-font-mono)",
             }}
           >
-            <IconFolderCog size={13.5} stroke={1.7} className="shrink-0" />
+            <DevicePlatformIcon
+              platform={activeDeviceMeta.platform}
+              capabilities={activeDeviceMeta.capabilities}
+              size={13.5}
+              className="shrink-0"
+            />
+            {isRemoteWorkbench && (
+              <span
+                className="shrink-0 font-sans text-[11px] font-medium"
+                style={{ color: "var(--pi-accent)" }}
+              >
+                {activeDeviceMeta.label}
+              </span>
+            )}
             <span className="truncate">{workbenchRoot || t("files.chooseRoot")}</span>
           </button>
 
@@ -344,7 +386,7 @@ export default function FilesPanel({
             <IconUpload size={15} stroke={1.7} />
           </IconButton>
 
-          {isElectron && workbenchRoot && (
+          {isElectron && !isRemoteWorkbench && workbenchRoot && (
             <IconButton
               size="sm"
               label={t("wb.revealDir")}
@@ -525,7 +567,7 @@ export default function FilesPanel({
                   label={t("files.copyPath")}
                   onSelect={() => void navigator.clipboard?.writeText(entry.path)}
                 />
-                {isElectron && workbenchRoot && (
+                {isElectron && !isRemoteWorkbench && workbenchRoot && (
                   <ContextMenuItem
                     icon={<BrandIcon name="file/folder_open" size={14} />}
                     label={t("nav.revealFolder")}
@@ -556,46 +598,22 @@ export default function FilesPanel({
         )}
       </div>
 
-      <Dialog
+      <DeviceFolderPickerDialog
         open={rootDialogOpen}
         onOpenChange={(v) => {
           setRootDialogOpen(v);
           if (!v) setModalError(null);
         }}
         title={t("files.chooseRootTitle")}
-        maxWidthClass="max-w-[440px]"
-      >
-        <form
-          className="space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const clean = rootDraft.trim();
-            if (!clean) return;
-            setWorkbenchRoot(clean);
-            setRootDialogOpen(false);
-          }}
-        >
-          <Input
-            autoFocus
-            value={rootDraft}
-            onChange={(e) => setRootDraft(e.target.value)}
-            placeholder={t("files.rootPathPlaceholder")}
-          />
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setRootDialogOpen(false)}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={!rootDraft.trim()}>
-              {t("common.confirm")}
-            </Button>
-          </div>
-        </form>
-      </Dialog>
+        initialDeviceId={workbenchDeviceId || undefined}
+        initialPath={workbenchRoot || undefined}
+        onSelect={(picked) => {
+          if (!picked) return;
+          const nextDeviceId =
+            picked.deviceId === "local" || picked.deviceId === localDeviceId ? "" : picked.deviceId;
+          setWorkbenchTarget(nextDeviceId, picked.path);
+        }}
+      />
 
       <Dialog
         open={newFileOpen}
@@ -616,13 +634,14 @@ export default function FilesPanel({
             const fileName = target.split("/").pop() || target;
             setModalError(null);
             void client
-              .uploadFs({ root: workbenchRoot, path: target, dataBase64: "", overwrite: false })
+              .uploadFs({ root: workbenchRoot, deviceId: apiDeviceId, path: target, dataBase64: "", overwrite: false })
               .then(() => {
                 setNewFileDraft("");
                 setNewFileOpen(false);
                 void loadDir(currentPath);
                 openFileInPreview({
                   source: "fs",
+                  deviceId: apiDeviceId,
                   root: workbenchRoot,
                   path: target,
                   name: fileName,
@@ -679,7 +698,7 @@ export default function FilesPanel({
             const target = raw.includes("/") || !currentPath ? raw : `${currentPath}/${raw}`;
             setModalError(null);
             void client
-              .mkdirFs(workbenchRoot, target)
+              .mkdirFs(workbenchRoot, target, apiDeviceId)
               .then(() => {
                 setMkdirDraft("");
                 setMkdirOpen(false);
@@ -736,7 +755,7 @@ export default function FilesPanel({
             if (!client || !workbenchRoot || !renameTarget || !renameDraft.trim()) return;
             setModalError(null);
             void client
-              .renameFs(workbenchRoot, renameTarget.path, renameDraft.trim())
+              .renameFs(workbenchRoot, renameTarget.path, renameDraft.trim(), apiDeviceId)
               .then(() => {
                 setRenameTarget(null);
                 void loadDir(currentPath);
@@ -808,7 +827,7 @@ export default function FilesPanel({
         onConfirm={() => {
           if (!client || !workbenchRoot || !deleteTarget) return;
           void client
-            .deleteFs(workbenchRoot, deleteTarget.path, deleteTarget.isDirectory)
+            .deleteFs(workbenchRoot, deleteTarget.path, deleteTarget.isDirectory, apiDeviceId)
             .then(() => loadDir(currentPath))
             .catch((err) => setError(err instanceof Error ? err.message : "Delete failed"));
         }}

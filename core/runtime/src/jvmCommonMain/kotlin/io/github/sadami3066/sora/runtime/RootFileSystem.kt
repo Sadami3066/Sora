@@ -65,12 +65,14 @@ internal class RootFileSystem(
             listed.remove(key, cached)
         }
         val quoted = quote(path)
-        val result = run("LC_ALL=C stat -c '%F|%s' -- $quoted")
+        val result = run("LC_ALL=C stat -c '%F|%s|%Y' -- $quoted")
         if (result.exitCode != 0) return null
         val line = result.stdout.lineSequence().firstOrNull() ?: return null
         if (line.isBlank()) return null
-        val type = line.substringBefore('|')
-        val size = line.substringAfter('|', "").trim().toLongOrNull()
+        val parts = line.split('|')
+        val type = parts[0]
+        val size = parts.getOrNull(1)?.trim()?.toLongOrNull()
+        val mtimeMs = parts.getOrNull(2)?.trim()?.toLongOrNull()?.times(1000L)
         return when {
             type == "directory" -> FileMetadata(
                 isRegularFile = false,
@@ -78,7 +80,7 @@ internal class RootFileSystem(
                 symlinkTarget = null,
                 size = null,
                 createdAtMillis = null,
-                lastModifiedAtMillis = null,
+                lastModifiedAtMillis = mtimeMs,
                 lastAccessedAtMillis = null,
                 extras = emptyMap(),
             )
@@ -93,7 +95,7 @@ internal class RootFileSystem(
                     symlinkTarget = value.toPath(),
                     size = null,
                     createdAtMillis = null,
-                    lastModifiedAtMillis = null,
+                    lastModifiedAtMillis = mtimeMs,
                     lastAccessedAtMillis = null,
                     extras = emptyMap(),
                 )
@@ -104,7 +106,7 @@ internal class RootFileSystem(
                 symlinkTarget = null,
                 size = size,
                 createdAtMillis = null,
-                lastModifiedAtMillis = null,
+                lastModifiedAtMillis = mtimeMs,
                 lastAccessedAtMillis = null,
                 extras = emptyMap(),
             )
@@ -114,14 +116,14 @@ internal class RootFileSystem(
                 symlinkTarget = null,
                 size = null,
                 createdAtMillis = null,
-                lastModifiedAtMillis = null,
+                lastModifiedAtMillis = mtimeMs,
                 lastAccessedAtMillis = null,
                 extras = emptyMap(),
             )
         }
     }
 
-    private fun listedMetadata(type: String, size: Long?): FileMetadata? {
+    private fun listedMetadata(type: String, size: Long?, mtimeMs: Long? = null): FileMetadata? {
         val directory = type == "directory"
         val regular = type == "regular file" || type == "regular empty file"
         if (!directory && !regular) return null
@@ -131,7 +133,7 @@ internal class RootFileSystem(
             symlinkTarget = null,
             size = if (directory) null else size,
             createdAtMillis = null,
-            lastModifiedAtMillis = null,
+            lastModifiedAtMillis = mtimeMs,
             lastAccessedAtMillis = null,
             extras = emptyMap(),
         )
@@ -216,7 +218,7 @@ internal class RootFileSystem(
     override fun list(dir: Path): List<Path> {
         val rawDir = dir.toString()
         val globPrefix = if (rawDir == "/") "" else quote(dir)
-        val result = run("LC_ALL=C stat -c '%F|%s|%n' -- $globPrefix/* $globPrefix/.[!.]* $globPrefix/..?* 2>/dev/null")
+        val result = run("LC_ALL=C stat -c '%F|%s|%Y|%n' -- $globPrefix/* $globPrefix/.[!.]* $globPrefix/..?* 2>/dev/null")
         val lines = result.stdout.lineSequence().filter { it.isNotBlank() }.toList()
         if (lines.isEmpty()) {
             if (result.exitCode != 0 && metadataOrNull(dir)?.isDirectory != true) {
@@ -225,10 +227,16 @@ internal class RootFileSystem(
             return emptyList()
         }
         return lines.mapNotNull { line ->
-            val parts = line.split('|', limit = 3)
-            val raw = parts.getOrNull(2) ?: return@mapNotNull null
+            val parts = line.split('|', limit = 4)
+            val (raw, mtimeMs) = when {
+                parts.size == 4 && parts[2].trim().toLongOrNull() != null ->
+                    parts[3] to parts[2].trim().toLongOrNull()?.times(1000L)
+                parts.size >= 3 ->
+                    line.split('|', limit = 3)[2] to null
+                else -> return@mapNotNull null
+            }
             val path = raw.toPath(normalize = true)
-            listedMetadata(parts[0], parts[1].trim().toLongOrNull())?.let { meta ->
+            listedMetadata(parts[0], parts[1].trim().toLongOrNull(), mtimeMs)?.let { meta ->
                 listed[path.toString()] = CachedMetadata(meta, clock() + LISTED_TTL_MS)
             }
             path

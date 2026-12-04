@@ -118,8 +118,19 @@ sealed interface AppDestination {
         override val depth: Int = 2
     }
 
-    data class Files(val rootPath: String) : AppDestination {
-        override val routeKey: String = FILES_PREFIX + encodeRoutePath(rootPath)
+    data class Files(
+        val rootPath: String,
+        val deviceId: String? = null,
+    ) : AppDestination {
+        override val routeKey: String = buildString {
+            append(FILES_PREFIX)
+            append(encodeRoutePath(rootPath))
+            val dev = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+            if (dev != null) {
+                append(FILES_DEVICE_QUERY)
+                append(encodeRoutePath(dev))
+            }
+        }
         override val depth: Int = 1
     }
 
@@ -222,6 +233,7 @@ sealed interface AppDestination {
         private const val GROUP_PREFIX = "groups/"
         private const val GROUP_SETTINGS_SUFFIX = "/settings"
         private const val FILES_PREFIX = "files/"
+        private const val FILES_DEVICE_QUERY = "?device="
         private const val REMOTE_FILES_PREFIX = "remote-files/"
         private const val BOT_CREATE_ROUTE = "bots/create"
         private const val BOT_CREATE_PREFIX = "bots/create/"
@@ -328,7 +340,17 @@ sealed interface AppDestination {
                 }
             }
 
-            routeKey.startsWith(FILES_PREFIX) -> decodeRoutePath(routeKey.removePrefix(FILES_PREFIX))?.let(::Files)
+            routeKey.startsWith(FILES_PREFIX) -> {
+                val raw = routeKey.removePrefix(FILES_PREFIX)
+                val queryIdx = raw.indexOf(FILES_DEVICE_QUERY)
+                if (queryIdx < 0) {
+                    decodeRoutePath(raw)?.let(::Files)
+                } else {
+                    val path = decodeRoutePath(raw.substring(0, queryIdx))
+                    val dev = decodeRoutePath(raw.substring(queryIdx + FILES_DEVICE_QUERY.length))
+                    if (path != null && dev != null) Files(path, dev) else null
+                }
+            }
 
             routeKey.startsWith(REMOTE_FILES_PREFIX) -> {
                 val parts = routeKey.removePrefix(REMOTE_FILES_PREFIX).split('/')

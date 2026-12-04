@@ -16,6 +16,7 @@ export const RELAY_CAPABILITIES = [
   'memory-v3',
   'super-host',
   'mesh-v2',
+  'device-fs',
 ] as const
 export type RelayCapability = (typeof RELAY_CAPABILITIES)[number]
 
@@ -81,6 +82,14 @@ export const ROUTE_METHODS = [
   'file.mkdir',
   'file.rename',
   'file.delete',
+  'fs.roots',
+  'fs.list',
+  'fs.stat',
+  'fs.read_chunk',
+  'fs.write_chunk',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'artifact.read_chunk',
   'super.state',
   'super.subscribe',
@@ -154,6 +163,15 @@ export interface RemoteFileEntry {
   size: number
   modifiedAt: number
   mimeType?: string
+}
+
+export type DeviceFsRootKind = 'home' | 'sora' | 'shared' | 'root' | 'drive' | 'mount'
+
+export interface DeviceFsRoot {
+  id: string
+  label: string
+  path: string
+  kind: DeviceFsRootKind
 }
 
 export const SYNC_EVENT_KINDS = [
@@ -853,6 +871,7 @@ export const MAX_FILE_CHUNK_BYTES = 256 * 1024
 export const MAX_FILE_CHUNK_BASE64_CHARS = 360_000
 export const MAX_FILE_TRANSFER_BYTES = 50 * 1024 * 1024
 export const MAX_RELATIVE_PATH_LENGTH = 512
+export const MAX_DEVICE_PATH_LENGTH = 4096
 
 const MAX_BOTS_PER_DEVICE = 64
 const MAX_BOT_ID_LENGTH = 128
@@ -1239,6 +1258,45 @@ export function validateRelativeWorkspacePath(raw: string, allowEmpty = false): 
   return segments.join('/')
 }
 
+export function validateAbsoluteDevicePath(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new ProtocolError('path must be a string')
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new ProtocolError('path must not be empty')
+  }
+  if (trimmed.length > MAX_DEVICE_PATH_LENGTH) {
+    throw new ProtocolError('path exceeds maximum length')
+  }
+  if (trimmed.includes('\u0000')) {
+    throw new ProtocolError('path contains null byte')
+  }
+  const slashNormalized = trimmed.replace(/\\/g, '/')
+  const winDriveMatch = /^([A-Za-z]):(?:\/(.*))?$/.exec(slashNormalized)
+  if (winDriveMatch) {
+    const drive = winDriveMatch[1]!.toUpperCase()
+    const rest = winDriveMatch[2] ?? ''
+    const segments = rest.split('/').filter((segment) => segment !== '')
+    for (const segment of segments) {
+      if (segment === '.' || segment === '..') {
+        throw new ProtocolError('path traversal is not allowed')
+      }
+    }
+    return segments.length === 0 ? `${drive}:/` : `${drive}:/${segments.join('/')}`
+  }
+  if (!slashNormalized.startsWith('/')) {
+    throw new ProtocolError('path must be absolute')
+  }
+  const segments = slashNormalized.split('/').filter((segment) => segment !== '')
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') {
+      throw new ProtocolError('path traversal is not allowed')
+    }
+  }
+  return segments.length === 0 ? '/' : `/${segments.join('/')}`
+}
+
 function validateRouteParams(
   method: RouteMethod,
   params: Record<string, unknown>,
@@ -1405,6 +1463,29 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'recursive must be a boolean')
       }
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
+    case 'fs.roots':
+      return params
+    case 'fs.list':
+      return validateDeviceFsListParams(params, routeId)
+    case 'fs.stat':
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+    case 'fs.read_chunk':
+      return validateFileReadChunkParams(params, routeId, { deviceScope: true })
+    case 'fs.write_chunk':
+      return validateFileWriteChunkParams(params, routeId, { deviceScope: true })
+    case 'fs.mkdir':
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+    case 'fs.rename':
+      return {
+        ...params,
+        from: requireDeviceRoutePath(params.from, routeId),
+        to: requireDeviceRoutePath(params.to, routeId),
+      }
+    case 'fs.delete':
+      if (params.recursive !== undefined && typeof params.recursive !== 'boolean') {
+        throw new RouteValidationError(routeId, 'recursive must be a boolean')
+      }
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
     case 'artifact.read_chunk':
       return validateArtifactReadChunkParams(params, routeId)
     case 'super.state':
@@ -1689,6 +1770,18 @@ function validateFileListParams(params: Record<string, unknown>, routeId: string
   if (params.path !== undefined) {
     next = { ...next, path: requireRoutePath(params.path, true, routeId) }
   }
+  return validateListQueryAndLimit(next, routeId)
+}
+
+function validateDeviceFsListParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
+  let next = params
+  if (params.path !== undefined) {
+    next = { ...next, path: requireDeviceRoutePath(params.path, routeId) }
+  }
+  return validateListQueryAndLimit(next, routeId)
+}
+
+function validateListQueryAndLimit(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   if (params.query !== undefined && (typeof params.query !== 'string' || params.query.length > 256)) {
     throw new RouteValidationError(routeId, 'query must be a string within 256 characters')
   }
@@ -1697,12 +1790,20 @@ function validateFileListParams(params: Record<string, unknown>, routeId: string
       throw new RouteValidationError(routeId, 'limit must be an integer between 1 and 500')
     }
   }
-  return next
+  return params
 }
 
-function validateFileReadChunkParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  const safePath = requireRoutePath(params.path, false, routeId)
+function validateFileReadChunkParams(
+  params: Record<string, unknown>,
+  routeId: string,
+  opts: { deviceScope?: boolean } = {},
+): Record<string, unknown> {
+  if (!opts.deviceScope) {
+    requireRouteBotId(params, routeId)
+  }
+  const safePath = opts.deviceScope
+    ? requireDeviceRoutePath(params.path, routeId)
+    : requireRoutePath(params.path, false, routeId)
   const offset = params.offset
   if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
     throw new RouteValidationError(routeId, 'offset must be a non-negative integer')
@@ -1715,9 +1816,17 @@ function validateFileReadChunkParams(params: Record<string, unknown>, routeId: s
   return { ...params, path: safePath }
 }
 
-function validateFileWriteChunkParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  const safePath = requireRoutePath(params.path, false, routeId)
+function validateFileWriteChunkParams(
+  params: Record<string, unknown>,
+  routeId: string,
+  opts: { deviceScope?: boolean } = {},
+): Record<string, unknown> {
+  if (!opts.deviceScope) {
+    requireRouteBotId(params, routeId)
+  }
+  const safePath = opts.deviceScope
+    ? requireDeviceRoutePath(params.path, routeId)
+    : requireRoutePath(params.path, false, routeId)
   if (params.transferId !== undefined) {
     requireRouteIdentifier(params, 'transferId', routeId)
   }
@@ -1834,6 +1943,17 @@ function requireRoutePath(value: unknown, allowEmpty: boolean, routeId: string):
     return validateRelativeWorkspacePath(value, allowEmpty)
   } catch (error) {
     throw new RouteValidationError(routeId, error instanceof Error ? error.message : 'invalid workspace path')
+  }
+}
+
+function requireDeviceRoutePath(value: unknown, routeId: string): string {
+  if (typeof value !== 'string') {
+    throw new RouteValidationError(routeId, 'path must be a string')
+  }
+  try {
+    return validateAbsoluteDevicePath(value)
+  } catch (error) {
+    throw new RouteValidationError(routeId, error instanceof Error ? error.message : 'invalid device path')
   }
 }
 

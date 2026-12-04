@@ -881,6 +881,41 @@ class RemoteAgentServerTest {
         )
         assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
         assertEquals("bad_request", sent.last().getValue("code").jsonPrimitive.content)
+
+        val soraHome = temp.newFolder("sora-home")
+        val devFs = JvmDeviceFileSystemHandler(soraHomeDir = soraHome, userHomeDir = ws)
+        var allow = true
+        val devServer = RemoteAgentServer(
+            host = host,
+            bots = { emptyList() },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            allowRemote = { allow },
+            deviceFileHandler = devFs,
+        )
+        runCurrent()
+        devServer.handle(
+            RelayServerFrame.Route(id = "fs-roots", from = "dev-2", method = "fs.roots", params = buildJsonObject {}),
+        )
+        val roots = sent.last().getValue("result").jsonObject.getValue("roots").jsonArray
+        assertTrue(roots.isNotEmpty())
+
+        devServer.handle(
+            RelayServerFrame.Route(
+                id = "fs-list",
+                from = "dev-2",
+                method = "fs.list",
+                params = buildJsonObject { put("path", ws.absolutePath) },
+            ),
+        )
+        assertEquals("hello.txt", sent.last().getValue("result").jsonObject.getValue("entries").jsonArray.single().jsonObject.getValue("name").jsonPrimitive.content)
+
+        allow = false
+        devServer.handle(
+            RelayServerFrame.Route(id = "fs-denied", from = "dev-2", method = "fs.roots", params = buildJsonObject {}),
+        )
+        assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
+        assertEquals("permission_denied", sent.last().getValue("code").jsonPrimitive.content)
     }
 
     @Test

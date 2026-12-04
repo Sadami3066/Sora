@@ -285,6 +285,8 @@ export function GroupWorkspace({
   const bots = useBotStore((s) => s.bots);
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const toggleWorkbench = useWorkbenchStore((s) => s.toggleWorkbench);
+  const setWorkbenchTarget = useWorkbenchStore((s) => s.setWorkbenchTarget);
+  const openPanel = useWorkbenchStore((s) => s.openPanel);
 
   const rawMessages = useGroupStore((s) => s.messagesByGroup[group.id]);
   const messages = rawMessages ?? EMPTY_GROUP_MESSAGES;
@@ -479,7 +481,17 @@ export function GroupWorkspace({
               size="sm"
               label={t("wb.filesTitle")}
               active={workbenchOpen}
-              onClick={toggleWorkbench}
+              onClick={() => {
+                if (workbenchOpen) {
+                  toggleWorkbench();
+                  return;
+                }
+                const wd = group.workingDir!;
+                const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? "";
+                const targetDeviceId = wd.deviceId === localDeviceId ? "" : wd.deviceId;
+                setWorkbenchTarget(targetDeviceId, wd.path);
+                openPanel("files");
+              }}
             >
               <IconLayoutSidebarRight size={16} stroke={1.7} />
             </IconButton>

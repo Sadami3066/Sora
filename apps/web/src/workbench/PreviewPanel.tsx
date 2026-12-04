@@ -182,7 +182,7 @@ export default function PreviewPanel({
         if (kind === "pdf" || kind === "image" || kind === "video") {
           const rawBlob =
             target.source === "fs"
-              ? await client.fetchFsRaw(target.root, target.path, false)
+              ? await client.fetchFsRaw(target.root, target.path, false, target.deviceId)
               : target.source === "workspace"
                 ? await client.fetchBotFileRaw(target.botId, target.path, false)
                 : await client.fetchSessionArtifact(target.sessionId, target.path, false);
@@ -201,7 +201,7 @@ export default function PreviewPanel({
         if (kind === "docx") {
           const rawBlob =
             target.source === "fs"
-              ? await client.fetchFsRaw(target.root, target.path, false)
+              ? await client.fetchFsRaw(target.root, target.path, false, target.deviceId)
               : target.source === "workspace"
                 ? await client.fetchBotFileRaw(target.botId, target.path, false)
                 : await client.fetchSessionArtifact(target.sessionId, target.path, false);
@@ -222,7 +222,7 @@ export default function PreviewPanel({
         if (target.source === "fs" || target.source === "workspace") {
           const res =
             target.source === "fs"
-              ? await client.readFs(target.root, target.path)
+              ? await client.readFs(target.root, target.path, target.deviceId)
               : await client.readBotFile(target.botId, target.path);
           if (cancelled) return;
           if (res.isBinary) {
@@ -332,7 +332,7 @@ export default function PreviewPanel({
         };
         const res =
           activeTarget.source === "fs"
-            ? await client.uploadFs({ root: activeTarget.root, ...payload })
+            ? await client.uploadFs({ root: activeTarget.root, deviceId: activeTarget.deviceId, ...payload })
             : await client.uploadBotFile(activeTarget.botId, payload);
         setLoaded((cur) => ({
           ...cur,
@@ -371,7 +371,7 @@ export default function PreviewPanel({
     try {
       const blob =
         activeTarget.source === "fs"
-          ? await client.fetchFsRaw(activeTarget.root, activeTarget.path, true)
+          ? await client.fetchFsRaw(activeTarget.root, activeTarget.path, true, activeTarget.deviceId)
           : activeTarget.source === "workspace"
             ? await client.fetchBotFileRaw(activeTarget.botId, activeTarget.path, true)
             : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);

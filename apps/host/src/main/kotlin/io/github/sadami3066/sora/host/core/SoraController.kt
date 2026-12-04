@@ -485,6 +485,15 @@ class SoraController(
     val remoteFileClient: RemoteFileClient by lazy {
         RemoteFileClient(remoteTransport)
     }
+    val deviceFileSystemHandler: io.github.sadami3066.sora.data.relay.JvmDeviceFileSystemHandler by lazy {
+        io.github.sadami3066.sora.data.relay.JvmDeviceFileSystemHandler(paths.homeDir)
+    }
+
+    fun isLocalDeviceTarget(deviceId: String?): Boolean {
+        val clean = deviceId?.trim().orEmpty()
+        if (clean.isEmpty() || clean == "local") return true
+        return clean == currentSelfDeviceId()
+    }
     val remoteArtifactClient: RemoteArtifactClient by lazy {
         RemoteArtifactClient(
             transport = remoteTransport,
@@ -951,6 +960,7 @@ class SoraController(
             onGroupTurnDispatched = { sid, botId, gid, msgId, queued ->
                 groupCoordinator.onGroupTurnDispatched(sid, botId, gid, msgId, queued)
             },
+            deviceFileHandler = deviceFileSystemHandler,
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->

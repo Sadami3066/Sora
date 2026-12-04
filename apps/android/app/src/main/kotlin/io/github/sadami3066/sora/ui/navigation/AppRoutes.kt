@@ -84,6 +84,10 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
 
         is AppDestination.Files -> FilesRoute(
             rootPath = destination.rootPath,
+            initialDeviceId = destination.deviceId,
+            dependencies = dependencies,
+            selfDeviceId = host.selfDeviceId,
+            localDeviceName = host.localDeviceName,
             onOpenFile = host.onOpenFile,
             onBack = onBack,
         )
@@ -283,6 +287,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
                 selfDeviceId = host.selfDeviceId,
                 localDeviceName = host.localDeviceName,
                 remoteDevices = remoteDevices,
+                localDeviceFileSystem = dependencies.localDeviceFileSystem,
+                remoteFileClient = dependencies.remoteFileClient,
                 onCreated = { groupId ->
                     host.navigator.pop()
                     host.navigator.push(AppDestination.GroupChat(groupId))
@@ -307,6 +313,14 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
                 remoteTransport = dependencies.remoteTransport,
                 remoteArtifactClient = dependencies.remoteArtifactClient,
                 onOpenMemberBot = host.onOpenBotFromGroup,
+                onOpenWorkingDir = { devId, path ->
+                    host.navigator.push(
+                        AppDestination.Files(
+                            rootPath = path,
+                            deviceId = devId.takeIf { it.isNotBlank() && it != host.selfDeviceId && it != "local" },
+                        ),
+                    )
+                },
                 onOpenSettings = { groupId -> host.navigator.push(AppDestination.GroupSettings(groupId)) },
                 onOpenFile = host.onOpenFile,
                 onBack = onBack,
@@ -327,6 +341,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
                 selfDeviceId = host.selfDeviceId,
                 localDeviceName = host.localDeviceName,
                 remoteDevices = remoteDevices,
+                localDeviceFileSystem = dependencies.localDeviceFileSystem,
+                remoteFileClient = dependencies.remoteFileClient,
                 onDisbanded = host.onOpenChat,
                 onBack = onBack,
             )

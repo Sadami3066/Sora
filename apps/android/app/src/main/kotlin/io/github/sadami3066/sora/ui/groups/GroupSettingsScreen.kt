@@ -29,14 +29,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler
 import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
-import io.github.sadami3066.sora.design.DdListRow
-import io.github.sadami3066.sora.design.DdMenu
-import io.github.sadami3066.sora.design.DdMenuItem
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdPressable
 import io.github.sadami3066.sora.design.DdPrimaryButton
@@ -50,9 +48,11 @@ import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,6 +64,8 @@ internal fun GroupSettingsScreen(
     selfDeviceId: String,
     localDeviceName: String,
     remoteDevices: List<RemoteDeviceSummary>,
+    localDeviceFileSystem: DeviceFileSystemHandler? = null,
+    remoteFileClient: RemoteFileClient? = null,
     onDisbanded: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -107,7 +109,7 @@ internal fun GroupSettingsScreen(
         wdPath = group.workingDir?.path.orEmpty()
     }
 
-    var deviceMenuOpen by remember { mutableStateOf(false) }
+    var folderPickerOpen by remember { mutableStateOf(false) }
     var confirmDisband by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -121,29 +123,20 @@ internal fun GroupSettingsScreen(
     val inviteCandidates = remember(workspaces, groupedRefs, group.memberBotRefs, selfDeviceId) {
         workspaces.filter { ws ->
             val ref = canonicalBotRefForWorkspace(ws, selfDeviceId)
-            !ws.isHome && ref !in groupedRefs && ref !in group.memberBotRefs
+            !ws.isHome && ws.remote?.botId != "home" && ws.id != "home" &&
+                ref !in groupedRefs && ref !in group.memberBotRefs
         }
     }
-    val deviceOptions = remember(selfDeviceId, localDeviceName, remoteDevices, group.workingDir?.deviceId) {
-        buildList {
-            if (selfDeviceId.isNotBlank()) {
-                add(GroupDeviceOption(selfDeviceId, localDeviceName.ifBlank { selfDeviceId }))
-            }
-            for (d in remoteDevices) {
-                if (none { it.deviceId == d.deviceId }) {
-                    add(GroupDeviceOption(d.deviceId, d.name.ifBlank { d.deviceId }))
-                }
-            }
-            val currentDirDevice = group.workingDir?.deviceId
-            if (!currentDirDevice.isNullOrBlank() && none { it.deviceId == currentDirDevice }) {
-                add(GroupDeviceOption(currentDirDevice, currentDirDevice))
-            }
+    val localLabel = localDeviceName.ifBlank { stringResource(R.string.files_device_local) }
+    val selectedDeviceLabel = remember(wdDeviceId, selfDeviceId, localLabel, remoteDevices) {
+        when {
+            wdDeviceId.isBlank() -> ""
+            wdDeviceId == selfDeviceId || wdDeviceId == "local" -> localLabel
+            else -> remoteDevices.firstOrNull { it.deviceId == wdDeviceId }?.name?.ifBlank { wdDeviceId } ?: wdDeviceId
         }
     }
 
     val nameRequiredText = stringResource(R.string.group_name_required)
-    val noneDirLabel = stringResource(R.string.group_working_dir_none)
-    val selectedDeviceLabel = deviceOptions.firstOrNull { it.deviceId == wdDeviceId }?.label ?: noneDirLabel
 
     DdPageScaffold(
         topBar = {
@@ -187,43 +180,63 @@ internal fun GroupSettingsScreen(
 
             DdSectionLabel(stringResource(R.string.group_working_dir))
             DdGroupCard {
-                Box {
-                    DdListRow(
-                        title = selectedDeviceLabel,
-                        icon = DdIcons.Folder,
-                        showChevron = true,
-                        onClick = { deviceMenuOpen = true },
-                    )
-                    DdMenu(
-                        expanded = deviceMenuOpen,
-                        onDismissRequest = { deviceMenuOpen = false },
-                        menuWidth = 240.dp,
+                DdPressable(
+                    onClick = { folderPickerOpen = true },
+                    shape = RectangleShape,
+                    contentDescription = stringResource(R.string.files_switch_folder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .padding(horizontal = DdSpacing.RowHorizontal, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DdMenuItem(
-                            text = noneDirLabel,
-                            onClick = {
-                                wdDeviceId = ""
-                                deviceMenuOpen = false
-                            },
+                        DdIcon(
+                            icon = DdIcons.Folder,
+                            tint = if (wdPath.isNotBlank()) colors.accent else colors.inkSecondary,
+                            size = 20.dp,
                         )
-                        deviceOptions.forEach { option ->
-                            DdMenuItem(
-                                text = option.label,
+                        Spacer(Modifier.width(12.dp))
+                        if (wdDeviceId.isNotBlank() && wdPath.isNotBlank()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedDeviceLabel,
+                                    style = DdType.micro,
+                                    color = colors.inkTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = wdPath,
+                                    style = DdType.bodySmall,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            DdIconButton(
+                                icon = DdIcons.Close,
                                 onClick = {
-                                    wdDeviceId = option.deviceId
-                                    deviceMenuOpen = false
+                                    wdDeviceId = ""
+                                    wdPath = ""
                                 },
+                                contentDescription = stringResource(R.string.files_clear_folder),
+                                iconSize = 16.dp,
                             )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.group_working_dir_none),
+                                modifier = Modifier.weight(1f),
+                                style = DdType.body,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            DdIcon(icon = DdIcons.ChevronRight, tint = colors.inkTertiary, size = 16.dp)
                         }
                     }
                 }
-            }
-            if (wdDeviceId.isNotBlank()) {
-                DdTextField(
-                    value = wdPath,
-                    onValueChange = { wdPath = it },
-                    placeholder = stringResource(R.string.group_working_dir_path_placeholder),
-                )
             }
 
             if (!error.isNullOrBlank()) {
@@ -359,6 +372,29 @@ internal fun GroupSettingsScreen(
             }
             Spacer(Modifier.height(DdSpacing.Lg))
         }
+    }
+
+    if (folderPickerOpen) {
+        DeviceFolderPickerSheet(
+            title = stringResource(R.string.files_choose_folder_title),
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = remoteDevices,
+            localDeviceFileSystem = localDeviceFileSystem,
+            remoteFileClient = remoteFileClient,
+            initialDeviceId = wdDeviceId.ifBlank { null },
+            initialPath = wdPath.ifBlank { null },
+            allowUnset = true,
+            onDismiss = { folderPickerOpen = false },
+            onSelect = { devId, path ->
+                wdDeviceId = devId
+                wdPath = path
+            },
+            onClear = {
+                wdDeviceId = ""
+                wdPath = ""
+            },
+        )
     }
 
     if (confirmDisband) {

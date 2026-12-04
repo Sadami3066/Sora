@@ -131,4 +131,73 @@ class RemoteFileClientTest {
         assertEquals("payload_too_large", (result as RemoteFileResult.Error).code)
         assertTrue(transport.calls.isEmpty())
     }
+
+    @Test
+    fun listsDeviceRootsAndPerformsDeviceFsRoundTrip() = runTest {
+        val transport = FakeRemoteTransport(online = true)
+        val client = RemoteFileClient(transport)
+        transport.result = { call ->
+            when (call.method) {
+                "fs.roots" -> buildJsonObject {
+                    put(
+                        "roots",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("id", "home")
+                                    put("label", "Home")
+                                    put("path", "/home/alice")
+                                    put("kind", "home")
+                                },
+                            )
+                        },
+                    )
+                }
+                "fs.list" -> buildJsonObject {
+                    put("path", "/home/alice")
+                    put(
+                        "entries",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("name", "Sora")
+                                    put("path", "/home/alice/Sora")
+                                    put("type", "directory")
+                                    put("size", 0L)
+                                    put("modifiedAt", 99L)
+                                },
+                            )
+                        },
+                    )
+                }
+                "fs.mkdir" -> buildJsonObject {
+                    put("path", call.params.getValue("path").jsonPrimitive.content)
+                    put("created", true)
+                }
+                else -> buildJsonObject { put("ok", true) }
+            }
+        }
+
+        val roots = client.deviceRoots(FakeRemoteTransport.DEVICE_ID) as RemoteFileResult.Ok
+        assertEquals("/home/alice", roots.value.single().path)
+
+        val list = client.listDevice(FakeRemoteTransport.DEVICE_ID, "/home/alice") as RemoteFileResult.Ok
+        assertEquals("Sora", list.value.entries.single().name)
+        assertTrue(list.value.entries.single().isDirectory)
+
+        val mk = client.mkdirDevice(FakeRemoteTransport.DEVICE_ID, "/home/alice/newdir") as RemoteFileResult.Ok
+        assertEquals("/home/alice/newdir", mk.value)
+    }
+
+    @Test
+    fun rejectsDeviceFsWhenPeerLacksCapability() = runTest {
+        val transport = FakeRemoteTransport(
+            online = true,
+            capabilities = listOf("workspace-files"),
+        )
+        val client = RemoteFileClient(transport)
+        val result = client.deviceRoots(FakeRemoteTransport.DEVICE_ID)
+        assertEquals(RemoteBotAdminClient.CAPABILITY_UNAVAILABLE, (result as RemoteFileResult.Error).code)
+        assertTrue(transport.calls.isEmpty())
+    }
 }

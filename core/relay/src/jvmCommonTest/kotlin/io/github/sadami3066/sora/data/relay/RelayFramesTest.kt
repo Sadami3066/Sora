@@ -379,12 +379,22 @@ class RelayEventMapperTest {
     fun encodesAndParsesSuperHostCapabilityAndRichBotMetadata() {
         assertTrue(RELAY_CAPABILITIES.contains("super-host"))
         assertTrue(RELAY_CAPABILITIES.contains("mesh-v2"))
+        assertTrue(RELAY_CAPABILITIES.contains("device-fs"))
         assertFalse(RELAY_CAPABILITIES.contains("super-worker"))
         assertFalse(RELAY_CAPABILITIES.contains("bot-sessions"))
         assertFalse(RELAY_CAPABILITIES.contains("session-manage"))
         assertFalse(RELAY_CAPABILITIES.contains("session-controls"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("super-worker"))
         assertFalse(RELAY_CAPABILITIES_READONLY.contains("super-host"))
+        assertFalse(RELAY_CAPABILITIES_READONLY.contains("device-fs"))
+
+        assertEquals("/", RelayFrames.validateAbsoluteDevicePath("/"))
+        assertEquals("/workspace/sora", RelayFrames.validateAbsoluteDevicePath("/workspace/sora/"))
+        assertEquals("C:/Users/Alice", RelayFrames.validateAbsoluteDevicePath("c:\\Users\\Alice"))
+        assertEquals("D:/", RelayFrames.validateAbsoluteDevicePath("d:"))
+        assertTrue(runCatching { RelayFrames.validateAbsoluteDevicePath("relative/path") }.isFailure)
+        assertTrue(runCatching { RelayFrames.validateAbsoluteDevicePath("/a/../b") }.isFailure)
+        assertTrue(runCatching { RelayFrames.validateAbsoluteDevicePath("/a\u0000b") }.isFailure)
 
         val caps = RelayBotCapabilities(
             skills = listOf("screen-ops", "git-workflow"),

@@ -119,43 +119,7 @@ class RemoteWorkspaceFileHandler(
             throw RemoteFileException(code, "length must be between 1 and ${RelayFrames.MAX_FILE_CHUNK_BYTES}")
         }
         val target = resolveExistingInsideRoot(rootReal, safeRel)
-        if (!target.exists()) {
-            throw RemoteFileException("not_found", "File not found: $safeRel")
-        }
-        if (!target.isFile) {
-            throw RemoteFileException("bad_request", "Path is not a file: $safeRel")
-        }
-        val size = target.length()
-        if (offset > size) {
-            throw RemoteFileException("bad_request", "offset exceeds file size")
-        }
-        val toRead = minOf(length.toLong(), maxOf(0L, size - offset)).toInt()
-        val slice = if (toRead > 0) {
-            RandomAccessFile(target, "r").use { raf ->
-                raf.seek(offset)
-                val buf = ByteArray(toRead)
-                var readTotal = 0
-                while (readTotal < toRead) {
-                    val count = raf.read(buf, readTotal, toRead - readTotal)
-                    if (count <= 0) break
-                    readTotal += count
-                }
-                if (readTotal == toRead) buf else buf.copyOf(readTotal)
-            }
-        } else {
-            ByteArray(0)
-        }
-        val binary = slice.any { it == 0.toByte() }
-        val eof = offset + slice.size >= size
-        return RemoteFileChunkReadResult(
-            path = safeRel,
-            offset = offset,
-            data = Base64.getEncoder().encodeToString(slice),
-            size = size,
-            eof = eof,
-            mimeType = guessMimeType(safeRel),
-            binary = binary,
-        )
+        return readFileChunkFromFile(target, safeRel, offset, length)
     }
 
     @Synchronized
@@ -552,7 +516,7 @@ class RemoteWorkspaceFileHandler(
             type = if (isDir) "directory" else "file",
             size = if (isDir) 0L else real.length(),
             modifiedAt = real.lastModified(),
-            mimeType = if (isDir) null else guessMimeType(name),
+            mimeType = if (isDir) null else guessFileMimeType(name),
         )
     }
 
@@ -564,8 +528,7 @@ class RemoteWorkspaceFileHandler(
 
     private fun canonicalOrNull(file: File): File? = runCatching { file.canonicalFile }.getOrNull()
 
-    private fun isReservedTempName(name: String): Boolean =
-        name.startsWith(UPLOAD_TMP_PREFIX) && name.endsWith(UPLOAD_TMP_SUFFIX)
+    private fun isReservedTempName(name: String): Boolean = isReservedFileTempName(name)
 
     private fun assertNotReservedTemp(relPath: String) {
         if (relPath.split('/').any(::isReservedTempName)) {
@@ -573,58 +536,11 @@ class RemoteWorkspaceFileHandler(
         }
     }
 
-    private fun decodeBase64Chunk(raw: String, eof: Boolean): ByteArray {
-        val normalized = raw.replace(Regex("\\s+"), "")
-        if (normalized.isEmpty()) {
-            if (!eof) throw RemoteFileException("bad_request", "data must not be empty before eof")
-            return ByteArray(0)
-        }
-        if (normalized.length > RelayFrames.MAX_FILE_CHUNK_BASE64_CHARS) {
-            throw RemoteFileException("payload_too_large", "chunk exceeds maximum base64 size")
-        }
-        if (normalized.length % 4 != 0) {
-            throw RemoteFileException("bad_request", "data must be valid base64")
-        }
-        return try {
-            Base64.getDecoder().decode(normalized)
-        } catch (_: IllegalArgumentException) {
-            throw RemoteFileException("bad_request", "data must be valid base64")
-        }
-    }
+    private fun decodeBase64Chunk(raw: String, eof: Boolean): ByteArray = decodeBase64FileChunk(raw, eof)
 
-    private fun moveReplacing(source: File, target: File) {
-        try {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: Exception) {
-            if (target.exists() && !target.delete()) {
-                throw RemoteFileException("conflict", "Cannot overwrite existing destination file")
-            }
-            if (!source.renameTo(target)) {
-                throw RemoteFileException("internal", "Failed to finalize uploaded file")
-            }
-        }
-    }
+    private fun moveReplacing(source: File, target: File) = moveReplacingFile(source, target)
 
-    private fun guessMimeType(filePath: String): String? =
-        when (filePath.substringAfterLast('.', "").lowercase()) {
-            "txt", "log" -> "text/plain"
-            "md", "markdown" -> "text/markdown"
-            "json", "jsonl" -> "application/json"
-            "ts", "tsx" -> "text/typescript"
-            "js", "jsx", "mjs", "cjs" -> "text/javascript"
-            "kt", "kts" -> "text/x-kotlin"
-            "html", "htm" -> "text/html"
-            "css" -> "text/css"
-            "xml" -> "application/xml"
-            "svg" -> "image/svg+xml"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            "pdf" -> "application/pdf"
-            "zip" -> "application/zip"
-            else -> null
-        }
+    private fun guessMimeType(filePath: String): String? = guessFileMimeType(filePath)
 
     private companion object {
         const val UPLOAD_TMP_PREFIX = ".sora-upload-"
@@ -634,3 +550,106 @@ class RemoteWorkspaceFileHandler(
         val IGNORED_DIRS = setOf(".git", "node_modules", ".gradle", ".kotlin", "build", "dist", ".next", "target", "__pycache__")
     }
 }
+
+const val DEVICE_UPLOAD_TMP_PREFIX = ".sora-upload-"
+const val DEVICE_UPLOAD_TMP_SUFFIX = ".tmp"
+const val DEVICE_UPLOAD_STALE_MS = 15L * 60L * 1000L
+
+fun isReservedFileTempName(name: String): Boolean =
+    name.startsWith(DEVICE_UPLOAD_TMP_PREFIX) && name.endsWith(DEVICE_UPLOAD_TMP_SUFFIX)
+
+fun decodeBase64FileChunk(raw: String, eof: Boolean): ByteArray {
+    val normalized = raw.replace(Regex("\\s+"), "")
+    if (normalized.isEmpty()) {
+        if (!eof) throw RemoteFileException("bad_request", "data must not be empty before eof")
+        return ByteArray(0)
+    }
+    if (normalized.length > RelayFrames.MAX_FILE_CHUNK_BASE64_CHARS) {
+        throw RemoteFileException("payload_too_large", "chunk exceeds maximum base64 size")
+    }
+    if (normalized.length % 4 != 0) {
+        throw RemoteFileException("bad_request", "data must be valid base64")
+    }
+    return try {
+        Base64.getDecoder().decode(normalized)
+    } catch (_: IllegalArgumentException) {
+        throw RemoteFileException("bad_request", "data must be valid base64")
+    }
+}
+
+fun moveReplacingFile(source: File, target: File) {
+    try {
+        Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: Exception) {
+        if (target.exists() && !target.delete()) {
+            throw RemoteFileException("conflict", "Cannot overwrite existing destination file")
+        }
+        if (!source.renameTo(target)) {
+            throw RemoteFileException("internal", "Failed to finalize uploaded file")
+        }
+    }
+}
+
+fun readFileChunkFromFile(
+    target: File,
+    displayPath: String,
+    offset: Long,
+    length: Int,
+): RemoteFileChunkReadResult {
+    if (!target.exists()) {
+        throw RemoteFileException("not_found", "File not found: $displayPath")
+    }
+    if (!target.isFile) {
+        throw RemoteFileException("bad_request", "Path is not a file: $displayPath")
+    }
+    val size = target.length()
+    if (offset > size) {
+        throw RemoteFileException("bad_request", "offset exceeds file size")
+    }
+    val toRead = minOf(length.toLong(), maxOf(0L, size - offset)).toInt()
+    val slice = if (toRead > 0) {
+        RandomAccessFile(target, "r").use { raf ->
+            raf.seek(offset)
+            val buf = ByteArray(toRead)
+            var readTotal = 0
+            while (readTotal < toRead) {
+                val count = raf.read(buf, readTotal, toRead - readTotal)
+                if (count <= 0) break
+                readTotal += count
+            }
+            if (readTotal == toRead) buf else buf.copyOf(readTotal)
+        }
+    } else {
+        ByteArray(0)
+    }
+    return RemoteFileChunkReadResult(
+        path = displayPath,
+        offset = offset,
+        data = Base64.getEncoder().encodeToString(slice),
+        size = size,
+        eof = offset + slice.size >= size,
+        mimeType = guessFileMimeType(displayPath),
+        binary = slice.any { it == 0.toByte() },
+    )
+}
+
+fun guessFileMimeType(filePath: String): String? =
+    when (filePath.substringAfterLast('.', "").lowercase()) {
+        "txt", "log" -> "text/plain"
+        "md", "markdown" -> "text/markdown"
+        "json", "jsonl" -> "application/json"
+        "ts", "tsx" -> "text/typescript"
+        "js", "jsx", "mjs", "cjs" -> "text/javascript"
+        "kt", "kts" -> "text/x-kotlin"
+        "html", "htm" -> "text/html"
+        "css" -> "text/css"
+        "xml" -> "application/xml"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "pdf" -> "application/pdf"
+        "zip" -> "application/zip"
+        else -> null
+    }

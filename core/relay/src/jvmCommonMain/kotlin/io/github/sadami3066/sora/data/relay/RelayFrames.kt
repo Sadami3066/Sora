@@ -42,6 +42,7 @@ internal val RELAY_CAPABILITIES = listOf(
     "memory-v3",
     "super-host",
     "mesh-v2",
+    "device-fs",
 )
 
 internal val RELAY_CAPABILITIES_READONLY = listOf(
@@ -241,6 +242,7 @@ object RelayFrames {
     const val MAX_IMAGE_BASE64_CHARS = 2_000_000
     const val MAX_IMAGES_TOTAL_BASE64_CHARS = 2_900_000
     const val MAX_RELATIVE_PATH_LENGTH = 512
+    const val MAX_DEVICE_PATH_LENGTH = 4096
     const val MAX_FILE_CHUNK_BYTES = 256 * 1024
     const val MAX_FILE_CHUNK_BASE64_CHARS = 360_000
     const val MAX_FILE_TRANSFER_BYTES = 50L * 1024L * 1024L
@@ -363,6 +365,44 @@ object RelayFrames {
         }
         return raw
     }
+
+    fun validateAbsoluteDevicePath(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("path must not be empty")
+        }
+        if (trimmed.length > MAX_DEVICE_PATH_LENGTH) {
+            throw IllegalArgumentException("path exceeds maximum length")
+        }
+        if ('\u0000' in trimmed) {
+            throw IllegalArgumentException("path contains null byte")
+        }
+        val slashNormalized = trimmed.replace('\\', '/')
+        val winDriveMatch = WINDOWS_DRIVE_PATH_REGEX.matchEntire(slashNormalized)
+        if (winDriveMatch != null) {
+            val drive = winDriveMatch.groupValues[1].uppercase()
+            val rest = winDriveMatch.groupValues[2]
+            val segments = rest.split('/').filter { it.isNotEmpty() }
+            for (segment in segments) {
+                if (segment == "." || segment == "..") {
+                    throw IllegalArgumentException("path traversal is not allowed")
+                }
+            }
+            return if (segments.isEmpty()) "$drive:/" else "$drive:/${segments.joinToString("/")}"
+        }
+        if (!slashNormalized.startsWith('/')) {
+            throw IllegalArgumentException("path must be absolute")
+        }
+        val segments = slashNormalized.split('/').filter { it.isNotEmpty() }
+        for (segment in segments) {
+            if (segment == "." || segment == "..") {
+                throw IllegalArgumentException("path traversal is not allowed")
+            }
+        }
+        return if (segments.isEmpty()) "/" else "/${segments.joinToString("/")}"
+    }
+
+    private val WINDOWS_DRIVE_PATH_REGEX = Regex("^([A-Za-z]):(?:/(.*))?$")
 
     fun detectImageMime(bytes: ByteArray): String? {
         if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {

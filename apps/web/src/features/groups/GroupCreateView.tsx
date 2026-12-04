@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
+import { IconX } from "@tabler/icons-react";
 import type { GroupWorkingDirDto, HostBotDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useGroupStore } from "../../stores/groupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { Button, Select } from "../../ui";
-import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
+import { Button } from "../../ui";
+import { BotAvatar, BrandIcon, DevicePlatformIcon } from "../shared/BrandAssets";
+import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
 import { botRefForHostBot } from "./mentionUtils";
 
 export function GroupCreateView({
@@ -18,6 +20,7 @@ export function GroupCreateView({
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
+  const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const dark = useSettingsStore((s) => s.dark);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
@@ -29,26 +32,36 @@ export function GroupCreateView({
   const [brief, setBrief] = useState("");
   const [wdDeviceId, setWdDeviceId] = useState("");
   const [wdPath, setWdPath] = useState("");
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const eligibleBots = useMemo(
-    () => bots.filter((b) => !b.isHome && !b.groupId),
+    () => bots.filter((b) => !b.isHome && b.remoteBotId !== "home" && b.id !== "home" && !b.groupId),
     [bots],
   );
 
-  const deviceOptions = useMemo(() => {
-    const map = new Map<string, string>();
+  const selectedDeviceMeta = useMemo(() => {
+    if (!wdDeviceId) return null;
     const localBot = bots.find((b) => !b.isRemote);
-    if (localBot?.deviceId) {
-      map.set(localBot.deviceId, localBot.deviceName || hostSettings?.deviceName || localBot.deviceId);
+    if (localBot?.deviceId === wdDeviceId) {
+      return {
+        label: localBot.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
+        platform: desktopEnv?.platform,
+        capabilities: undefined,
+      };
     }
-    for (const d of relayDevices) {
-      if (!map.has(d.deviceId)) map.set(d.deviceId, d.name || d.deviceId);
+    const relay = relayDevices.find((d) => d.deviceId === wdDeviceId);
+    if (relay) {
+      return {
+        label: relay.name || wdDeviceId,
+        platform: relay.platform,
+        capabilities: relay.capabilities,
+      };
     }
-    return Array.from(map.entries()).map(([deviceId, label]) => ({ deviceId, label }));
-  }, [bots, hostSettings?.deviceName, relayDevices]);
+    return { label: wdDeviceId, platform: undefined, capabilities: undefined };
+  }, [bots, desktopEnv?.platform, hostSettings?.deviceName, relayDevices, t, wdDeviceId]);
 
   const toggleMember = (bot: HostBotDto) => {
     const ref = botRefForHostBot(bot);
@@ -147,37 +160,80 @@ export function GroupCreateView({
             <label className="block text-[12.5px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
               {t("group.workingDir")}
             </label>
-            <div className="flex gap-2">
-              <div className="min-w-[180px]">
-                <Select
-                  value={wdDeviceId || "__none__"}
-                  onValueChange={(val) => {
-                    const next = val === "__none__" ? "" : val;
-                    setWdDeviceId(next);
-                    if (!next) setWdPath("");
-                  }}
-                  ariaLabel={t("group.workingDir")}
-                  options={[
-                    { value: "__none__", label: t("group.workingDirNone") },
-                    ...deviceOptions.map((d) => ({ value: d.deviceId, label: d.label })),
-                  ]}
-                />
-              </div>
-              {wdDeviceId && (
-                <input
-                  value={wdPath}
-                  onChange={(e) => setWdPath(e.target.value)}
-                  placeholder={t("group.workingDirPathPlaceholder")}
-                  className="h-9 min-w-0 flex-1 rounded-[9px] px-3 text-[13px] outline-none"
-                  style={{
-                    background: "var(--pi-surface)",
-                    border: "0.5px solid var(--pi-hairline)",
-                    color: "var(--pi-ink)",
-                  }}
-                />
+            <div
+              className="flex h-10 items-center gap-2 rounded-[9px] px-3"
+              style={{
+                background: "var(--pi-surface)",
+                border: "0.5px solid var(--pi-hairline)",
+              }}
+            >
+              {wdDeviceId && wdPath ? (
+                <>
+                  <DevicePlatformIcon
+                    platform={selectedDeviceMeta?.platform}
+                    capabilities={selectedDeviceMeta?.capabilities}
+                    size={14}
+                    style={{ color: "var(--pi-ink-secondary)" }}
+                  />
+                  <span
+                    className="shrink-0 text-[12.5px] font-medium"
+                    style={{ color: "var(--pi-ink-secondary)" }}
+                  >
+                    {selectedDeviceMeta?.label}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-[12.5px]"
+                    style={{ color: "var(--pi-ink)", fontFamily: "var(--pi-font-mono)" }}
+                    title={wdPath}
+                  >
+                    {wdPath}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("group.workingDirNone")}
+                    onClick={() => {
+                      setWdDeviceId("");
+                      setWdPath("");
+                    }}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--pi-hover)]"
+                    style={{ color: "var(--pi-ink-tertiary)" }}
+                  >
+                    <IconX size={13} stroke={1.8} />
+                  </button>
+                </>
+              ) : (
+                <span className="min-w-0 flex-1 text-[13px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                  {t("group.workingDirNone")}
+                </span>
               )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setFolderPickerOpen(true)}
+              >
+                {t("files.switchFolder")}
+              </Button>
             </div>
           </div>
+
+          <DeviceFolderPickerDialog
+            open={folderPickerOpen}
+            onOpenChange={setFolderPickerOpen}
+            title={t("group.workingDir")}
+            initialDeviceId={wdDeviceId || undefined}
+            initialPath={wdPath || undefined}
+            allowUnset
+            onSelect={(picked) => {
+              if (!picked) {
+                setWdDeviceId("");
+                setWdPath("");
+                return;
+              }
+              setWdDeviceId(picked.deviceId);
+              setWdPath(picked.path);
+            }}
+          />
 
           <div className="space-y-1.5">
             <label className="block text-[12.5px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>

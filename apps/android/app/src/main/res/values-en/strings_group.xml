@@ -9,7 +9,7 @@
     <string name="group_brief">Project brief</string>
     <string name="group_brief_placeholder">Optional: goals, conventions, or notes</string>
     <string name="group_working_dir">Working directory</string>
-    <string name="group_working_dir_none">Unbound (keep each Bot workspace)</string>
+    <string name="group_working_dir_none">Default folder</string>
     <string name="group_working_dir_path_placeholder">Absolute directory path</string>
     <string name="group_members">Members</string>
     <string name="group_member_count">%1$d members</string>

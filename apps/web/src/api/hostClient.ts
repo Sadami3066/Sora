@@ -9,6 +9,7 @@ import type {
   HostCompactResponse,
   HostCustomModelDto,
   HostCustomProviderDto,
+  HostDeviceFsRootsResponse,
   HostDoctorReportDto,
   HostFsListResponse,
   HostFsReadResponse,
@@ -840,20 +841,38 @@ export class HostClient {
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/diff${qs ? `?${qs}` : ""}`);
   }
 
-  listFs(root: string, relPath = ""): Promise<HostFsListResponse> {
-    const params = new URLSearchParams({ root });
+  getFsRoots(deviceId?: string | null): Promise<HostDeviceFsRootsResponse> {
+    const params = new URLSearchParams();
+    if (deviceId) params.set("deviceId", deviceId);
+    const qs = params.toString();
+    return this.request(`/api/v1/fs/roots${qs ? `?${qs}` : ""}`);
+  }
+
+  listFs(root: string, relPath = "", deviceId?: string | null): Promise<HostFsListResponse> {
+    const params = new URLSearchParams();
+    if (root) params.set("root", root);
     if (relPath) params.set("path", relPath);
+    if (deviceId) params.set("deviceId", deviceId);
     return this.request(`/api/v1/fs/list?${params.toString()}`);
   }
 
-  readFs(root: string, relPath: string): Promise<HostFsReadResponse> {
-    const params = new URLSearchParams({ root, path: relPath });
+  readFs(root: string, relPath: string, deviceId?: string | null): Promise<HostFsReadResponse> {
+    const params = new URLSearchParams({ path: relPath });
+    if (root) params.set("root", root);
+    if (deviceId) params.set("deviceId", deviceId);
     return this.request(`/api/v1/fs/read?${params.toString()}`);
   }
 
-  async fetchFsRaw(root: string, relPath: string, download = false): Promise<Blob> {
-    const params = new URLSearchParams({ root, path: relPath });
+  async fetchFsRaw(
+    root: string,
+    relPath: string,
+    download = false,
+    deviceId?: string | null,
+  ): Promise<Blob> {
+    const params = new URLSearchParams({ path: relPath });
+    if (root) params.set("root", root);
     if (download) params.set("download", "1");
+    if (deviceId) params.set("deviceId", deviceId);
     const resp = await fetch(`${this.baseUrl}/api/v1/fs/raw?${params.toString()}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     });
@@ -864,11 +883,12 @@ export class HostClient {
   }
 
   uploadFs(body: {
-    root: string;
+    root?: string;
     path: string;
     dataBase64: string;
     overwrite?: boolean;
     expectedMtimeMs?: number;
+    deviceId?: string | null;
   }): Promise<{ ok: boolean; mtimeMs?: number }> {
     return this.request("/api/v1/fs/upload", {
       method: "POST",
@@ -876,32 +896,59 @@ export class HostClient {
     });
   }
 
-  mkdirFs(root: string, relPath: string): Promise<HostHealthDto> {
+  mkdirFs(root: string, relPath: string, deviceId?: string | null): Promise<HostHealthDto> {
     return this.request("/api/v1/fs/mkdir", {
       method: "POST",
-      body: JSON.stringify({ root, path: relPath }),
+      body: JSON.stringify({
+        ...(root ? { root } : {}),
+        path: relPath,
+        ...(deviceId ? { deviceId } : {}),
+      }),
     });
   }
 
-  renameFs(root: string, from: string, to: string): Promise<HostHealthDto> {
+  renameFs(
+    root: string,
+    from: string,
+    to: string,
+    deviceId?: string | null,
+  ): Promise<HostHealthDto> {
     return this.request("/api/v1/fs/rename", {
       method: "POST",
-      body: JSON.stringify({ root, from, to }),
+      body: JSON.stringify({
+        ...(root ? { root } : {}),
+        from,
+        to,
+        ...(deviceId ? { deviceId } : {}),
+      }),
     });
   }
 
-  deleteFs(root: string, relPath: string, recursive = false): Promise<HostHealthDto> {
+  deleteFs(
+    root: string,
+    relPath: string,
+    recursive = false,
+    deviceId?: string | null,
+  ): Promise<HostHealthDto> {
     const params = new URLSearchParams({
-      root,
       path: relPath,
       recursive: recursive ? "true" : "false",
     });
+    if (root) params.set("root", root);
+    if (deviceId) params.set("deviceId", deviceId);
     return this.request(`/api/v1/fs?${params.toString()}`, { method: "DELETE" });
   }
 
-  searchFs(root: string, query: string, basePath = ""): Promise<HostFsSearchResponse> {
-    const params = new URLSearchParams({ root, q: query });
+  searchFs(
+    root: string,
+    query: string,
+    basePath = "",
+    deviceId?: string | null,
+  ): Promise<HostFsSearchResponse> {
+    const params = new URLSearchParams({ q: query });
+    if (root) params.set("root", root);
     if (basePath) params.set("path", basePath);
+    if (deviceId) params.set("deviceId", deviceId);
     return this.request(`/api/v1/fs/search?${params.toString()}`);
   }
 

@@ -13,6 +13,7 @@ import {
   encodeFrame,
   parseClientFrame,
   parseServerFrame,
+  validateAbsoluteDevicePath,
   validateRelativeWorkspacePath,
   type ClientFrame,
   type RemoteSessionSummary,
@@ -1376,5 +1377,63 @@ describe('protocol validation', () => {
       method: 'bot.follow_up',
       params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_2' },
     })
+  })
+
+  it('validates device-fs capability, absolute paths, and fs.* route methods', () => {
+    expect(RELAY_CAPABILITIES).toContain('device-fs')
+
+    expect(validateAbsoluteDevicePath('/')).toBe('/')
+    expect(validateAbsoluteDevicePath('/home/alice/project/')).toBe('/home/alice/project')
+    expect(validateAbsoluteDevicePath('C:\\Users\\Alice\\Docs')).toBe('C:/Users/Alice/Docs')
+    expect(validateAbsoluteDevicePath('d:')).toBe('D:/')
+
+    for (const invalidPath of ['relative/path', '', '  ', '/home/../etc', 'C:/Users/../Admin', '/bad\u0000path', '/' + 'a'.repeat(4096)]) {
+      expect(() => validateAbsoluteDevicePath(invalidPath)).toThrow(ProtocolError)
+    }
+
+    const validFsRoutes = [
+      { id: 'fs-roots', method: 'fs.roots', params: {} },
+      { id: 'fs-list-root', method: 'fs.list', params: { path: '/workspace', query: 'foo', limit: 100 } },
+      { id: 'fs-stat', method: 'fs.stat', params: { path: 'C:\\workspace\\a.txt' } },
+      { id: 'fs-read', method: 'fs.read_chunk', params: { path: '/workspace/a.txt', offset: 0, length: 1024 } },
+      {
+        id: 'fs-write',
+        method: 'fs.write_chunk',
+        params: { path: '/workspace/b.txt', offset: 0, data: 'SGVsbG8=', eof: true },
+      },
+      { id: 'fs-mkdir', method: 'fs.mkdir', params: { path: '/workspace/sub' } },
+      { id: 'fs-rename', method: 'fs.rename', params: { from: '/workspace/a.txt', to: '/workspace/b.txt' } },
+      { id: 'fs-delete', method: 'fs.delete', params: { path: '/workspace/b.txt', recursive: false } },
+    ] as const
+
+    for (const item of validFsRoutes) {
+      const route = parseClientFrame({
+        type: 'route',
+        id: item.id,
+        to: 'dev-desktop-1',
+        method: item.method,
+        params: item.params,
+      })
+      expect(route).toMatchObject({ type: 'route', method: item.method })
+    }
+
+    for (const bad of [
+      { method: 'fs.list', params: { path: 'relative/path' } },
+      { method: 'fs.stat', params: { path: '/a/../b' } },
+      { method: 'fs.read_chunk', params: { path: '/a.txt', offset: -1, length: 10 } },
+      { method: 'fs.mkdir', params: {} },
+      { method: 'fs.rename', params: { from: '/a', to: 'b' } },
+      { method: 'fs.delete', params: { path: '/a', recursive: 'yes' } },
+    ] as const) {
+      expect(() =>
+        parseClientFrame({
+          type: 'route',
+          id: `bad-${bad.method}`,
+          to: 'dev-desktop-1',
+          method: bad.method,
+          params: bad.params,
+        }),
+      ).toThrow(RouteValidationError)
+    }
   })
 })

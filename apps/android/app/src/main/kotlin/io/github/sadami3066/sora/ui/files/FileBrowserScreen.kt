@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +53,10 @@ import io.github.sadami3066.sora.data.HostFiles
 import io.github.sadami3066.sora.data.guessMime
 import io.github.sadami3066.sora.data.hasSharedStorageAccess
 import io.github.sadami3066.sora.data.sharedStorageDirectory
+import io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler
+import io.github.sadami3066.sora.data.relay.DeviceFsRoot
+import io.github.sadami3066.sora.design.DdChip
+import io.github.sadami3066.sora.design.DdDialog
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
@@ -61,13 +67,18 @@ import io.github.sadami3066.sora.design.DdSegmentedControl
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
+import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
+import io.github.sadami3066.sora.remote.RemoteFileResult
 import io.github.sadami3066.sora.ui.common.LocalHostFiles
 import java.io.File
 import java.util.Locale
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val FILE_BROWSER_ROW_MIN_HEIGHT_DP = 52
@@ -100,6 +111,7 @@ private data class FileBrowserEntry(
     val file: File,
     val directory: Boolean,
     val size: Long,
+    val remotePath: String = "",
 )
 
 private enum class FileBrowserRoot {
@@ -115,12 +127,61 @@ fun FileBrowserScreen(
     onOpenFile: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    initialDeviceId: String? = null,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
+    remoteDevices: List<RemoteDeviceSummary> = emptyList(),
+    localDeviceFileSystem: DeviceFileSystemHandler? = null,
+    remoteFileClient: RemoteFileClient? = null,
 ) {
     val colors = soraColors()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val hostFiles = LocalHostFiles.current
+    val resolvedLocalId = selfDeviceId.ifBlank { "local" }
+    val localDeviceLabel = localDeviceName.ifBlank { stringResource(R.string.files_device_local) }
+    val deviceOptions = remember(resolvedLocalId, localDeviceLabel, remoteDevices) {
+        buildList {
+            add(DeviceFsDeviceOption(id = resolvedLocalId, label = localDeviceLabel, isLocal = true, platform = "android"))
+            for (d in remoteDevices) {
+                if (d.deviceId == resolvedLocalId) continue
+                if (!d.online || RemoteFileClient.CAP_DEVICE_FS !in d.capabilities) continue
+                add(DeviceFsDeviceOption(id = d.deviceId, label = d.name.ifBlank { d.deviceId }, isLocal = false, platform = d.platform))
+            }
+        }
+    }
+    var selectedDeviceId by rememberSaveable(initialDeviceId) {
+        val preferred = initialDeviceId?.trim().orEmpty()
+        mutableStateOf(
+            if (preferred.isNotEmpty() && preferred != resolvedLocalId && preferred != "local") preferred else resolvedLocalId,
+        )
+    }
+    val activeDevice = deviceOptions.firstOrNull { it.id == selectedDeviceId }
+        ?: DeviceFsDeviceOption(id = selectedDeviceId, label = selectedDeviceId, isLocal = selectedDeviceId == resolvedLocalId)
+    val isRemoteDevice = !activeDevice.isLocal && remoteFileClient != null
+
     val sharedRoot = remember { sharedStorageDirectory() }
     val systemRoot = remember { File(File.separator) }
+    var localRoots by remember { mutableStateOf<List<DeviceFsRoot>>(emptyList()) }
+    LaunchedEffect(localDeviceFileSystem) {
+        if (localDeviceFileSystem != null) {
+            localRoots = withContext(Dispatchers.IO) {
+                runCatching { localDeviceFileSystem.roots() }.getOrDefault(emptyList())
+            }
+        }
+    }
+    var selectedLocalRootPath by rememberSaveable(initialPath, initialDeviceId) {
+        val clean = DevicePathUtils.normalize(initialPath)
+        val initialBase = when {
+            initialDeviceId != null -> privateRoot.absolutePath
+            clean == systemRoot.absolutePath -> systemRoot.absolutePath
+            clean == sharedRoot.absolutePath || clean.startsWith(sharedRoot.absolutePath + File.separator) -> sharedRoot.absolutePath
+            clean.startsWith(privateRoot.absolutePath + File.separator) || clean == privateRoot.absolutePath -> privateRoot.absolutePath
+            clean.isNotEmpty() -> clean
+            else -> privateRoot.absolutePath
+        }
+        mutableStateOf(initialBase)
+    }
     val initialRoot = remember(initialPath, privateRoot, sharedRoot) {
         when {
             initialPath == systemRoot.absolutePath -> FileBrowserRoot.SYSTEM
@@ -151,6 +212,7 @@ fun FileBrowserScreen(
         if (granted) {
             pendingShared = false
             browsingRootName = FileBrowserRoot.SHARED.name
+            selectedLocalRootPath = sharedRoot.absolutePath
         } else {
             Toast.makeText(context, permissionHint, Toast.LENGTH_SHORT).show()
         }
@@ -160,32 +222,118 @@ fun FileBrowserScreen(
         if (pendingShared && sharedStorageAccess) {
             pendingShared = false
             browsingRootName = FileBrowserRoot.SHARED.name
+            selectedLocalRootPath = sharedRoot.absolutePath
         }
         onPauseOrDispose {}
     }
-    val activeRoot = when (browsingRoot) {
-        FileBrowserRoot.PRIVATE -> privateRoot
-        FileBrowserRoot.SHARED -> sharedRoot
-        FileBrowserRoot.SYSTEM -> systemRoot
+    val activeRoot = remember(localRoots, selectedLocalRootPath, browsingRoot, privateRoot, sharedRoot, systemRoot) {
+        if (localRoots.isNotEmpty()) {
+            File(selectedLocalRootPath.ifBlank { privateRoot.absolutePath })
+        } else {
+            when (browsingRoot) {
+                FileBrowserRoot.PRIVATE -> privateRoot
+                FileBrowserRoot.SHARED -> sharedRoot
+                FileBrowserRoot.SYSTEM -> systemRoot
+            }
+        }
     }
     val initialRootKey = remember(initialRoot) { initialRoot.name }
-    var relativePath by rememberSaveable(browsingRootName) {
-        mutableStateOf(if (browsingRootName == initialRootKey) initialRelative else "")
+    var relativePath by rememberSaveable(browsingRootName, selectedLocalRootPath) {
+        mutableStateOf(
+            if (localRoots.isNotEmpty()) {
+                val base = DevicePathUtils.normalize(selectedLocalRootPath)
+                val initNorm = DevicePathUtils.normalize(initialPath)
+                if (initialDeviceId == null && initNorm.startsWith("$base/")) initNorm.removePrefix("$base/") else ""
+            } else if (browsingRootName == initialRootKey) {
+                initialRelative
+            } else {
+                ""
+            },
+        )
     }
     val directory = remember(activeRoot, relativePath) {
         if (relativePath.isEmpty()) activeRoot else File(activeRoot, relativePath)
     }
+
+    // Remote device browsing state
+    var remoteRoots by remember(selectedDeviceId) { mutableStateOf<List<DeviceFsRoot>>(emptyList()) }
+    var remoteCurrentPath by rememberSaveable(selectedDeviceId) {
+        val start = if (!activeDevice.isLocal && selectedDeviceId == initialDeviceId && initialPath.isNotBlank()) {
+            DevicePathUtils.normalize(initialPath)
+        } else {
+            ""
+        }
+        mutableStateOf(start)
+    }
+    var newFolderOpen by remember { mutableStateOf(false) }
+    var newFolderDraft by remember { mutableStateOf("") }
+    var creatingFolder by remember { mutableStateOf(false) }
+    var downloadingFile by remember { mutableStateOf(false) }
+    val opFailedText = stringResource(R.string.files_remote_op_failed)
+    val tooLargeText = stringResource(R.string.files_remote_too_large)
+
     var reloadEpoch by remember { mutableStateOf(0) }
-    var listing by remember(directory, hostFiles, reloadEpoch) {
+    var listing by remember(directory, hostFiles, reloadEpoch, selectedDeviceId, remoteCurrentPath) {
         mutableStateOf<FileBrowserListing>(FileBrowserListing.Loading)
     }
-    LaunchedEffect(directory, hostFiles, reloadEpoch) {
-        listing = withContext(Dispatchers.IO) { readFileBrowserDirectory(directory, hostFiles) }
+    LaunchedEffect(selectedDeviceId, isRemoteDevice) {
+        if (!isRemoteDevice || remoteFileClient == null) return@LaunchedEffect
+        when (val res = remoteFileClient.deviceRoots(selectedDeviceId)) {
+            is RemoteFileResult.Ok -> {
+                remoteRoots = res.value.map { DeviceFsRoot(it.id, it.label, it.path, it.kind) }
+                if (remoteCurrentPath.isBlank()) {
+                    remoteCurrentPath = res.value.firstOrNull()?.path.orEmpty()
+                }
+            }
+            is RemoteFileResult.Error -> {
+                remoteRoots = emptyList()
+                listing = FileBrowserListing.Failed
+            }
+        }
     }
-    val canGoUp = relativePath.isNotEmpty()
-    val goUp = { relativePath = FileBrowserPaths.parentPath(relativePath) }
-    val selectRoot: (FileBrowserRoot) -> Unit = { target ->
-        if (target == FileBrowserRoot.SHARED && !sharedStorageAccess) {
+    LaunchedEffect(directory, hostFiles, reloadEpoch, isRemoteDevice, selectedDeviceId, remoteCurrentPath) {
+        if (isRemoteDevice && remoteFileClient != null) {
+            if (remoteCurrentPath.isBlank()) return@LaunchedEffect
+            listing = FileBrowserListing.Loading
+            listing = when (val res = remoteFileClient.listDevice(selectedDeviceId, remoteCurrentPath)) {
+                is RemoteFileResult.Ok -> {
+                    val entries = res.value.entries
+                        .filter { !it.name.startsWith(".") }
+                        .map {
+                            val abs = DevicePathUtils.normalize(
+                                it.path.takeIf { p -> p.startsWith("/") || p.contains(":/") || p.contains(":\\") }
+                                    ?: DevicePathUtils.join(remoteCurrentPath, it.name),
+                            )
+                            FileBrowserEntry(
+                                name = it.name,
+                                file = File(abs),
+                                directory = it.isDirectory,
+                                size = it.size,
+                                remotePath = abs,
+                            )
+                        }
+                    FileBrowserListing.Ready(entries)
+                }
+                is RemoteFileResult.Error -> FileBrowserListing.Failed
+            }
+        } else {
+            listing = withContext(Dispatchers.IO) { readFileBrowserDirectory(directory, hostFiles) }
+        }
+    }
+    val remoteParent = remember(remoteCurrentPath) { DevicePathUtils.parentOf(remoteCurrentPath) }
+    val canGoUp = if (isRemoteDevice) remoteParent != null else relativePath.isNotEmpty()
+    val goUp: () -> Unit = {
+        if (isRemoteDevice) {
+            val targetParent = remoteParent
+            if (targetParent != null) {
+                remoteCurrentPath = targetParent
+            }
+        } else {
+            relativePath = FileBrowserPaths.parentPath(relativePath)
+        }
+    }
+    val selectLocalRoot: (String, String) -> Unit = { id, path ->
+        if (id == "shared" && !sharedStorageAccess) {
             pendingShared = true
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -199,13 +347,35 @@ fun FileBrowserScreen(
                 }
             }
         } else {
-            browsingRootName = target.name
+            selectedLocalRootPath = path
+            browsingRootName = when (id) {
+                "shared" -> FileBrowserRoot.SHARED.name
+                "root" -> FileBrowserRoot.SYSTEM.name
+                else -> FileBrowserRoot.PRIVATE.name
+            }
+            relativePath = ""
         }
     }
-    val rootLabel = when (browsingRoot) {
-        FileBrowserRoot.SHARED -> stringResource(R.string.files_root_shared)
-        FileBrowserRoot.SYSTEM -> stringResource(R.string.files_root_system)
-        FileBrowserRoot.PRIVATE -> stringResource(R.string.files_root_private)
+    val selectRoot: (FileBrowserRoot) -> Unit = { target ->
+        val path = when (target) {
+            FileBrowserRoot.PRIVATE -> privateRoot.absolutePath
+            FileBrowserRoot.SHARED -> sharedRoot.absolutePath
+            FileBrowserRoot.SYSTEM -> systemRoot.absolutePath
+        }
+        val id = when (target) {
+            FileBrowserRoot.PRIVATE -> "private"
+            FileBrowserRoot.SHARED -> "shared"
+            FileBrowserRoot.SYSTEM -> "root"
+        }
+        selectLocalRoot(id, path)
+    }
+    val rootLabel = remember(localRoots, selectedLocalRootPath, browsingRoot) {
+        localRoots.firstOrNull { DevicePathUtils.normalize(it.path) == DevicePathUtils.normalize(selectedLocalRootPath) }?.label
+            ?: when (browsingRoot) {
+                FileBrowserRoot.SHARED -> context.getString(R.string.files_root_shared)
+                FileBrowserRoot.SYSTEM -> context.getString(R.string.files_root_system)
+                FileBrowserRoot.PRIVATE -> context.getString(R.string.files_root_private)
+            }
     }
 
     DdPageScaffold(
@@ -219,10 +389,23 @@ fun FileBrowserScreen(
             )
             Spacer(Modifier.width(DdSpacing.Xs))
             Text(
-                text = stringResource(R.string.files_title),
+                text = if (isRemoteDevice) "${activeDevice.label} · ${stringResource(R.string.files_title)}" else stringResource(R.string.files_title),
                 modifier = Modifier.weight(1f),
                 style = DdType.heading,
                 color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            DdIconButton(
+                icon = DdIcons.Plus,
+                enabled = !downloadingFile && (!isRemoteDevice || remoteCurrentPath.isNotBlank()),
+                onClick = {
+                    newFolderDraft = ""
+                    newFolderOpen = true
+                },
+                contentDescription = stringResource(R.string.files_new_folder),
+                tint = colors.ink,
+                iconSize = 20.dp,
             )
         },
         modifier = modifier,
@@ -234,30 +417,97 @@ fun FileBrowserScreen(
                 .fillMaxWidth()
                 .padding(horizontal = DdSpacing.Xxl),
         ) {
-            DdSegmentedControl(
-                options = listOf(
-                    FileBrowserRoot.PRIVATE,
-                    FileBrowserRoot.SHARED,
-                    FileBrowserRoot.SYSTEM,
-                ),
-                selected = browsingRoot,
-                onSelect = selectRoot,
-                modifier = Modifier.fillMaxWidth().padding(top = DdSpacing.Xs),
-            ) { root ->
-                when (root) {
-                    FileBrowserRoot.PRIVATE -> stringResource(R.string.files_root_private)
-                    FileBrowserRoot.SHARED -> stringResource(R.string.files_root_shared)
-                    FileBrowserRoot.SYSTEM -> stringResource(R.string.files_root_system)
+            if (deviceOptions.size > 1 || initialDeviceId != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = DdSpacing.Xs),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    deviceOptions.forEach { dev ->
+                        DdChip(
+                            text = dev.label,
+                            selected = dev.id == selectedDeviceId,
+                            onClick = {
+                                selectedDeviceId = dev.id
+                            },
+                        )
+                    }
+                }
+            }
+            if (isRemoteDevice) {
+                if (remoteRoots.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = DdSpacing.Xs),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        remoteRoots.forEach { root ->
+                            DdChip(
+                                text = root.label,
+                                selected = DevicePathUtils.normalize(root.path) == DevicePathUtils.normalize(remoteCurrentPath),
+                                onClick = { remoteCurrentPath = DevicePathUtils.normalize(root.path) },
+                            )
+                        }
+                    }
+                }
+            } else if (localRoots.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = DdSpacing.Xs),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    localRoots.forEach { root ->
+                        DdChip(
+                            text = root.label,
+                            selected = DevicePathUtils.normalize(root.path) == DevicePathUtils.normalize(selectedLocalRootPath),
+                            onClick = { selectLocalRoot(root.id, root.path) },
+                        )
+                    }
+                }
+            } else {
+                DdSegmentedControl(
+                    options = listOf(
+                        FileBrowserRoot.PRIVATE,
+                        FileBrowserRoot.SHARED,
+                        FileBrowserRoot.SYSTEM,
+                    ),
+                    selected = browsingRoot,
+                    onSelect = selectRoot,
+                    modifier = Modifier.fillMaxWidth().padding(top = DdSpacing.Xs),
+                ) { root ->
+                    when (root) {
+                        FileBrowserRoot.PRIVATE -> stringResource(R.string.files_root_private)
+                        FileBrowserRoot.SHARED -> stringResource(R.string.files_root_shared)
+                        FileBrowserRoot.SYSTEM -> stringResource(R.string.files_root_system)
+                    }
                 }
             }
             Spacer(Modifier.height(DdSpacing.Sm))
-            PathRow(
-                rootLabel = rootLabel,
-                relativePath = relativePath,
-                canGoUp = canGoUp,
-                onUp = goUp,
-                onNavigate = { relativePath = it },
-            )
+            if (isRemoteDevice) {
+                RemoteDevicePathRow(
+                    currentPath = remoteCurrentPath,
+                    canGoUp = canGoUp,
+                    onUp = goUp,
+                    onNavigate = { remoteCurrentPath = it },
+                )
+            } else {
+                PathRow(
+                    rootLabel = rootLabel,
+                    relativePath = relativePath,
+                    canGoUp = canGoUp,
+                    onUp = goUp,
+                    onNavigate = { relativePath = it },
+                )
+            }
             Spacer(Modifier.height(DdSpacing.Xs))
             DdRowDivider()
             LazyColumn(
@@ -293,14 +543,39 @@ fun FileBrowserScreen(
                                 )
                             }
                         } else {
-                            itemsIndexed(current.entries, key = { _, e -> e.file.absolutePath }) { index, entry ->
+                            itemsIndexed(current.entries, key = { _, e -> e.remotePath.ifEmpty { e.file.absolutePath } }) { index, entry ->
                                 Column {
                                     if (index > 0) DdRowDivider()
                                     FileRow(
                                         entry = entry,
                                         onClick = {
                                             if (entry.directory) {
-                                                relativePath = FileBrowserPaths.childPath(relativePath, entry.name)
+                                                if (isRemoteDevice) {
+                                                    remoteCurrentPath = entry.remotePath
+                                                } else {
+                                                    relativePath = FileBrowserPaths.childPath(relativePath, entry.name)
+                                                }
+                                            } else if (isRemoteDevice && remoteFileClient != null) {
+                                                if (entry.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
+                                                    Toast.makeText(context, tooLargeText, Toast.LENGTH_SHORT).show()
+                                                } else if (!downloadingFile) {
+                                                    downloadingFile = true
+                                                    scope.launch {
+                                                        val cacheDir = File(context.cacheDir, "remote-files-cache/$selectedDeviceId")
+                                                        val res = remoteFileClient.downloadDeviceToCacheFile(
+                                                            deviceId = selectedDeviceId,
+                                                            remotePath = entry.remotePath,
+                                                            cacheDir = cacheDir,
+                                                        )
+                                                        downloadingFile = false
+                                                        when (res) {
+                                                            is RemoteFileResult.Ok -> onOpenFile(res.value.absolutePath)
+                                                            is RemoteFileResult.Error -> {
+                                                                Toast.makeText(context, opFailedText, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 onOpenFile(entry.file.absolutePath)
                                             }
@@ -311,6 +586,117 @@ fun FileBrowserScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (newFolderOpen) {
+        DdDialog(
+            onDismissRequest = { if (!creatingFolder) newFolderOpen = false },
+            title = stringResource(R.string.files_new_folder),
+            content = {
+                DdTextField(
+                    value = newFolderDraft,
+                    onValueChange = { newFolderDraft = it },
+                    placeholder = stringResource(R.string.files_new_folder_placeholder),
+                )
+            },
+            actions = {
+                DdTextAction(
+                    text = stringResource(R.string.files_cancel),
+                    color = colors.inkSecondary,
+                    enabled = !creatingFolder,
+                    onClick = { newFolderOpen = false },
+                )
+                DdTextAction(
+                    text = stringResource(R.string.files_new_folder_create),
+                    color = colors.accent,
+                    enabled = newFolderDraft.trim().isNotEmpty() && !creatingFolder,
+                    onClick = {
+                        val cleanName = newFolderDraft.trim()
+                        creatingFolder = true
+                        scope.launch {
+                            val ok = if (isRemoteDevice && remoteFileClient != null) {
+                                val target = DevicePathUtils.join(remoteCurrentPath, cleanName)
+                                remoteFileClient.mkdirDevice(selectedDeviceId, target) is RemoteFileResult.Ok
+                            } else {
+                                withContext(Dispatchers.IO) {
+                                    hostFiles.mkdir(File(directory, cleanName))
+                                }
+                            }
+                            creatingFolder = false
+                            if (ok) {
+                                newFolderOpen = false
+                                reloadEpoch += 1
+                            } else {
+                                Toast.makeText(context, opFailedText, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun RemoteDevicePathRow(
+    currentPath: String,
+    canGoUp: Boolean,
+    onUp: () -> Unit,
+    onNavigate: (String) -> Unit,
+) {
+    val colors = soraColors()
+    val crumbs = remember(currentPath) { DevicePathUtils.breadcrumbs(currentPath) }
+    val breadcrumbScroll = rememberScrollState()
+    LaunchedEffect(currentPath) {
+        breadcrumbScroll.animateScrollTo(breadcrumbScroll.maxValue)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (canGoUp) {
+            DdIconButton(
+                icon = DdIcons.ArrowLeft,
+                onClick = onUp,
+                contentDescription = stringResource(R.string.files_up),
+                size = 44.dp,
+                iconSize = 18.dp,
+                tint = colors.inkSecondary,
+            )
+        } else {
+            Box(
+                modifier = Modifier.size(44.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                DdIcon(icon = DdIcons.Folder, tint = colors.inkTertiary, size = 16.dp)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(breadcrumbScroll),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            crumbs.forEachIndexed { idx, crumb ->
+                if (idx > 0) {
+                    Text(
+                        text = "/",
+                        style = DdType.bodySmall,
+                        color = colors.inkTertiary,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                }
+                val isLast = idx == crumbs.lastIndex
+                BreadcrumbSegment(
+                    label = crumb.label,
+                    active = isLast,
+                    enabled = !isLast,
+                    onClick = { onNavigate(crumb.path) },
+                )
             }
         }
     }

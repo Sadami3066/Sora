@@ -110,6 +110,7 @@ internal fun GroupChatScreen(
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
     onOpenMemberBot: (workspaceId: String, groupId: String) -> Unit,
+    onOpenWorkingDir: ((deviceId: String, path: String) -> Unit)? = null,
     onOpenSettings: (groupId: String) -> Unit,
     onOpenFile: (String) -> Unit,
     onBack: () -> Unit,
@@ -326,6 +327,15 @@ internal fun GroupChatScreen(
                             BotAvatar(workspace = ws, size = 24.dp)
                         }
                     }
+                }
+            }
+            group.workingDir?.let { wd ->
+                if (onOpenWorkingDir != null) {
+                    DdIconButton(
+                        icon = DdIcons.Folder,
+                        onClick = { onOpenWorkingDir(wd.deviceId, wd.path) },
+                        contentDescription = stringResource(R.string.files_title),
+                    )
                 }
             }
             DdIconButton(

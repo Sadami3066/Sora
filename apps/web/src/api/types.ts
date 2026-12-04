@@ -727,6 +727,20 @@ export interface HostWorkspaceSearchResponse {
   entries: HostWorkspaceFileEntryDto[];
 }
 
+export type DeviceFsRootKind = "home" | "sora" | "shared" | "root" | "drive" | "mount";
+
+export interface HostDeviceFsRootDto {
+  id: string;
+  label: string;
+  path: string;
+  kind: DeviceFsRootKind;
+}
+
+export interface HostDeviceFsRootsResponse {
+  deviceId: string;
+  roots: HostDeviceFsRootDto[];
+}
+
 export interface HostFsListResponse {
   root: string;
   path: string;
@@ -786,6 +800,7 @@ export interface HostTerminalStreamFrame {
 export type OpenPreviewTarget =
   | {
       source: "fs";
+      deviceId?: string | null;
       root: string;
       path: string;
       name: string;

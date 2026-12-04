@@ -9,7 +9,7 @@
     <string name="group_brief">项目事宜</string>
     <string name="group_brief_placeholder">可选：项目目标、约定或注意事项</string>
     <string name="group_working_dir">工作目录</string>
-    <string name="group_working_dir_none">不统一绑定（沿用各自目录）</string>
+    <string name="group_working_dir_none">默认目录</string>
     <string name="group_working_dir_path_placeholder">目录绝对路径</string>
     <string name="group_members">成员</string>
     <string name="group_member_count">%1$d 个成员</string>

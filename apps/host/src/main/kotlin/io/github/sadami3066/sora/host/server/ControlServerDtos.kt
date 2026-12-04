@@ -594,6 +594,20 @@ data class GitDiffResponse(
 )
 
 @Serializable
+data class DeviceFsRootDto(
+    val id: String,
+    val label: String,
+    val path: String,
+    val kind: String,
+)
+
+@Serializable
+data class DeviceFsRootsResponse(
+    val deviceId: String,
+    val roots: List<DeviceFsRootDto> = emptyList(),
+)
+
+@Serializable
 data class FsListResponse(
     val root: String,
     val path: String,
@@ -613,24 +627,27 @@ data class FsReadResponse(
 
 @Serializable
 data class FsUploadRequest(
-    val root: String,
+    val root: String = "",
     val path: String,
     val dataBase64: String,
     val overwrite: Boolean = true,
     val expectedMtimeMs: Long? = null,
+    val deviceId: String? = null,
 )
 
 @Serializable
 data class FsMkdirRequest(
-    val root: String,
+    val root: String = "",
     val path: String,
+    val deviceId: String? = null,
 )
 
 @Serializable
 data class FsRenameRequest(
-    val root: String,
+    val root: String = "",
     val from: String,
     val to: String,
+    val deviceId: String? = null,
 )
 
 @Serializable

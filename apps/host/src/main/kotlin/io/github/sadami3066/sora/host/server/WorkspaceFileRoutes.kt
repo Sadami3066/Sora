@@ -1341,6 +1341,48 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
 }
 
 internal fun Route.installIndependentFsRoutes(controller: SoraController) {
+    fun httpStatusForDeviceFileError(code: String): HttpStatusCode = when (code) {
+        "not_found" -> HttpStatusCode.NotFound
+        "permission_denied" -> HttpStatusCode.Forbidden
+        "already_exists", "conflict" -> HttpStatusCode.Conflict
+        "payload_too_large" -> HttpStatusCode.PayloadTooLarge
+        "bad_request" -> HttpStatusCode.BadRequest
+        else -> HttpStatusCode.BadGateway
+    }
+
+    fun resolveDevicePathOrNull(
+        rawRoot: String?,
+        rawPath: String?,
+        allowEmptyBoth: Boolean = false,
+    ): String? {
+        val cleanRoot = rawRoot?.trim().orEmpty()
+        val cleanPath = rawPath?.trim().orEmpty()
+        if (cleanRoot.isEmpty() && cleanPath.isEmpty()) {
+            return if (allowEmptyBoth) null else ""
+        }
+        val combined = when {
+            cleanRoot.isEmpty() -> cleanPath
+            cleanPath.isEmpty() || cleanPath == "." -> cleanRoot
+            cleanPath.startsWith("/") || Regex("^[A-Za-z]:[/\\\\]").containsMatchIn(cleanPath) -> cleanPath
+            else -> cleanRoot.trimEnd('/', '\\') + "/" + cleanPath.trimStart('/', '\\')
+        }
+        return io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(combined)
+    }
+
+    fun toRootRelativeOrAbsolute(entryAbsPath: String, rootPrefix: String): String {
+        if (rootPrefix.isEmpty()) return entryAbsPath
+        val normRoot = rootPrefix.trimEnd('/')
+        if (entryAbsPath == normRoot) return ""
+        val prefix = if (normRoot.isEmpty()) "/" else "$normRoot/"
+        return if (entryAbsPath.startsWith(prefix)) entryAbsPath.removePrefix(prefix) else entryAbsPath
+    }
+
+    fun isDeviceMode(deviceId: String?, root: String?): Boolean {
+        val hasRemoteDevice = !deviceId.isNullOrBlank() && !controller.isLocalDeviceTarget(deviceId)
+        val hasExplicitLocalDevice = !deviceId.isNullOrBlank() && controller.isLocalDeviceTarget(deviceId)
+        return hasRemoteDevice || (hasExplicitLocalDevice && root.isNullOrBlank())
+    }
+
     fun parseRootOrNull(rawRoot: String?): Pair<File?, Pair<HttpStatusCode, String>?> {
         val clean = rawRoot?.trim().orEmpty()
         if (clean.isEmpty()) {
@@ -1357,13 +1399,110 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         return dir to null
     }
 
+    get("/v1/fs/roots") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        if (controller.isLocalDeviceTarget(deviceId)) {
+            val roots = withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.roots() }
+            call.respond(
+                DeviceFsRootsResponse(
+                    deviceId = controller.currentSelfDeviceId(),
+                    roots = roots.map { DeviceFsRootDto(it.id, it.label, it.path, it.kind) },
+                ),
+            )
+            return@get
+        }
+        when (val res = controller.remoteFileClient.deviceRoots(deviceId!!)) {
+            is RemoteFileResult.Ok -> {
+                call.respond(
+                    DeviceFsRootsResponse(
+                        deviceId = deviceId,
+                        roots = res.value.map { DeviceFsRootDto(it.id, it.label, it.path, it.kind) },
+                    ),
+                )
+            }
+            is RemoteFileResult.Error -> {
+                call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+        }
+    }
+
     get("/v1/fs/list") {
-        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        if (isDeviceMode(deviceId, rawRoot)) {
+            val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
+                runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
+            } ?: ""
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = true)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching {
+                    withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.list(targetPath) }
+                }.fold(
+                    onSuccess = { (listedPath, items) ->
+                        call.respond(
+                            FsListResponse(
+                                root = normalizedRoot.ifEmpty { listedPath },
+                                path = if (normalizedRoot.isEmpty()) listedPath else toRootRelativeOrAbsolute(listedPath, normalizedRoot),
+                                entries = items.map {
+                                    WorkspaceFileEntryDto(
+                                        name = it.name,
+                                        path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                        isDirectory = it.type == "directory",
+                                        sizeBytes = it.size,
+                                        modifiedAt = it.modifiedAt,
+                                    )
+                                },
+                            ),
+                        )
+                    },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Failed to list directory"))
+                    },
+                )
+                return@get
+            }
+            when (val res = controller.remoteFileClient.listDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Ok -> {
+                    val listedPath = res.value.path
+                    call.respond(
+                        FsListResponse(
+                            root = normalizedRoot.ifEmpty { listedPath },
+                            path = if (normalizedRoot.isEmpty()) listedPath else toRootRelativeOrAbsolute(listedPath, normalizedRoot),
+                            entries = res.value.entries.map {
+                                WorkspaceFileEntryDto(
+                                    name = it.name,
+                                    path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                    isDirectory = it.isDirectory,
+                                    sizeBytes = it.size,
+                                    modifiedAt = it.modifiedAt,
+                                )
+                            },
+                        ),
+                    )
+                }
+                is RemoteFileResult.Error -> {
+                    call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
             return@get
         }
-        val reqPath = call.request.queryParameters["path"].orEmpty()
         when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
@@ -1388,12 +1527,84 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
     }
 
     get("/v1/fs/read") {
-        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        if (isDeviceMode(deviceId, rawRoot)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                val file = File(targetPath)
+                if (!file.exists()) {
+                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Path not found: $targetPath"))
+                    return@get
+                }
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                val preview = withContext(Dispatchers.IO) { readLocalFilePreview(file) }
+                call.respond(
+                    FsReadResponse(
+                        root = rawRoot.ifEmpty { targetPath.substringBeforeLast('/').ifEmpty { "/" } },
+                        path = reqPath,
+                        content = preview.content,
+                        sizeBytes = preview.sizeBytes,
+                        truncated = preview.truncated,
+                        isBinary = preview.isBinary,
+                        mtimeMs = preview.mtimeMs,
+                    ),
+                )
+                return@get
+            }
+            when (val stat = controller.remoteFileClient.statDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Error -> {
+                    call.respond(httpStatusForDeviceFileError(stat.code), ApiErrorResponse(stat.message))
+                }
+                is RemoteFileResult.Ok -> {
+                    val item = stat.value
+                    if (item.isDirectory) {
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                        return@get
+                    }
+                    when (val bytesRes = controller.remoteFileClient.readDeviceBytes(deviceId, targetPath, WorkspacePathGuard.MAX_PREVIEW_BYTES.toLong())) {
+                        is RemoteFileResult.Error -> {
+                            call.respond(httpStatusForDeviceFileError(bytesRes.code), ApiErrorResponse(bytesRes.message))
+                        }
+                        is RemoteFileResult.Ok -> {
+                            val bytes = bytesRes.value
+                            val isBinary = bytes.take(8192).any { it == 0.toByte() }
+                            call.respond(
+                                FsReadResponse(
+                                    root = rawRoot.ifEmpty { targetPath.substringBeforeLast('/').ifEmpty { "/" } },
+                                    path = reqPath,
+                                    content = if (isBinary) "" else String(bytes, Charsets.UTF_8),
+                                    sizeBytes = item.size,
+                                    truncated = item.size > bytes.size,
+                                    isBinary = isBinary,
+                                    mtimeMs = item.modifiedAt,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
             return@get
         }
-        val reqPath = call.request.queryParameters["path"].orEmpty()
         if (reqPath.isBlank()) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
             return@get
@@ -1432,18 +1643,64 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
     }
 
     get("/v1/fs/raw") {
-        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        val download = call.request.queryParameters["download"] == "1" ||
+            call.request.queryParameters["download"].equals("true", ignoreCase = true)
+        if (isDeviceMode(deviceId, rawRoot)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                val file = File(targetPath)
+                if (!file.exists()) {
+                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Path not found: $targetPath"))
+                    return@get
+                }
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                if (file.length() > MAX_RAW_SERVE_BYTES) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+                    return@get
+                }
+                respondSafeRawFile(call, file, file.name, download)
+                return@get
+            }
+            when (val stat = controller.remoteFileClient.statDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(stat.code), ApiErrorResponse(stat.message))
+                is RemoteFileResult.Ok -> {
+                    if (stat.value.isDirectory) {
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                        return@get
+                    }
+                    when (val bytesRes = controller.remoteFileClient.readDeviceBytes(deviceId, targetPath)) {
+                        is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(bytesRes.code), ApiErrorResponse(bytesRes.message))
+                        is RemoteFileResult.Ok -> respondSafeRawBytes(call, bytesRes.value, stat.value.name, download)
+                    }
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
             return@get
         }
-        val reqPath = call.request.queryParameters["path"].orEmpty()
         if (reqPath.isBlank()) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
             return@get
         }
-        val download = call.request.queryParameters["download"] == "1" ||
-            call.request.queryParameters["download"].equals("true", ignoreCase = true)
         when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
@@ -1470,16 +1727,6 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
 
     post("/v1/fs/upload") {
         val req = call.receive<FsUploadRequest>()
-        val (rootDir, err) = parseRootOrNull(req.root)
-        if (rootDir == null) {
-            call.respond(err!!.first, ApiErrorResponse(err.second))
-            return@post
-        }
-        val relTarget = req.path.trim().replace('\\', '/').trimStart('/')
-        if (relTarget.isEmpty() || WorkspacePathGuard.containsForbiddenSegment(relTarget)) {
-            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty target path"))
-            return@post
-        }
         val rawB64 = req.dataBase64.substringAfter("base64,", req.dataBase64).trim()
         val maxEncodedLen = ((MAX_RAW_SERVE_BYTES + 2L) / 3L) * 4L
         if (rawB64.length.toLong() > maxEncodedLen) {
@@ -1494,6 +1741,67 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         }
         if (bytes.size.toLong() > MAX_RAW_SERVE_BYTES) {
             call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+            return@post
+        }
+        if (isDeviceMode(req.deviceId, req.root)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                val targetFile = File(targetPath)
+                if (targetFile.exists() && !req.overwrite) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File already exists"))
+                    return@post
+                }
+                if (req.expectedMtimeMs != null && targetFile.exists() && targetFile.lastModified() != req.expectedMtimeMs) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File was modified externally"))
+                    return@post
+                }
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        writeBytesAtomically(targetFile, bytes)
+                        targetFile.lastModified()
+                    }
+                }
+                res.fold(
+                    onSuccess = { call.respond(HttpStatusCode.Created, UploadWorkspaceFileResponse(ok = true, mtimeMs = it)) },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Upload failed")) },
+                )
+                return@post
+            }
+            when (
+                val up = controller.remoteFileClient.uploadDeviceFromStream(
+                    deviceId = req.deviceId!!,
+                    remotePath = targetPath,
+                    inputStream = ByteArrayInputStream(bytes),
+                    totalBytes = bytes.size.toLong(),
+                    overwrite = req.overwrite,
+                )
+            ) {
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(up.code), ApiErrorResponse(up.message))
+                is RemoteFileResult.Ok -> {
+                    val mtime = (controller.remoteFileClient.statDevice(req.deviceId, targetPath) as? RemoteFileResult.Ok)?.value?.modifiedAt
+                    call.respond(HttpStatusCode.Created, UploadWorkspaceFileResponse(ok = true, mtimeMs = mtime))
+                }
+            }
+            return@post
+        }
+
+        val (rootDir, err) = parseRootOrNull(req.root)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@post
+        }
+        val relTarget = req.path.trim().replace('\\', '/').trimStart('/')
+        if (relTarget.isEmpty() || WorkspacePathGuard.containsForbiddenSegment(relTarget)) {
+            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty target path"))
             return@post
         }
         when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(rootDir, relTarget) }) {
@@ -1531,6 +1839,38 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
 
     post("/v1/fs/mkdir") {
         val req = call.receive<FsMkdirRequest>()
+        if (isDeviceMode(req.deviceId, req.root)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.mkdir(targetPath) } }.fold(
+                    onSuccess = { call.respond(HttpStatusCode.Created, HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Failed to create folder"))
+                    },
+                )
+                return@post
+            }
+            when (val res = controller.remoteFileClient.mkdirDevice(req.deviceId!!, targetPath)) {
+                is RemoteFileResult.Ok -> call.respond(HttpStatusCode.Created, HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@post
+        }
+
         val (rootDir, err) = parseRootOrNull(req.root)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
@@ -1560,6 +1900,44 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
 
     post("/v1/fs/rename") {
         val req = call.receive<FsRenameRequest>()
+        if (isDeviceMode(req.deviceId, req.root)) {
+            val fromPath = try {
+                resolveDevicePathOrNull(req.root, req.from, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            val toPath = try {
+                resolveDevicePathOrNull(req.root, req.to, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (fromPath.isEmpty() || toPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing from/to path"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.rename(fromPath, toPath) } }.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Rename failed"))
+                    },
+                )
+                return@post
+            }
+            when (val res = controller.remoteFileClient.renameDevice(req.deviceId!!, fromPath, toPath)) {
+                is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@post
+        }
+
         val (rootDir, err) = parseRootOrNull(req.root)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
@@ -1605,14 +1983,49 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
     }
 
     delete("/v1/fs") {
-        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val rawReqPath = call.request.queryParameters["path"].orEmpty()
+        val recursive = call.request.queryParameters["recursive"] == "true" ||
+            call.request.queryParameters["recursive"] == "1"
+        if (isDeviceMode(deviceId, rawRoot)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, rawReqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@delete
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@delete
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.delete(targetPath, recursive) } }.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Delete failed"))
+                    },
+                )
+                return@delete
+            }
+            when (val res = controller.remoteFileClient.deleteDevice(deviceId!!, targetPath, recursive)) {
+                is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@delete
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
             return@delete
         }
-        val reqPath = call.request.queryParameters["path"].orEmpty().trim().replace('\\', '/').trimStart('/')
-        val recursive = call.request.queryParameters["recursive"] == "true" ||
-            call.request.queryParameters["recursive"] == "1"
+        val reqPath = rawReqPath.trim().replace('\\', '/').trimStart('/')
         if (reqPath.isEmpty() || reqPath == "." || WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty delete path"))
             return@delete
@@ -1650,13 +2063,77 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
     }
 
     get("/v1/fs/search") {
-        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val query = call.request.queryParameters["q"].orEmpty().trim()
+        val basePath = call.request.queryParameters["path"].orEmpty().trim()
+        if (isDeviceMode(deviceId, rawRoot)) {
+            val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
+                runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
+            } ?: ""
+            if (query.isEmpty()) {
+                call.respond(FsSearchResponse(root = normalizedRoot, query = "", entries = emptyList()))
+                return@get
+            }
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, basePath, allowEmptyBoth = true)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching {
+                    withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.list(targetPath, query = query, limit = 200) }
+                }.fold(
+                    onSuccess = { (listedPath, items) ->
+                        call.respond(
+                            FsSearchResponse(
+                                root = normalizedRoot.ifEmpty { listedPath },
+                                query = query,
+                                entries = items.map {
+                                    WorkspaceFileEntryDto(
+                                        name = it.name,
+                                        path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                        isDirectory = it.type == "directory",
+                                        sizeBytes = it.size,
+                                        modifiedAt = it.modifiedAt,
+                                    )
+                                },
+                            ),
+                        )
+                    },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Search failed")) },
+                )
+                return@get
+            }
+            when (val res = controller.remoteFileClient.listDevice(deviceId!!, targetPath, query = query, limit = 200)) {
+                is RemoteFileResult.Ok -> {
+                    call.respond(
+                        FsSearchResponse(
+                            root = normalizedRoot.ifEmpty { res.value.path },
+                            query = query,
+                            entries = res.value.entries.map {
+                                WorkspaceFileEntryDto(
+                                    name = it.name,
+                                    path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                    isDirectory = it.isDirectory,
+                                    sizeBytes = it.size,
+                                    modifiedAt = it.modifiedAt,
+                                )
+                            },
+                        ),
+                    )
+                }
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
         if (rootDir == null) {
             call.respond(err!!.first, ApiErrorResponse(err.second))
             return@get
         }
-        val query = call.request.queryParameters["q"].orEmpty().trim()
-        val basePath = call.request.queryParameters["path"].orEmpty().trim()
         if (query.isEmpty()) {
             call.respond(FsSearchResponse(root = rootDir.absolutePath, query = "", entries = emptyList()))
             return@get

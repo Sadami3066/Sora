@@ -129,6 +129,7 @@ internal class FakeRemoteTransport(
             "remote-bot",
             "bot-manage",
             "workspace-files",
+            "device-fs",
             "bot-controls",
             "sync-events",
             "bot-capabilities",

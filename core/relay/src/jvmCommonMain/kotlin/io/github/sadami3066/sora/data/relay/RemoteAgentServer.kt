@@ -116,6 +116,8 @@ class RemoteAgentServer(
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
     private val onGroupTurnDispatched: (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val allowRemote: () -> Boolean = { true },
+    private val deviceFileHandler: DeviceFileSystemHandler? = null,
 ) {
     private val feeds = ConcurrentHashMap<String, Feed>()
     private val botWatchers = ConcurrentHashMap<String, BotWatcher>()
@@ -157,6 +159,7 @@ class RemoteAgentServer(
 
     fun reset() {
         fileHandler.dispose()
+        deviceFileHandler?.dispose()
         presentedArtifacts.clear()
         for ((_, feed) in feeds) {
             synchronized(feed) {
@@ -246,6 +249,14 @@ class RemoteAgentServer(
                 "file.mkdir" -> fileMkdir(frame)
                 "file.rename" -> fileRename(frame)
                 "file.delete" -> fileDelete(frame)
+                "fs.roots" -> fsRoots(frame)
+                "fs.list" -> fsList(frame)
+                "fs.stat" -> fsStat(frame)
+                "fs.read_chunk" -> fsReadChunk(frame)
+                "fs.write_chunk" -> fsWriteChunk(frame)
+                "fs.mkdir" -> fsMkdir(frame)
+                "fs.rename" -> fsRename(frame)
+                "fs.delete" -> fsDelete(frame)
                 "artifact.read_chunk" -> readArtifactChunk(frame)
                 else -> reject(frame, "bad_request", "unknown method ${frame.method}")
             }
@@ -2297,6 +2308,176 @@ class RemoteAgentServer(
         val relPath = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
         val recursive = frame.params.booleanOrNull("recursive") == true
         val (deleted, resolvedPath) = fileHandler.delete(cwd, relPath, recursive)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("deleted", deleted)
+                put("path", resolvedPath)
+            },
+        )
+    }
+
+    private fun requireDeviceFileHandler(frame: RelayServerFrame.Route): DeviceFileSystemHandler? {
+        if (!allowRemote()) {
+            reject(frame, "permission_denied", "Remote access is disabled on this device")
+            return null
+        }
+        val handler = deviceFileHandler
+        if (handler == null) {
+            reject(frame, "permission_denied", "Device filesystem access is unavailable")
+            return null
+        }
+        return handler
+    }
+
+    private suspend fun fsRoots(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val roots = handler.roots()
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put(
+                    "roots",
+                    buildJsonArray {
+                        for (root in roots) {
+                            add(
+                                buildJsonObject {
+                                    put("id", root.id)
+                                    put("label", root.label)
+                                    put("path", root.path)
+                                    put("kind", root.kind)
+                                },
+                            )
+                        }
+                    },
+                )
+            },
+        )
+    }
+
+    private suspend fun fsList(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val rawPath = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val query = (frame.params["query"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val limit = frame.params.intOrNull("limit") ?: DEFAULT_FILE_LIST_LIMIT
+        val (resolvedPath, entries) = handler.list(rawPath, query, limit)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("path", resolvedPath)
+                put(
+                    "entries",
+                    buildJsonArray {
+                        for (entry in entries) {
+                            add(serializeFileEntry(entry))
+                        }
+                    },
+                )
+            },
+        )
+    }
+
+    private suspend fun fsStat(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val entry = handler.stat(path)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("entry", serializeFileEntry(entry))
+            },
+        )
+    }
+
+    private suspend fun fsReadChunk(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val offset = frame.params.long("offset")
+        val length = frame.params.intOrNull("length")
+        if (offset == null || length == null) {
+            reject(frame, "bad_request", "offset and length are required")
+            return
+        }
+        val result = handler.readChunk(path, offset, length)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("path", result.path)
+                put("offset", result.offset)
+                put("data", result.data)
+                put("size", result.size)
+                put("eof", result.eof)
+                result.mimeType?.let { put("mimeType", it) }
+                put("binary", result.binary)
+            },
+        )
+    }
+
+    private suspend fun fsWriteChunk(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val offset = frame.params.long("offset")
+        val data = (frame.params["data"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val eof = frame.params.booleanOrNull("eof")
+        if (offset == null || data == null || eof == null) {
+            reject(frame, "bad_request", "path, offset, data, and eof are required")
+            return
+        }
+        val result = handler.writeChunk(
+            RemoteFileWriteChunkInput(
+                path = path,
+                transferId = frame.params.optionalTrimmedString("transferId"),
+                offset = offset,
+                data = data,
+                eof = eof,
+                overwrite = frame.params.booleanOrNull("overwrite"),
+                expectedSha256 = frame.params.optionalTrimmedString("expectedSha256"),
+            ),
+        )
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("transferId", result.transferId)
+                put("written", result.written)
+                put("eof", result.eof)
+                result.size?.let { put("size", it) }
+                result.sha256?.let { put("sha256", it) }
+            },
+        )
+    }
+
+    private suspend fun fsMkdir(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val (resolvedPath, created) = handler.mkdir(path)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("path", resolvedPath)
+                put("created", created)
+            },
+        )
+    }
+
+    private suspend fun fsRename(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val from = (frame.params["from"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val to = (frame.params["to"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val (resolvedFrom, resolvedTo) = handler.rename(from, to)
+        respondOk(
+            frame.id,
+            buildJsonObject {
+                put("from", resolvedFrom)
+                put("to", resolvedTo)
+            },
+        )
+    }
+
+    private suspend fun fsDelete(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+        val recursive = frame.params.booleanOrNull("recursive") == true
+        val (deleted, resolvedPath) = handler.delete(path, recursive)
         respondOk(
             frame.id,
             buildJsonObject {
