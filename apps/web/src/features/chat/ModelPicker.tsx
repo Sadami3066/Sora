@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { IconSparkles } from "@tabler/icons-react";
 import { normalizeThinkingLevel } from "../../api/mappers";
 import type { HostProviderDto, ThinkingLevel } from "../../api/types";
 import { useI18n, type I18nKey } from "../../i18n";
@@ -114,7 +113,7 @@ export function ModelPicker({
               size={14}
             />
           ) : (
-            <IconSparkles size={13.5} stroke={1.7} className="shrink-0" />
+            <BrandIcon name="ai/agent" size={13.5} />
           )}
           <span className="min-w-0 truncate">{triggerLabel}</span>
           {currentThinking !== "off" && availableThinking.length > 1 && (

@@ -2,16 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import mammoth from "mammoth";
 import {
-  IconCheck,
   IconDeviceFloppy,
-  IconDownload,
-  IconFile,
-  IconFolder,
   IconMessageForward,
   IconZoomIn,
   IconZoomOut,
   IconZoomReset,
-  IconX,
 } from "@tabler/icons-react";
 import { HostApiError } from "../api/hostClient";
 import type { OpenPreviewTarget } from "../api/types";
@@ -478,7 +473,7 @@ export default function PreviewPanel({
           className="mt-4"
           onClick={() => (onBackToFiles ? onBackToFiles() : openPanel("files"))}
         >
-          <IconFolder size={14} />
+          <BrandIcon name="file/folder_closed" size={14} />
           <span>{t("preview.goFiles")}</span>
         </Button>
       </div>
@@ -563,7 +558,7 @@ export default function PreviewPanel({
                     onClick={() => requestCloseTab(key)}
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-60 hover:bg-[var(--pi-hover)] hover:opacity-100"
                   >
-                    <IconX size={11} stroke={1.8} />
+                    <BrandIcon name="navigation/close" size={11} />
                   </button>
                 </div>
               }
@@ -690,7 +685,7 @@ export default function PreviewPanel({
 
           {canSave && (dirty || savedNotice) && (
             <Button variant="primary" size="sm" disabled={saving || !dirty} onClick={() => void handleSave()}>
-              {savedNotice ? <IconCheck size={13} /> : <IconDeviceFloppy size={13} />}
+              {savedNotice ? <BrandIcon name="status/confirm" size={13} /> : <IconDeviceFloppy size={13} />}
               <span>{savedNotice ? t("preview.saved") : t("common.save")}</span>
             </Button>
           )}
@@ -702,7 +697,7 @@ export default function PreviewPanel({
           )}
 
           <IconButton size="sm" label={t("present.download")} onClick={() => void handleDownload()}>
-            <IconDownload size={14} stroke={1.7} />
+            <BrandIcon name="action/download" size={14} />
           </IconButton>
         </div>
       </div>
@@ -768,7 +763,7 @@ export default function PreviewPanel({
               className="mb-2.5 flex items-center justify-center"
               style={{ color: "var(--pi-ink-tertiary)" }}
             >
-              <IconFile size={24} stroke={1.6} />
+              <BrandIcon name="file/plain" size={24} />
             </div>
             <div className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
               {activeTarget.name}
@@ -777,7 +772,7 @@ export default function PreviewPanel({
               {t("preview.binary")}
             </p>
             <Button variant="primary" size="sm" className="mt-4" onClick={() => void handleDownload()}>
-              <IconDownload size={14} />
+              <BrandIcon name="action/download" size={14} />
               <span>{t("present.download")}</span>
             </Button>
           </div>

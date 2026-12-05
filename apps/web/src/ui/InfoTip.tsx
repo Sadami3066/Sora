@@ -1,4 +1,4 @@
-import { IconHelpCircle } from "@tabler/icons-react";
+import { BrandIcon } from "../features/shared/BrandAssets";
 import { Popover } from "./Popover";
 
 export function InfoTip({
@@ -23,7 +23,7 @@ export function InfoTip({
           className="inline-flex min-h-5 min-w-5 items-center justify-center rounded-md align-middle transition-colors hover:bg-[var(--pi-hover)] hover:text-[var(--pi-ink)]"
           style={{ color: "var(--pi-ink-tertiary)" }}
         >
-          <IconHelpCircle size={13.5} stroke={1.7} />
+          <BrandIcon name="status/info" size={13.5} />
         </button>
       }
     >

@@ -1,11 +1,5 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import {
-  IconBrandApple,
-  IconBrandWindows,
-  IconDeviceDesktop,
-  IconDeviceMobile,
-} from "@tabler/icons-react";
-import {
   defaultBotAvatarPresetId,
   detectBotAvatarPresetId,
   getBotPresetUrl,
@@ -46,23 +40,26 @@ export function DevicePlatformIcon({
   style?: CSSProperties;
 }) {
   const kind = resolveDeviceOsKind(platform, capabilities);
-  if (kind === "macos") {
-    return <IconBrandApple size={size} stroke={1.75} className={`shrink-0 ${className}`} style={style} />;
-  }
-  if (kind === "windows") {
-    return <IconBrandWindows size={size} stroke={1.75} className={`shrink-0 ${className}`} style={style} />;
-  }
-  if (kind === "android" || kind === "ios") {
-    return <IconDeviceMobile size={size} stroke={1.75} className={`shrink-0 ${className}`} style={style} />;
-  }
-  return <IconDeviceDesktop size={size} stroke={1.75} className={`shrink-0 ${className}`} style={style} />;
+  const name =
+    kind === "macos"
+      ? "device/apple"
+      : kind === "windows"
+        ? "device/windows"
+        : kind === "android" || kind === "ios"
+          ? "device/mobile"
+          : "system/desktop";
+  return <BrandIcon name={name} size={size} className={className} style={style} />;
 }
 
 const SVG_ICONS = new Set([
   "action/eye",
   "action/pen",
   "action/quote",
+  "action/rewind",
   "action/select_all",
+  "device/apple",
+  "device/mobile",
+  "device/windows",
   "navigation/arrow_up",
   "navigation/chevron_down",
   "navigation/chevron_right",

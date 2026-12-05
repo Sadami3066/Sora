@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo } from "react";
-import { IconKeyboard, IconPlugConnected, IconTopologyStar3, IconUserCircle, IconWorld } from "@tabler/icons-react";
+import { IconKeyboard, IconTopologyStar3, IconUserCircle } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -166,7 +166,7 @@ export function ManagementWorkspace({
         group: "capabilities",
         label: t("settings.navMcp"),
         desc: t("management.mcpDesc"),
-        icon: <IconPlugConnected size={15} stroke={1.65} />,
+        icon: <BrandIcon name="ai/connectors" size={15} />,
       },
       {
         id: "providers",
@@ -204,7 +204,7 @@ export function ManagementWorkspace({
         group: "preferences",
         label: t("settings.navBrowser"),
         desc: t("settings.browserDesc"),
-        icon: <IconWorld size={15.5} stroke={1.65} />,
+        icon: <BrandIcon name="system/language" size={15.5} />,
       });
     }
 

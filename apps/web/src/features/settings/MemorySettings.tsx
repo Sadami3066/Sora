@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { IconLink, IconPin, IconSparkles } from "@tabler/icons-react";
+import { IconLink } from "@tabler/icons-react";
 import {
   formatEntityKind,
   formatEventKind,
@@ -184,7 +184,7 @@ export function MemorySettings() {
                 if (client) void runAction(() => client.consolidateMemory());
               }}
             >
-              <IconSparkles size={13.5} />
+              <BrandIcon name="ai/agent" size={13.5} />
               <span>
                 {snapshot?.consolidating ? t("memory.consolidating") : t("memory.consolidate")}
               </span>
@@ -374,11 +374,13 @@ export function MemorySettings() {
                           ]}
                         />
                         {block.pinned && (
-                          <IconPin
-                            size={12.5}
-                            aria-label={t("nav.pin")}
-                            style={{ color: "var(--pi-accent)" }}
-                          />
+                          <span aria-label={t("nav.pin")} className="inline-flex">
+                            <BrandIcon
+                              name="action/pin"
+                              size={12.5}
+                              style={{ color: "var(--pi-accent)" }}
+                            />
+                          </span>
                         )}
                       </div>
                       {block.purpose && (
@@ -399,7 +401,8 @@ export function MemorySettings() {
                           }
                         }}
                       >
-                        <IconPin
+                        <BrandIcon
+                          name="action/pin"
                           size={14}
                           style={{ color: block.pinned ? "var(--pi-accent)" : undefined }}
                         />
@@ -566,11 +569,13 @@ export function MemorySettings() {
                         </span>
                       )}
                       {ev.pinned && (
-                        <IconPin
-                          size={12}
-                          aria-label={t("nav.pin")}
-                          style={{ color: "var(--pi-accent)" }}
-                        />
+                        <span aria-label={t("nav.pin")} className="inline-flex">
+                          <BrandIcon
+                            name="action/pin"
+                            size={12}
+                            style={{ color: "var(--pi-accent)" }}
+                          />
+                        </span>
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
@@ -585,7 +590,8 @@ export function MemorySettings() {
                           }
                         }}
                       >
-                        <IconPin
+                        <BrandIcon
+                          name="action/pin"
                           size={13.5}
                           style={{ color: ev.pinned ? "var(--pi-accent)" : undefined }}
                         />

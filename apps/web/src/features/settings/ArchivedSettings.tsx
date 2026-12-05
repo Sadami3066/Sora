@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { IconArrowLeft } from "@tabler/icons-react";
 import { formatClockTime, mapHostMessageToTurn } from "../../api/mappers";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
@@ -8,7 +7,7 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, Card, Select } from "../../ui";
 import { TurnItem } from "../chat/TurnItem";
-import { BotAvatar, PiMascot } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon, PiMascot } from "../shared/BrandAssets";
 
 export function ArchivedSettings({
   onOpenBot,
@@ -59,7 +58,7 @@ export function ArchivedSettings({
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <Button variant="secondary" size="sm" onClick={closeArchive}>
-            <IconArrowLeft size={14} stroke={1.8} />
+            <BrandIcon name="navigation/back" size={14} />
             <span>{t("common.back")}</span>
           </Button>
           {selectedBot && (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconCheck, IconKey, IconPlus } from "@tabler/icons-react";
+import { IconKey } from "@tabler/icons-react";
 import type { HostOAuthStatusDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { openExternalUrl } from "../../platform/bridge";
@@ -232,7 +232,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
                   className="flex items-center gap-2 rounded-[10px] px-3.5 py-2.5 text-[13px]"
                   style={{ background: "var(--pi-wash)", color: "var(--pi-success)" }}
                 >
-                  <IconCheck size={15} />
+                  <BrandIcon name="status/confirm" size={15} />
                   <span>{t("onboarding.wsPickedPrefix", { name: pickedBotName })}</span>
                 </div>
               )}
@@ -256,7 +256,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
                     disabled={creatingBot || !newBotName.trim()}
                     onClick={() => void handleCreateFirstBot()}
                   >
-                    <IconPlus size={15} />
+                    <BrandIcon name="action/add" size={15} />
                     <span>{t("bot.create")}</span>
                   </Button>
                 </div>

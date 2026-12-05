@@ -1,11 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  IconArrowLeft,
-  IconFileText,
-  IconRefresh,
-  IconSparkles,
-  IconUser,
-} from "@tabler/icons-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { IconUser } from "@tabler/icons-react";
 import type { HostBotDto, HostBotPolicyDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
@@ -21,6 +15,7 @@ import {
   Switch,
   Textarea,
 } from "../../ui";
+import { BrandIcon } from "../shared/BrandAssets";
 import { BotAvatarPicker } from "./BotAvatarPicker";
 import { BotCapabilitiesPanel } from "./BotCapabilitiesPanel";
 
@@ -106,11 +101,23 @@ export function BotSettingsView({
   const navItems: Array<{
     id: BotSettingsSection;
     label: string;
-    icon: typeof IconUser;
+    icon: ReactNode;
   }> = [
-    { id: "identity", label: t("bot.navIdentity"), icon: IconUser },
-    { id: "instructions", label: t("bot.navInstructions"), icon: IconFileText },
-    { id: "capabilities", label: t("bot.navCapabilities"), icon: IconSparkles },
+    {
+      id: "identity",
+      label: t("bot.navIdentity"),
+      icon: <IconUser size={15} stroke={1.65} className="shrink-0 opacity-80" />,
+    },
+    {
+      id: "instructions",
+      label: t("bot.navInstructions"),
+      icon: <BrandIcon name="file/plain" size={15} className="shrink-0 opacity-80" />,
+    },
+    {
+      id: "capabilities",
+      label: t("bot.navCapabilities"),
+      icon: <BrandIcon name="ai/agent" size={15} className="shrink-0 opacity-80" />,
+    },
   ];
 
   const handleSave = async () => {
@@ -167,7 +174,7 @@ export function BotSettingsView({
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <Button type="button" variant="ghost" size="sm" onClick={onBack}>
-            <IconArrowLeft size={15} stroke={1.8} />
+            <BrandIcon name="navigation/back" size={15} />
             <span>{t("common.back")}</span>
           </Button>
           <h1 className="truncate text-[13.5px] font-semibold" style={{ color: "var(--pi-ink)" }}>
@@ -183,7 +190,7 @@ export function BotSettingsView({
             disabled={busy}
             onClick={() => setConfirmReset(true)}
           >
-            <IconRefresh size={14} stroke={1.8} />
+            <BrandIcon name="action/retry" size={14} />
             <span>{t("bot.resetSession")}</span>
           </Button>
           {!bot.isHome &&
@@ -216,7 +223,6 @@ export function BotSettingsView({
           style={{ background: "var(--pi-chrome)" }}
         >
           {navItems.map((item) => {
-            const Icon = item.icon;
             const active = section === item.id;
             return (
               <button
@@ -229,7 +235,7 @@ export function BotSettingsView({
                   color: active ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
                 }}
               >
-                <Icon size={15} stroke={1.65} className="shrink-0 opacity-80" />
+                {item.icon}
                 <span className="truncate">{item.label}</span>
               </button>
             );

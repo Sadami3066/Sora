@@ -1,10 +1,6 @@
 import { Component, lazy, Suspense, type ReactNode, useEffect, useMemo, useState } from "react";
-import {
-  IconFolder,
-  IconTerminal2,
-  IconWorld,
-} from "@tabler/icons-react";
 import { OnboardingFlow } from "./features/onboarding/OnboardingFlow";
+import { BrandIcon } from "./features/shared/BrandAssets";
 import { AppShell } from "./features/shell/AppShell";
 import { ConnectionScreen } from "./features/shell/ConnectionScreen";
 import { I18nContext, translate } from "./i18n";
@@ -15,6 +11,16 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { Button, TooltipProvider } from "./ui";
 import { registerWorkbenchPanel } from "./workbench/registry";
 
+const FilesTabIcon = ({ size = 15 }: { size?: number }) => (
+  <BrandIcon name="file/folder_closed" size={size} />
+);
+const TerminalTabIcon = ({ size = 15 }: { size?: number }) => (
+  <BrandIcon name="system/terminal" size={size} />
+);
+const BrowserTabIcon = ({ size = 15 }: { size?: number }) => (
+  <BrandIcon name="system/language" size={size} />
+);
+
 const DevDesignBar = import.meta.env.DEV
   ? lazy(() => import("./mock/DevDesignBar"))
   : null;
@@ -22,7 +28,7 @@ const DevDesignBar = import.meta.env.DEV
 registerWorkbenchPanel({
   id: "files",
   labelKey: "wb.filesTitle",
-  icon: IconFolder,
+  icon: FilesTabIcon,
   order: 10,
   Component: lazy(() => import("./workbench/FilesWorkspacePanel")),
 });
@@ -30,7 +36,7 @@ registerWorkbenchPanel({
 registerWorkbenchPanel({
   id: "terminal",
   labelKey: "wb.terminalTitle",
-  icon: IconTerminal2,
+  icon: TerminalTabIcon,
   order: 30,
   Component: lazy(() => import("./workbench/TerminalPanel")),
 });
@@ -38,7 +44,7 @@ registerWorkbenchPanel({
 registerWorkbenchPanel({
   id: "browser",
   labelKey: "wb.browserTitle",
-  icon: IconWorld,
+  icon: BrowserTabIcon,
   order: 40,
   requiresElectron: true,
   Component: lazy(() => import("./workbench/BrowserPanel")),

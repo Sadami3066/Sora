@@ -1,5 +1,4 @@
 import { memo, type MutableRefObject, useEffect, useMemo, useRef, useState } from "react";
-import { IconMessage } from "@tabler/icons-react";
 import { classifyAttachmentKind, formatAttachmentSize } from "../../api/mappers";
 import type {
   BrowserElementComment,
@@ -611,7 +610,7 @@ export const Composer = memo(function Composer({
                         color: "var(--pi-accent)",
                       }}
                     >
-                      <IconMessage size={13.5} stroke={1.8} />
+                      <BrandIcon name="chat/unread" size={13.5} />
                       <span>
                         {t("browser.elementCommentsCount", { count: elementComments.length })}
                       </span>

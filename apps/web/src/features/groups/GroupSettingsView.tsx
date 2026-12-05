@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { IconX } from "@tabler/icons-react";
 import type { GroupWorkingDirDto, HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
@@ -234,7 +233,7 @@ export function GroupSettingsView({
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--pi-hover)]"
                     style={{ color: "var(--pi-ink-tertiary)" }}
                   >
-                    <IconX size={13} stroke={1.8} />
+                    <BrandIcon name="navigation/close" size={13} />
                   </button>
                 </>
               ) : (

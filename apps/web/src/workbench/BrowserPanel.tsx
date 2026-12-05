@@ -1,30 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  IconArrowLeft,
   IconArrowRight,
-  IconCamera,
-  IconChevronDown,
-  IconChevronUp,
-  IconDots,
-  IconDownload,
-  IconExternalLink,
   IconFocus2,
-  IconFolder,
-  IconHistory,
   IconHome,
   IconMessageForward,
   IconMinus,
-  IconPlus,
   IconPrinter,
-  IconRefresh,
-  IconSearch,
-  IconSettings,
-  IconTrash,
-  IconWorld,
-  IconX,
 } from "@tabler/icons-react";
 import { formatAttachmentSize } from "../api/mappers";
-import { PiMascot } from "../features/shared/BrandAssets";
+import { BrandIcon, PiMascot } from "../features/shared/BrandAssets";
 import { useI18n } from "../i18n";
 import {
   type BrowserControlState,
@@ -467,7 +451,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
           disabled={!tabState.canGoBack}
           onClick={() => void browserBack(myTabId).then(syncFromNavSnapshot)}
         >
-          <IconArrowLeft size={14.5} stroke={1.7} />
+          <BrandIcon name="navigation/back" size={14.5} />
         </IconButton>
 
         <IconButton
@@ -490,9 +474,9 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
           }
         >
           {tabState.loading ? (
-            <IconX size={14.5} stroke={1.7} />
+            <BrandIcon name="navigation/close" size={14.5} />
           ) : (
-            <IconRefresh size={14.5} stroke={1.7} />
+            <BrandIcon name="action/retry" size={14.5} />
           )}
         </IconButton>
 
@@ -549,7 +533,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
           className="w-[244px] p-1.5"
           trigger={
             <IconButton size="sm" label={t("browser.moreMenu")} active={menuOpen}>
-              <IconDots size={15} stroke={1.75} />
+              <BrandIcon name="navigation/more" size={15} />
             </IconButton>
           }
         >
@@ -564,7 +548,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-40"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconSearch size={14} stroke={1.7} />
+              <BrandIcon name="action/search" size={14} />
               <span>{t("browser.findInPage")}</span>
             </button>
 
@@ -611,7 +595,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                   className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--pi-hover)] disabled:opacity-40"
                   style={{ color: "var(--pi-ink)" }}
                 >
-                  <IconPlus size={12.5} />
+                  <BrandIcon name="action/add" size={12.5} />
                 </button>
               </div>
             </div>
@@ -623,7 +607,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-40"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconCamera size={14} stroke={1.7} />
+              <BrandIcon name="file/camera" size={14} />
               <span>{t("browser.captureViewport")}</span>
             </button>
 
@@ -651,7 +635,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconDownload size={14} stroke={1.7} />
+              <BrandIcon name="action/download" size={14} />
               <span className="flex-1">{t("browser.downloads")}</span>
               {downloads.length > 0 && (
                 <span className="text-[11px] tabular-nums" style={{ color: "var(--pi-ink-tertiary)" }}>
@@ -669,7 +653,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconHistory size={14} stroke={1.7} />
+              <BrandIcon name="action/archive" size={14} />
               <span>{t("browser.history")}</span>
             </button>
 
@@ -683,7 +667,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-40"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconExternalLink size={14} stroke={1.7} />
+              <BrandIcon name="navigation/external_link" size={14} />
               <span>{t("browser.openExternal")}</span>
             </button>
 
@@ -698,7 +682,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-ink)" }}
             >
-              <IconSettings size={14} stroke={1.7} />
+              <BrandIcon name="system/settings" size={14} />
               <span>{t("browser.openSettings")}</span>
             </button>
           </div>
@@ -802,7 +786,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               void browserFindInPage(findQuery, { forward: false, findNext: true, tabId: myTabId })
             }
           >
-            <IconChevronUp size={13.5} />
+            <BrandIcon name="navigation/chevron_down" size={13.5} className="rotate-180" />
           </IconButton>
           <IconButton
             size="sm"
@@ -812,10 +796,10 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               void browserFindInPage(findQuery, { forward: true, findNext: true, tabId: myTabId })
             }
           >
-            <IconChevronDown size={13.5} />
+            <BrandIcon name="navigation/chevron_down" size={13.5} />
           </IconButton>
           <IconButton size="sm" label={t("common.close")} onClick={closeFind}>
-            <IconX size={13.5} />
+            <BrandIcon name="navigation/close" size={13.5} />
           </IconButton>
         </div>
       )}
@@ -842,7 +826,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                 </Button>
               )}
               <IconButton size="sm" label={t("common.close")} onClick={() => setDrawer("none")}>
-                <IconX size={13.5} />
+                <BrandIcon name="navigation/close" size={13.5} />
               </IconButton>
             </div>
           </div>
@@ -876,7 +860,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                       label={t("nav.revealFolder")}
                       onClick={() => void browserOpenDownload(dl.savePath)}
                     >
-                      <IconFolder size={13.5} />
+                      <BrandIcon name="file/folder_closed" size={13.5} />
                     </IconButton>
                   )}
                 </div>
@@ -908,7 +892,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                 </Button>
               )}
               <IconButton size="sm" label={t("common.close")} onClick={() => setDrawer("none")}>
-                <IconX size={13.5} />
+                <BrandIcon name="navigation/close" size={13.5} />
               </IconButton>
             </div>
           </div>
@@ -949,7 +933,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                       void browserDeleteHistoryItem(item.id).then(setHistoryItems);
                     }}
                   >
-                    <IconTrash size={12.5} />
+                    <BrandIcon name="action/delete" size={12.5} />
                   </IconButton>
                 </div>
               ))}
@@ -977,7 +961,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
             className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
             style={{ color: "var(--pi-ink-tertiary)" }}
           >
-            <IconWorld size={20} stroke={1.5} className="opacity-60" />
+            <BrandIcon name="system/language" size={20} className="opacity-60" />
             <span className="max-w-full truncate text-[12.5px] font-medium">
               {tabDisplayLabel(tabState.title, tabState.url, tabState.url)}
             </span>
@@ -1003,7 +987,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
                   size="sm"
                   onClick={() => void navigateTo(bm.url)}
                 >
-                  <IconWorld size={13.5} />
+                  <BrandIcon name="system/language" size={13.5} />
                   <span>{bm.label}</span>
                 </Button>
               ))}

@@ -1,11 +1,5 @@
 import { Suspense, useEffect, useRef, useState } from "react";
-import {
-  IconLayoutGrid,
-  IconLayoutSidebarRightCollapse,
-  IconPlus,
-  IconSearch,
-  IconX,
-} from "@tabler/icons-react";
+import { IconLayoutSidebarRightCollapse } from "@tabler/icons-react";
 import { useI18n } from "../i18n";
 import { browserHide, subscribeBrowserOpenTabRequest } from "../platform/bridge";
 import { useBotStore } from "../stores/botStore";
@@ -25,6 +19,7 @@ const TAB_BRAND_ICONS: Record<string, string> = {
   files: "file/folder_closed",
   diff: "system/git_branch",
   terminal: "system/terminal",
+  browser: "system/language",
 };
 
 function NewTabLauncher({
@@ -63,9 +58,9 @@ function NewTabLauncher({
       <div className="w-full max-w-[380px] space-y-6">
         {isElectron && (
           <form onSubmit={handleSubmit} className="relative">
-            <IconSearch
+            <BrandIcon
+              name="action/search"
               size={15}
-              stroke={1.7}
               className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
               style={{ color: "var(--pi-ink-tertiary)" }}
             />
@@ -357,7 +352,7 @@ export function WorkbenchDock({
                     className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap"
                   >
                     {isNewTab ? (
-                      <IconLayoutGrid size={13} stroke={1.7} className="shrink-0 opacity-75" />
+                      <BrandIcon name="ai/mini_apps" size={13} className="shrink-0 opacity-75" />
                     ) : brandIcon ? (
                       <BrandIcon name={brandIcon} size={13.5} className="shrink-0" />
                     ) : (
@@ -377,7 +372,7 @@ export function WorkbenchDock({
                         active ? "opacity-65 hover:opacity-100" : "pi-hover-reveal"
                       }`}
                     >
-                      <IconX size={11} stroke={1.8} />
+                      <BrandIcon name="navigation/close" size={11} />
                     </button>
                   )}
                 </div>
@@ -390,7 +385,7 @@ export function WorkbenchDock({
               className="shrink-0"
               onClick={() => addTab("new-tab")}
             >
-              <IconPlus size={14} stroke={1.8} />
+              <BrandIcon name="action/add" size={14} />
             </IconButton>
           </div>
 

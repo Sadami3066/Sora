@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconClock } from "@tabler/icons-react";
 import { formatRelativeTime } from "../../api/mappers";
 import type { HostSaveTimerRequest, HostTimerDto } from "../../api/types";
 import { useI18n } from "../../i18n";
@@ -485,7 +484,7 @@ export function AutomationsSettings({
         </div>
       ) : timers.length === 0 ? (
         <EmptyState
-          icon={<IconClock size={20} stroke={1.65} />}
+          icon={<BrandIcon name="system/timer" size={20} />}
           title={t("auto.emptyTimers")}
           description={t("auto.superEmptyDesc")}
           action={

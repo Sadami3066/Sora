@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
-import { IconArrowLeft } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, Input, NoticeBar, Select, type SelectOption, Switch } from "../../ui";
-import { DevicePlatformIcon } from "../shared/BrandAssets";
+import { BrandIcon, DevicePlatformIcon } from "../shared/BrandAssets";
 import { BotAvatarPicker } from "./BotAvatarPicker";
 
 const LOCAL_DEVICE_SENTINEL = "__local__";
@@ -131,7 +130,7 @@ export function BotCreateView({
       <header className="pi-workspace-header flex h-[48px] shrink-0 items-center justify-between gap-3 px-5">
         <div className="flex items-center gap-2.5">
           <Button type="button" variant="ghost" size="sm" onClick={onBack}>
-            <IconArrowLeft size={15} stroke={1.8} />
+            <BrandIcon name="navigation/back" size={15} />
             <span>{t("common.back")}</span>
           </Button>
           <h1 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>

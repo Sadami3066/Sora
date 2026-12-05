@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconFolderPlus, IconGitBranch, IconMessageForward, IconUpload } from "@tabler/icons-react";
+import { IconFolderPlus, IconMessageForward, IconUpload } from "@tabler/icons-react";
 import { classifyAttachmentKind, formatAttachmentSize } from "../api/mappers";
 import { HostApiError } from "../api/hostClient";
 import type { HostGitStatusResponse, HostWorkspaceFileEntryDto } from "../api/types";
@@ -334,7 +334,7 @@ export default function FilesPanel({
                 fontFamily: "var(--pi-font-mono)",
               }}
             >
-              <IconGitBranch size={11.5} stroke={1.8} />
+              <BrandIcon name="system/git_branch" size={11.5} />
               <span>{gitStatus.branch || "HEAD"}</span>
               {gitStatus.files.length > 0 && (
                 <span style={{ color: "var(--pi-accent)" }}>({gitStatus.files.length})</span>

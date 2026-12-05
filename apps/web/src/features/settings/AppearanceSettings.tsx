@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { IconCheck } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { BOT_AVATAR_PRESETS, getBotPresetUrl } from "../../lib/botAvatarPresets";
 import {
@@ -13,6 +12,7 @@ import {
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, Select, Slider } from "../../ui";
+import { BrandIcon } from "../shared/BrandAssets";
 
 const ACCENT_SWATCHES = [
   "#2563EB",
@@ -259,7 +259,7 @@ function ThemePresetCard({
             className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
             style={{ background: "var(--pi-accent)", color: "var(--pi-on-accent)" }}
           >
-            <IconCheck size={10.5} stroke={2.5} />
+            <BrandIcon name="status/confirm" size={10.5} />
           </span>
         )}
       </div>

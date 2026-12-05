@@ -2,11 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   IconAlertTriangle,
   IconBrowser,
-  IconFolder,
-  IconPlus,
-  IconRefresh,
-  IconTrash,
-  IconWorld,
 } from "@tabler/icons-react";
 import { formatAttachmentSize } from "../../api/mappers";
 import { useI18n } from "../../i18n";
@@ -39,6 +34,7 @@ import {
   useSettingsStore,
 } from "../../stores/settingsStore";
 import { Button, ConfirmDialog, IconButton, Input, Select, Switch } from "../../ui";
+import { BrandIcon } from "../shared/BrandAssets";
 
 const FALLBACK_PREFS: BrowserPreferences = {
   browserUseEnabled: true,
@@ -469,7 +465,7 @@ export function BrowserSettings() {
                         label={t("common.delete")}
                         onClick={() => void browserDeleteHistoryItem(item.id).then(setHistoryItems)}
                       >
-                        <IconTrash size={13} />
+                        <BrandIcon name="action/delete" size={13} />
                       </IconButton>
                     </div>
                   ))
@@ -539,7 +535,7 @@ export function BrowserSettings() {
                     disabled={loading || busy}
                     onClick={() => void refresh()}
                   >
-                    <IconRefresh size={14} stroke={1.7} />
+                    <BrandIcon name="action/retry" size={14} />
                   </IconButton>
                 </div>
                 <div
@@ -557,7 +553,7 @@ export function BrowserSettings() {
                         className="flex items-center justify-between gap-3 rounded-[8px] px-3 py-2"
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          <IconWorld size={14} stroke={1.65} className="shrink-0" style={{ color: "var(--pi-ink-tertiary)" }} />
+                          <BrandIcon name="system/language" size={14} style={{ color: "var(--pi-ink-tertiary)" }} />
                           <span className="truncate text-[13px] font-medium" style={{ color: "var(--pi-ink)" }}>
                             {site.domain}
                           </span>
@@ -579,7 +575,7 @@ export function BrowserSettings() {
                               .finally(() => setBusy(false));
                           }}
                         >
-                          <IconTrash size={13} stroke={1.7} />
+                          <BrandIcon name="action/delete" size={13} />
                           <span>{t("settings.browserClearSite")}</span>
                         </Button>
                       </div>
@@ -704,7 +700,7 @@ export function BrowserSettings() {
                           label={t("nav.revealFolder")}
                           onClick={() => void browserOpenDownload(dl.savePath)}
                         >
-                          <IconFolder size={13.5} />
+                          <BrandIcon name="file/folder_closed" size={13.5} />
                         </IconButton>
                       )}
                     </div>
@@ -765,7 +761,7 @@ export function BrowserSettings() {
               className="h-8.5 flex-1 text-[12.5px]"
             />
             <Button type="submit" variant="secondary" size="sm" disabled={!newRuleOrigin.trim()}>
-              <IconPlus size={13.5} />
+              <BrandIcon name="action/add" size={13.5} />
               <span>{t("settings.browserAddSite")}</span>
             </Button>
           </form>
@@ -837,7 +833,7 @@ export function BrowserSettings() {
                   label={t("common.delete")}
                   onClick={() => handleRemoveSiteRule(rule.origin)}
                 >
-                  <IconTrash size={13} />
+                  <BrandIcon name="action/delete" size={13} />
                 </IconButton>
               </div>
             ))}

@@ -1,11 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  IconArrowUp,
-  IconLayoutSidebarRight,
-  IconPaperclip,
-  IconRefresh,
-  IconX,
-} from "@tabler/icons-react";
+import { IconLayoutSidebarRight } from "@tabler/icons-react";
 import type {
   GroupMessageDto,
   GroupMessageImageDto,
@@ -226,7 +220,7 @@ function GroupReplyBlock({
               className="ml-1 inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-accent)" }}
             >
-              <IconRefresh size={11.5} stroke={1.8} />
+              <BrandIcon name="action/retry" size={11.5} />
               <span>{t("group.retry")}</span>
             </button>
           )}
@@ -762,7 +756,7 @@ export function GroupWorkspace({
                       className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full"
                       style={{ background: "var(--pi-ink)", color: "var(--pi-canvas)" }}
                     >
-                      <IconX size={10} />
+                      <BrandIcon name="navigation/close" size={10} />
                     </button>
                   </div>
                 ))}
@@ -786,7 +780,7 @@ export function GroupWorkspace({
                 label={t("chat.attach")}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <IconPaperclip size={16} stroke={1.7} />
+                <BrandIcon name="file/attachment" size={16} />
               </IconButton>
 
               <textarea
@@ -841,7 +835,7 @@ export function GroupWorkspace({
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40"
                 style={{ background: "var(--pi-accent)", color: "#FAFAFC" }}
               >
-                <IconArrowUp size={16} stroke={2} />
+                <BrandIcon name="navigation/arrow_up" size={16} />
               </button>
             </div>
           </div>

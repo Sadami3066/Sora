@@ -1,19 +1,9 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import {
-  IconAlertTriangle,
-  IconBrain,
-  IconCheck,
-  IconChevronDown,
-  IconPlugConnected,
-  IconPuzzle,
-  IconSearch,
-  IconSparkles,
-  IconTool,
-  IconX,
-} from "@tabler/icons-react";
+import { IconAlertTriangle } from "@tabler/icons-react";
 import type { HostBotDto, HostBotPolicyDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { Button, Input, NoticeBar, Switch } from "../../ui";
+import { BrandIcon } from "../shared/BrandAssets";
 import {
   convertSelectionForMode,
   resolveEnabledCapabilities,
@@ -304,9 +294,9 @@ export function BotCapabilitiesPanel({
         }}
       >
         <div className="flex items-center gap-2">
-          <IconBrain
+          <BrandIcon
+            name="ai/memory"
             size={16}
-            stroke={1.7}
             style={{ color: "var(--pi-ink-secondary)" }}
           />
           <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
@@ -356,7 +346,7 @@ export function BotCapabilitiesPanel({
                   }}
                   aria-hidden="true"
                 >
-                  <IconCheck size={11} stroke={2.4} />
+                  <BrandIcon name="status/confirm" size={11} />
                 </span>
               </button>
             );
@@ -394,9 +384,9 @@ export function BotCapabilitiesPanel({
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <IconSparkles
+            <BrandIcon
+              name="ai/agent"
               size={16}
-              stroke={1.7}
               style={{ color: "var(--pi-ink-secondary)" }}
             />
             <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
@@ -469,12 +459,12 @@ export function BotCapabilitiesPanel({
                       : tab === "plugins"
                         ? `${enabledPlugins.size}/${availablePlugins.length}`
                         : `${enabledMcps.size}/${availableMcps.length}`;
-                  const TabIcon =
+                  const tabIconName =
                     tab === "skills"
-                      ? IconSparkles
+                      ? "ai/skills"
                       : tab === "plugins"
-                        ? IconPuzzle
-                        : IconPlugConnected;
+                        ? "ai/plugins"
+                        : "ai/connectors";
                   const label =
                     tab === "skills"
                       ? t("bot.allowedSkills")
@@ -492,7 +482,7 @@ export function BotCapabilitiesPanel({
                         color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
                       }}
                     >
-                      <TabIcon size={13} stroke={1.8} />
+                      <BrandIcon name={tabIconName} size={13} />
                       <span>{label}</span>
                       <span
                         className="text-[11px]"
@@ -529,9 +519,9 @@ export function BotCapabilitiesPanel({
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-[180px] flex-1">
-                <IconSearch
+                <BrandIcon
+                  name="action/search"
                   size={14}
-                  stroke={1.8}
                   className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
                   style={{ color: "var(--pi-ink-tertiary)" }}
                 />
@@ -550,7 +540,7 @@ export function BotCapabilitiesPanel({
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 transition-colors hover:bg-[var(--pi-hover)]"
                     style={{ color: "var(--pi-ink-tertiary)" }}
                   >
-                    <IconX size={13} stroke={1.8} />
+                    <BrandIcon name="navigation/close" size={13} />
                   </button>
                 )}
               </div>
@@ -619,7 +609,7 @@ export function BotCapabilitiesPanel({
                       }}
                       aria-hidden="true"
                     >
-                      <IconCheck size={11} stroke={2.4} />
+                      <BrandIcon name="status/confirm" size={11} />
                     </span>
                   </button>
                 ))}
@@ -659,9 +649,9 @@ export function BotCapabilitiesPanel({
           }}
         >
           <div className="flex items-center gap-2">
-            <IconTool
+            <BrandIcon
+              name="chat/preferences"
               size={16}
-              stroke={1.7}
               style={{ color: "var(--pi-ink-secondary)" }}
             />
             <h3 className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
@@ -764,9 +754,9 @@ export function BotCapabilitiesPanel({
                   style={{ color: "var(--pi-ink-tertiary)" }}
                 >
                   <span>{baseSummary}</span>
-                  <IconChevronDown
+                  <BrandIcon
+                    name="navigation/chevron_down"
                     size={14}
-                    stroke={1.8}
                     className={`transition-transform duration-200 ${baseToolsOpen ? "rotate-180" : ""}`}
                   />
                 </span>

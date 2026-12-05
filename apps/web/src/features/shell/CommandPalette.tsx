@@ -1,6 +1,5 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { IconPlugConnected, IconRefresh, IconWorld } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
@@ -101,7 +100,7 @@ function CommandPaletteBody({
             {
               id: "act-reset-bot",
               label: t("bot.resetSession"),
-              icon: <IconRefresh size={15} stroke={1.7} style={{ color: "var(--pi-ink-secondary)" }} />,
+              icon: <BrandIcon name="action/retry" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
               run: () => {
                 onOpenChange(false);
                 void resetBotSession(client, activeBotId, locale);
@@ -167,7 +166,7 @@ function CommandPaletteBody({
       {
         id: "act-mcp",
         label: t("nav.mcp"),
-        icon: <IconPlugConnected size={15} stroke={1.7} />,
+        icon: <BrandIcon name="ai/connectors" size={15} />,
         run: () => {
           onOpenChange(false);
           onOpenManagement("mcp");
@@ -212,7 +211,7 @@ function CommandPaletteBody({
         id: "act-browser",
         label: t("wb.browserTitle"),
         shortcut: formatShortcut(["mod", "shift", "b"], platform),
-        icon: <IconWorld size={15} stroke={1.75} style={{ color: "var(--pi-ink-secondary)" }} />,
+        icon: <BrandIcon name="system/language" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
         run: () => {
           onOpenChange(false);
           openPanel("browser");
