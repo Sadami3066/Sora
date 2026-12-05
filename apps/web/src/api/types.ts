@@ -494,6 +494,29 @@ export interface GroupMessageImageDto {
   name?: string | null;
 }
 
+export interface GroupAttachmentMetaDto {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  sourceDeviceId: string;
+  sourcePath: string;
+  kind?: string;
+  stagedDevices?: Record<string, string>;
+}
+
+export interface GroupAttachmentProgressEvent {
+  groupId: string;
+  messageId: string;
+  attachmentId: string;
+  targetDeviceId: string;
+  transferred: number;
+  total: number;
+  status: string;
+  error?: string | null;
+}
+
 export interface GroupMessageDto {
   id: string;
   groupId: string;
@@ -501,6 +524,7 @@ export interface GroupMessageDto {
   senderDeviceId: string;
   text: string;
   images: GroupMessageImageDto[];
+  attachments?: GroupAttachmentMetaDto[];
   targetBotRefs: string[];
   isBroadcast: boolean;
   createdAt: number;
@@ -530,6 +554,7 @@ export interface UpdateGroupRequest {
 export interface SendGroupMessageRequest {
   text: string;
   images?: GroupMessageImageDto[];
+  attachments?: GroupAttachmentMetaDto[];
   targetBotRefs?: string[];
   mode?: "queue" | "steer";
 }

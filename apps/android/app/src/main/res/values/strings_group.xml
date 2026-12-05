@@ -54,6 +54,13 @@
     <string name="group_queue_tray_title">排队中（%1$d）</string>
     <string name="group_target_all">将发送给全部 %1$d 位成员</string>
     <string name="group_unsupported_attachment">暂不支持发送文件「%1$s」（群聊支持图片与 256KB 以内文本文件）</string>
+    <string name="group_attachment_too_large">文件「%1$s」超过 50 MB 大小限制</string>
+    <string name="group_attachment_staging">正在同步到设备…</string>
+    <string name="group_attachment_failed">文件传输失败</string>
+    <string name="group_link_direct">本机直连</string>
+    <string name="group_link_relay">经 Relay</string>
+    <string name="group_link_offline">离线</string>
+    <string name="group_file_placeholder">[文件]</string>
     <string name="group_image_placeholder">[图片]</string>
     <string name="group_quote">引用</string>
 </resources>

@@ -54,6 +54,13 @@
     <string name="group_queue_tray_title">Queued (%1$d)</string>
     <string name="group_target_all">Sending to all %1$d members</string>
     <string name="group_unsupported_attachment">Unsupported file \"%1$s\" (groups support images and UTF-8 text files up to 256 KB)</string>
+    <string name="group_attachment_too_large">File \"%1$s\" exceeds the 50 MB limit</string>
+    <string name="group_attachment_staging">Syncing to device…</string>
+    <string name="group_attachment_failed">Transfer failed</string>
+    <string name="group_link_direct">Direct</string>
+    <string name="group_link_relay">Via Relay</string>
+    <string name="group_link_offline">Offline</string>
+    <string name="group_file_placeholder">[File]</string>
     <string name="group_image_placeholder">[Image]</string>
     <string name="group_quote">Quote</string>
 </resources>

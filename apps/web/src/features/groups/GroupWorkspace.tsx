@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconLayoutSidebarRight } from "@tabler/icons-react";
+import { IconFolder } from "@tabler/icons-react";
 import type {
   ComposerAttachment,
+  GroupAttachmentMetaDto,
   GroupMessageDto,
   GroupMessageImageDto,
   GroupReplyDto,
@@ -38,7 +39,18 @@ import {
   type MentionTrigger,
 } from "./mentionUtils";
 
-function GroupCardRenderer({ card, sessionId }: { card: unknown; sessionId?: string }) {
+function GroupCardRenderer({
+  card,
+  sessionId,
+  groupId,
+  botRef,
+}: {
+  card: unknown;
+  sessionId?: string;
+  groupId: string;
+  botRef: string;
+}) {
+  const client = useConnectionStore((s) => s.client);
   const obj = typeof card === "object" && card !== null ? (card as Record<string, unknown>) : null;
   const payload = obj?.payload ?? card;
   const payloadObj =
@@ -50,6 +62,19 @@ function GroupCardRenderer({ card, sessionId }: { card: unknown; sessionId?: str
       <PresentCard
         sessionId={sessionId ?? ""}
         items={payloadObj.items as PresentedItem[]}
+        fetchArtifact={
+          client
+            ? (item, download) =>
+                client.fetchGroupArtifact(
+                  groupId,
+                  botRef,
+                  item.artifactId ?? "_path",
+                  item.path,
+                  item.name,
+                  download,
+                )
+            : undefined
+        }
       />
     );
   }
@@ -329,7 +354,13 @@ function GroupReplyBlock({
             {reply.cards.length > 0 && (
               <div className="mt-1.5 space-y-1.5">
                 {reply.cards.map((card, i) => (
-                  <GroupCardRenderer key={i} card={card} sessionId={reply.sessionId ?? ""} />
+                  <GroupCardRenderer
+                    key={i}
+                    card={card}
+                    sessionId={reply.sessionId ?? ""}
+                    groupId={groupId}
+                    botRef={reply.botRef}
+                  />
                 ))}
               </div>
             )}
@@ -407,8 +438,14 @@ function GroupReplyBlock({
 }
 
 const EMPTY_GROUP_MESSAGES: GroupMessageDto[] = [];
-const MAX_GROUP_INLINE_TEXT_BYTES = 256 * 1024;
+const MAX_GROUP_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const EMPTY_PROVIDERS: import("../../api/types").HostProviderDto[] = [];
+
+function formatGroupFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function GroupWorkspace({
   group,
@@ -424,6 +461,7 @@ export function GroupWorkspace({
   const dark = useSettingsStore((s) => s.dark);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
   const bots = useBotStore((s) => s.bots);
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const toggleWorkbench = useWorkbenchStore((s) => s.toggleWorkbench);
@@ -441,6 +479,7 @@ export function GroupWorkspace({
   const hasMore = useGroupStore((s) => Boolean(s.hasMoreByGroup[group.id]));
   const loading = useGroupStore((s) => Boolean(s.loadingByGroup[group.id]));
   const streamingByGroup = useGroupStore((s) => s.streamingTextByKey);
+  const attachmentProgress = useGroupStore((s) => s.attachmentProgress);
   const loadMessages = useGroupStore((s) => s.loadMessages);
   const loadMoreMessages = useGroupStore((s) => s.loadMoreMessages);
   const sendMessage = useGroupStore((s) => s.sendMessage);
@@ -458,6 +497,11 @@ export function GroupWorkspace({
   const [membersPopoverOpen, setMembersPopoverOpen] = useState(false);
   const [queueTrayOpen, setQueueTrayOpen] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState<{
+    name: string;
+    loaded: number;
+    total: number;
+  } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const attachFilesRef = useRef<((files: FileList | File[]) => void) | null>(null);
@@ -479,6 +523,33 @@ export function GroupWorkspace({
       undefined,
     [bots, hostSettings?.deviceName],
   );
+  const workingDirMeta = useMemo(() => {
+    const wd = group.workingDir;
+    if (!wd) return null;
+    const isDirect =
+      Boolean(localDeviceId && wd.deviceId === localDeviceId) || wd.deviceId === "local";
+    const dev = relayDevices.find((d) => d.deviceId === wd.deviceId);
+    const botOnDev = bots.find((b) => b.deviceId === wd.deviceId);
+    const hostName = isDirect
+      ? localDeviceName || hostSettings?.deviceName || t("group.linkDirect")
+      : dev?.name || botOnDev?.deviceName || "";
+    const online = isDirect ? true : Boolean(dev?.online ?? botOnDev?.online);
+    const linkKind: "direct" | "relay" | "offline" = isDirect
+      ? "direct"
+      : online
+        ? "relay"
+        : "offline";
+    const shortDir = wd.path.replace(/\/+$/, "").split("/").pop() || wd.path;
+    return { wd, hostName, linkKind, shortDir, targetDeviceId: isDirect ? "" : wd.deviceId };
+  }, [
+    bots,
+    group.workingDir,
+    hostSettings?.deviceName,
+    localDeviceId,
+    localDeviceName,
+    relayDevices,
+    t,
+  ]);
 
   const { activeReplyCount, queuedItems } = useMemo(() => {
     let active = 0;
@@ -632,34 +703,36 @@ export function GroupWorkspace({
     const parsed = extractMentionTargets(rawText, mentionOptions, boundMentionRefs);
 
     const imgs: GroupMessageImageDto[] = [];
-    const textBlocks: string[] = [];
+    const stagedAttachments: GroupAttachmentMetaDto[] = [];
     for (const att of atts) {
       if (att.isInlineImage && att.dataBase64) {
         imgs.push({ data: att.dataBase64, mimeType: att.mimeType, name: att.name });
         continue;
       }
-      if (
-        (att.kind === "text" || att.mimeType.startsWith("text/")) &&
-        att.file &&
-        att.size <= MAX_GROUP_INLINE_TEXT_BYTES
-      ) {
-        try {
-          const content = await att.file.text();
-          textBlocks.push(`<attached_file name="${att.name}">\n${content}\n</attached_file>`);
-          continue;
-        } catch {
-          // fall through to unsupported error
-        }
+      if (att.size > MAX_GROUP_ATTACHMENT_BYTES) {
+        setSendError(t("group.attachmentTooLarge", { name: att.name }));
+        return false;
       }
-      setSendError(t("group.unsupportedAttachment", { name: att.name }));
-      return false;
+      if (!att.file) {
+        setSendError(t("group.unsupportedAttachment", { name: att.name }));
+        return false;
+      }
+      try {
+        setUploadingAttachment({ name: att.name, loaded: 0, total: att.size });
+        const staged = await client.stageGroupAttachment(group.id, att.file, (loaded, total) => {
+          setUploadingAttachment({ name: att.name, loaded, total });
+        });
+        stagedAttachments.push(staged);
+      } catch (err) {
+        setUploadingAttachment(null);
+        setSendError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
     }
+    setUploadingAttachment(null);
 
-    const combinedBody = [quotePrefix + parsed.cleanText, ...textBlocks]
-      .filter((s) => s.trim().length > 0)
-      .join("\n\n")
-      .trim();
-    if (!combinedBody && imgs.length === 0) return false;
+    const combinedBody = (quotePrefix + parsed.cleanText).trim();
+    if (!combinedBody && imgs.length === 0 && stagedAttachments.length === 0) return false;
 
     setSendError(null);
     try {
@@ -670,6 +743,7 @@ export function GroupWorkspace({
         parsed.targetBotRefs,
         imgs.slice(0, 6),
         mode,
+        stagedAttachments,
       );
       if (!overrideText) {
         setComposerText(composerKey, "");
@@ -682,6 +756,23 @@ export function GroupWorkspace({
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
       return false;
+    }
+  };
+
+  const handleDownloadAttachment = async (att: GroupAttachmentMetaDto) => {
+    if (!client) return;
+    try {
+      const blob = await client.fetchGroupAttachment(group.id, att.id, true);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = att.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1200);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : t("group.attachmentFailed"));
     }
   };
 
@@ -858,26 +949,45 @@ export function GroupWorkspace({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {group.workingDir && (
-            <IconButton
-              size="sm"
-              label={t("wb.filesTitle")}
-              active={workbenchOpen}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {workingDirMeta && (
+            <button
+              type="button"
+              title={`${workingDirMeta.hostName ? `${workingDirMeta.hostName} · ` : ""}${workingDirMeta.wd.path}`}
               onClick={() => {
                 if (workbenchOpen) {
                   toggleWorkbench();
                   return;
                 }
-                const wd = group.workingDir!;
-                const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? "";
-                const targetDeviceId = wd.deviceId === localDeviceId ? "" : wd.deviceId;
-                setWorkbenchTarget(targetDeviceId, wd.path);
+                setWorkbenchTarget(workingDirMeta.targetDeviceId, workingDirMeta.wd.path);
                 openPanel("files");
               }}
+              className="inline-flex max-w-[230px] items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--pi-hover)]"
+              style={{ color: "var(--pi-ink-secondary)" }}
             >
-              <IconLayoutSidebarRight size={16} stroke={1.7} />
-            </IconButton>
+              <IconFolder size={13.5} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-ink-tertiary)" }} />
+              <span className="truncate font-medium">
+                {workingDirMeta.hostName
+                  ? `${workingDirMeta.hostName} · ${workingDirMeta.shortDir}`
+                  : workingDirMeta.shortDir}
+              </span>
+              <span
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{
+                  background:
+                    workingDirMeta.linkKind === "offline"
+                      ? "var(--pi-ink-tertiary)"
+                      : "var(--pi-accent)",
+                }}
+              />
+              <span className="shrink-0 text-[10.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                {workingDirMeta.linkKind === "direct"
+                  ? t("group.linkDirect")
+                  : workingDirMeta.linkKind === "relay"
+                    ? t("group.linkRelay")
+                    : t("group.linkOffline")}
+              </span>
+            </button>
           )}
           <IconButton size="sm" label={t("group.settings")} onClick={onOpenSettings}>
             <BrandIcon name="system/settings" size={16} />
@@ -949,6 +1059,85 @@ export function GroupWorkspace({
                               className="max-h-36 rounded-[8px] object-cover"
                             />
                           ))}
+                        </div>
+                      )}
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="mt-2 space-y-1.5">
+                          {msg.attachments.map((att) => {
+                            const progressEntries = Object.values(attachmentProgress).filter(
+                              (p) => p.messageId === msg.id && p.attachmentId === att.id,
+                            );
+                            const stagingEntry = progressEntries.find((p) => p.status === "staging");
+                            const errorEntry = progressEntries.find((p) => p.status === "error");
+                            const ratio =
+                              stagingEntry && stagingEntry.total > 0
+                                ? Math.min(
+                                    100,
+                                    Math.round((stagingEntry.transferred / stagingEntry.total) * 100),
+                                  )
+                                : 0;
+                            return (
+                              <div
+                                key={att.id}
+                                className="rounded-[9px] px-2.5 py-1.5"
+                                style={{
+                                  background: "var(--pi-surface)",
+                                  border: "0.5px solid var(--pi-hairline)",
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadAttachment(att)}
+                                  className="flex w-full items-center gap-2 text-left transition-opacity hover:opacity-80"
+                                >
+                                  <BrandIcon name="file/plain" size={14} className="shrink-0" />
+                                  <span
+                                    className="min-w-0 flex-1 truncate text-[12px] font-medium"
+                                    style={{ color: "var(--pi-ink)" }}
+                                  >
+                                    {att.name}
+                                  </span>
+                                  <span
+                                    className="shrink-0 text-[10.5px]"
+                                    style={{ color: "var(--pi-ink-tertiary)" }}
+                                  >
+                                    {formatGroupFileSize(att.size)}
+                                  </span>
+                                  <BrandIcon name="action/download" size={13} className="shrink-0" />
+                                </button>
+                                {stagingEntry && (
+                                  <div className="mt-1 space-y-0.5">
+                                    <div
+                                      className="h-[2px] w-full overflow-hidden rounded-full"
+                                      style={{ background: "var(--pi-hairline)" }}
+                                    >
+                                      <div
+                                        className="h-full transition-[width] duration-150"
+                                        style={{
+                                          width: `${Math.max(8, ratio)}%`,
+                                          background: "var(--pi-accent)",
+                                        }}
+                                      />
+                                    </div>
+                                    <div
+                                      className="text-[10px]"
+                                      style={{ color: "var(--pi-ink-tertiary)" }}
+                                    >
+                                      {t("group.attachmentStaging")}
+                                    </div>
+                                  </div>
+                                )}
+                                {errorEntry && (
+                                  <div
+                                    className="mt-0.5 text-[10.5px]"
+                                    style={{ color: "var(--pi-danger)" }}
+                                  >
+                                    {t("group.attachmentFailed")}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -1154,6 +1343,42 @@ export function GroupWorkspace({
         }
         topSlot={
           <div className="mb-1.5 space-y-1">
+            {uploadingAttachment && (
+              <div
+                className="rounded-[10px] px-3 py-1.5"
+                style={{
+                  background: "var(--pi-wash)",
+                  border: "0.5px solid var(--pi-hairline)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="truncate font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                    {t("group.attachmentUploading", { name: uploadingAttachment.name })}
+                  </span>
+                  <span className="shrink-0 text-[10.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                    {uploadingAttachment.total > 0
+                      ? `${Math.min(100, Math.round((uploadingAttachment.loaded / uploadingAttachment.total) * 100))}%`
+                      : ""}
+                  </span>
+                </div>
+                <div
+                  className="mt-1 h-[2px] w-full overflow-hidden rounded-full"
+                  style={{ background: "var(--pi-hairline)" }}
+                >
+                  <div
+                    className="h-full transition-[width] duration-150"
+                    style={{
+                      width: `${
+                        uploadingAttachment.total > 0
+                          ? Math.max(8, Math.round((uploadingAttachment.loaded / uploadingAttachment.total) * 100))
+                          : 20
+                      }%`,
+                      background: "var(--pi-accent)",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
             {queuedItems.length > 0 && (
               <div
                 className="rounded-[10px] px-3 py-1.5"
@@ -1188,7 +1413,10 @@ export function GroupWorkspace({
                           className="min-w-0 flex-1 truncate"
                           style={{ color: "var(--pi-ink-secondary)" }}
                         >
-                          {msg.text || t("group.imagePlaceholder")}
+                          {msg.text ||
+                            (msg.images.length > 0
+                              ? t("group.imagePlaceholder")
+                              : t("group.filePlaceholder"))}
                         </span>
                         <button
                           type="button"

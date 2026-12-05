@@ -79,6 +79,7 @@ import io.github.sadami3066.sora.data.AttachmentKind
 import io.github.sadami3066.sora.data.AttachmentRef
 import io.github.sadami3066.sora.data.AttachmentStore
 import io.github.sadami3066.sora.data.ImageNormalizer
+import io.github.sadami3066.sora.data.attachmentKind
 import io.github.sadami3066.sora.data.guessMime
 import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.design.DdHairline
@@ -100,7 +101,11 @@ import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.remote.RemoteAgentTransport
 import io.github.sadami3066.sora.remote.RemoteArtifactClient
 import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
+import io.github.sadami3066.sora.remote.RemoteFileResult
+import io.github.sadami3066.sora.runtime.GroupAttachmentMeta
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
+import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupMessageImage
 import io.github.sadami3066.sora.runtime.GroupReply
@@ -139,6 +144,8 @@ import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
 import io.github.sadami3066.sora.ui.superagent.rememberSuperWindowInsets
 import io.github.sadami3066.sora.ui.superagent.shareResolvedAttachment
 import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -153,8 +160,6 @@ internal data class PendingGroupShare(
     val text: String,
 )
 
-private const val MAX_GROUP_INLINE_TEXT_BYTES = 256L * 1024L
-
 @Composable
 internal fun GroupChatScreen(
     group: ProjectGroup?,
@@ -166,6 +171,7 @@ internal fun GroupChatScreen(
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
     attachmentStore: AttachmentStore,
+    remoteFileClient: RemoteFileClient? = null,
     remoteDevices: List<RemoteDeviceSummary> = emptyList(),
     voiceLanguage: AppLanguage = AppLanguage.SYSTEM,
     pendingShare: PendingGroupShare? = null,
@@ -252,6 +258,10 @@ internal fun GroupChatScreen(
     var loadingEarlier by remember(group.id) { mutableStateOf(false) }
     var actionError by remember(group.id) { mutableStateOf<String?>(null) }
     val streamingTextByKey = remember(group.id) { mutableStateMapOf<String, String>() }
+    val attachmentProgressByKey = remember(group.id) {
+        mutableStateMapOf<String, GroupRuntimeEvent.AttachmentTransferProgress>()
+    }
+    var downloadingAttachmentId by remember(group.id) { mutableStateOf<String?>(null) }
 
     fun streamKey(messageId: String, botRef: String, attempt: Int = 1): String =
         "$messageId|$botRef|a$attempt"
@@ -326,6 +336,11 @@ internal fun GroupChatScreen(
                     val key = streamKey(event.messageId, event.botRef, existingReply?.attempt ?: 1)
                     val base = streamingTextByKey[key] ?: existingReply?.text.orEmpty()
                     streamingTextByKey[key] = base + event.delta
+                }
+
+                is GroupRuntimeEvent.AttachmentTransferProgress -> {
+                    if (event.groupId != group.id) return@collect
+                    attachmentProgressByKey["${event.messageId}:${event.attachmentId}:${event.targetDeviceId}"] = event
                 }
 
                 else -> Unit
@@ -477,16 +492,17 @@ internal fun GroupChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val (imgs, inlineTextBlocks, unsupportedName) = withContext(Dispatchers.IO) {
+                val (imgs, localAttachments, errMessage) = withContext(Dispatchers.IO) {
                     val images = mutableListOf<GroupMessageImage>()
-                    val texts = mutableListOf<String>()
-                    var unsupported: String? = null
+                    val stagedAtts = mutableListOf<GroupLocalAttachment>()
+                    var errorText: String? = null
+                    val stagedDir = File(groupAttachmentRoot, "staged").apply { mkdirs() }
                     for (ref in snapshotAttachments) {
                         val file = attachmentStore.file(ref, groupAttachmentRoot)
                         if (ref.kind == AttachmentKind.IMAGE) {
                             val normalized = ImageNormalizer.normalize(file, ref.mime.ifBlank { guessMime(file.name) })
                             if (normalized == null) {
-                                unsupported = ref.name
+                                errorText = context.getString(R.string.group_unsupported_attachment, ref.name)
                                 break
                             }
                             images += GroupMessageImage(
@@ -494,38 +510,50 @@ internal fun GroupChatScreen(
                                 mimeType = normalized.mimeType,
                                 name = ref.name,
                             )
-                        } else if ((ref.kind == AttachmentKind.TEXT || ref.mime.startsWith("text/")) &&
-                            file.isFile &&
-                            file.length() <= MAX_GROUP_INLINE_TEXT_BYTES
-                        ) {
-                            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-                            if (content == null) {
-                                unsupported = ref.name
+                        } else if (file.isFile) {
+                            val sizeBytes = file.length()
+                            if (sizeBytes > RemoteFileClient.MAX_TRANSFER_BYTES) {
+                                errorText = context.getString(R.string.group_attachment_too_large, ref.name)
                                 break
                             }
-                            texts += "<attached_file name=\"${ref.name}\">\n$content\n</attached_file>"
+                            val attId = "gatt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                            val safeName = ref.name.substringAfterLast('/').substringAfterLast('\\')
+                                .replace("..", "_")
+                                .ifBlank { "attachment.bin" }
+                            val durableFile = File(stagedDir, "${attId}_$safeName")
+                            file.inputStream().use { input ->
+                                durableFile.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            val shaHex = groupFileSha256(durableFile)
+                            val mime = ref.mime.ifBlank { guessMime(safeName) }
+                            stagedAtts += GroupLocalAttachment(
+                                id = attId,
+                                name = safeName,
+                                mimeType = mime,
+                                size = sizeBytes,
+                                sha256 = shaHex,
+                                localPath = durableFile.canonicalPath,
+                                kind = if (ref.kind == AttachmentKind.TEXT) "text" else "file",
+                            )
                         } else {
-                            unsupported = ref.name
+                            errorText = context.getString(R.string.group_unsupported_attachment, ref.name)
                             break
                         }
                     }
-                    Triple(images.take(6), texts.toList(), unsupported)
+                    Triple(images.take(6), stagedAtts.toList(), errorText)
                 }
-                if (unsupportedName != null) {
-                    error(context.getString(R.string.group_unsupported_attachment, unsupportedName))
+                if (errMessage != null) {
+                    error(errMessage)
                 }
-                val combinedBody = buildList {
-                    val lead = quotePrefix + trimmed
-                    if (lead.isNotBlank()) add(lead)
-                    addAll(inlineTextBlocks)
-                }.joinToString("\n\n").trim()
-                require(combinedBody.isNotEmpty() || imgs.isNotEmpty())
+                val combinedBody = (quotePrefix + trimmed).trim()
+                require(combinedBody.isNotEmpty() || imgs.isNotEmpty() || localAttachments.isNotEmpty())
                 coord.sendMessage(
                     groupId = group.id,
                     text = combinedBody,
                     images = imgs,
                     targetBotRefs = targets,
                     mode = mode,
+                    attachments = localAttachments,
                 )
             }.onSuccess {
                 inputText = ""
@@ -653,6 +681,69 @@ internal fun GroupChatScreen(
                     contentDescription = stringResource(R.string.group_settings),
                 )
             }
+            group.workingDir?.let { wd ->
+                val isDirect = wd.deviceId == selfDeviceId || wd.deviceId == "local" || wd.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                val hostLabel = if (isDirect) {
+                    localDeviceName.takeIf {
+                        it.isNotBlank() && it != "local" && it != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                    }.orEmpty()
+                } else {
+                    remoteDeviceNames[wd.deviceId]?.takeIf {
+                        it.isNotBlank() && it != wd.deviceId
+                    }.orEmpty()
+                }
+                val remoteOnline = isDirect || (relayState == RelayLiveState.Online && remoteDevices.any { it.deviceId == wd.deviceId && it.online })
+                val shortDir = wd.path.trimEnd('/').substringAfterLast('/').ifEmpty { wd.path }
+                val stripText = if (hostLabel.isNotBlank()) "$hostLabel · $shortDir" else shortDir
+                val linkLabel = when {
+                    isDirect -> stringResource(R.string.group_link_direct)
+                    remoteOnline -> stringResource(R.string.group_link_relay)
+                    else -> stringResource(R.string.group_link_offline)
+                }
+                val dotColor = if (isDirect || remoteOnline) colors.accent else colors.inkTertiary
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            keyboard?.hide()
+                            val opener = onOpenWorkingDir
+                            if (opener != null) {
+                                opener(wd.deviceId, wd.path)
+                            } else {
+                                onOpenSettings(group.id)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DdIcon(
+                        icon = DdIcons.Folder,
+                        size = 13.dp,
+                        tint = colors.inkTertiary,
+                    )
+                    Text(
+                        text = stripText,
+                        style = DdType.micro.copy(fontWeight = FontWeight.Medium),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = linkLabel,
+                        style = DdType.micro,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                    )
+                }
+            }
             DdHairline(color = colors.hairline.copy(alpha = 0.5f))
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -720,6 +811,8 @@ internal fun GroupChatScreen(
                                 message = msg,
                                 workspaceByRef = workspaceByRef,
                                 streamingTextByKey = streamingTextByKey,
+                                attachmentProgressByKey = attachmentProgressByKey,
+                                downloadingAttachmentId = downloadingAttachmentId,
                                 selfDeviceId = selfDeviceId,
                                 localDeviceName = localDeviceName,
                                 remoteDeviceNames = remoteDeviceNames,
@@ -727,6 +820,26 @@ internal fun GroupChatScreen(
                                 remoteTransport = remoteTransport,
                                 remoteArtifactClient = remoteArtifactClient,
                                 attachmentRoot = groupAttachmentRoot,
+                                onOpenAttachment = { att ->
+                                    if (downloadingAttachmentId == att.id) return@GroupFeedMessageItem
+                                    scope.launch {
+                                        actionError = null
+                                        downloadingAttachmentId = att.id
+                                        runCatching {
+                                            resolveGroupAttachmentForPreview(
+                                                att = att,
+                                                groupAttachmentRoot = groupAttachmentRoot,
+                                                selfDeviceId = selfDeviceId,
+                                                remoteFileClient = remoteFileClient,
+                                            )
+                                        }.onSuccess { resolved ->
+                                            previewAttachment = resolved
+                                        }.onFailure { err ->
+                                            actionError = err.message ?: context.getString(R.string.group_attachment_failed)
+                                        }
+                                        downloadingAttachmentId = null
+                                    }
+                                },
                                 onOpenBot = { botRef ->
                                     workspaceByRef[botRef]?.let { onOpenMemberBot(it.id, group.id) }
                                 },
@@ -997,7 +1110,13 @@ internal fun GroupChatScreen(
                                                 maxLines = 1,
                                             )
                                             Text(
-                                                text = qMsg.text.ifBlank { stringResource(R.string.group_image_placeholder) },
+                                                text = qMsg.text.ifBlank {
+                                                    if (qMsg.images.isNotEmpty()) {
+                                                        stringResource(R.string.group_image_placeholder)
+                                                    } else {
+                                                        stringResource(R.string.group_file_placeholder)
+                                                    }
+                                                },
                                                 style = DdType.micro,
                                                 color = colors.inkSecondary,
                                                 maxLines = 1,
@@ -1242,6 +1361,8 @@ private fun GroupFeedMessageItem(
     message: GroupMessage,
     workspaceByRef: Map<String, RuntimeWorkspace>,
     streamingTextByKey: Map<String, String>,
+    attachmentProgressByKey: Map<String, GroupRuntimeEvent.AttachmentTransferProgress>,
+    downloadingAttachmentId: String?,
     selfDeviceId: String,
     localDeviceName: String,
     remoteDeviceNames: Map<String, String>,
@@ -1249,6 +1370,7 @@ private fun GroupFeedMessageItem(
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
     attachmentRoot: File,
+    onOpenAttachment: (GroupAttachmentMeta) -> Unit,
     onOpenBot: (botRef: String) -> Unit,
     onRetry: (botRef: String) -> Unit,
     onStopReply: (botRef: String) -> Unit,
@@ -1321,6 +1443,99 @@ private fun GroupFeedMessageItem(
                                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
                                     contentScale = ContentScale.Crop,
                                 )
+                            }
+                        }
+                    }
+                }
+                if (message.attachments.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        message.attachments.forEach { att ->
+                            val progressPrefix = "${message.id}:${att.id}:"
+                            val entries = attachmentProgressByKey.entries
+                                .filter { it.key.startsWith(progressPrefix) }
+                                .map { it.value }
+                            val staging = entries.firstOrNull { it.status == "staging" }
+                            val failed = entries.firstOrNull { it.status == "error" }
+                            val fraction = if (staging != null && staging.total > 0L) {
+                                (staging.transferred.toFloat() / staging.total.toFloat()).coerceIn(0.08f, 1f)
+                            } else {
+                                0f
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.surface.copy(alpha = 0.8f))
+                                    .border(0.5.dp, colors.hairline, RoundedCornerShape(9.dp))
+                                    .clickable { onOpenAttachment(att) }
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    DdIcon(
+                                        icon = DdIcons.File,
+                                        size = 14.dp,
+                                        tint = colors.inkSecondary,
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            style = DdType.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = formatGroupBytes(att.size),
+                                            style = DdType.micro,
+                                            color = colors.inkTertiary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    if (downloadingAttachmentId == att.id) {
+                                        DdSpinner(size = 13.dp, color = colors.accent)
+                                    } else {
+                                        DdIcon(
+                                            icon = DdIcons.Download,
+                                            size = 14.dp,
+                                            tint = colors.inkTertiary,
+                                        )
+                                    }
+                                }
+                                if (staging != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.hairline),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(fraction)
+                                                .height(2.dp)
+                                                .background(colors.accent),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.group_attachment_staging),
+                                        style = DdType.micro,
+                                        color = colors.inkTertiary,
+                                    )
+                                }
+                                if (failed != null) {
+                                    Text(
+                                        text = stringResource(R.string.group_attachment_failed),
+                                        style = DdType.micro,
+                                        color = Color(0xFFDC2626),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1703,8 +1918,18 @@ private fun mergeGroupMessages(
                     byRef[r.botRef] = r
                 }
             }
+            val prevAttsById = prev.attachments.associateBy { it.id }
+            val mergedAtts = if (inc.attachments.isNotEmpty()) {
+                inc.attachments.map { incAtt ->
+                    val prevAtt = prevAttsById[incAtt.id]
+                    if (prevAtt == null) incAtt else incAtt.copy(stagedDevices = prevAtt.stagedDevices + incAtt.stagedDevices)
+                }
+            } else {
+                prev.attachments
+            }
             byId[inc.id] = inc.copy(
                 seq = if (inc.seq > 0L) inc.seq else prev.seq,
+                attachments = mergedAtts,
                 replies = byRef.values.toList(),
             )
         }
@@ -1776,4 +2001,89 @@ private fun GroupDeliverableCard(
             )
         }
     }
+}
+
+private fun groupFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun formatGroupBytes(bytes: Long): String {
+    if (bytes < 1024L) return "${bytes.coerceAtLeast(0L)} B"
+    if (bytes < 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+    return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+private suspend fun resolveGroupAttachmentForPreview(
+    att: GroupAttachmentMeta,
+    groupAttachmentRoot: File,
+    selfDeviceId: String,
+    remoteFileClient: RemoteFileClient?,
+): Pair<AttachmentRef, File> = withContext(Dispatchers.IO) {
+    val safeName = att.name.substringAfterLast('/').substringAfterLast('\\')
+        .replace("..", "_")
+        .ifBlank { "attachment.bin" }
+    val previewRel = "preview/${att.id}_$safeName"
+    val previewTarget = File(groupAttachmentRoot, previewRel).apply { parentFile?.mkdirs() }
+
+    if (!previewTarget.isFile || previewTarget.length() <= 0L) {
+        val existingLocal = buildList {
+            if (att.sourcePath.isNotBlank() && (att.sourceDeviceId == selfDeviceId || File(att.sourcePath).isFile)) {
+                add(File(att.sourcePath))
+            }
+            att.stagedDevices[selfDeviceId]?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        }.firstOrNull { it.isFile && it.canRead() }
+
+        if (existingLocal != null) {
+            existingLocal.inputStream().buffered().use { input ->
+                previewTarget.outputStream().buffered().use { output -> input.copyTo(output) }
+            }
+        } else {
+            val fileClient = remoteFileClient
+                ?: throw IllegalStateException("Remote file client is unavailable")
+            val cacheDir = File(groupAttachmentRoot, "cache/${att.id}").apply { mkdirs() }
+            val sources = buildList {
+                if (att.sourceDeviceId.isNotBlank() && att.sourcePath.isNotBlank()) {
+                    add(att.sourceDeviceId to att.sourcePath)
+                }
+                for ((devId, path) in att.stagedDevices) {
+                    if (devId != selfDeviceId && path.isNotBlank()) {
+                        add(devId to path)
+                    }
+                }
+            }
+            var pulled: File? = null
+            var lastErr: String? = null
+            for ((devId, remotePath) in sources) {
+                when (val res = fileClient.downloadDeviceToCacheFile(devId, remotePath, cacheDir)) {
+                    is RemoteFileResult.Ok -> {
+                        pulled = res.value
+                        break
+                    }
+                    is RemoteFileResult.Error -> lastErr = res.message
+                }
+            }
+            val src = pulled ?: throw IllegalStateException(lastErr ?: "Attachment file unavailable")
+            src.inputStream().buffered().use { input ->
+                previewTarget.outputStream().buffered().use { output -> input.copyTo(output) }
+            }
+        }
+    }
+    val ref = AttachmentRef(
+        id = att.id,
+        name = safeName,
+        mime = att.mimeType,
+        size = previewTarget.length(),
+        path = previewRel,
+        kind = attachmentKind(att.mimeType, safeName),
+    )
+    ref to previewTarget
 }

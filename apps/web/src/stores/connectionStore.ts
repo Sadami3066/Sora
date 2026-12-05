@@ -359,6 +359,20 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     return;
   }
 
+  if (ev.type === "group_attachment_progress") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(
+          ev.payload,
+        ) as import("../api/types").GroupAttachmentProgressEvent;
+        useGroupStore.getState().applyAttachmentProgress(parsed);
+      } catch {
+        // ignore malformed attachment progress payload
+      }
+    }
+    return;
+  }
+
   if (ev.type === "bots_changed") {
     void botStore.refreshBots(client).then((freshBots) => {
       sessionStore.syncBots(freshBots, locale, client);

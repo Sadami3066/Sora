@@ -688,6 +688,7 @@ export class HostClient {
       "group_message_added",
       "group_reply_updated",
       "group_reply_delta",
+      "group_attachment_progress",
       "sync:model_changed",
       "sync:capabilities_changed",
     ];
@@ -1869,6 +1870,103 @@ export class HostClient {
       method: "POST",
       body: JSON.stringify(req),
     });
+  }
+
+  stageGroupAttachment(
+    groupId: string,
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<import("./types").GroupAttachmentMetaDto> {
+    const query = `name=${encodeURIComponent(file.name)}&mimeType=${encodeURIComponent(file.type || "application/octet-stream")}`;
+    const url = `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/attachments/stream?${query}`;
+    if (typeof XMLHttpRequest !== "undefined") {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url, true);
+        xhr.timeout = 180_000;
+        xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        if (onProgress) {
+          xhr.upload.onprogress = (ev) => {
+            onProgress(ev.loaded, ev.lengthComputable ? ev.total : file.size);
+          };
+        }
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText) as import("./types").GroupAttachmentMetaDto);
+            } catch {
+              reject(new HostApiError(xhr.status, "Invalid attachment response"));
+            }
+          } else {
+            let msg = `HTTP ${xhr.status}`;
+            try {
+              const errJson = JSON.parse(xhr.responseText) as { error?: string };
+              if (errJson.error) msg = errJson.error;
+            } catch {
+              // ignore non-json error body
+            }
+            reject(new HostApiError(xhr.status, msg));
+          }
+        };
+        xhr.onerror = () => reject(new HostApiError(0, "Network error staging attachment"));
+        xhr.ontimeout = () => reject(new HostApiError(408, "Attachment upload timed out"));
+        xhr.send(file);
+      });
+    }
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/attachments/stream?${query}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+      180_000,
+    );
+  }
+
+  groupAttachmentUrl(groupId: string, attachmentId: string, download = false): string {
+    const suffix = download ? "?download=1" : "";
+    return `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/attachments/${encodeURIComponent(attachmentId)}${suffix}`;
+  }
+
+  async fetchGroupAttachment(
+    groupId: string,
+    attachmentId: string,
+    download = false,
+  ): Promise<Blob> {
+    const resp = await fetch(this.groupAttachmentUrl(groupId, attachmentId, download), {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!resp.ok) {
+      throw new HostApiError(resp.status, `HTTP ${resp.status}`);
+    }
+    return resp.blob();
+  }
+
+  async fetchGroupArtifact(
+    groupId: string,
+    botRef: string,
+    artifactId: string,
+    filePath?: string,
+    fileName?: string,
+    download = false,
+  ): Promise<Blob> {
+    const params = new URLSearchParams();
+    if (filePath) params.set("path", filePath);
+    if (fileName) params.set("name", fileName);
+    if (download) params.set("download", "1");
+    const safeId = artifactId || "_path";
+    const resp = await fetch(
+      `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/artifacts/${encodeURIComponent(botRef)}/${encodeURIComponent(safeId)}?${params.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${this.token}` },
+      },
+    );
+    if (!resp.ok) {
+      throw new HostApiError(resp.status, `HTTP ${resp.status}`);
+    }
+    return resp.blob();
   }
 
   stopGroup(

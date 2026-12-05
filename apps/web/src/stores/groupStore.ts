@@ -2,12 +2,22 @@ import { create } from "zustand";
 import { HostClient } from "../api/hostClient";
 import type {
   CreateGroupRequest,
+  GroupAttachmentMetaDto,
+  GroupAttachmentProgressEvent,
   GroupMessageDto,
   GroupMessageImageDto,
   GroupReplyDto,
   ProjectGroupDto,
   UpdateGroupRequest,
 } from "../api/types";
+
+export function attachmentProgressKey(
+  messageId: string,
+  attachmentId: string,
+  targetDeviceId: string,
+): string {
+  return `${messageId}:${attachmentId}:${targetDeviceId}`;
+}
 
 interface GroupState {
   groups: ProjectGroupDto[];
@@ -17,6 +27,7 @@ interface GroupState {
   nextBeforeByGroup: Record<string, number | null>;
   loadingByGroup: Record<string, boolean>;
   streamingTextByKey: Record<string, string>;
+  attachmentProgress: Record<string, GroupAttachmentProgressEvent>;
 
   setSelectedGroupId: (groupId: string | null) => void;
   refreshGroups: (client: HostClient, forceRemote?: boolean) => Promise<ProjectGroupDto[]>;
@@ -38,6 +49,7 @@ interface GroupState {
     targetBotRefs?: string[],
     images?: GroupMessageImageDto[],
     mode?: "queue" | "steer",
+    attachments?: GroupAttachmentMetaDto[],
   ) => Promise<GroupMessageDto>;
   stopGroup: (
     client: HostClient,
@@ -93,6 +105,7 @@ interface GroupState {
     delta: string,
     runId?: string | null,
   ) => void;
+  applyAttachmentProgress: (event: GroupAttachmentProgressEvent) => void;
   reset: () => void;
 }
 
@@ -202,6 +215,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
   nextBeforeByGroup: {},
   loadingByGroup: {},
   streamingTextByKey: {},
+  attachmentProgress: {},
 
   setSelectedGroupId: (groupId) => set({ selectedGroupId: groupId }),
 
@@ -334,11 +348,12 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     }
   },
 
-  sendMessage: async (client, groupId, text, targetBotRefs = [], images = [], mode) => {
+  sendMessage: async (client, groupId, text, targetBotRefs = [], images = [], mode, attachments = []) => {
     const created = await client.sendGroupMessage(groupId, {
       text,
       targetBotRefs,
       images,
+      attachments,
       ...(mode ? { mode } : {}),
     });
     get().applyMessageAdded(created);
@@ -415,7 +430,13 @@ export const useGroupStore = create<GroupState>((set, get) => ({
 
   applyMessageAdded: (message) =>
     set((s) => {
-      const snippet = message.text.trim() || (message.images.length > 0 ? "[图片]" : "");
+      const snippet =
+        message.text.trim() ||
+        (message.images.length > 0
+          ? "[图片]"
+          : (message.attachments?.length ?? 0) > 0
+            ? "[文件]"
+            : "");
       return {
         groups: snippet
           ? patchGroupPreview(s.groups, message.groupId, snippet, message.createdAt)
@@ -489,6 +510,21 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       };
     }),
 
+  applyAttachmentProgress: (event) =>
+    set((s) => {
+      const key = attachmentProgressKey(
+        event.messageId,
+        event.attachmentId,
+        event.targetDeviceId,
+      );
+      return {
+        attachmentProgress: {
+          ...s.attachmentProgress,
+          [key]: event,
+        },
+      };
+    }),
+
   reset: () =>
     set({
       groups: [],
@@ -498,5 +534,6 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       nextBeforeByGroup: {},
       loadingByGroup: {},
       streamingTextByKey: {},
+      attachmentProgress: {},
     }),
 }));

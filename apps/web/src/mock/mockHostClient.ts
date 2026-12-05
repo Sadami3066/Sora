@@ -1295,6 +1295,7 @@ export class MockHostClient extends HostClient {
       senderDeviceId: "local",
       text: req.text,
       images: req.images ?? [],
+      attachments: req.attachments ?? [],
       targetBotRefs: refs,
       isBroadcast: !(req.targetBotRefs && req.targetBotRefs.length > 0),
       createdAt: now,
@@ -1312,6 +1313,36 @@ export class MockHostClient extends HostClient {
     };
     this.mockGroupMessages[groupId] = [...list, created];
     return clone(created);
+  }
+
+  override async stageGroupAttachment(
+    groupId: string,
+    file: File,
+  ): Promise<import("../api/types").GroupAttachmentMetaDto> {
+    const id = `gatt_mock_${Date.now()}`;
+    return {
+      id,
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      size: file.size,
+      sha256: "0".repeat(64),
+      sourceDeviceId: "local",
+      sourcePath: `/tmp/mock-groups/${groupId}/${id}_${file.name}`,
+      kind: "file",
+      stagedDevices: { local: `/tmp/mock-groups/${groupId}/${id}_${file.name}` },
+    };
+  }
+
+  override groupAttachmentUrl(groupId: string, attachmentId: string, download = false): string {
+    return `/api/v1/groups/${encodeURIComponent(groupId)}/attachments/${encodeURIComponent(attachmentId)}${download ? "?download=1" : ""}`;
+  }
+
+  override async fetchGroupAttachment(): Promise<Blob> {
+    return new Blob([""], { type: "text/plain" });
+  }
+
+  override async fetchGroupArtifact(): Promise<Blob> {
+    return new Blob([""], { type: "text/plain" });
   }
 
   override async stopGroup(): Promise<HostHealthDto> {

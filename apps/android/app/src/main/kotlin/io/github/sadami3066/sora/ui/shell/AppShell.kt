@@ -1718,6 +1718,7 @@ internal fun AppShell(
                             relayState = relayState,
                             remoteTransport = graph.remoteTransport,
                             remoteArtifactClient = graph.remoteArtifactClient,
+                            remoteFileClient = graph.remoteFileClient,
                             attachmentStore = graph.attachmentStore,
                             remoteDevices = remoteDevices,
                             voiceLanguage = appLanguage,
