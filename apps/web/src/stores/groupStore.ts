@@ -61,14 +61,58 @@ interface GroupState {
   ) => Promise<void>;
 
   applyGroupsChanged: (groups: ProjectGroupDto[]) => void;
+  applyGroupPreviewUpdated: (
+    groupId: string,
+    lastMessagePreview: string | null,
+    lastMessageAt: number | null,
+  ) => void;
   applyMessageAdded: (message: GroupMessageDto) => void;
   applyReplyUpdated: (reply: GroupReplyDto) => void;
-  applyReplyDelta: (groupId: string, messageId: string, botRef: string, delta: string) => void;
+  applyReplyDelta: (
+    groupId: string,
+    messageId: string,
+    botRef: string,
+    delta: string,
+    runId?: string | null,
+  ) => void;
   reset: () => void;
 }
 
-export function replyStreamKey(groupId: string, messageId: string, botRef: string): string {
-  return `${groupId}:${messageId}:${botRef}`;
+export function replyStreamKey(
+  groupId: string,
+  messageId: string,
+  botRef: string,
+  attempt = 1,
+): string {
+  return `${groupId}:${messageId}:${botRef}:a${attempt}`;
+}
+
+function isTerminalReplyStatus(status: GroupReplyDto["status"]): boolean {
+  return status === "done" || status === "offline" || status === "error" || status === "aborted";
+}
+
+function shouldKeepCurrentReply(cur: GroupReplyDto, incoming: GroupReplyDto): boolean {
+  const incAttempt = incoming.attempt ?? 1;
+  const curAttempt = cur.attempt ?? 1;
+  if (incAttempt < curAttempt) return true;
+  if (incAttempt > curAttempt) return false;
+  const curTerminal = isTerminalReplyStatus(cur.status);
+  const incTerminal = isTerminalReplyStatus(incoming.status);
+  if (curTerminal && !incTerminal) return true;
+  const incRev = incoming.revision ?? 0;
+  const curRev = cur.revision ?? 0;
+  if (incRev > 0 && curRev > 0) {
+    if (incRev !== curRev) return incRev < curRev;
+    if (curTerminal && incTerminal) {
+      return cur.text.length > incoming.text.length && incoming.updatedAt <= cur.updatedAt;
+    }
+    return cur.updatedAt > incoming.updatedAt;
+  }
+  if (incRev === 0 && curRev > 0 && !incTerminal) return true;
+  if (curTerminal && incTerminal && cur.updatedAt >= incoming.updatedAt) {
+    return cur.updatedAt > incoming.updatedAt || cur.text.length > incoming.text.length;
+  }
+  return cur.updatedAt > incoming.updatedAt && !(incTerminal && !curTerminal);
 }
 
 function truncateGroupPreview(raw: string): string {
@@ -112,29 +156,23 @@ function mergeMessages(
       for (const r of prev.replies) byRef.set(r.botRef, r);
       for (const r of m.replies) {
         const cur = byRef.get(r.botRef);
-        const rTerminal =
-          r.status === "done" ||
-          r.status === "offline" ||
-          r.status === "error" ||
-          r.status === "aborted";
-        const curTerminal =
-          cur &&
-          (cur.status === "done" ||
-            cur.status === "offline" ||
-            cur.status === "error" ||
-            cur.status === "aborted");
-        if (!cur || r.updatedAt >= cur.updatedAt || (rTerminal && !curTerminal)) {
+        if (!cur || !shouldKeepCurrentReply(cur, r)) {
           byRef.set(r.botRef, r);
         }
       }
       byId.set(m.id, {
         ...m,
+        seq: m.seq > 0 ? m.seq : prev.seq,
         replies: Array.from(byRef.values()),
       });
     }
   }
   return Array.from(byId.values()).sort(
-    (a, b) => a.seq - b.seq || a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+    (a, b) =>
+      (a.seq > 0 ? 0 : 1) - (b.seq > 0 ? 0 : 1) ||
+      a.seq - b.seq ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
   );
 }
 
@@ -183,10 +221,25 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     set((s) => {
       const nextMsgs = { ...s.messagesByGroup };
       delete nextMsgs[groupId];
+      const nextHasMore = { ...s.hasMoreByGroup };
+      delete nextHasMore[groupId];
+      const nextBefore = { ...s.nextBeforeByGroup };
+      delete nextBefore[groupId];
+      const nextLoading = { ...s.loadingByGroup };
+      delete nextLoading[groupId];
+      const nextStream: Record<string, string> = {};
+      const prefix = `${groupId}:`;
+      for (const [k, v] of Object.entries(s.streamingTextByKey)) {
+        if (!k.startsWith(prefix)) nextStream[k] = v;
+      }
       return {
         groups: s.groups.filter((g) => g.id !== groupId),
         selectedGroupId: s.selectedGroupId === groupId ? null : s.selectedGroupId,
         messagesByGroup: nextMsgs,
+        hasMoreByGroup: nextHasMore,
+        nextBeforeByGroup: nextBefore,
+        loadingByGroup: nextLoading,
+        streamingTextByKey: nextStream,
       };
     });
   },
@@ -211,15 +264,33 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     set((s) => ({ loadingByGroup: { ...s.loadingByGroup, [groupId]: true } }));
     try {
       const page = await client.listGroupMessages(groupId, 40);
-      set((s) => ({
-        messagesByGroup: {
-          ...s.messagesByGroup,
-          [groupId]: mergeMessages(s.messagesByGroup[groupId] ?? [], page.messages),
-        },
-        hasMoreByGroup: { ...s.hasMoreByGroup, [groupId]: page.hasMore },
-        nextBeforeByGroup: { ...s.nextBeforeByGroup, [groupId]: page.nextBefore ?? null },
-        loadingByGroup: { ...s.loadingByGroup, [groupId]: false },
-      }));
+      set((s) => {
+        const existing = s.messagesByGroup[groupId] ?? [];
+        const oldestExistingSeq = existing.find((m) => m.seq > 0)?.seq;
+        const oldestPageSeq = page.messages.find((m) => m.seq > 0)?.seq;
+        const alreadyLoadedOlder =
+          oldestExistingSeq !== undefined &&
+          oldestPageSeq !== undefined &&
+          oldestExistingSeq < oldestPageSeq &&
+          s.hasMoreByGroup[groupId] !== undefined;
+        return {
+          messagesByGroup: {
+            ...s.messagesByGroup,
+            [groupId]: mergeMessages(existing, page.messages),
+          },
+          hasMoreByGroup: {
+            ...s.hasMoreByGroup,
+            [groupId]: alreadyLoadedOlder ? s.hasMoreByGroup[groupId] : page.hasMore,
+          },
+          nextBeforeByGroup: {
+            ...s.nextBeforeByGroup,
+            [groupId]: alreadyLoadedOlder
+              ? (s.nextBeforeByGroup[groupId] ?? null)
+              : (page.nextBefore ?? null),
+          },
+          loadingByGroup: { ...s.loadingByGroup, [groupId]: false },
+        };
+      });
     } catch {
       set((s) => ({ loadingByGroup: { ...s.loadingByGroup, [groupId]: false } }));
     }
@@ -256,13 +327,15 @@ export const useGroupStore = create<GroupState>((set, get) => ({
   },
 
   retryReply: async (client, groupId, messageId, botRef) => {
-    const key = replyStreamKey(groupId, messageId, botRef);
+    const updated = await client.retryGroupReply(groupId, messageId, botRef);
     set((s) => {
-      const nextStream = { ...s.streamingTextByKey };
-      delete nextStream[key];
+      const nextStream: Record<string, string> = {};
+      const prefix = `${groupId}:${messageId}:${botRef}`;
+      for (const [k, v] of Object.entries(s.streamingTextByKey)) {
+        if (!k.startsWith(prefix)) nextStream[k] = v;
+      }
       return { streamingTextByKey: nextStream };
     });
-    const updated = await client.retryGroupReply(groupId, messageId, botRef);
     get().applyReplyUpdated(updated);
   },
 
@@ -275,32 +348,67 @@ export const useGroupStore = create<GroupState>((set, get) => ({
   },
 
   applyGroupsChanged: (groups) =>
-    set((s) => ({
-      groups,
-      selectedGroupId:
-        s.selectedGroupId && !groups.some((g) => g.id === s.selectedGroupId)
-          ? null
-          : s.selectedGroupId,
-    })),
+    set((s) => {
+      const activeIds = new Set(groups.map((g) => g.id));
+      const nextMsgs: Record<string, GroupMessageDto[]> = {};
+      const nextHasMore: Record<string, boolean> = {};
+      const nextBefore: Record<string, number | null> = {};
+      for (const [gid, msgs] of Object.entries(s.messagesByGroup)) {
+        if (activeIds.has(gid)) nextMsgs[gid] = msgs;
+      }
+      for (const [gid, hm] of Object.entries(s.hasMoreByGroup)) {
+        if (activeIds.has(gid)) nextHasMore[gid] = hm;
+      }
+      for (const [gid, nb] of Object.entries(s.nextBeforeByGroup)) {
+        if (activeIds.has(gid)) nextBefore[gid] = nb;
+      }
+      return {
+        groups,
+        selectedGroupId:
+          s.selectedGroupId && !activeIds.has(s.selectedGroupId) ? null : s.selectedGroupId,
+        messagesByGroup: nextMsgs,
+        hasMoreByGroup: nextHasMore,
+        nextBeforeByGroup: nextBefore,
+      };
+    }),
+
+  applyGroupPreviewUpdated: (groupId, lastMessagePreview, lastMessageAt) =>
+    set((s) => {
+      if (!lastMessagePreview || !lastMessageAt || lastMessageAt <= 0) return s;
+      return {
+        groups: patchGroupPreview(s.groups, groupId, lastMessagePreview, lastMessageAt),
+      };
+    }),
 
   applyMessageAdded: (message) =>
-    set((s) => ({
-      groups: patchGroupPreview(s.groups, message.groupId, message.text, message.createdAt),
-      messagesByGroup: {
-        ...s.messagesByGroup,
-        [message.groupId]: mergeMessages(s.messagesByGroup[message.groupId] ?? [], [message]),
-      },
-    })),
+    set((s) => {
+      const snippet = message.text.trim() || (message.images.length > 0 ? "[图片]" : "");
+      return {
+        groups: snippet
+          ? patchGroupPreview(s.groups, message.groupId, snippet, message.createdAt)
+          : s.groups,
+        messagesByGroup: {
+          ...s.messagesByGroup,
+          [message.groupId]: mergeMessages(s.messagesByGroup[message.groupId] ?? [], [message]),
+        },
+      };
+    }),
 
   applyReplyUpdated: (reply) =>
     set((s) => {
       const list = s.messagesByGroup[reply.groupId] ?? [];
-      const key = replyStreamKey(reply.groupId, reply.messageId, reply.botRef);
-      const isTerminal =
-        reply.status === "done" ||
-        reply.status === "offline" ||
-        reply.status === "error" ||
-        reply.status === "aborted";
+      const targetMsg = list.find((m) => m.id === reply.messageId);
+      const curReply = targetMsg?.replies.find((r) => r.botRef === reply.botRef);
+      if (curReply && shouldKeepCurrentReply(curReply, reply)) {
+        return s;
+      }
+      const key = replyStreamKey(
+        reply.groupId,
+        reply.messageId,
+        reply.botRef,
+        reply.attempt ?? 1,
+      );
+      const isTerminal = isTerminalReplyStatus(reply.status);
       const nextStream = { ...s.streamingTextByKey };
       if (isTerminal || reply.text.length >= (nextStream[key]?.length ?? 0)) {
         delete nextStream[key];
@@ -327,11 +435,18 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       };
     }),
 
-  applyReplyDelta: (groupId, messageId, botRef, delta) =>
+  applyReplyDelta: (groupId, messageId, botRef, delta, runId = null) =>
     set((s) => {
-      const key = replyStreamKey(groupId, messageId, botRef);
       const msg = (s.messagesByGroup[groupId] ?? []).find((m) => m.id === messageId);
-      const existingText = msg?.replies.find((r) => r.botRef === botRef)?.text ?? "";
+      const existingReply = msg?.replies.find((r) => r.botRef === botRef);
+      if (existingReply && isTerminalReplyStatus(existingReply.status)) {
+        return s;
+      }
+      if (runId && existingReply?.runId && existingReply.runId !== runId) {
+        return s;
+      }
+      const key = replyStreamKey(groupId, messageId, botRef, existingReply?.attempt ?? 1);
+      const existingText = existingReply?.text ?? "";
       const base = s.streamingTextByKey[key] ?? existingText;
       return {
         streamingTextByKey: {

@@ -90,6 +90,7 @@ import io.github.sadami3066.sora.runtime.QuestionOption
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.ui.common.BotAvatar
+import io.github.sadami3066.sora.ui.common.chat.ActivityGifIcon
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
 import io.github.sadami3066.sora.ui.common.chat.ChatMarkdown
 import io.github.sadami3066.sora.ui.common.chat.PresentCard
@@ -178,9 +179,11 @@ internal fun GroupChatScreen(
     var nextBefore by remember(group.id) { mutableStateOf<Long?>(null) }
     var loadingInitial by remember(group.id) { mutableStateOf(true) }
     var loadingEarlier by remember(group.id) { mutableStateOf(false) }
+    var actionError by remember(group.id) { mutableStateOf<String?>(null) }
     val streamingTextByKey = remember(group.id) { mutableStateMapOf<String, String>() }
 
-    fun streamKey(messageId: String, botRef: String): String = "$messageId|$botRef"
+    fun streamKey(messageId: String, botRef: String, attempt: Int = 1): String =
+        "$messageId|$botRef|a$attempt"
 
     LaunchedEffect(group.id, coordinator) {
         if (coordinator == null) {
@@ -190,7 +193,7 @@ internal fun GroupChatScreen(
         loadingInitial = true
         runCatching { coordinator.listMessages(group.id, limit = 40) }
             .onSuccess { page ->
-                messages = page.messages
+                messages = mergeGroupMessages(messages, page.messages)
                 hasMore = page.hasMore
                 nextBefore = page.nextBefore
             }
@@ -203,41 +206,54 @@ internal fun GroupChatScreen(
             when (event) {
                 is GroupRuntimeEvent.MessageAdded -> {
                     if (event.groupId != group.id) return@collect
-                    val exists = messages.any { it.id == event.message.id }
-                    messages = if (exists) {
-                        messages.map { if (it.id == event.message.id) event.message else it }
-                    } else {
-                        (messages + event.message).sortedBy { it.seq }
-                    }
+                    messages = mergeGroupMessages(messages, listOf(event.message))
                 }
 
                 is GroupRuntimeEvent.ReplyUpdated -> {
                     if (event.groupId != group.id) return@collect
-                    if (event.reply.status.isTerminal) {
-                        streamingTextByKey.remove(streamKey(event.messageId, event.reply.botRef))
-                    }
+                    var accepted = true
                     messages = messages.map { msg ->
                         if (msg.id != event.messageId) {
                             msg
                         } else {
-                            val updatedReplies = msg.replies.map { r ->
-                                if (r.botRef == event.reply.botRef) event.reply else r
-                            }.let { list ->
-                                if (list.any { it.botRef == event.reply.botRef }) list else list + event.reply
+                            val prevReply = msg.replies.firstOrNull { it.botRef == event.reply.botRef }
+                            if (prevReply != null && shouldKeepCurrentGroupReply(prevReply, event.reply)) {
+                                accepted = false
+                                msg
+                            } else {
+                                val updatedReplies = msg.replies.map { r ->
+                                    if (r.botRef == event.reply.botRef) event.reply else r
+                                }.let { list ->
+                                    if (list.any { it.botRef == event.reply.botRef }) list else list + event.reply
+                                }
+                                msg.copy(replies = updatedReplies)
                             }
-                            msg.copy(replies = updatedReplies)
+                        }
+                    }
+                    if (accepted) {
+                        val key = streamKey(event.messageId, event.reply.botRef, event.reply.attempt)
+                        if (event.reply.attempt > 1) {
+                            streamingTextByKey.keys
+                                .filter { it.startsWith("${event.messageId}|${event.reply.botRef}|") && it != key }
+                                .toList()
+                                .forEach { streamingTextByKey.remove(it) }
+                        }
+                        if (event.reply.status.isTerminal || event.reply.text.length >= (streamingTextByKey[key]?.length ?: 0)) {
+                            streamingTextByKey.remove(key)
                         }
                     }
                 }
 
                 is GroupRuntimeEvent.ReplyTextDelta -> {
                     if (event.groupId != group.id || event.delta.isEmpty()) return@collect
-                    val key = streamKey(event.messageId, event.botRef)
-                    val base = streamingTextByKey[key]
-                        ?: messages.firstOrNull { it.id == event.messageId }
-                            ?.replies?.firstOrNull { it.botRef == event.botRef }
-                            ?.text
-                        ?: ""
+                    val existingReply = messages.firstOrNull { it.id == event.messageId }
+                        ?.replies?.firstOrNull { it.botRef == event.botRef }
+                    if (existingReply != null && existingReply.status.isTerminal) return@collect
+                    if (!event.runId.isNullOrBlank() && !existingReply?.runId.isNullOrBlank() && existingReply?.runId != event.runId) {
+                        return@collect
+                    }
+                    val key = streamKey(event.messageId, event.botRef, existingReply?.attempt ?: 1)
+                    val base = streamingTextByKey[key] ?: existingReply?.text.orEmpty()
                     streamingTextByKey[key] = base + event.delta
                 }
 
@@ -282,7 +298,7 @@ internal fun GroupChatScreen(
                 }
             }
             if (loaded.isNotEmpty()) {
-                pendingImages = pendingImages + loaded
+                pendingImages = (pendingImages + loaded).take(4)
             }
         }
     }
@@ -427,9 +443,7 @@ internal fun GroupChatScreen(
                                             scope.launch {
                                                 runCatching { coord.listMessages(group.id, limit = 40, beforeSeq = cursor) }
                                                     .onSuccess { page ->
-                                                        val seen = messages.mapTo(HashSet()) { it.id }
-                                                        val older = page.messages.filter { it.id !in seen }
-                                                        messages = older + messages
+                                                        messages = mergeGroupMessages(messages, page.messages)
                                                         hasMore = page.hasMore
                                                         nextBefore = page.nextBefore
                                                     }
@@ -457,12 +471,22 @@ internal fun GroupChatScreen(
                                 },
                                 onRetry = { botRef ->
                                     scope.launch {
-                                        coordinator?.retryReply(group.id, msg.id, botRef)
+                                        actionError = null
+                                        runCatching {
+                                            coordinator?.retryReply(group.id, msg.id, botRef)
+                                        }.onFailure { err ->
+                                            actionError = err.message ?: "Retry failed"
+                                        }
                                     }
                                 },
                                 onAnswerQuestion = { botRef, requestId, answers ->
                                     scope.launch {
-                                        coordinator?.answerReplyQuestion(group.id, msg.id, botRef, requestId, answers)
+                                        actionError = null
+                                        runCatching {
+                                            coordinator?.answerReplyQuestion(group.id, msg.id, botRef, requestId, answers)
+                                        }.onFailure { err ->
+                                            actionError = err.message ?: "Answer failed"
+                                        }
                                     }
                                 },
                                 onOpenFile = onOpenFile,
@@ -544,6 +568,32 @@ internal fun GroupChatScreen(
                 }
             }
 
+            if (!actionError.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DdSpacing.Lg, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = actionError.orEmpty(),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    DdIconButton(
+                        icon = DdIcons.Close,
+                        onClick = { actionError = null },
+                        contentDescription = stringResource(R.string.group_cancel),
+                        size = 28.dp,
+                        iconSize = 16.dp,
+                    )
+                }
+            }
+
             DdHairline(color = colors.hairline.copy(alpha = 0.5f))
             Row(
                 modifier = Modifier
@@ -568,7 +618,10 @@ internal fun GroupChatScreen(
                     singleLine = false,
                     modifier = Modifier.weight(1f).heightIn(max = 120.dp),
                 )
-                val canSend = (inputText.isNotBlank() || pendingImages.isNotEmpty()) && !sending && coordinator != null
+                val canSend = (inputText.isNotBlank() || pendingImages.isNotEmpty()) &&
+                    !sending &&
+                    coordinator != null &&
+                    group.memberBotRefs.isNotEmpty()
                 DdIconButton(
                     icon = DdIcons.ArrowUp,
                     enabled = canSend,
@@ -576,11 +629,10 @@ internal fun GroupChatScreen(
                     onClick = {
                         val coord = coordinator ?: return@DdIconButton
                         val trimmed = inputText.trim()
-                        if (trimmed.isEmpty() && pendingImages.isEmpty()) return@DdIconButton
+                        if ((trimmed.isEmpty() && pendingImages.isEmpty()) || group.memberBotRefs.isEmpty()) return@DdIconButton
                         val targets = extractMentionTargets(trimmed, mentionOptions)
                         val imgs = pendingImages
-                        inputText = ""
-                        pendingImages = emptyList()
+                        actionError = null
                         sending = true
                         scope.launch {
                             runCatching {
@@ -590,6 +642,11 @@ internal fun GroupChatScreen(
                                     images = imgs,
                                     targetBotRefs = targets,
                                 )
+                            }.onSuccess {
+                                inputText = ""
+                                pendingImages = emptyList()
+                            }.onFailure { err ->
+                                actionError = err.message ?: "Send failed"
                             }
                             sending = false
                         }
@@ -772,7 +829,7 @@ private fun GroupFeedMessageItem(
                 groupId = groupId,
                 reply = reply,
                 bot = workspaceByRef[reply.botRef],
-                streamText = streamingTextByKey["${message.id}|${reply.botRef}"],
+                streamText = streamingTextByKey["${message.id}|${reply.botRef}|a${reply.attempt}"],
                 localDeviceName = localDeviceName,
                 relayState = relayState,
                 remoteTransport = remoteTransport,
@@ -809,19 +866,49 @@ private fun GroupReplyCard(
     } else {
         reply.text
     }
+    val localizedError = if (reply.error == "Interrupted by restart") {
+        stringResource(R.string.group_aborted_on_restart)
+    } else {
+        reply.error
+    }
+    val hasBubbleContent = !localizedError.isNullOrBlank() ||
+        displayText.isNotBlank() ||
+        reply.cards.isNotEmpty() ||
+        reply.pendingQuestion != null
+    val isWaitingInProgress = reply.status == GroupReplyStatus.PENDING ||
+        reply.status == GroupReplyStatus.QUEUED ||
+        reply.status == GroupReplyStatus.RUNNING
+    val stageLabel = when (reply.stage) {
+        "contacting" -> stringResource(R.string.group_stage_contacting)
+        "queued" -> stringResource(R.string.group_stage_queued)
+        "thinking" -> stringResource(R.string.group_stage_thinking)
+        "reading" -> stringResource(R.string.group_stage_reading)
+        "editing" -> stringResource(R.string.group_stage_editing)
+        "running" -> stringResource(R.string.group_stage_running)
+        "searching" -> stringResource(R.string.group_stage_searching)
+        "responding" -> stringResource(R.string.group_stage_responding)
+        else -> when (reply.status) {
+            GroupReplyStatus.QUEUED -> stringResource(R.string.group_stage_queued)
+            GroupReplyStatus.PENDING -> stringResource(R.string.group_stage_contacting)
+            else -> stringResource(R.string.group_stage_thinking)
+        }
+    }
     val statusLabel = when (reply.status) {
-        GroupReplyStatus.QUEUED -> stringResource(R.string.group_status_queued)
-        GroupReplyStatus.RUNNING, GroupReplyStatus.PENDING -> stringResource(R.string.group_status_running)
+        GroupReplyStatus.QUEUED -> if (hasBubbleContent) stringResource(R.string.group_status_queued) else null
+        GroupReplyStatus.RUNNING, GroupReplyStatus.PENDING ->
+            if (hasBubbleContent) stringResource(R.string.group_status_running) else null
         GroupReplyStatus.OFFLINE -> stringResource(R.string.group_status_offline)
         GroupReplyStatus.ERROR -> stringResource(R.string.group_status_error)
         GroupReplyStatus.ABORTED -> stringResource(R.string.group_status_aborted)
         GroupReplyStatus.DONE -> null
     }
-    val canRetry = reply.status == GroupReplyStatus.OFFLINE || reply.status == GroupReplyStatus.ERROR
+    val canRetry = reply.status == GroupReplyStatus.OFFLINE ||
+        reply.status == GroupReplyStatus.ERROR ||
+        reply.status == GroupReplyStatus.ABORTED
     val displayName = bot?.name ?: reply.botName
     val deviceLabel = bot?.remote?.deviceName
         ?: localDeviceName.takeIf { it.isNotBlank() && bot != null && bot.remote == null }
-        ?: reply.deviceId
+        ?: ""
     val botRemote = bot?.remote
     val remoteContext = if (botRemote != null) {
         rememberRemotePresentContext(
@@ -912,60 +999,135 @@ private fun GroupReplyCard(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .widthIn(max = 310.dp)
-                    .clip(replyBubbleShape)
-                    .background(colors.surface)
-                    .border(0.5.dp, colors.hairline.copy(alpha = 0.6f), replyBubbleShape)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!reply.error.isNullOrBlank()) {
+            if (hasBubbleContent) {
+                Column(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .widthIn(max = 310.dp)
+                        .clip(replyBubbleShape)
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.hairline.copy(alpha = 0.6f), replyBubbleShape)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!localizedError.isNullOrBlank()) {
+                        Text(
+                            text = localizedError.orEmpty(),
+                            style = DdType.bodySmall,
+                            color = if (reply.status == GroupReplyStatus.ABORTED) colors.inkTertiary else colors.danger,
+                        )
+                    }
+
+                    if (displayText.isNotBlank()) {
+                        ChatMarkdown(
+                            text = displayText,
+                            live = reply.status == GroupReplyStatus.RUNNING,
+                            onFileClick = onOpenFile,
+                        )
+                    }
+
+                    reply.cards.forEach { element ->
+                        GroupDeliverableCard(
+                            element = element,
+                            attachmentRoot = bot?.cwd?.takeIf { it.isNotBlank() }?.let(::File) ?: attachmentRoot,
+                            remoteContext = remoteContext,
+                            onOpenFile = onOpenFile,
+                        )
+                    }
+
+                    reply.pendingQuestion?.let { pq ->
+                        AskQuestionCard(
+                            questions = pq.questions.map { q ->
+                                UserQuestion(
+                                    id = q.id,
+                                    header = q.header,
+                                    question = q.question,
+                                    options = q.options.map { o -> QuestionOption(o.label, o.description) },
+                                    multiSelect = q.multiSelect,
+                                )
+                            },
+                            answers = null,
+                            submitted = false,
+                            onAnswer = { answers -> onAnswerQuestion(pq.requestId, answers) },
+                        )
+                    }
+                }
+            } else if (isWaitingInProgress) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (reply.status == GroupReplyStatus.RUNNING) {
+                        ActivityGifIcon(size = 15.dp)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (reply.status == GroupReplyStatus.PENDING) colors.accent else colors.inkTertiary,
+                                ),
+                        )
+                    }
                     Text(
-                        text = reply.error.orEmpty(),
+                        text = stageLabel,
                         style = DdType.bodySmall,
-                        color = colors.danger,
-                    )
-                }
-
-                if (displayText.isNotBlank()) {
-                    ChatMarkdown(
-                        text = displayText,
-                        live = reply.status == GroupReplyStatus.RUNNING,
-                        onFileClick = onOpenFile,
-                    )
-                }
-
-                reply.cards.forEach { element ->
-                    GroupDeliverableCard(
-                        element = element,
-                        attachmentRoot = bot?.cwd?.takeIf { it.isNotBlank() }?.let(::File) ?: attachmentRoot,
-                        remoteContext = remoteContext,
-                        onOpenFile = onOpenFile,
-                    )
-                }
-
-                reply.pendingQuestion?.let { pq ->
-                    AskQuestionCard(
-                        questions = pq.questions.map { q ->
-                            UserQuestion(
-                                id = q.id,
-                                header = q.header,
-                                question = q.question,
-                                options = q.options.map { o -> QuestionOption(o.label, o.description) },
-                                multiSelect = q.multiSelect,
-                            )
-                        },
-                        answers = null,
-                        submitted = false,
-                        onAnswer = { answers -> onAnswerQuestion(pq.requestId, answers) },
+                        color = colors.inkSecondary,
                     )
                 }
             }
         }
     }
+}
+
+private fun mergeGroupMessages(
+    existing: List<GroupMessage>,
+    incoming: List<GroupMessage>,
+): List<GroupMessage> {
+    if (incoming.isEmpty()) return existing
+    val byId = LinkedHashMap<String, GroupMessage>(existing.size + incoming.size)
+    existing.forEach { byId[it.id] = it }
+    for (inc in incoming) {
+        val prev = byId[inc.id]
+        if (prev == null) {
+            byId[inc.id] = inc
+        } else {
+            val byRef = LinkedHashMap<String, GroupReply>(prev.replies.size + inc.replies.size)
+            prev.replies.forEach { byRef[it.botRef] = it }
+            for (r in inc.replies) {
+                val cur = byRef[r.botRef]
+                if (cur == null || !shouldKeepCurrentGroupReply(cur, r)) {
+                    byRef[r.botRef] = r
+                }
+            }
+            byId[inc.id] = inc.copy(
+                seq = if (inc.seq > 0L) inc.seq else prev.seq,
+                replies = byRef.values.toList(),
+            )
+        }
+    }
+    return byId.values.sortedWith(
+        compareBy<GroupMessage>({ if (it.seq > 0L) 0 else 1 }, { it.seq }, { it.createdAt }, { it.id }),
+    )
+}
+
+private fun shouldKeepCurrentGroupReply(cur: GroupReply, incoming: GroupReply): Boolean {
+    if (incoming.attempt < cur.attempt) return true
+    if (incoming.attempt > cur.attempt) return false
+    if (cur.status.isTerminal && !incoming.status.isTerminal) return true
+    if (incoming.revision > 0L && cur.revision > 0L) {
+        if (incoming.revision != cur.revision) return incoming.revision < cur.revision
+        if (cur.status.isTerminal && incoming.status.isTerminal) {
+            return cur.text.length > incoming.text.length && incoming.updatedAt <= cur.updatedAt
+        }
+        return cur.updatedAt > incoming.updatedAt
+    }
+    if (incoming.revision == 0L && cur.revision > 0L && !incoming.status.isTerminal) return true
+    if (cur.status.isTerminal && incoming.status.isTerminal && cur.updatedAt >= incoming.updatedAt) {
+        return cur.updatedAt > incoming.updatedAt || cur.text.length > incoming.text.length
+    }
+    return cur.updatedAt > incoming.updatedAt && !(incoming.status.isTerminal && !cur.status.isTerminal)
 }
 
 @Composable

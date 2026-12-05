@@ -244,9 +244,30 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     } else {
       void groupStore.refreshGroups(client);
     }
-    void botStore.refreshBots(client).then((freshBots) => {
-      sessionStore.syncBots(freshBots, locale, client);
-    });
+    return;
+  }
+
+  if (ev.type === "group_preview_updated") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as {
+          groupId?: string;
+          lastMessagePreview?: string | null;
+          lastMessageAt?: number | null;
+        };
+        if (parsed.groupId) {
+          useGroupStore
+            .getState()
+            .applyGroupPreviewUpdated(
+              parsed.groupId,
+              parsed.lastMessagePreview ?? null,
+              parsed.lastMessageAt ?? null,
+            );
+        }
+      } catch {
+        // ignore malformed preview payload
+      }
+    }
     return;
   }
 
@@ -278,7 +299,9 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
 
   if (ev.type === "group_reply_delta") {
     if (ev.groupId && ev.messageId && ev.botRef && ev.delta) {
-      useGroupStore.getState().applyReplyDelta(ev.groupId, ev.messageId, ev.botRef, ev.delta);
+      useGroupStore
+        .getState()
+        .applyReplyDelta(ev.groupId, ev.messageId, ev.botRef, ev.delta, ev.runId ?? null);
     }
     return;
   }
@@ -464,6 +487,12 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     void useSuperStore.getState().refreshTeam(client);
     void useSuperStore.getState().refreshState(client);
     void settingsStore.refreshRelay(client);
+    if (ev.status === "state:online") {
+      const selectedGroupId = useGroupStore.getState().selectedGroupId;
+      if (selectedGroupId) {
+        void useGroupStore.getState().loadMessages(client, selectedGroupId);
+      }
+    }
     return;
   }
 

@@ -1612,6 +1612,9 @@ data class GroupReplyDto(
     val pendingQuestion: GroupReplyQuestionDto? = null,
     val error: String? = null,
     val updatedAt: Long = 0L,
+    val attempt: Int = 1,
+    val revision: Long = 0L,
+    val stage: String? = null,
 )
 
 @Serializable
@@ -1729,6 +1732,9 @@ internal fun io.github.sadami3066.sora.runtime.GroupReply.toDto(): GroupReplyDto
     pendingQuestion = pendingQuestion?.toDto(),
     error = error,
     updatedAt = updatedAt,
+    attempt = attempt,
+    revision = revision,
+    stage = stage,
 )
 
 internal fun io.github.sadami3066.sora.runtime.GroupMessage.toDto(): GroupMessageDto = GroupMessageDto(

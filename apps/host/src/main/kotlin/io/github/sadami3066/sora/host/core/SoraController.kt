@@ -960,6 +960,9 @@ class SoraController(
             onGroupTurnDispatched = { sid, botId, gid, msgId, queued ->
                 groupCoordinator.onGroupTurnDispatched(sid, botId, gid, msgId, queued)
             },
+            onGroupRemotePrompt = { botId, gid, msgId, text, images, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupTurn(botId, gid, msgId, text, images, attempt)
+            },
             deviceFileHandler = deviceFileSystemHandler,
         ).also { live ->
             scope.launch {
@@ -981,7 +984,6 @@ class SoraController(
                 live.state.collect { state ->
                     _relayDevicesChangedBridge.tryEmit("state:${state.name.lowercase()}")
                     if (state == io.github.sadami3066.sora.data.relay.RelayLiveState.Online) {
-                        scope.launch { runCatching { groupCoordinator.syncGroupsFromRelay() } }
                         val accId = live.currentAccount()?.accountId
                         if (accId != null && accId != seededProfileAccountId && live.userProfile.value == null) {
                             val cur = settingsStore.current()
@@ -1115,7 +1117,11 @@ class SoraController(
         }
         credentials.preloadAll()
         ensureConfiguredDefaultModel()
+        val initialRelayAccount = relayStore.read()
+        cachedRelayDeviceId = initialRelayAccount?.deviceId
+        cachedDeviceId = initialRelayAccount?.deviceId ?: installationId.get()
         runCatching { groupCoordinator.listGroups() }
+        runCatching { groupCoordinator.reconcileStaleRepliesOnStartup() }
         scope.launch {
             groupCoordinator.events.collect { evt ->
                 if (evt is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged) {
@@ -1131,9 +1137,6 @@ class SoraController(
                 notifyBotsChanged("preview")
             }
         }
-        val initialRelayAccount = relayStore.read()
-        cachedRelayDeviceId = initialRelayAccount?.deviceId
-        cachedDeviceId = initialRelayAccount?.deviceId ?: installationId.get()
         scope.launch {
             relayStore.account.collect { acc ->
                 cachedRelayDeviceId = acc?.deviceId

@@ -483,6 +483,9 @@ export interface GroupReplyDto {
   pendingQuestion?: GroupReplyQuestionDto | null;
   error?: string | null;
   updatedAt: number;
+  attempt?: number;
+  revision?: number;
+  stage?: string | null;
 }
 
 export interface GroupMessageImageDto {

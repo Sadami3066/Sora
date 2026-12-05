@@ -38,4 +38,13 @@
     <string name="group_save">Save</string>
     <string name="group_cancel">Cancel</string>
     <string name="group_back">Back</string>
+    <string name="group_stage_contacting">Connecting…</string>
+    <string name="group_stage_queued">Queued</string>
+    <string name="group_stage_thinking">Thinking…</string>
+    <string name="group_stage_reading">Reading files…</string>
+    <string name="group_stage_editing">Editing…</string>
+    <string name="group_stage_running">Working…</string>
+    <string name="group_stage_searching">Searching…</string>
+    <string name="group_stage_responding">Replying…</string>
+    <string name="group_aborted_on_restart">Interrupted by restart</string>
 </resources>

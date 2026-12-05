@@ -683,6 +683,13 @@ export class HostClient {
       "inbox_changed",
       "settings_changed",
       "bots_changed",
+      "groups_changed",
+      "group_preview_updated",
+      "group_message_added",
+      "group_reply_updated",
+      "group_reply_delta",
+      "sync:model_changed",
+      "sync:capabilities_changed",
     ];
 
     const scheduleReconnect = () => {

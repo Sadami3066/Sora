@@ -1246,4 +1246,13 @@ export const en: Record<I18nKey, string> = {
   "group.statusError": "Failed",
   "group.statusAborted": "Stopped",
   "group.retry": "Retry",
+  "group.stage.contacting": "Connecting…",
+  "group.stage.queued": "Queued",
+  "group.stage.thinking": "Thinking…",
+  "group.stage.reading": "Reading files…",
+  "group.stage.editing": "Editing…",
+  "group.stage.running": "Working…",
+  "group.stage.searching": "Searching…",
+  "group.stage.responding": "Replying…",
+  "group.abortedOnRestart": "Interrupted by restart",
 };

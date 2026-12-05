@@ -38,4 +38,13 @@
     <string name="group_save">保存</string>
     <string name="group_cancel">取消</string>
     <string name="group_back">返回</string>
+    <string name="group_stage_contacting">正在联系…</string>
+    <string name="group_stage_queued">排队中</string>
+    <string name="group_stage_thinking">正在思考…</string>
+    <string name="group_stage_reading">正在查阅文件…</string>
+    <string name="group_stage_editing">正在编辑…</string>
+    <string name="group_stage_running">正在处理…</string>
+    <string name="group_stage_searching">正在搜索…</string>
+    <string name="group_stage_responding">正在回复…</string>
+    <string name="group_aborted_on_restart">应用重启，回复已中断</string>
 </resources>

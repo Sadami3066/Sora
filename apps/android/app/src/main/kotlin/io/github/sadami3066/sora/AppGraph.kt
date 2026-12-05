@@ -355,6 +355,16 @@ class AppGraph(context: Context) : AppDependencies {
                     queued = queued,
                 )
             },
+            onGroupRemotePrompt = { botId, groupId, groupMessageId, text, images, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupTurn(
+                    botId = botId,
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    text = text,
+                    images = images,
+                    attempt = attempt,
+                )
+            },
             deviceFileHandler = localDeviceFileSystem,
         ).also { live ->
             scope.launch {
@@ -367,7 +377,6 @@ class AppGraph(context: Context) : AppDependencies {
                 var seededProfileAccountId: String? = null
                 live.state.collect { st ->
                     if (st == io.github.sadami3066.sora.data.relay.RelayLiveState.Online) {
-                        scope.launch { runCatching { groupCoordinator.syncGroupsFromRelay() } }
                         val accId = live.currentAccount()?.accountId
                         if (accId != null && accId != seededProfileAccountId && live.userProfile.value == null) {
                             seededProfileAccountId = accId
@@ -805,14 +814,21 @@ class AppGraph(context: Context) : AppDependencies {
 
     init {
         scope.launch {
+            var reconciledStale = false
             dataGraph.relayStore.account.collect { account ->
                 cachedRelayDeviceId.set(account?.deviceId)
+                if (!reconciledStale) {
+                    reconciledStale = true
+                    runCatching { groupCoordinator.reconcileStaleRepliesOnStartup() }
+                }
             }
         }
         scope.launch {
-            groupCoordinator.groups.collect {
-                if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
-                    runCatching { superRuntime.refreshBlueprints() }
+            groupCoordinator.events.collect { evt ->
+                if (evt is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged) {
+                    if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
+                        runCatching { superRuntime.refreshBlueprints() }
+                    }
                 }
             }
         }

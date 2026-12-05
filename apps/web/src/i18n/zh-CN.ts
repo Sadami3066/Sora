@@ -1244,6 +1244,15 @@ export const zhCN = {
   "group.statusError": "失败",
   "group.statusAborted": "已停止",
   "group.retry": "重试",
+  "group.stage.contacting": "正在联系…",
+  "group.stage.queued": "排队中",
+  "group.stage.thinking": "正在思考…",
+  "group.stage.reading": "正在查阅文件…",
+  "group.stage.editing": "正在编辑…",
+  "group.stage.running": "正在处理…",
+  "group.stage.searching": "正在搜索…",
+  "group.stage.responding": "正在回复…",
+  "group.abortedOnRestart": "应用重启，回复已中断",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

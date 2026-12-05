@@ -20,6 +20,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal val LOW_PRIORITY_SSE_EVENTS = setOf(
     "text_delta",
@@ -318,6 +322,18 @@ internal class SseEventHub(
                             ),
                         ),
                     )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupPreviewUpdated -> publish(
+                        "group_preview_updated",
+                        SseEventPayload(
+                            type = "group_preview_updated",
+                            groupId = evt.groupId,
+                            payload = buildJsonObject {
+                                put("groupId", evt.groupId)
+                                put("lastMessagePreview", evt.lastMessagePreview?.let(::JsonPrimitive) ?: JsonNull)
+                                put("lastMessageAt", evt.lastMessageAt?.let(::JsonPrimitive) ?: JsonNull)
+                            }.toString(),
+                        ),
+                    )
                     is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.MessageAdded -> publish(
                         "group_message_added",
                         SseEventPayload(
@@ -344,6 +360,7 @@ internal class SseEventHub(
                             groupId = evt.groupId,
                             messageId = evt.messageId,
                             botRef = evt.botRef,
+                            runId = evt.runId,
                             delta = evt.delta,
                         ),
                     )

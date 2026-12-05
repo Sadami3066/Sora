@@ -118,7 +118,7 @@ describe("Host <-> Web API route contract", () => {
       subscribedEvents.add(sm[1]);
     }
 
-    const explicitEnqueueRe = /\benqueue\(\s*"([a-z0-9_]+)"/g;
+    const explicitEnqueueRe = /\b(?:enqueue|publish)\(\s*"([a-z0-9_]+)"/g;
     let em: RegExpExecArray | null;
     while ((em = explicitEnqueueRe.exec(sseHubSource))) {
       expect(subscribedEvents.has(em[1]), `Missing SSE subscription in hostClient.ts for ${em[1]}`).toBe(true);

@@ -20,7 +20,7 @@ import { IconButton } from "../../ui";
 import { AskQuestionCard } from "../chat/AskQuestionCard";
 import { MarkdownView } from "../chat/MarkdownView";
 import { PresentCard } from "../chat/PresentCard";
-import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
 import { GroupAvatar } from "./GroupAvatar";
 import {
   botRefForHostBot,
@@ -131,20 +131,51 @@ function GroupReplyBlock({
   onCancelQuestion: (requestId: string) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const key = replyStreamKey(groupId, reply.messageId, reply.botRef);
+  const key = replyStreamKey(groupId, reply.messageId, reply.botRef, reply.attempt ?? 1);
   const streamingText = useGroupStore((s) => s.streamingTextByKey[key]);
   const displayText =
     streamingText !== undefined && streamingText.length > reply.text.length
       ? streamingText
       : reply.text;
+  const localizedError =
+    reply.error === "Interrupted by restart" ? t("group.abortedOnRestart") : reply.error;
+  const hasBubbleContent = Boolean(
+    localizedError || displayText || reply.cards.length > 0 || reply.pendingQuestion,
+  );
+  const isWaitingInProgress =
+    reply.status === "pending" || reply.status === "queued" || reply.status === "running";
+  const stageLabel = (() => {
+    switch (reply.stage) {
+      case "contacting":
+        return t("group.stage.contacting");
+      case "queued":
+        return t("group.stage.queued");
+      case "thinking":
+        return t("group.stage.thinking");
+      case "reading":
+        return t("group.stage.reading");
+      case "editing":
+        return t("group.stage.editing");
+      case "running":
+        return t("group.stage.running");
+      case "searching":
+        return t("group.stage.searching");
+      case "responding":
+        return t("group.stage.responding");
+      default:
+        if (reply.status === "queued") return t("group.stage.queued");
+        if (reply.status === "pending") return t("group.stage.contacting");
+        return t("group.stage.thinking");
+    }
+  })();
 
   const statusLabel = (() => {
     switch (reply.status) {
       case "queued":
-        return t("group.statusQueued");
+        return hasBubbleContent ? t("group.statusQueued") : null;
       case "running":
       case "pending":
-        return t("group.statusRunning");
+        return hasBubbleContent ? t("group.statusRunning") : null;
       case "offline":
         return t("group.statusOffline");
       case "error":
@@ -156,9 +187,10 @@ function GroupReplyBlock({
     }
   })();
 
-  const canRetry = reply.status === "offline" || reply.status === "error";
+  const canRetry =
+    reply.status === "offline" || reply.status === "error" || reply.status === "aborted";
   const displayName = bot?.name ?? reply.botName;
-  const deviceLabel = bot?.deviceName || reply.deviceId;
+  const deviceLabel = bot?.deviceName || "";
 
   return (
     <div className="flex items-start gap-2.5">
@@ -226,43 +258,71 @@ function GroupReplyBlock({
           )}
         </div>
 
-        <div
-          className="inline-block max-w-full rounded-[16px] rounded-tl-[4px] px-3.5 py-2.5"
-          style={{
-            background: "var(--pi-surface)",
-            border: "0.5px solid var(--pi-hairline)",
-          }}
-        >
-          {reply.error && (
-            <div className="mb-1.5 text-[12px]" style={{ color: "var(--pi-danger)" }}>
-              {reply.error}
-            </div>
-          )}
+        {hasBubbleContent ? (
+          <div
+            className="inline-block max-w-full rounded-[16px] rounded-tl-[4px] px-3.5 py-2.5"
+            style={{
+              background: "var(--pi-surface)",
+              border: "0.5px solid var(--pi-hairline)",
+            }}
+          >
+            {localizedError && (
+              <div
+                className="mb-1.5 text-[12px]"
+                style={{
+                  color:
+                    reply.status === "aborted" ? "var(--pi-ink-tertiary)" : "var(--pi-danger)",
+                }}
+              >
+                {localizedError}
+              </div>
+            )}
 
-          {displayText && (
-            <div className="text-[13.5px] leading-[1.6]">
-              <MarkdownView content={displayText} />
-            </div>
-          )}
+            {displayText && (
+              <div className="text-[13.5px] leading-[1.6]">
+                <MarkdownView content={displayText} />
+              </div>
+            )}
 
-          {reply.cards.length > 0 && (
-            <div className="mt-1.5 space-y-1.5">
-              {reply.cards.map((card, i) => (
-                <GroupCardRenderer key={i} card={card} sessionId={reply.sessionId ?? ""} />
-              ))}
-            </div>
-          )}
+            {reply.cards.length > 0 && (
+              <div className="mt-1.5 space-y-1.5">
+                {reply.cards.map((card, i) => (
+                  <GroupCardRenderer key={i} card={card} sessionId={reply.sessionId ?? ""} />
+                ))}
+              </div>
+            )}
 
-          {reply.pendingQuestion && (
-            <div className="mt-2">
-              <AskQuestionCard
-                question={toHostPendingQuestion(reply.pendingQuestion)}
-                onSubmit={onAnswerQuestion}
-                onDismiss={onCancelQuestion}
+            {reply.pendingQuestion && (
+              <div className="mt-2">
+                <AskQuestionCard
+                  question={toHostPendingQuestion(reply.pendingQuestion)}
+                  onSubmit={onAnswerQuestion}
+                  onDismiss={onCancelQuestion}
+                />
+              </div>
+            )}
+          </div>
+        ) : isWaitingInProgress ? (
+          <div
+            className="flex items-center gap-1.5 py-0.5 text-[12px]"
+            style={{ color: "var(--pi-ink-secondary)" }}
+          >
+            {reply.status === "running" ? (
+              <PiActivityIcon size={15} dark={dark} />
+            ) : (
+              <span
+                className="inline-block h-1.5 w-1.5 rounded-full"
+                style={{
+                  background:
+                    reply.status === "pending" ? "var(--pi-accent)" : "var(--pi-ink-tertiary)",
+                }}
               />
-            </div>
-          )}
-        </div>
+            )}
+            <span className={reply.status === "running" ? "pi-text-shimmer" : undefined}>
+              {stageLabel}
+            </span>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -668,9 +728,15 @@ export function GroupWorkspace({
                           bot={hostBot}
                           dark={dark}
                           onOpenBot={() => hostBot && onOpenBot(hostBot.id)}
-                          onRetry={() =>
-                            client && void retryReply(client, group.id, msg.id, reply.botRef)
-                          }
+                          onRetry={() => {
+                            if (!client) return;
+                            setSendError(null);
+                            void retryReply(client, group.id, msg.id, reply.botRef).catch((err) => {
+                              setSendError(
+                                err instanceof Error ? err.message : t("chat.failedGeneric"),
+                              );
+                            });
+                          }}
                           onAnswerQuestion={async (reqId, answers) => {
                             if (!client) return;
                             await answerQuestion(client, group.id, msg.id, reqId, reply.botRef, answers);
