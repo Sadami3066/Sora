@@ -91,6 +91,7 @@ class RelayLive(
     onGroupRemoteQueueCancel: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     deviceFileHandler: DeviceFileSystemHandler? = null,
+    artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
@@ -122,6 +123,7 @@ class RelayLive(
         onGroupRemoteQueuePromote = onGroupRemoteQueuePromote,
         allowRemote = { _allowRemote.value },
         deviceFileHandler = deviceFileHandler,
+        artifactFileAccessor = artifactFileAccessor,
     )
 
     private val serverHasDeviceFs: Boolean = deviceFileHandler != null
@@ -161,6 +163,9 @@ class RelayLive(
     }
 
     fun currentAccount(): RelayAccount? = account
+
+    fun readPresentedArtifact(botId: String, artifactId: String): PresentedArtifactSnapshot? =
+        server.readPresentedArtifact(botId, artifactId)
 
     fun sendRawFrame(frame: JsonObject): Boolean = send(frame)
 
@@ -991,6 +996,8 @@ class RelayLive(
             is RelayServerFrame.Route -> if (!_allowRemote.value) {
                 val code = if (frame.method.startsWith("super.") ||
                     frame.method.startsWith("file.") ||
+                    frame.method.startsWith("fs.") ||
+                    frame.method.startsWith("group.") ||
                     frame.method == "bot.dispatch" ||
                     frame.method == "bot.archive_reset" ||
                     frame.method == "bot.archives" ||

@@ -83,6 +83,7 @@ export const ROUTE_METHODS = [
   'file.stat',
   'file.read_chunk',
   'file.write_chunk',
+  'file.write_cancel',
   'file.mkdir',
   'file.rename',
   'file.delete',
@@ -91,6 +92,7 @@ export const ROUTE_METHODS = [
   'fs.stat',
   'fs.read_chunk',
   'fs.write_chunk',
+  'fs.write_cancel',
   'fs.mkdir',
   'fs.rename',
   'fs.delete',
@@ -421,6 +423,18 @@ export interface GroupReplyWire {
   stage?: string | null
 }
 
+export interface GroupAttachmentMetaWire {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  sha256: string
+  sourceDeviceId: string
+  sourcePath: string
+  kind?: string
+  stagedDevices?: Record<string, string>
+}
+
 export interface GroupMessageWire {
   id: string
   groupId: string
@@ -428,6 +442,7 @@ export interface GroupMessageWire {
   senderDeviceId: string
   text: string
   images?: unknown[]
+  attachments?: GroupAttachmentMetaWire[]
   targetBotRefs: string[]
   isBroadcast: boolean
   createdAt: number
@@ -1512,11 +1527,18 @@ function validateRouteParams(
       return validateFileListParams(params, routeId)
     case 'file.stat':
       requireRouteBotId(params, routeId)
+      if (params.includeSha256 !== undefined && typeof params.includeSha256 !== 'boolean') {
+        throw new RouteValidationError(routeId, 'includeSha256 must be a boolean')
+      }
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
     case 'file.read_chunk':
       return validateFileReadChunkParams(params, routeId)
     case 'file.write_chunk':
       return validateFileWriteChunkParams(params, routeId)
+    case 'file.write_cancel':
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'transferId', routeId)
+      return params
     case 'file.mkdir':
       requireRouteBotId(params, routeId)
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
@@ -1538,11 +1560,17 @@ function validateRouteParams(
     case 'fs.list':
       return validateDeviceFsListParams(params, routeId)
     case 'fs.stat':
+      if (params.includeSha256 !== undefined && typeof params.includeSha256 !== 'boolean') {
+        throw new RouteValidationError(routeId, 'includeSha256 must be a boolean')
+      }
       return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
     case 'fs.read_chunk':
       return validateFileReadChunkParams(params, routeId, { deviceScope: true })
     case 'fs.write_chunk':
       return validateFileWriteChunkParams(params, routeId, { deviceScope: true })
+    case 'fs.write_cancel':
+      requireRouteIdentifier(params, 'transferId', routeId)
+      return params
     case 'fs.mkdir':
       return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
     case 'fs.rename':
@@ -1936,6 +1964,15 @@ function validateFileWriteChunkParams(
   if (params.overwrite !== undefined && typeof params.overwrite !== 'boolean') {
     throw new RouteValidationError(routeId, 'overwrite must be a boolean')
   }
+  if (params.createOnly !== undefined && typeof params.createOnly !== 'boolean') {
+    throw new RouteValidationError(routeId, 'createOnly must be a boolean')
+  }
+  if (
+    params.expectedBaseSha256 !== undefined &&
+    (typeof params.expectedBaseSha256 !== 'string' || !SHA256_HEX_PATTERN.test(params.expectedBaseSha256))
+  ) {
+    throw new RouteValidationError(routeId, 'expectedBaseSha256 must be a 64-character hex digest')
+  }
   if (
     params.expectedSha256 !== undefined &&
     (typeof params.expectedSha256 !== 'string' || !SHA256_HEX_PATTERN.test(params.expectedSha256))
@@ -2222,6 +2259,45 @@ export function parseGroupReply(value: unknown): GroupReplyWire {
   return reply
 }
 
+export function parseGroupAttachmentMeta(value: unknown): GroupAttachmentMetaWire {
+  if (!isRecord(value)) throw new ProtocolError('groupAttachment must be an object')
+  const id = requireIdentifier(value, 'id')
+  const name = requireBoundedString(value, 'name', 256, true)
+  const mimeType = typeof value.mimeType === 'string' && value.mimeType.trim() !== ''
+    ? value.mimeType.trim().slice(0, 128)
+    : 'application/octet-stream'
+  const size = requireNumber(value, 'size')
+  const sha256 = typeof value.sha256 === 'string' && SHA256_HEX_PATTERN.test(value.sha256.trim())
+    ? value.sha256.trim().toLowerCase()
+    : (() => { throw new ProtocolError('groupAttachment.sha256 must be a 64-char hex digest') })()
+  const sourceDeviceId = requireIdentifier(value, 'sourceDeviceId')
+  const sourcePath = requireBoundedString(value, 'sourcePath', 2048, true)
+  const out: GroupAttachmentMetaWire = {
+    id,
+    name,
+    mimeType,
+    size,
+    sha256,
+    sourceDeviceId,
+    sourcePath,
+  }
+  if (typeof value.kind === 'string' && value.kind.trim() !== '') {
+    out.kind = value.kind.trim().slice(0, 32)
+  }
+  if (isRecord(value.stagedDevices)) {
+    const staged: Record<string, string> = {}
+    for (const [k, v] of Object.entries(value.stagedDevices)) {
+      if (typeof v === 'string' && k.trim() !== '' && v.trim() !== '') {
+        staged[k.trim()] = v
+      }
+    }
+    if (Object.keys(staged).length > 0) {
+      out.stagedDevices = staged
+    }
+  }
+  return out
+}
+
 export function parseGroupMessage(value: unknown): GroupMessageWire {
   if (!isRecord(value)) throw new ProtocolError('groupMessage must be an object')
   const id = requireIdentifier(value, 'id')
@@ -2254,6 +2330,9 @@ export function parseGroupMessage(value: unknown): GroupMessageWire {
   }
   if (Array.isArray(value.images)) {
     msg.images = value.images
+  }
+  if (Array.isArray(value.attachments)) {
+    msg.attachments = value.attachments.map((att) => parseGroupAttachmentMeta(att))
   }
   return msg
 }

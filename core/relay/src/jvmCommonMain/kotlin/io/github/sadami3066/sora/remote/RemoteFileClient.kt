@@ -13,6 +13,10 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -32,6 +36,13 @@ data class RemoteFileItem(
     val size: Long,
     val modifiedAt: Long,
     val mimeType: String? = null,
+    val sha256: String? = null,
+)
+
+data class RemoteFileUploadResult(
+    val written: Long,
+    val sha256: String?,
+    val modifiedAt: Long?,
 )
 
 data class RemoteFileListing(
@@ -80,10 +91,12 @@ class RemoteFileClient(
         deviceId: String,
         botId: String,
         path: String,
+        includeSha256: Boolean = false,
     ): RemoteFileResult<RemoteFileItem> {
         val params = buildJsonObject {
             put("botId", botId)
             put("path", path)
+            if (includeSha256) put("includeSha256", true)
         }
         return statInternal(deviceId, CAP_WORKSPACE_FILES, "file.stat", params)
     }
@@ -94,15 +107,18 @@ class RemoteFileClient(
         remotePath: String,
         outputStream: OutputStream,
         maxBytes: Long = Long.MAX_VALUE,
+        verifySha256: Boolean = false,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<Long> = downloadChunked(
         deviceId = deviceId,
         capability = CAP_WORKSPACE_FILES,
         method = "file.read_chunk",
+        statMethod = "file.stat",
         botId = botId,
         remotePath = remotePath,
         outputStream = outputStream,
         maxBytes = maxBytes,
+        verifySha256 = verifySha256,
         onProgress = onProgress,
     )
 
@@ -117,7 +133,7 @@ class RemoteFileClient(
         remotePath = remotePath,
         cacheDir = cacheDir,
     ) { out ->
-        downloadToStream(deviceId, botId, remotePath, out, onProgress = onProgress)
+        downloadToStream(deviceId, botId, remotePath, out, verifySha256 = true, onProgress = onProgress)
     }
 
     suspend fun uploadFromStream(
@@ -128,17 +144,25 @@ class RemoteFileClient(
         totalBytes: Long? = null,
         overwrite: Boolean = true,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
-    ): RemoteFileResult<Long> = uploadChunked(
-        deviceId = deviceId,
-        capability = CAP_WORKSPACE_FILES,
-        method = "file.write_chunk",
-        botId = botId,
-        remotePath = remotePath,
-        inputStream = inputStream,
-        totalBytes = totalBytes,
-        overwrite = overwrite,
-        onProgress = onProgress,
-    )
+    ): RemoteFileResult<Long> = when (
+        val res = uploadChunked(
+            deviceId = deviceId,
+            capability = CAP_WORKSPACE_FILES,
+            method = "file.write_chunk",
+            cancelMethod = "file.write_cancel",
+            botId = botId,
+            remotePath = remotePath,
+            inputStream = inputStream,
+            totalBytes = totalBytes,
+            overwrite = overwrite,
+            expectedBaseSha256 = null,
+            createOnly = false,
+            onProgress = onProgress,
+        )
+    ) {
+        is RemoteFileResult.Ok -> RemoteFileResult.Ok(res.value.written)
+        is RemoteFileResult.Error -> res
+    }
 
     suspend fun mkdir(deviceId: String, botId: String, path: String): RemoteFileResult<String> =
         mkdirInternal(
@@ -214,12 +238,19 @@ class RemoteFileClient(
         return listInternal(deviceId, CAP_DEVICE_FS, "fs.list", params)
     }
 
-    suspend fun statDevice(deviceId: String, path: String): RemoteFileResult<RemoteFileItem> =
+    suspend fun statDevice(
+        deviceId: String,
+        path: String,
+        includeSha256: Boolean = false,
+    ): RemoteFileResult<RemoteFileItem> =
         statInternal(
             deviceId = deviceId,
             capability = CAP_DEVICE_FS,
             method = "fs.stat",
-            params = buildJsonObject { put("path", path) },
+            params = buildJsonObject {
+                put("path", path)
+                if (includeSha256) put("includeSha256", true)
+            },
         )
 
     suspend fun downloadDeviceToStream(
@@ -227,15 +258,18 @@ class RemoteFileClient(
         remotePath: String,
         outputStream: OutputStream,
         maxBytes: Long = Long.MAX_VALUE,
+        verifySha256: Boolean = false,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<Long> = downloadChunked(
         deviceId = deviceId,
         capability = CAP_DEVICE_FS,
         method = "fs.read_chunk",
+        statMethod = "fs.stat",
         botId = null,
         remotePath = remotePath,
         outputStream = outputStream,
         maxBytes = maxBytes,
+        verifySha256 = verifySha256,
         onProgress = onProgress,
     )
 
@@ -245,7 +279,15 @@ class RemoteFileClient(
         maxBytes: Long = MAX_TRANSFER_BYTES,
     ): RemoteFileResult<ByteArray> {
         val out = ByteArrayOutputStream()
-        return when (val res = downloadDeviceToStream(deviceId, remotePath, out, maxBytes = maxBytes)) {
+        return when (
+            val res = downloadDeviceToStream(
+                deviceId = deviceId,
+                remotePath = remotePath,
+                outputStream = out,
+                maxBytes = maxBytes,
+                verifySha256 = true,
+            )
+        ) {
             is RemoteFileResult.Ok -> RemoteFileResult.Ok(out.toByteArray())
             is RemoteFileResult.Error -> res
         }
@@ -261,7 +303,7 @@ class RemoteFileClient(
         remotePath = remotePath,
         cacheDir = cacheDir,
     ) { out ->
-        downloadDeviceToStream(deviceId, remotePath, out, onProgress = onProgress)
+        downloadDeviceToStream(deviceId, remotePath, out, verifySha256 = true, onProgress = onProgress)
     }
 
     suspend fun uploadDeviceFromStream(
@@ -271,15 +313,43 @@ class RemoteFileClient(
         totalBytes: Long? = null,
         overwrite: Boolean = true,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
-    ): RemoteFileResult<Long> = uploadChunked(
+    ): RemoteFileResult<Long> = when (
+        val res = uploadDeviceWithLock(
+            deviceId = deviceId,
+            remotePath = remotePath,
+            inputStream = inputStream,
+            totalBytes = totalBytes,
+            overwrite = overwrite,
+            expectedBaseSha256 = null,
+            createOnly = false,
+            onProgress = onProgress,
+        )
+    ) {
+        is RemoteFileResult.Ok -> RemoteFileResult.Ok(res.value.written)
+        is RemoteFileResult.Error -> res
+    }
+
+    suspend fun uploadDeviceWithLock(
+        deviceId: String,
+        remotePath: String,
+        inputStream: InputStream,
+        totalBytes: Long? = null,
+        overwrite: Boolean = true,
+        expectedBaseSha256: String? = null,
+        createOnly: Boolean = false,
+        onProgress: (RemoteFileTransferProgress) -> Unit = {},
+    ): RemoteFileResult<RemoteFileUploadResult> = uploadChunked(
         deviceId = deviceId,
         capability = CAP_DEVICE_FS,
         method = "fs.write_chunk",
+        cancelMethod = "fs.write_cancel",
         botId = null,
         remotePath = remotePath,
         inputStream = inputStream,
         totalBytes = totalBytes,
         overwrite = overwrite,
+        expectedBaseSha256 = expectedBaseSha256,
+        createOnly = createOnly,
         onProgress = onProgress,
     )
 
@@ -364,51 +434,183 @@ class RemoteFileClient(
         deviceId: String,
         capability: String,
         method: String,
+        statMethod: String?,
         botId: String?,
         remotePath: String,
         outputStream: OutputStream,
         maxBytes: Long,
+        verifySha256: Boolean,
         onProgress: (RemoteFileTransferProgress) -> Unit,
     ): RemoteFileResult<Long> {
         checkReady(deviceId, capability)?.let { return it }
-        var offset = 0L
-        var totalSize = 0L
-        while (offset < maxBytes) {
-            coroutineContext.ensureActive()
-            val remaining = (maxBytes - offset).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
+        var expectedSha: String? = null
+        var knownSize: Long? = null
+        if (verifySha256 && statMethod != null) {
+            val statParams = buildJsonObject {
+                if (botId != null) put("botId", botId)
+                put("path", remotePath)
+                put("includeSha256", true)
+            }
+            when (val st = statInternal(deviceId, capability, statMethod, statParams)) {
+                is RemoteFileResult.Ok -> {
+                    expectedSha = st.value.sha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                    knownSize = st.value.size
+                }
+                is RemoteFileResult.Error -> {
+                    if (st.code != "bad_response" && st.code != "bad_request") {
+                        return st
+                    }
+                }
+            }
+        }
+        val digest = if (expectedSha != null) MessageDigest.getInstance("SHA-256") else null
+        if (knownSize == 0L) {
+            if (expectedSha != null && digest != null) {
+                val emptySha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (emptySha != expectedSha) {
+                    return RemoteFileResult.Error("checksum_mismatch", "Downloaded file SHA-256 verification failed")
+                }
+            }
+            onProgress(RemoteFileTransferProgress(0L, 0L))
+            return RemoteFileResult.Ok(0L)
+        }
+
+        suspend fun fetchSingleChunk(reqOffset: Long, reqLength: Int): RemoteFileResult<Triple<ByteArray, Long, Boolean>> {
             val params = buildJsonObject {
                 if (botId != null) put("botId", botId)
                 put("path", remotePath)
-                put("offset", offset)
-                put("length", remaining)
+                put("offset", reqOffset)
+                put("length", reqLength)
             }
-            when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
-                is RemoteCallOutcome.Failed -> return RemoteFileResult.Error(outcome.error.code, outcome.error.message)
+            return when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
+                is RemoteCallOutcome.Failed -> RemoteFileResult.Error(outcome.error.code, outcome.error.message)
                 is RemoteCallOutcome.Ok -> {
                     val result = outcome.result ?: return RemoteFileResult.Error("bad_response", "empty chunk response")
                     val dataB64 = (result["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     val eof = result["eof"]?.jsonPrimitive?.booleanOrNull == true
-                    totalSize = result["size"]?.jsonPrimitive?.longOrNull ?: totalSize
+                    val reportedSize = result["size"]?.jsonPrimitive?.longOrNull ?: 0L
                     val bytes = try {
                         if (dataB64.isEmpty()) ByteArray(0) else Base64.getDecoder().decode(dataB64)
                     } catch (_: IllegalArgumentException) {
                         return RemoteFileResult.Error("bad_response", "invalid base64 chunk")
                     }
-                    if (bytes.isNotEmpty()) {
-                        val allowed = (maxBytes - offset).coerceAtMost(bytes.size.toLong()).toInt()
-                        if (allowed > 0) {
-                            withContext(ioDispatcher) {
-                                outputStream.write(bytes, 0, allowed)
-                            }
-                            offset += allowed
-                        }
+                    RemoteFileResult.Ok(Triple(bytes, reportedSize, eof))
+                }
+            }
+        }
+
+        suspend fun consumeChunk(
+            bytes: ByteArray,
+            reportedSize: Long,
+            eof: Boolean,
+            currentOffset: Long,
+            currentTotal: Long,
+        ): Pair<Long, Long> {
+            val nextTotal = if (reportedSize > 0L) reportedSize else currentTotal
+            var updatedOffset = currentOffset
+            if (bytes.isNotEmpty()) {
+                val allowed = (maxBytes - updatedOffset).coerceAtMost(bytes.size.toLong()).toInt()
+                if (allowed > 0) {
+                    withContext(ioDispatcher) {
+                        outputStream.write(bytes, 0, allowed)
                     }
-                    onProgress(RemoteFileTransferProgress(offset, totalSize))
-                    if (eof || offset >= maxBytes) return RemoteFileResult.Ok(offset)
+                    digest?.update(bytes, 0, allowed)
+                    updatedOffset += allowed
+                }
+            }
+            onProgress(RemoteFileTransferProgress(updatedOffset, nextTotal))
+            return updatedOffset to nextTotal
+        }
+
+        var offset = 0L
+        var totalSize = knownSize ?: 0L
+        if (knownSize == null && offset < maxBytes) {
+            coroutineContext.ensureActive()
+            val firstLen = (maxBytes - offset).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
+            when (val first = fetchSingleChunk(0L, firstLen)) {
+                is RemoteFileResult.Error -> return first
+                is RemoteFileResult.Ok -> {
+                    val (bytes, reportedSize, eof) = first.value
+                    val (nextOff, nextTotal) = consumeChunk(bytes, reportedSize, eof, offset, totalSize)
+                    offset = nextOff
+                    totalSize = nextTotal
+                    if (eof || offset >= maxBytes) {
+                        if (expectedSha != null && digest != null) {
+                            val computed = digest.digest().joinToString("") { "%02x".format(it) }
+                            if (computed != expectedSha) {
+                                return RemoteFileResult.Error("checksum_mismatch", "Downloaded file SHA-256 verification failed")
+                            }
+                        }
+                        return RemoteFileResult.Ok(offset)
+                    }
                     if (bytes.isEmpty()) {
                         return RemoteFileResult.Error("bad_response", "unexpected empty chunk before eof")
                     }
                 }
+            }
+        }
+
+        while (offset < maxBytes) {
+            coroutineContext.ensureActive()
+            if (totalSize > 0L && offset < minOf(totalSize, maxBytes)) {
+                val targetEnd = minOf(totalSize, maxBytes)
+                val plannedOffsets = buildList {
+                    var cursor = offset
+                    repeat(DOWNLOAD_PIPELINE_DEPTH) {
+                        if (cursor < targetEnd) {
+                            add(cursor)
+                            cursor += CHUNK_BYTES.toLong()
+                        }
+                    }
+                }
+                val batchResults = coroutineScope {
+                    plannedOffsets.map { reqOffset ->
+                        val reqLen = (targetEnd - reqOffset).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
+                        async { fetchSingleChunk(reqOffset, reqLen) }
+                    }.awaitAll()
+                }
+                var reachedEnd = false
+                for (res in batchResults) {
+                    when (res) {
+                        is RemoteFileResult.Error -> return res
+                        is RemoteFileResult.Ok -> {
+                            val (bytes, reportedSize, eof) = res.value
+                            val (nextOff, nextTotal) = consumeChunk(bytes, reportedSize, eof, offset, totalSize)
+                            offset = nextOff
+                            totalSize = nextTotal
+                            if (eof || offset >= maxBytes) {
+                                reachedEnd = true
+                                break
+                            }
+                            if (bytes.isEmpty()) {
+                                return RemoteFileResult.Error("bad_response", "unexpected empty chunk before eof")
+                            }
+                        }
+                    }
+                }
+                if (reachedEnd) break
+            } else {
+                val remaining = (maxBytes - offset).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
+                when (val single = fetchSingleChunk(offset, remaining)) {
+                    is RemoteFileResult.Error -> return single
+                    is RemoteFileResult.Ok -> {
+                        val (bytes, reportedSize, eof) = single.value
+                        val (nextOff, nextTotal) = consumeChunk(bytes, reportedSize, eof, offset, totalSize)
+                        offset = nextOff
+                        totalSize = nextTotal
+                        if (eof || offset >= maxBytes) break
+                        if (bytes.isEmpty()) {
+                            return RemoteFileResult.Error("bad_response", "unexpected empty chunk before eof")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (expectedSha != null && digest != null) {
+            val computed = digest.digest().joinToString("") { "%02x".format(it) }
+            if (computed != expectedSha) {
+                return RemoteFileResult.Error("checksum_mismatch", "Downloaded file SHA-256 verification failed")
             }
         }
         return RemoteFileResult.Ok(offset)
@@ -458,13 +660,16 @@ class RemoteFileClient(
         deviceId: String,
         capability: String,
         method: String,
+        cancelMethod: String,
         botId: String?,
         remotePath: String,
         inputStream: InputStream,
         totalBytes: Long?,
         overwrite: Boolean,
+        expectedBaseSha256: String?,
+        createOnly: Boolean,
         onProgress: (RemoteFileTransferProgress) -> Unit,
-    ): RemoteFileResult<Long> {
+    ): RemoteFileResult<RemoteFileUploadResult> {
         checkReady(deviceId, capability)?.let { return it }
         if (totalBytes != null && totalBytes > MAX_TRANSFER_BYTES) {
             return RemoteFileResult.Error("payload_too_large", "file exceeds 50 MB limit")
@@ -482,12 +687,15 @@ class RemoteFileClient(
                 put("data", "")
                 put("eof", true)
                 put("overwrite", overwrite)
+                if (createOnly) put("createOnly", true)
+                expectedBaseSha256?.let { put("expectedBaseSha256", it) }
                 put("expectedSha256", sha)
             }
             return when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
                 is RemoteCallOutcome.Ok -> {
+                    val mtime = outcome.result?.get("modifiedAt")?.jsonPrimitive?.longOrNull
                     onProgress(RemoteFileTransferProgress(0L, totalBytes ?: 0L))
-                    RemoteFileResult.Ok(0L)
+                    RemoteFileResult.Ok(RemoteFileUploadResult(0L, sha, mtime))
                 }
                 is RemoteCallOutcome.Failed -> RemoteFileResult.Error(outcome.error.code, outcome.error.message)
             }
@@ -495,35 +703,75 @@ class RemoteFileClient(
 
         var current = firstBuf
         var offset = 0L
-        while (true) {
-            coroutineContext.ensureActive()
-            if (offset + current.size > MAX_TRANSFER_BYTES) {
-                return RemoteFileResult.Error("payload_too_large", "file exceeds 50 MB limit")
-            }
-            val next = readExactOrEof(inputStream, CHUNK_BYTES)
-            val eof = next.isEmpty()
-            digest.update(current)
-            val expectedSha = if (eof) digest.digest().joinToString("") { "%02x".format(it) } else null
-            val params = buildJsonObject {
-                if (botId != null) put("botId", botId)
-                put("path", remotePath)
-                put("transferId", transferId)
-                put("offset", offset)
-                put("data", Base64.getEncoder().encodeToString(current))
-                put("eof", eof)
-                if (offset == 0L) put("overwrite", overwrite)
-                expectedSha?.let { put("expectedSha256", it) }
-            }
-            when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
-                is RemoteCallOutcome.Failed -> return RemoteFileResult.Error(outcome.error.code, outcome.error.message)
-                is RemoteCallOutcome.Ok -> {
-                    offset += current.size
-                    onProgress(RemoteFileTransferProgress(offset, totalBytes ?: offset))
-                    if (eof) return RemoteFileResult.Ok(offset)
-                    current = next
+        var remoteSessionStarted = false
+        try {
+            while (true) {
+                coroutineContext.ensureActive()
+                if (offset + current.size > MAX_TRANSFER_BYTES) {
+                    if (remoteSessionStarted) {
+                        cancelUploadQuietly(deviceId, cancelMethod, botId, transferId)
+                    }
+                    return RemoteFileResult.Error("payload_too_large", "file exceeds 50 MB limit")
+                }
+                val next = readExactOrEof(inputStream, CHUNK_BYTES)
+                val eof = next.isEmpty()
+                digest.update(current)
+                val expectedSha = if (eof) digest.digest().joinToString("") { "%02x".format(it) } else null
+                val params = buildJsonObject {
+                    if (botId != null) put("botId", botId)
+                    put("path", remotePath)
+                    put("transferId", transferId)
+                    put("offset", offset)
+                    put("data", Base64.getEncoder().encodeToString(current))
+                    put("eof", eof)
+                    if (offset == 0L) {
+                        put("overwrite", overwrite)
+                        if (createOnly) put("createOnly", true)
+                        expectedBaseSha256?.let { put("expectedBaseSha256", it) }
+                    }
+                    expectedSha?.let { put("expectedSha256", it) }
+                }
+                when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
+                    is RemoteCallOutcome.Failed -> {
+                        if (remoteSessionStarted) {
+                            cancelUploadQuietly(deviceId, cancelMethod, botId, transferId)
+                        }
+                        return RemoteFileResult.Error(outcome.error.code, outcome.error.message)
+                    }
+                    is RemoteCallOutcome.Ok -> {
+                        if (!eof) remoteSessionStarted = true
+                        offset += current.size
+                        onProgress(RemoteFileTransferProgress(offset, totalBytes ?: offset))
+                        if (eof) {
+                            val resultSha = outcome.result.stringOrNull("sha256") ?: expectedSha
+                            val resultMtime = outcome.result?.get("modifiedAt")?.jsonPrimitive?.longOrNull
+                            return RemoteFileResult.Ok(RemoteFileUploadResult(offset, resultSha, resultMtime))
+                        }
+                        current = next
+                    }
                 }
             }
+        } catch (cancelled: CancellationException) {
+            if (remoteSessionStarted) {
+                withContext(NonCancellable) {
+                    cancelUploadQuietly(deviceId, cancelMethod, botId, transferId)
+                }
+            }
+            throw cancelled
         }
+    }
+
+    private suspend fun cancelUploadQuietly(
+        deviceId: String,
+        cancelMethod: String,
+        botId: String?,
+        transferId: String,
+    ) {
+        val params = buildJsonObject {
+            if (botId != null) put("botId", botId)
+            put("transferId", transferId)
+        }
+        runCatching { transport.callWithOutcome(deviceId, cancelMethod, params, 5_000L) }
     }
 
     private suspend fun mkdirInternal(
@@ -607,6 +855,7 @@ class RemoteFileClient(
             size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L,
             modifiedAt = obj["modifiedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
             mimeType = obj.stringOrNull("mimeType"),
+            sha256 = obj.stringOrNull("sha256"),
         )
     }
 
@@ -628,6 +877,7 @@ class RemoteFileClient(
         const val CHUNK_BYTES = 256 * 1024
         const val MAX_TRANSFER_BYTES = 50L * 1024L * 1024L
         const val DEFAULT_LIMIT = 500
+        const val DOWNLOAD_PIPELINE_DEPTH = 4
         private const val TRANSFER_TIMEOUT_MS = 30_000L
     }
 }

@@ -737,7 +737,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
         }
         val staged = withContext(Dispatchers.IO) {
             runCatching {
-                val rootDir = File(bot.cwd)
+                val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.cwd)
+                val rootDir = File(effectiveCwd)
                 val rootReal = rootDir.toPath().toRealPath()
                 val attachDir = rootReal.resolve(ATTACHMENTS_DIR_NAME).toFile()
                 if (!attachDir.exists()) attachDir.mkdirs()
@@ -864,7 +865,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
         val localBot = bot!!
         val prepared = withContext(Dispatchers.IO) {
             runCatching {
-                val rootReal = File(localBot.cwd).toPath().toRealPath()
+                val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(localBot.id, localBot.cwd)
+                val rootReal = File(effectiveCwd).toPath().toRealPath()
                 val attachDir = rootReal.resolve(ATTACHMENTS_DIR_NAME).toFile()
                 if (!attachDir.exists()) attachDir.mkdirs()
                 val attachDirReal = attachDir.toPath().toRealPath()

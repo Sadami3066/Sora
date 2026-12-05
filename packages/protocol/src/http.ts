@@ -2,6 +2,7 @@ import type {
   DeviceInfo,
   DevicePlatform,
   ErrorCode,
+  GroupAttachmentMetaWire,
   GroupMessageWire,
   GroupRecordWire,
   GroupReplyStatusWire,
@@ -138,6 +139,7 @@ export interface CreateGroupMessageRequest {
   id?: string
   text: string
   images?: unknown[]
+  attachments?: GroupAttachmentMetaWire[]
   targetBotRefs: string[]
   isBroadcast: boolean
   initialReplies: Array<{

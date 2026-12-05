@@ -34,6 +34,8 @@ data class RemoteFileWriteChunkInput(
     val eof: Boolean,
     val overwrite: Boolean? = null,
     val expectedSha256: String? = null,
+    val expectedBaseSha256: String? = null,
+    val createOnly: Boolean? = null,
 )
 
 data class RemoteFileWriteChunkResult(
@@ -42,6 +44,7 @@ data class RemoteFileWriteChunkResult(
     val eof: Boolean,
     val size: Long? = null,
     val sha256: String? = null,
+    val modifiedAt: Long? = null,
 )
 
 class RemoteWorkspaceFileHandler(
@@ -57,6 +60,8 @@ class RemoteWorkspaceFileHandler(
         val targetFile: File,
         var written: Long,
         val overwrite: Boolean,
+        val createOnly: Boolean,
+        val expectedBaseSha256: String?,
         val digest: MessageDigest,
         var updatedAt: Long,
     )
@@ -95,7 +100,7 @@ class RemoteWorkspaceFileHandler(
         return safeRel to entries
     }
 
-    fun stat(cwd: String, relPath: String): RemoteFileEntryDto {
+    fun stat(cwd: String, relPath: String, includeSha256: Boolean = false): RemoteFileEntryDto {
         val rootReal = requireWorkspaceRoot(cwd)
         val safeRel = parseRelPath(relPath, allowEmpty = false)
         assertNotReservedTemp(safeRel)
@@ -103,8 +108,11 @@ class RemoteWorkspaceFileHandler(
         if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
             throw RemoteFileException("not_found", "Path not found: $safeRel")
         }
-        return toRemoteEntry(rootReal, target, safeRel.substringAfterLast('/'))
+        val entry = toRemoteEntry(rootReal, target, safeRel.substringAfterLast('/'))
             ?: throw RemoteFileException("bad_request", "Path points outside workspace boundary")
+        if (!includeSha256 || entry.type != "file") return entry
+        val sha = computeFileSha256(target)
+        return entry.copy(sha256 = sha)
     }
 
     fun readChunk(cwd: String, relPath: String, offset: Long, length: Int): RemoteFileChunkReadResult {
@@ -150,8 +158,38 @@ class RemoteWorkspaceFileHandler(
             if (targetFile.isDirectory) {
                 throw RemoteFileException("bad_request", "Target path is a directory")
             }
-            if (input.overwrite == false && (targetFile.exists() || Files.isSymbolicLink(targetFile.toPath()))) {
-                throw RemoteFileException("already_exists", "File already exists: $safeRel")
+            val existsNow = targetFile.exists() || Files.isSymbolicLink(targetFile.toPath())
+            val effectiveCreateOnly = input.createOnly == true
+            val effectiveOverwrite = if (effectiveCreateOnly) false else (input.overwrite != false)
+            val normalizedBaseSha = input.expectedBaseSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (!effectiveOverwrite && existsNow) {
+                val actualSha = computeFileSha256OrNull(targetFile)
+                val actualMtime = if (targetFile.exists()) targetFile.lastModified() else 0L
+                throw RemoteFileException(
+                    "already_exists",
+                    encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safeRel"),
+                )
+            }
+            if (normalizedBaseSha != null) {
+                if (!existsNow || !targetFile.isFile) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safeRel"),
+                    )
+                }
+                val actualSha = computeFileSha256(targetFile)
+                val actualMtime = targetFile.lastModified()
+                if (actualSha != normalizedBaseSha) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage(
+                            "mismatch",
+                            actualSha,
+                            actualMtime,
+                            "Remote file was modified (sha256=$actualSha, modifiedAt=$actualMtime)",
+                        ),
+                    )
+                }
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val existing = uploads[transferId]
@@ -174,7 +212,9 @@ class RemoteWorkspaceFileHandler(
                 tmpFile = tmpFile,
                 targetFile = targetFile,
                 written = 0L,
-                overwrite = input.overwrite != false,
+                overwrite = effectiveOverwrite,
+                createOnly = effectiveCreateOnly,
+                expectedBaseSha256 = normalizedBaseSha,
                 digest = MessageDigest.getInstance("SHA-256"),
                 updatedAt = clock(),
             ).also { uploads[transferId] = it }
@@ -238,9 +278,39 @@ class RemoteWorkspaceFileHandler(
             cleanupUpload(upload)
             throw RemoteFileException("bad_request", "Target directory escaped workspace boundary")
         }
-        if (!upload.overwrite && (upload.targetFile.exists() || Files.isSymbolicLink(upload.targetFile.toPath()))) {
+        val existsFinal = upload.targetFile.exists() || Files.isSymbolicLink(upload.targetFile.toPath())
+        if (!upload.overwrite && existsFinal) {
+            val actualSha = computeFileSha256OrNull(upload.targetFile)
+            val actualMtime = if (upload.targetFile.exists()) upload.targetFile.lastModified() else 0L
             cleanupUpload(upload)
-            throw RemoteFileException("already_exists", "File already exists: $safeRel")
+            throw RemoteFileException(
+                "already_exists",
+                encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safeRel"),
+            )
+        }
+        val expectedBase = upload.expectedBaseSha256
+        if (expectedBase != null) {
+            if (!existsFinal || !upload.targetFile.isFile) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safeRel"),
+                )
+            }
+            val actualSha = computeFileSha256(upload.targetFile)
+            val actualMtime = upload.targetFile.lastModified()
+            if (actualSha != expectedBase) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage(
+                        "mismatch",
+                        actualSha,
+                        actualMtime,
+                        "Remote file was modified during upload (sha256=$actualSha, modifiedAt=$actualMtime)",
+                    ),
+                )
+            }
         }
 
         try {
@@ -251,6 +321,7 @@ class RemoteWorkspaceFileHandler(
                 eof = true,
                 size = upload.targetFile.length(),
                 sha256 = sha256,
+                modifiedAt = upload.targetFile.lastModified(),
             )
         } catch (failure: Exception) {
             cleanupUpload(upload)
@@ -351,6 +422,15 @@ class RemoteWorkspaceFileHandler(
             throw RemoteFileException("internal", "Could not delete file")
         }
         return true to safeRel
+    }
+
+    @Synchronized
+    fun cancelWrite(transferId: String): Boolean {
+        val cleanId = transferId.trim()
+        if (cleanId.isEmpty()) return false
+        val removed = uploads.remove(cleanId) ?: return false
+        cleanupUpload(removed)
+        return true
     }
 
     @Synchronized
@@ -653,3 +733,26 @@ fun guessFileMimeType(filePath: String): String? =
         "zip" -> "application/zip"
         else -> null
     }
+
+internal fun computeFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            digest.update(buf, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+internal fun computeFileSha256OrNull(file: File): String? =
+    if (file.isFile && file.canRead()) runCatching { computeFileSha256(file) }.getOrNull() else null
+
+fun encodeConflictMessage(
+    reason: String,
+    sha256: String?,
+    modifiedAt: Long,
+    humanMessage: String,
+): String = "CONFLICT|$reason|${sha256.orEmpty()}|$modifiedAt|${humanMessage.replace('\n', ' ')}"

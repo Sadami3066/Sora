@@ -12,6 +12,7 @@ import io.github.sadami3066.sora.data.relay.RemoteFileException
 import io.github.sadami3066.sora.data.relay.RemoteFileWriteChunkInput
 import io.github.sadami3066.sora.data.relay.RemoteFileWriteChunkResult
 import io.github.sadami3066.sora.data.relay.decodeBase64FileChunk
+import io.github.sadami3066.sora.data.relay.encodeConflictMessage
 import io.github.sadami3066.sora.data.relay.guessFileMimeType
 import io.github.sadami3066.sora.data.relay.isReservedFileTempName
 import io.github.sadami3066.sora.runtime.host.HostAccess
@@ -37,6 +38,7 @@ internal class AndroidDeviceFileSystemHandler(
         val tmpFile: File,
         var written: Long,
         val overwrite: Boolean,
+        val expectedBaseSha256: String?,
         val digest: MessageDigest,
         var updatedAt: Long,
     )
@@ -105,12 +107,16 @@ internal class AndroidDeviceFileSystemHandler(
         return resolvedTarget to entries
     }
 
-    override fun stat(path: String): RemoteFileEntryDto {
+    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false)
+
+    override fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto {
         val safePath = requireAuthorizedPath(path)
         assertNotReservedTemp(safePath)
         val target = File(safePath)
-        return toEntry(target)
+        val entry = toEntry(target)
             ?: throw RemoteFileException("not_found", "Path not found: $safePath")
+        if (!includeSha256 || entry.type != "file") return entry
+        return entry.copy(sha256 = hostFiles.sha256(target))
     }
 
     override fun readChunk(path: String, offset: Long, length: Int): RemoteFileChunkReadResult {
@@ -135,26 +141,8 @@ internal class AndroidDeviceFileSystemHandler(
         }
         val toRead = minOf(length.toLong(), maxOf(0L, size - offset)).toInt()
         val slice = if (toRead > 0) {
-            hostFiles.openStream(target)?.use { stream ->
-                var skipped = 0L
-                while (skipped < offset) {
-                    val s = stream.skip(offset - skipped)
-                    if (s <= 0) {
-                        if (stream.read() < 0) break
-                        skipped += 1
-                    } else {
-                        skipped += s
-                    }
-                }
-                val buf = ByteArray(toRead)
-                var readTotal = 0
-                while (readTotal < toRead) {
-                    val count = stream.read(buf, readTotal, toRead - readTotal)
-                    if (count <= 0) break
-                    readTotal += count
-                }
-                if (readTotal == toRead) buf else buf.copyOf(readTotal)
-            } ?: throw RemoteFileException("permission_denied", "Cannot read file: $safePath")
+            hostFiles.readRange(target, offset, toRead)
+                ?: throw RemoteFileException("permission_denied", "Cannot read file: $safePath")
         } else {
             ByteArray(0)
         }
@@ -187,8 +175,37 @@ internal class AndroidDeviceFileSystemHandler(
             if (hostFiles.isDirectory(targetFile)) {
                 throw RemoteFileException("bad_request", "Target path is a directory")
             }
-            if (input.overwrite == false && hostFiles.metadata(targetFile) != null) {
-                throw RemoteFileException("already_exists", "File already exists: $safePath")
+            val existingMeta = hostFiles.metadata(targetFile)
+            val effectiveOverwrite = if (input.createOnly == true) false else (input.overwrite != false)
+            val normalizedBaseSha = input.expectedBaseSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (!effectiveOverwrite && existingMeta != null) {
+                val actualSha = hostFiles.sha256(targetFile)
+                val actualMtime = existingMeta.lastModifiedAtMillis ?: targetFile.lastModified()
+                throw RemoteFileException(
+                    "already_exists",
+                    encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safePath"),
+                )
+            }
+            if (normalizedBaseSha != null) {
+                if (existingMeta == null || !existingMeta.isRegularFile) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
+                    )
+                }
+                val actualSha = hostFiles.sha256(targetFile)
+                val actualMtime = existingMeta.lastModifiedAtMillis ?: targetFile.lastModified()
+                if (actualSha != normalizedBaseSha) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage(
+                            "mismatch",
+                            actualSha,
+                            actualMtime,
+                            "Remote file was modified (sha256=$actualSha, modifiedAt=$actualMtime)",
+                        ),
+                    )
+                }
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             uploads[transferId]?.let { existing ->
@@ -209,7 +226,8 @@ internal class AndroidDeviceFileSystemHandler(
                 normalizedPath = safePath,
                 tmpFile = tmpFile,
                 written = 0L,
-                overwrite = input.overwrite != false,
+                overwrite = effectiveOverwrite,
+                expectedBaseSha256 = normalizedBaseSha,
                 digest = MessageDigest.getInstance("SHA-256"),
                 updatedAt = clock(),
             ).also { uploads[transferId] = it }
@@ -258,9 +276,39 @@ internal class AndroidDeviceFileSystemHandler(
             cleanupUpload(upload)
             throw RemoteFileException("bad_request", "Uploaded file SHA-256 verification failed")
         }
-        if (!upload.overwrite && hostFiles.metadata(targetFile) != null) {
+        val existingFinal = hostFiles.metadata(targetFile)
+        if (!upload.overwrite && existingFinal != null) {
+            val actualSha = hostFiles.sha256(targetFile)
+            val actualMtime = existingFinal.lastModifiedAtMillis ?: targetFile.lastModified()
             cleanupUpload(upload)
-            throw RemoteFileException("already_exists", "File already exists: $safePath")
+            throw RemoteFileException(
+                "already_exists",
+                encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safePath"),
+            )
+        }
+        val expectedBase = upload.expectedBaseSha256
+        if (expectedBase != null) {
+            if (existingFinal == null || !existingFinal.isRegularFile) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
+                )
+            }
+            val actualSha = hostFiles.sha256(targetFile)
+            val actualMtime = existingFinal.lastModifiedAtMillis ?: targetFile.lastModified()
+            if (actualSha != expectedBase) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage(
+                        "mismatch",
+                        actualSha,
+                        actualMtime,
+                        "Remote file was modified during upload (sha256=$actualSha, modifiedAt=$actualMtime)",
+                    ),
+                )
+            }
         }
         val writtenOk = upload.tmpFile.inputStream().use { input ->
             hostFiles.write(targetFile, input, RelayFrames.MAX_FILE_TRANSFER_BYTES)
@@ -269,7 +317,17 @@ internal class AndroidDeviceFileSystemHandler(
         if (!writtenOk) {
             throw RemoteFileException("permission_denied", "Cannot write file: $safePath")
         }
-        return RemoteFileWriteChunkResult(upload.id, upload.written, true, upload.written, sha256)
+        val finalMtime = hostFiles.metadata(targetFile)?.lastModifiedAtMillis ?: targetFile.lastModified()
+        return RemoteFileWriteChunkResult(upload.id, upload.written, true, upload.written, sha256, finalMtime)
+    }
+
+    @Synchronized
+    override fun cancelWrite(transferId: String): Boolean {
+        val cleanId = transferId.trim()
+        if (cleanId.isEmpty()) return false
+        val removed = uploads.remove(cleanId) ?: return false
+        cleanupUpload(removed)
+        return true
     }
 
     override fun mkdir(path: String): Pair<String, Boolean> {

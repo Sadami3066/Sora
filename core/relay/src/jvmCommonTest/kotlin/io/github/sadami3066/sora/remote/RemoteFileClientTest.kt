@@ -200,4 +200,85 @@ class RemoteFileClientTest {
         assertEquals(RemoteBotAdminClient.CAPABILITY_UNAVAILABLE, (result as RemoteFileResult.Error).code)
         assertTrue(transport.calls.isEmpty())
     }
+
+    @Test
+    fun pipelinesMultiChunkDownloadVerifiesSha256AndCancelsMidUpload() = runTest {
+        val transport = FakeRemoteTransport(online = true)
+        val client = RemoteFileClient(transport)
+        val bigPayload = ByteArray(RemoteFileClient.CHUNK_BYTES * 5 + 37) { (it % 199).toByte() }
+        val trueSha = MessageDigest.getInstance("SHA-256").digest(bigPayload).joinToString("") { "%02x".format(it) }
+        var returnBadSha = true
+        val chunkMethodsSeen = mutableListOf<String>()
+
+        transport.result = { call ->
+            chunkMethodsSeen += call.method
+            when (call.method) {
+                "fs.stat" -> buildJsonObject {
+                    put(
+                        "entry",
+                        buildJsonObject {
+                            put("name", "big.dat")
+                            put("path", "/tmp/big.dat")
+                            put("type", "file")
+                            put("size", bigPayload.size.toLong())
+                            put("modifiedAt", 100L)
+                            put("sha256", if (returnBadSha) "f".repeat(64) else trueSha)
+                        },
+                    )
+                }
+                "fs.read_chunk" -> {
+                    val offset = call.params.getValue("offset").jsonPrimitive.long.toInt()
+                    val length = call.params.getValue("length").jsonPrimitive.long.toInt()
+                    val end = minOf(bigPayload.size, offset + length)
+                    val slice = bigPayload.copyOfRange(offset, end)
+                    buildJsonObject {
+                        put("path", "/tmp/big.dat")
+                        put("offset", offset.toLong())
+                        put("data", Base64.getEncoder().encodeToString(slice))
+                        put("size", bigPayload.size.toLong())
+                        put("eof", end >= bigPayload.size)
+                        put("binary", true)
+                    }
+                }
+                "fs.write_chunk" -> {
+                    val offset = call.params.getValue("offset").jsonPrimitive.long
+                    if (offset > 0L) {
+                        null
+                    } else {
+                        buildJsonObject {
+                            put("transferId", call.params.getValue("transferId").jsonPrimitive.content)
+                            put("written", RemoteFileClient.CHUNK_BYTES.toLong())
+                            put("eof", false)
+                        }
+                    }
+                }
+                "fs.write_cancel" -> buildJsonObject { put("cancelled", true) }
+                else -> buildJsonObject { put("ok", true) }
+            }
+        }
+
+        val badDownload = client.downloadDeviceToCacheFile(
+            FakeRemoteTransport.DEVICE_ID,
+            "/tmp/big.dat",
+            temp.newFolder("c1"),
+        )
+        assertEquals("checksum_mismatch", (badDownload as RemoteFileResult.Error).code)
+
+        returnBadSha = false
+        val goodDownload = client.downloadDeviceToCacheFile(
+            FakeRemoteTransport.DEVICE_ID,
+            "/tmp/big.dat",
+            temp.newFolder("c2"),
+        ) as RemoteFileResult.Ok
+        assertArrayEquals(bigPayload, goodDownload.value.readBytes())
+
+        val failedUpload = client.uploadDeviceFromStream(
+            FakeRemoteTransport.DEVICE_ID,
+            "/tmp/upload.dat",
+            ByteArrayInputStream(bigPayload),
+            totalBytes = bigPayload.size.toLong(),
+        )
+        assertTrue(failedUpload is RemoteFileResult.Error)
+        assertTrue("fs.write_cancel" in chunkMethodsSeen)
+    }
 }

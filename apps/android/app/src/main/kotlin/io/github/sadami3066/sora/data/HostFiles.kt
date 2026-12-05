@@ -6,7 +6,10 @@ import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Buffer
@@ -60,6 +63,93 @@ class HostFiles(
         }
     }.getOrNull()
 
+    fun readRange(file: File, offset: Long, length: Int): ByteArray? {
+        if (offset < 0L || length < 0) return null
+        if (length == 0) return ByteArray(0)
+        if (file.isFile && file.canRead()) {
+            val fast = runCatching {
+                RandomAccessFile(file, "r").use { raf ->
+                    val size = raf.length()
+                    if (offset >= size) return@use ByteArray(0)
+                    val toRead = minOf(length.toLong(), size - offset).toInt()
+                    raf.seek(offset)
+                    val buf = ByteArray(toRead)
+                    var readTotal = 0
+                    while (readTotal < toRead) {
+                        val count = raf.read(buf, readTotal, toRead - readTotal)
+                        if (count <= 0) break
+                        readTotal += count
+                    }
+                    if (readTotal == toRead) buf else buf.copyOf(readTotal)
+                }
+            }.getOrNull()
+            if (fast != null) return fast
+        }
+        if (capabilities().isRoot) {
+            val rootBytes = readRangeViaRootDd(file, offset, length)
+            if (rootBytes != null) return rootBytes
+        }
+        return runCatching {
+            openStream(file)?.use { stream ->
+                var skipped = 0L
+                while (skipped < offset) {
+                    val s = stream.skip(offset - skipped)
+                    if (s <= 0) {
+                        if (stream.read() < 0) return@use ByteArray(0)
+                        skipped += 1
+                    } else {
+                        skipped += s
+                    }
+                }
+                val buf = ByteArray(length)
+                var readTotal = 0
+                while (readTotal < length) {
+                    val count = stream.read(buf, readTotal, length - readTotal)
+                    if (count <= 0) break
+                    readTotal += count
+                }
+                if (readTotal == length) buf else buf.copyOf(readTotal)
+            }
+        }.getOrNull()
+    }
+
+    fun sha256(file: File): String? = runCatching {
+        openStream(file)?.use { stream ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = stream.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }.getOrNull()
+
+    private fun readRangeViaRootDd(file: File, offset: Long, length: Int): ByteArray? = runCatching {
+        val blockSize = 4096L
+        val skipBlocks = offset / blockSize
+        val intraOffset = (offset % blockSize).toInt()
+        val blocksToRead = ((intraOffset.toLong() + length.toLong() + blockSize - 1L) / blockSize).coerceAtLeast(1L)
+        val cmd = "dd if=${shellQuote(file.absolutePath)} bs=$blockSize skip=$skipBlocks count=$blocksToRead 2>/dev/null"
+        var proc: Process? = null
+        for (bin in ROOT_SU_BINARIES) {
+            proc = runCatching { ProcessBuilder(bin, "-c", cmd).start() }.getOrNull()
+            if (proc != null) break
+        }
+        val process = proc ?: return@runCatching null
+        val bytes = process.inputStream.use { it.readBytes() }
+        val finished = process.waitFor(ROOT_DD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            return@runCatching null
+        }
+        if (process.exitValue() != 0 && bytes.isEmpty()) return@runCatching null
+        if (intraOffset >= bytes.size) return@runCatching ByteArray(0)
+        val end = minOf(bytes.size, intraOffset + length)
+        bytes.copyOfRange(intraOffset, end)
+    }.getOrNull()
+
     fun readText(file: File, limitBytes: Int = 256 * 1024): TextFileContent? {
         val limit = limitBytes.coerceAtLeast(1)
         return openStream(file)?.use { input ->
@@ -100,21 +190,33 @@ class HostFiles(
     fun write(target: File, input: InputStream, limitBytes: Long): Boolean {
         val parent = target.parentFile ?: return false
         ensureDirectories(parent)
-        val copied = runCatching {
-            fileSystem().sink(target.absolutePath.toPath()).buffer().use { sink ->
-                val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
-                var total = 0L
-                while (true) {
-                    val read = input.read(chunk)
-                    if (read < 0) break
-                    total += read
-                    if (total > limitBytes) throw IOException("attachment too large")
-                    sink.write(chunk, 0, read)
+        val tmpTarget = File(parent, ".sora-write-${UUID.randomUUID().toString().replace("-", "").take(10)}.tmp")
+        val copied = try {
+            val wroteTmp = runCatching {
+                fileSystem().sink(tmpTarget.absolutePath.toPath()).buffer().use { sink ->
+                    val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > limitBytes) throw IOException("attachment too large")
+                        sink.write(chunk, 0, read)
+                    }
+                    true
                 }
-                true
+            }.getOrDefault(false)
+            if (!wroteTmp) {
+                false
+            } else {
+                rename(tmpTarget, target) || run {
+                    delete(target)
+                    rename(tmpTarget, target)
+                }
             }
-        }.getOrDefault(false)
-        if (!copied) delete(target)
+        } finally {
+            delete(tmpTarget)
+        }
         return copied
     }
 
@@ -184,6 +286,8 @@ class HostFiles(
         const val STAGE_MAX_AGE_MS = 60L * 60L * 1000L
         const val EXPORT_TIMEOUT_SECONDS = 1800L
         const val EXPORT_PRUNE_TIMEOUT_SECONDS = 120L
+        const val ROOT_DD_TIMEOUT_SECONDS = 30L
+        val ROOT_SU_BINARIES = listOf("su", "/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su")
     }
 }
 

@@ -124,6 +124,7 @@ class RemoteAgentServer(
     private val onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     private val allowRemote: () -> Boolean = { true },
     private val deviceFileHandler: DeviceFileSystemHandler? = null,
+    artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
 ) {
     private val feeds = ConcurrentHashMap<String, Feed>()
     private val botWatchers = ConcurrentHashMap<String, BotWatcher>()
@@ -132,7 +133,7 @@ class RemoteAgentServer(
     private val sessionBots = ConcurrentHashMap<String, String>()
     private val activeQuestions = ConcurrentHashMap<String, PendingQuestion>()
     private val suppressedSessionSync = ConcurrentHashMap<String, Long>()
-    private val presentedArtifacts = PresentedArtifactRegistry()
+    private val presentedArtifacts = PresentedArtifactRegistry(fileAccessor = artifactFileAccessor)
     private val questionMutex = Mutex()
     private val idempotencyLock = Any()
     private val idempotencyCache = LinkedHashMap<String, IdempotencyEntry>(64, 0.75f, true)
@@ -148,6 +149,9 @@ class RemoteAgentServer(
 
     fun isRemoteControlledSession(sessionId: String): Boolean =
         sessionId.isNotBlank() && (sessionBots.containsKey(sessionId) || feeds.containsKey(sessionId))
+
+    fun readPresentedArtifact(botId: String, artifactId: String): PresentedArtifactSnapshot? =
+        presentedArtifacts.readFull(botId, artifactId)
 
     init {
         scope.launch {
@@ -256,6 +260,7 @@ class RemoteAgentServer(
                 "file.stat" -> fileStat(frame)
                 "file.read_chunk" -> fileReadChunk(frame)
                 "file.write_chunk" -> fileWriteChunk(frame)
+                "file.write_cancel" -> fileWriteCancel(frame)
                 "file.mkdir" -> fileMkdir(frame)
                 "file.rename" -> fileRename(frame)
                 "file.delete" -> fileDelete(frame)
@@ -264,6 +269,7 @@ class RemoteAgentServer(
                 "fs.stat" -> fsStat(frame)
                 "fs.read_chunk" -> fsReadChunk(frame)
                 "fs.write_chunk" -> fsWriteChunk(frame)
+                "fs.write_cancel" -> fsWriteCancel(frame)
                 "fs.mkdir" -> fsMkdir(frame)
                 "fs.rename" -> fsRename(frame)
                 "fs.delete" -> fsDelete(frame)
@@ -2309,7 +2315,8 @@ class RemoteAgentServer(
     private suspend fun fileStat(frame: RelayServerFrame.Route) {
         val cwd = requireWorkspaceCwd(frame) ?: return
         val relPath = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
-        val entry = fileHandler.stat(cwd, relPath)
+        val includeSha256 = frame.params.booleanOrNull("includeSha256") == true
+        val entry = fileHandler.stat(cwd, relPath, includeSha256 = includeSha256)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2390,6 +2397,8 @@ class RemoteAgentServer(
                 eof = eof,
                 overwrite = frame.params.booleanOrNull("overwrite"),
                 expectedSha256 = frame.params.optionalTrimmedString("expectedSha256"),
+                expectedBaseSha256 = frame.params.optionalTrimmedString("expectedBaseSha256"),
+                createOnly = frame.params.booleanOrNull("createOnly"),
             ),
         )
         respondOk(
@@ -2400,8 +2409,20 @@ class RemoteAgentServer(
                 put("eof", result.eof)
                 result.size?.let { put("size", it) }
                 result.sha256?.let { put("sha256", it) }
+                result.modifiedAt?.let { put("modifiedAt", it) }
             },
         )
+    }
+
+    private suspend fun fileWriteCancel(frame: RelayServerFrame.Route) {
+        requireWorkspaceCwd(frame) ?: return
+        val transferId = frame.params.optionalTrimmedString("transferId").orEmpty()
+        if (transferId.isEmpty()) {
+            reject(frame, "bad_request", "transferId is required")
+            return
+        }
+        val cancelled = fileHandler.cancelWrite(transferId)
+        respondOk(frame.id, buildJsonObject { put("cancelled", cancelled) })
     }
 
     private suspend fun fileMkdir(frame: RelayServerFrame.Route) {
@@ -2508,7 +2529,8 @@ class RemoteAgentServer(
     private suspend fun fsStat(frame: RelayServerFrame.Route) {
         val handler = requireDeviceFileHandler(frame) ?: return
         val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
-        val entry = handler.stat(path)
+        val includeSha256 = frame.params.booleanOrNull("includeSha256") == true
+        val entry = handler.stat(path, includeSha256 = includeSha256)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2560,6 +2582,8 @@ class RemoteAgentServer(
                 eof = eof,
                 overwrite = frame.params.booleanOrNull("overwrite"),
                 expectedSha256 = frame.params.optionalTrimmedString("expectedSha256"),
+                expectedBaseSha256 = frame.params.optionalTrimmedString("expectedBaseSha256"),
+                createOnly = frame.params.booleanOrNull("createOnly"),
             ),
         )
         respondOk(
@@ -2570,8 +2594,20 @@ class RemoteAgentServer(
                 put("eof", result.eof)
                 result.size?.let { put("size", it) }
                 result.sha256?.let { put("sha256", it) }
+                result.modifiedAt?.let { put("modifiedAt", it) }
             },
         )
+    }
+
+    private suspend fun fsWriteCancel(frame: RelayServerFrame.Route) {
+        val handler = requireDeviceFileHandler(frame) ?: return
+        val transferId = frame.params.optionalTrimmedString("transferId").orEmpty()
+        if (transferId.isEmpty()) {
+            reject(frame, "bad_request", "transferId is required")
+            return
+        }
+        val cancelled = handler.cancelWrite(transferId)
+        respondOk(frame.id, buildJsonObject { put("cancelled", cancelled) })
     }
 
     private suspend fun fsMkdir(frame: RelayServerFrame.Route) {
@@ -3342,7 +3378,8 @@ class RemoteAgentServer(
             }
             queuedDispatchesBySession[result.sessionId]?.remove(result.dispatchId)
         }
-        val cwd = localWorkspaceById(result.botId)?.cwd
+        val workspace = localWorkspaceById(result.botId)
+        val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
         val registeredArtifacts = result.artifacts.map { art ->
             val file = resolvePresentedLocalFile(art.path, cwd) ?: File(art.path)
             val reg = presentedArtifacts.register(result.botId, file, art.mimeType, art.name)
@@ -3760,6 +3797,7 @@ class RemoteAgentServer(
         put("size", entry.size)
         put("modifiedAt", entry.modifiedAt)
         entry.mimeType?.let { put("mimeType", it) }
+        entry.sha256?.let { put("sha256", it) }
     }
 
     private fun markSuppressedSync(sessionId: String) {

@@ -1454,13 +1454,22 @@ describe('protocol validation', () => {
     const validFsRoutes = [
       { id: 'fs-roots', method: 'fs.roots', params: {} },
       { id: 'fs-list-root', method: 'fs.list', params: { path: '/workspace', query: 'foo', limit: 100 } },
-      { id: 'fs-stat', method: 'fs.stat', params: { path: 'C:\\workspace\\a.txt' } },
+      { id: 'fs-stat', method: 'fs.stat', params: { path: 'C:\\workspace\\a.txt', includeSha256: true } },
       { id: 'fs-read', method: 'fs.read_chunk', params: { path: '/workspace/a.txt', offset: 0, length: 1024 } },
       {
         id: 'fs-write',
         method: 'fs.write_chunk',
-        params: { path: '/workspace/b.txt', offset: 0, data: 'SGVsbG8=', eof: true },
+        params: {
+          path: '/workspace/b.txt',
+          offset: 0,
+          data: 'SGVsbG8=',
+          eof: true,
+          expectedBaseSha256: 'a'.repeat(64),
+          createOnly: false,
+        },
       },
+      { id: 'fs-write-cancel', method: 'fs.write_cancel', params: { transferId: 'ul-1' } },
+      { id: 'file-write-cancel', method: 'file.write_cancel', params: { botId: 'coder', transferId: 'ul-2' } },
       { id: 'fs-mkdir', method: 'fs.mkdir', params: { path: '/workspace/sub' } },
       { id: 'fs-rename', method: 'fs.rename', params: { from: '/workspace/a.txt', to: '/workspace/b.txt' } },
       { id: 'fs-delete', method: 'fs.delete', params: { path: '/workspace/b.txt', recursive: false } },
@@ -1484,6 +1493,13 @@ describe('protocol validation', () => {
       { method: 'fs.mkdir', params: {} },
       { method: 'fs.rename', params: { from: '/a', to: 'b' } },
       { method: 'fs.delete', params: { path: '/a', recursive: 'yes' } },
+      { method: 'fs.write_cancel', params: {} },
+      { method: 'file.write_cancel', params: { transferId: 'ul-1' } },
+      { method: 'fs.stat', params: { path: '/a.txt', includeSha256: 'yes' } },
+      {
+        method: 'fs.write_chunk',
+        params: { path: '/a.txt', offset: 0, data: 'SGVsbG8=', eof: true, expectedBaseSha256: 'not-hex' },
+      },
     ] as const) {
       expect(() =>
         parseClientFrame({
@@ -1495,5 +1511,41 @@ describe('protocol validation', () => {
         }),
       ).toThrow(RouteValidationError)
     }
+
+    const msgWithAtt = parseServerFrame({
+      type: 'group_message_changed',
+      groupId: 'grp_alpha',
+      message: {
+        id: 'gmsg_att_1',
+        groupId: 'grp_alpha',
+        seq: 1,
+        senderDeviceId: 'dev-1',
+        text: 'See attached spec',
+        targetBotRefs: ['bot:dev-1:coder'],
+        isBroadcast: false,
+        createdAt: 1000,
+        replies: [],
+        attachments: [
+          {
+            id: 'att-1',
+            name: 'spec.pdf',
+            mimeType: 'application/pdf',
+            size: 2048,
+            sha256: 'b'.repeat(64),
+            sourceDeviceId: 'dev-1',
+            sourcePath: '/tmp/spec.pdf',
+            kind: 'other',
+            stagedDevices: { 'dev-2': '/home/u/.sora/group-attachments/grp_alpha/att-1_spec.pdf' },
+          },
+        ],
+      },
+    })
+    expect(msgWithAtt).toMatchObject({
+      type: 'group_message_changed',
+      message: {
+        id: 'gmsg_att_1',
+        attachments: [{ id: 'att-1', name: 'spec.pdf', sha256: 'b'.repeat(64) }],
+      },
+    })
   })
 })

@@ -109,6 +109,7 @@ data class RemoteFileEntryDto(
     val size: Long,
     val modifiedAt: Long,
     val mimeType: String? = null,
+    val sha256: String? = null,
 )
 
 data class RelaySyncEvent(

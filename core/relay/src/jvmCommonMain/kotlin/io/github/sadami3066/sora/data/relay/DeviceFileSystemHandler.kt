@@ -24,6 +24,8 @@ interface DeviceFileSystemHandler {
 
     fun stat(path: String): RemoteFileEntryDto
 
+    fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto = stat(path)
+
     fun readChunk(
         path: String,
         offset: Long,
@@ -31,6 +33,8 @@ interface DeviceFileSystemHandler {
     ): RemoteFileChunkReadResult
 
     fun writeChunk(input: RemoteFileWriteChunkInput): RemoteFileWriteChunkResult
+
+    fun cancelWrite(transferId: String): Boolean = false
 
     fun mkdir(path: String): Pair<String, Boolean>
 
@@ -59,6 +63,7 @@ class JvmDeviceFileSystemHandler(
         val targetFile: File,
         var written: Long,
         val overwrite: Boolean,
+        val expectedBaseSha256: String?,
         val digest: MessageDigest,
         var updatedAt: Long,
     )
@@ -125,15 +130,19 @@ class JvmDeviceFileSystemHandler(
         return resolvedTarget to entries
     }
 
-    override fun stat(path: String): RemoteFileEntryDto {
+    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false)
+
+    override fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto {
         val safePath = RelayFrames.validateAbsoluteDevicePath(path)
         assertNotReservedTemp(safePath)
         val target = toLocalFile(safePath)
         if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
             throw RemoteFileException("not_found", "Path not found: $safePath")
         }
-        return toEntry(target)
+        val entry = toEntry(target)
             ?: throw RemoteFileException("bad_request", "Unsupported path entry: $safePath")
+        if (!includeSha256 || entry.type != "file") return entry
+        return entry.copy(sha256 = computeFileSha256OrNull(target))
     }
 
     override fun readChunk(path: String, offset: Long, length: Int): RemoteFileChunkReadResult {
@@ -172,8 +181,37 @@ class JvmDeviceFileSystemHandler(
             if (targetFile.isDirectory) {
                 throw RemoteFileException("bad_request", "Target path is a directory")
             }
-            if (input.overwrite == false && (targetFile.exists() || Files.isSymbolicLink(targetFile.toPath()))) {
-                throw RemoteFileException("already_exists", "File already exists: $safePath")
+            val existsNow = targetFile.exists() || Files.isSymbolicLink(targetFile.toPath())
+            val effectiveOverwrite = if (input.createOnly == true) false else (input.overwrite != false)
+            val normalizedBaseSha = input.expectedBaseSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (!effectiveOverwrite && existsNow) {
+                val actualSha = computeFileSha256OrNull(targetFile)
+                val actualMtime = if (targetFile.exists()) targetFile.lastModified() else 0L
+                throw RemoteFileException(
+                    "already_exists",
+                    encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safePath"),
+                )
+            }
+            if (normalizedBaseSha != null) {
+                if (!existsNow || !targetFile.isFile) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
+                    )
+                }
+                val actualSha = computeFileSha256(targetFile)
+                val actualMtime = targetFile.lastModified()
+                if (actualSha != normalizedBaseSha) {
+                    throw RemoteFileException(
+                        "conflict",
+                        encodeConflictMessage(
+                            "mismatch",
+                            actualSha,
+                            actualMtime,
+                            "Remote file was modified (sha256=$actualSha, modifiedAt=$actualMtime)",
+                        ),
+                    )
+                }
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             uploads[transferId]?.let { existing ->
@@ -194,7 +232,8 @@ class JvmDeviceFileSystemHandler(
                 tmpFile = tmpFile,
                 targetFile = targetFile,
                 written = 0L,
-                overwrite = input.overwrite != false,
+                overwrite = effectiveOverwrite,
+                expectedBaseSha256 = normalizedBaseSha,
                 digest = MessageDigest.getInstance("SHA-256"),
                 updatedAt = clock(),
             ).also { uploads[transferId] = it }
@@ -243,12 +282,58 @@ class JvmDeviceFileSystemHandler(
             cleanupUpload(upload)
             throw RemoteFileException("bad_request", "Uploaded file SHA-256 verification failed")
         }
-        if (!upload.overwrite && (upload.targetFile.exists() || Files.isSymbolicLink(upload.targetFile.toPath()))) {
+        val existsFinal = upload.targetFile.exists() || Files.isSymbolicLink(upload.targetFile.toPath())
+        if (!upload.overwrite && existsFinal) {
+            val actualSha = computeFileSha256OrNull(upload.targetFile)
+            val actualMtime = if (upload.targetFile.exists()) upload.targetFile.lastModified() else 0L
             cleanupUpload(upload)
-            throw RemoteFileException("already_exists", "File already exists: $safePath")
+            throw RemoteFileException(
+                "already_exists",
+                encodeConflictMessage("exists", actualSha, actualMtime, "File already exists: $safePath"),
+            )
+        }
+        val expectedBase = upload.expectedBaseSha256
+        if (expectedBase != null) {
+            if (!existsFinal || !upload.targetFile.isFile) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
+                )
+            }
+            val actualSha = computeFileSha256(upload.targetFile)
+            val actualMtime = upload.targetFile.lastModified()
+            if (actualSha != expectedBase) {
+                cleanupUpload(upload)
+                throw RemoteFileException(
+                    "conflict",
+                    encodeConflictMessage(
+                        "mismatch",
+                        actualSha,
+                        actualMtime,
+                        "Remote file was modified during upload (sha256=$actualSha, modifiedAt=$actualMtime)",
+                    ),
+                )
+            }
         }
         moveReplacingFile(upload.tmpFile, upload.targetFile)
-        return RemoteFileWriteChunkResult(upload.id, upload.written, true, upload.written, sha256)
+        return RemoteFileWriteChunkResult(
+            transferId = upload.id,
+            written = upload.written,
+            eof = true,
+            size = upload.written,
+            sha256 = sha256,
+            modifiedAt = upload.targetFile.lastModified(),
+        )
+    }
+
+    @Synchronized
+    override fun cancelWrite(transferId: String): Boolean {
+        val cleanId = transferId.trim()
+        if (cleanId.isEmpty()) return false
+        val removed = uploads.remove(cleanId) ?: return false
+        cleanupUpload(removed)
+        return true
     }
 
     override fun mkdir(path: String): Pair<String, Boolean> {

@@ -5,11 +5,57 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Base64
 
+data class ArtifactFileStat(
+    val isRegularFile: Boolean,
+    val size: Long,
+    val lastModified: Long,
+)
+
+interface ArtifactFileAccessor {
+    fun canonicalPath(file: File): String?
+    fun stat(file: File): ArtifactFileStat?
+    fun readRange(file: File, offset: Long, length: Int): ByteArray?
+}
+
+object JvmArtifactFileAccessor : ArtifactFileAccessor {
+    override fun canonicalPath(file: File): String? =
+        runCatching { file.canonicalFile.path }.getOrNull()
+
+    override fun stat(file: File): ArtifactFileStat? {
+        if (!file.isFile || !file.canRead()) return null
+        return ArtifactFileStat(
+            isRegularFile = true,
+            size = file.length(),
+            lastModified = file.lastModified(),
+        )
+    }
+
+    override fun readRange(file: File, offset: Long, length: Int): ByteArray? = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            val data = ByteArray(length)
+            var readTotal = 0
+            while (readTotal < length) {
+                val n = raf.read(data, readTotal, length - readTotal)
+                if (n < 0) break
+                readTotal += n
+            }
+            if (readTotal == length) data else data.copyOf(readTotal)
+        }
+    }.getOrNull()
+}
+
 internal data class RegisteredPresentedArtifact(
     val artifactId: String,
     val size: Long,
     val mime: String?,
     val name: String,
+)
+
+data class PresentedArtifactSnapshot(
+    val name: String,
+    val mime: String?,
+    val bytes: ByteArray,
 )
 
 internal sealed interface ArtifactChunkOutcome {
@@ -31,6 +77,7 @@ internal class PresentedArtifactRegistry(
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxFileBytes: Long = MAX_FILE_BYTES,
     private val maxChunkBytes: Int = MAX_CHUNK_BYTES,
+    private val fileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
 ) {
     private data class ArtifactKey(
         val botId: String,
@@ -58,11 +105,13 @@ internal class PresentedArtifactRegistry(
         name: String?,
     ): RegisteredPresentedArtifact? {
         if (botId.isBlank()) return null
-        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
-        if (!canonical.isFile || !canonical.canRead()) return null
-        val size = canonical.length()
+        val canonicalPath = fileAccessor.canonicalPath(file) ?: return null
+        val canonical = File(canonicalPath)
+        val stat = fileAccessor.stat(canonical) ?: return null
+        if (!stat.isRegularFile) return null
+        val size = stat.size
         if (size < 0L || size > maxFileBytes) return null
-        val modified = canonical.lastModified()
+        val modified = stat.lastModified
         val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: canonical.name.ifBlank { "artifact" }
         val resolvedMime = mime?.trim()?.takeIf { it.isNotEmpty() }
         val artifactId = artifactIdFor(botId, canonical.path, size, modified)
@@ -101,10 +150,11 @@ internal class PresentedArtifactRegistry(
         val key = ArtifactKey(botId, artifactId)
         val entry = synchronized(lock) { entries[key] }
             ?: return ArtifactChunkOutcome.Error("not_found", "artifact $artifactId was not found")
-        if (!entry.file.isFile ||
-            !entry.file.canRead() ||
-            entry.file.length() != entry.size ||
-            entry.file.lastModified() != entry.lastModified
+        val current = fileAccessor.stat(entry.file)
+        if (current == null ||
+            !current.isRegularFile ||
+            current.size != entry.size ||
+            current.lastModified != entry.lastModified
         ) {
             synchronized(lock) { entries.remove(key) }
             return ArtifactChunkOutcome.Error("not_found", "artifact $artifactId is no longer available")
@@ -114,21 +164,8 @@ internal class PresentedArtifactRegistry(
         val buffer = if (available <= 0) {
             ByteArray(0)
         } else {
-            runCatching {
-                RandomAccessFile(entry.file, "r").use { raf ->
-                    raf.seek(clampedOffset)
-                    val data = ByteArray(available)
-                    var readTotal = 0
-                    while (readTotal < available) {
-                        val n = raf.read(data, readTotal, available - readTotal)
-                        if (n < 0) break
-                        readTotal += n
-                    }
-                    if (readTotal == available) data else data.copyOf(readTotal)
-                }
-            }.getOrElse {
-                return ArtifactChunkOutcome.Error("not_found", "artifact $artifactId could not be read")
-            }
+            fileAccessor.readRange(entry.file, clampedOffset, available)
+                ?: return ArtifactChunkOutcome.Error("not_found", "artifact $artifactId could not be read")
         }
         val encoded = Base64.getEncoder().encodeToString(buffer)
         val eof = clampedOffset + buffer.size >= entry.size
@@ -138,6 +175,32 @@ internal class PresentedArtifactRegistry(
             eof = eof,
             mime = entry.mime,
             name = entry.name,
+        )
+    }
+
+    fun readFull(botId: String, artifactId: String): PresentedArtifactSnapshot? {
+        val key = ArtifactKey(botId, artifactId)
+        val entry = synchronized(lock) { entries[key] } ?: return null
+        val current = fileAccessor.stat(entry.file)
+        if (current == null ||
+            !current.isRegularFile ||
+            current.size != entry.size ||
+            current.lastModified != entry.lastModified ||
+            current.size > maxFileBytes
+        ) {
+            synchronized(lock) { entries.remove(key) }
+            return null
+        }
+        val sizeInt = entry.size.toInt()
+        val bytes = if (sizeInt == 0) {
+            ByteArray(0)
+        } else {
+            fileAccessor.readRange(entry.file, 0L, sizeInt) ?: return null
+        }
+        return PresentedArtifactSnapshot(
+            name = entry.name,
+            mime = entry.mime,
+            bytes = bytes,
         )
     }
 

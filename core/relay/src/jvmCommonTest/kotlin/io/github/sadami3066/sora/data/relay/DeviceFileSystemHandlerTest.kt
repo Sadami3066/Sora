@@ -80,4 +80,77 @@ class DeviceFileSystemHandlerTest {
         }
         assertEquals("permission_denied", err.code)
     }
+
+    @Test
+    fun enforcesOptimisticSha256LocksCreateOnlyAndWriteCancel() {
+        val homeDir = temp.newFolder("lock-home")
+        val soraDir = temp.newFolder("lock-sora")
+        val target = File(homeDir, "shared.txt").apply { writeText("v1") }
+        val handler = JvmDeviceFileSystemHandler(soraHomeDir = soraDir, userHomeDir = homeDir)
+
+        val v1Stat = handler.stat(target.absolutePath, includeSha256 = true)
+        val v1Sha = v1Stat.sha256!!
+        assertEquals(64, v1Sha.length)
+
+        val wrongSha = "0".repeat(64)
+        val mismatch = assertThrows(RemoteFileException::class.java) {
+            handler.writeChunk(
+                RemoteFileWriteChunkInput(
+                    path = target.absolutePath,
+                    transferId = "bad-lock",
+                    offset = 0L,
+                    data = Base64.getEncoder().encodeToString("v2".toByteArray()),
+                    eof = true,
+                    expectedBaseSha256 = wrongSha,
+                ),
+            )
+        }
+        assertEquals("conflict", mismatch.code)
+        assertTrue(mismatch.message.contains("CONFLICT|mismatch|$v1Sha|"))
+        assertEquals("v1", target.readText())
+
+        val okRes = handler.writeChunk(
+            RemoteFileWriteChunkInput(
+                path = target.absolutePath,
+                transferId = "good-lock",
+                offset = 0L,
+                data = Base64.getEncoder().encodeToString("v2".toByteArray()),
+                eof = true,
+                expectedBaseSha256 = v1Sha,
+            ),
+        )
+        assertTrue(okRes.eof)
+        assertEquals("v2", target.readText())
+
+        val createExists = assertThrows(RemoteFileException::class.java) {
+            handler.writeChunk(
+                RemoteFileWriteChunkInput(
+                    path = target.absolutePath,
+                    transferId = "create-conflict",
+                    offset = 0L,
+                    data = Base64.getEncoder().encodeToString("v3".toByteArray()),
+                    eof = true,
+                    createOnly = true,
+                ),
+            )
+        }
+        assertEquals("already_exists", createExists.code)
+        assertTrue(createExists.message.contains("CONFLICT|exists|${okRes.sha256}|"))
+
+        handler.writeChunk(
+            RemoteFileWriteChunkInput(
+                path = "${homeDir.absolutePath}/partial.txt",
+                transferId = "cancel-me",
+                offset = 0L,
+                data = Base64.getEncoder().encodeToString("part".toByteArray()),
+                eof = false,
+            ),
+        )
+        assertTrue(handler.cancelWrite("cancel-me"))
+        assertFalse(handler.cancelWrite("cancel-me"))
+        assertEquals(
+            0,
+            homeDir.listFiles { _, name -> isReservedFileTempName(name) }?.size ?: 0,
+        )
+    }
 }
