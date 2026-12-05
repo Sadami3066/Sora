@@ -645,4 +645,73 @@ describe('relay groups-v1', () => {
     const feed = (await feedRes.json()) as { messages: Array<{ id: string; attachments?: unknown[] }> }
     expect(feed.messages[0]?.attachments).toEqual([attachmentMeta])
   })
+
+  it('orders message replies deterministically by targetBotRefs order rather than botName', async () => {
+    const harness = await startHarness()
+    const pc = await enrollDevice(harness, 'PC', 'desktop')
+    const botZeta = `bot:${pc.deviceId}:zeta`
+    const botAlpha = `bot:${pc.deviceId}:alpha`
+
+    const createRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${pc.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Order Group',
+        memberBotRefs: [botZeta, botAlpha],
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const { group } = (await createRes.json()) as { group: { id: string } }
+
+    const msgRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${pc.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: 'gmsg_order_1',
+        text: 'Order check',
+        targetBotRefs: [botZeta, botAlpha],
+        isBroadcast: true,
+        initialReplies: [
+          { botRef: botAlpha, botName: 'Alpha', deviceId: pc.deviceId, status: 'pending' },
+          { botRef: botZeta, botName: 'Zeta', deviceId: pc.deviceId, status: 'pending' },
+        ],
+      }),
+    })
+    expect(msgRes.status).toBe(201)
+    const createdBody = (await msgRes.json()) as { message: { replies: Array<{ botRef: string }> } }
+    expect(createdBody.message.replies.map((r) => r.botRef)).toEqual([botZeta, botAlpha])
+
+    // Upserting Alpha to done first must NOT reorder Alpha ahead of Zeta
+    const upsertRes = await fetch(
+      `${harness.baseUrl}/v1/groups/${group.id}/messages/gmsg_order_1/replies/${encodeURIComponent(botAlpha)}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${pc.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          botName: 'Alpha',
+          deviceId: pc.deviceId,
+          status: 'done',
+          text: 'Alpha first',
+          attempt: 1,
+          revision: 2,
+        }),
+      },
+    )
+    expect(upsertRes.status).toBe(200)
+
+    const feedRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      headers: { authorization: `Bearer ${pc.token}` },
+    })
+    const feed = (await feedRes.json()) as { messages: Array<{ replies: Array<{ botRef: string }> }> }
+    expect(feed.messages[0]?.replies.map((r) => r.botRef)).toEqual([botZeta, botAlpha])
+  })
 })

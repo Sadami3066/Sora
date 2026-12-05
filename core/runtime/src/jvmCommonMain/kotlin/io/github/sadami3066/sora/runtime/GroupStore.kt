@@ -225,7 +225,10 @@ class GroupStore(
             !assignLocalSeq -> 0L
             else -> (list.maxOfOrNull { it.seq } ?: 0L) + 1L
         }
-        val stored = message.copy(seq = nextSeq)
+        val stored = message.copy(
+            seq = nextSeq,
+            replies = orderReplies(message.replies, message.targetBotRefs),
+        )
         list += stored
         list.sortWith(MESSAGE_COMPARATOR)
         writeMessagesLocked(message.groupId, list)
@@ -302,7 +305,8 @@ class GroupStore(
             replies += initial
             initial
         }
-        list[msgIdx] = msg.copy(replies = replies)
+        val targetRefs = msg.targetBotRefs
+        list[msgIdx] = msg.copy(replies = orderReplies(replies, targetRefs))
         writeMessagesLocked(reply.groupId, list)
         if (resolved.text.isNotBlank()) {
             val snippet = SessionJsonlHistoryOps.normalizePreviewText("${resolved.botName}: ${resolved.text}")
@@ -382,7 +386,7 @@ class GroupStore(
                 cur
             }
         }
-        val mergedReplies = byRef.values.sortedWith(compareBy<GroupReply> { it.botName }.thenBy { it.botRef })
+        val mergedReplies = orderReplies(byRef.values.toList(), incoming.targetBotRefs)
         val prevAttsById = prev.attachments.associateBy { it.id }
         val mergedAttachments = if (incoming.attachments.isNotEmpty()) {
             incoming.attachments.map { incAtt ->
@@ -396,6 +400,18 @@ class GroupStore(
             seq = if (incoming.seq > 0L) incoming.seq else prev.seq,
             attachments = mergedAttachments,
             replies = mergedReplies,
+        )
+    }
+
+    private fun orderReplies(replies: List<GroupReply>, targetBotRefs: List<String>): List<GroupReply> {
+        if (replies.size <= 1) return replies
+        val indexByRef = HashMap<String, Int>(targetBotRefs.size)
+        targetBotRefs.forEachIndexed { idx, ref -> indexByRef.putIfAbsent(ref, idx) }
+        return replies.sortedWith(
+            compareBy<GroupReply>(
+                { indexByRef[it.botRef] ?: Int.MAX_VALUE },
+                { it.botRef },
+            ),
         )
     }
 

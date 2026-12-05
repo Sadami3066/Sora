@@ -3,7 +3,6 @@
     <string name="group_section_title">Groups</string>
     <string name="group_empty_list">No groups</string>
     <string name="group_create">New Group</string>
-    <string name="group_create_bot">New Bot</string>
     <string name="group_name">Group Name</string>
     <string name="group_name_placeholder">Group name</string>
     <string name="group_name_required">Enter a group name</string>
@@ -11,29 +10,25 @@
     <string name="group_brief_placeholder">Optional project notes</string>
     <string name="group_working_dir">Working directory</string>
     <string name="group_working_dir_none">Default folder</string>
-    <string name="group_working_dir_path_placeholder">Absolute directory path</string>
     <string name="group_members">Members</string>
     <string name="group_member_count">%1$d members</string>
+    <string name="group_member_count_one">1 member</string>
     <string name="group_invite">Invite members</string>
     <string name="group_kick">Remove</string>
     <string name="group_no_eligible_bots">No eligible Bots to invite</string>
     <string name="group_empty_members">No members yet — invite Bots in settings</string>
     <string name="group_empty_messages">Messages reach all members by default, or use @ to target</string>
     <string name="group_composer_placeholder">Message group, or type @ to mention…</string>
-    <string name="group_broadcast_tag">All</string>
     <string name="group_load_earlier">Load earlier</string>
     <string name="group_settings">Group Settings</string>
     <string name="group_disband">Disband Group</string>
     <string name="group_disband_confirm">Disband \"%1$s\"? Member Bots and their chat histories will be kept.</string>
-    <string name="group_back_to_group">Back to %1$s</string>
     <string name="group_status_queued">Queued</string>
     <string name="group_status_running">Running</string>
     <string name="group_status_offline">Offline</string>
     <string name="group_status_error">Failed</string>
     <string name="group_status_aborted">Stopped</string>
     <string name="group_retry">Retry</string>
-    <string name="group_send">Send</string>
-    <string name="group_attach_image">Add image</string>
     <string name="group_not_found">Group not found</string>
     <string name="group_save">Save</string>
     <string name="group_cancel">Cancel</string>
@@ -53,6 +48,7 @@
     <string name="group_queue_cancel">Cancel</string>
     <string name="group_queue_tray_title">Queued (%1$d)</string>
     <string name="group_target_all">Sending to all %1$d members</string>
+    <string name="group_target_all_one">Sending to 1 member</string>
     <string name="group_unsupported_attachment">Unsupported file \"%1$s\" (groups support images and UTF-8 text files up to 256 KB)</string>
     <string name="group_attachment_too_large">File \"%1$s\" exceeds the 50 MB limit</string>
     <string name="group_attachment_staging">Syncing to device…</string>
@@ -63,4 +59,9 @@
     <string name="group_file_placeholder">[File]</string>
     <string name="group_image_placeholder">[Image]</string>
     <string name="group_quote">Quote</string>
+    <string name="group_forward">Forward</string>
+    <string name="group_forward_to">Forward to…</string>
+    <string name="group_forward_all_others">All other members</string>
+    <string name="group_forward_prefix">Reply from %1$s</string>
+    <string name="group_image_preview">Preview image</string>
 </resources>

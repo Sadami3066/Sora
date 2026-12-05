@@ -677,6 +677,37 @@ class GroupCoordinatorTest {
         }
     }
 
+    @Test
+    fun repliesMaintainTargetBotRefsOrderWhenUpdatesArriveOutOfOrder() = runTest {
+        val fixture = Fixture(this)
+        try {
+            // Order places Build before API (reverse alphabetical order)
+            val group = fixture.coordinator.createGroup(
+                name = "OrderedGroup",
+                memberBotRefs = listOf("bot:pc:build", "bot:pc:api"),
+            )
+            fixture.runtime.registerBotSession("build", "sess-build")
+            fixture.runtime.registerBotSession("api", "sess-api")
+
+            val sent = fixture.coordinator.sendMessage(group.id, "Check order")
+            settle()
+            assertEquals(listOf("bot:pc:build", "bot:pc:api"), sent.replies.map { it.botRef })
+
+            // Simulate API completing first -> order must remain [build, api]
+            val apiDispatch = fixture.runtime.dispatched.first { it.first == "api" }.second
+            fixture.runtime.emitDispatchStarted(
+                BotDispatchStarted(apiDispatch, "api", "sess-api", "run-api", TurnSource.GROUP),
+            )
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished("run-api", "API done", RunStatus.DONE, 10L))
+            settle()
+
+            val afterApi = fixture.coordinator.listMessages(group.id).messages.single()
+            assertEquals(listOf("bot:pc:build", "bot:pc:api"), afterApi.replies.map { it.botRef })
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun TestScope.settle() {
         repeat(32) {
             runCurrent()

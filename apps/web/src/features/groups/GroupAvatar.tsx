@@ -1,5 +1,6 @@
+import { IconUsersGroup } from "@tabler/icons-react";
 import type { HostBotDto, ProjectGroupDto } from "../../api/types";
-import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
+import { BotAvatar } from "../shared/BrandAssets";
 import { botRefForHostBot } from "./mentionUtils";
 
 export function GroupAvatar({
@@ -37,10 +38,10 @@ export function GroupAvatar({
           height: size,
           background: "var(--pi-surface)",
           border: "0.5px solid var(--pi-hairline)",
-          color: "var(--pi-ink-secondary)",
+          color: "var(--pi-ink-tertiary)",
         }}
       >
-        <BrandIcon name="chat/new_chat" size={Math.round(size * 0.54)} />
+        <IconUsersGroup size={Math.max(12, Math.round(size * 0.52))} stroke={1.7} />
       </span>
     );
   }
@@ -58,10 +59,22 @@ export function GroupAvatar({
     );
   }
 
-  const cellSize = Math.max(8, Math.floor((size - 3) / 2));
+  const cellSize = Math.max(8, Math.round(size * 0.42));
+  const tile = (m: (typeof members)[number]) => (
+    <BotAvatar
+      key={m.ref}
+      avatar={m.avatar}
+      name={m.name}
+      isHome={m.isHome}
+      dark={dark}
+      size={cellSize}
+      rounded="rounded-[22%]"
+    />
+  );
+
   return (
     <span
-      className="grid shrink-0 grid-cols-2 place-items-center gap-[1px] overflow-hidden rounded-[26%] p-[1px]"
+      className="flex shrink-0 flex-col items-center justify-center gap-[1.5px] overflow-hidden rounded-[26%]"
       style={{
         width: size,
         height: size,
@@ -69,17 +82,16 @@ export function GroupAvatar({
         border: "0.5px solid var(--pi-hairline)",
       }}
     >
-      {members.map((m) => (
-        <BotAvatar
-          key={m.ref}
-          avatar={m.avatar}
-          name={m.name}
-          isHome={m.isHome}
-          dark={dark}
-          size={cellSize}
-          rounded="rounded-[3px]"
-        />
-      ))}
+      <span className="flex items-center justify-center gap-[1.5px]">
+        {tile(members[0])}
+        {tile(members[1])}
+      </span>
+      {members.length >= 3 && (
+        <span className="flex items-center justify-center gap-[1.5px]">
+          {tile(members[2])}
+          {members.length >= 4 && tile(members[3])}
+        </span>
+      )}
     </span>
   );
 }

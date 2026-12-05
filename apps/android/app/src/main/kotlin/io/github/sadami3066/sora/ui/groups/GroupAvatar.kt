@@ -29,8 +29,24 @@ internal fun GroupAvatar(
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
-    val shape = RoundedCornerShape(size * 0.28f)
+    val shape = RoundedCornerShape(size * 0.26f)
     val preview = members.take(4)
+
+    if (preview.size == 1) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+                .border(0.5.dp, colors.hairline.copy(alpha = 0.7f), shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            BotAvatar(
+                workspace = preview[0],
+                size = size,
+            )
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -40,39 +56,41 @@ internal fun GroupAvatar(
             .border(0.5.dp, colors.hairline.copy(alpha = 0.7f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        when (preview.size) {
-            0 -> DdIcon(
+        if (preview.isEmpty()) {
+            DdIcon(
                 icon = DdIcons.Workspace,
                 tint = colors.inkTertiary,
-                size = size * 0.56f,
+                size = size * 0.52f,
             )
-
-            1 -> BotAvatar(
-                workspace = preview[0],
-                size = size * 0.76f,
-            )
-
-            else -> {
-                val cellSize = size * 0.42f
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(size * 0.06f),
-                    verticalArrangement = Arrangement.spacedBy(size * 0.04f, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+        } else {
+            val cellSize = size * 0.42f
+            val tileShape = RoundedCornerShape(cellSize * 0.22f)
+            Column(
+                modifier = Modifier.fillMaxSize().padding(size * 0.05f),
+                verticalArrangement = Arrangement.spacedBy(size * 0.04f, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(size * 0.04f),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(Modifier.size(cellSize).clip(tileShape)) {
+                        BotAvatar(workspace = preview[0], size = cellSize)
+                    }
+                    Box(Modifier.size(cellSize).clip(tileShape)) {
+                        BotAvatar(workspace = preview[1], size = cellSize)
+                    }
+                }
+                if (preview.size >= 3) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(size * 0.04f),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BotAvatar(workspace = preview[0], size = cellSize)
-                        BotAvatar(workspace = preview[1], size = cellSize)
-                    }
-                    if (preview.size >= 3) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(size * 0.04f),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Box(Modifier.size(cellSize).clip(tileShape)) {
                             BotAvatar(workspace = preview[2], size = cellSize)
-                            if (preview.size >= 4) {
+                        }
+                        if (preview.size >= 4) {
+                            Box(Modifier.size(cellSize).clip(tileShape)) {
                                 BotAvatar(workspace = preview[3], size = cellSize)
                             }
                         }

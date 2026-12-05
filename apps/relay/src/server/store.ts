@@ -1419,6 +1419,20 @@ function toGroupReply(row: GroupReplyRow): GroupReplyWire {
 
 function toGroupMessage(row: GroupMessageRow, replies: GroupReplyWire[]): GroupMessageWire {
   const attachments = safeParseJsonArray(row.attachments_json ?? '[]') as GroupAttachmentMetaWire[]
+  const targetBotRefs = safeParseStringArray(row.target_bot_refs_json)
+  const indexByRef = new Map<string, number>()
+  targetBotRefs.forEach((ref, idx) => {
+    if (!indexByRef.has(ref)) indexByRef.set(ref, idx)
+  })
+  const orderedReplies =
+    replies.length <= 1
+      ? replies
+      : [...replies].sort((a, b) => {
+          const ia = indexByRef.get(a.botRef) ?? Number.MAX_SAFE_INTEGER
+          const ib = indexByRef.get(b.botRef) ?? Number.MAX_SAFE_INTEGER
+          if (ia !== ib) return ia - ib
+          return a.botRef.localeCompare(b.botRef)
+        })
   return {
     id: row.id,
     groupId: row.group_id,
@@ -1427,9 +1441,9 @@ function toGroupMessage(row: GroupMessageRow, replies: GroupReplyWire[]): GroupM
     text: row.text,
     images: safeParseJsonArray(row.images_json),
     attachments,
-    targetBotRefs: safeParseStringArray(row.target_bot_refs_json),
+    targetBotRefs,
     isBroadcast: row.is_broadcast !== 0,
     createdAt: row.created_at,
-    replies,
+    replies: orderedReplies,
   }
 }
