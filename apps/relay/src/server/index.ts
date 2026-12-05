@@ -32,8 +32,10 @@ const relay = createRelayServer({
   onSuperHostChanged: (superHost, reason) => hub.broadcastSuperHostChanged(superHost, reason),
   onProfileChanged: (profile) => hub.broadcastProfileChanged(profile),
   onGroupsChanged: (groups) => hub.broadcastGroupsChanged(groups),
-  onGroupMessageChanged: (groupId, message) => hub.broadcastGroupMessageChanged(groupId, message),
-  onGroupReplyChanged: (groupId, messageId, reply) => hub.broadcastGroupReplyChanged(groupId, messageId, reply),
+  onGroupMessageChanged: (groupId, message, excludeDeviceId) =>
+    hub.broadcastGroupMessageChanged(groupId, message, excludeDeviceId),
+  onGroupReplyChanged: (groupId, messageId, reply, excludeDeviceId) =>
+    hub.broadcastGroupReplyChanged(groupId, messageId, reply, excludeDeviceId),
   onDeviceRevoked: (id) => hub.disconnectDevice(id),
   onDeviceRenamed: (id, name) => hub.notifyDeviceRenamed(id, name),
   online: (deviceId) => hub.isOnline(deviceId),

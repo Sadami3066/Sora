@@ -1367,6 +1367,19 @@ describe('protocol validation', () => {
       params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1' },
     })
 
+    const groupPromptRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-group-prompt',
+      to: 'dev-pc',
+      method: 'group.prompt',
+      params: { botId: 'coder', text: 'hi group', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2 },
+    })
+    expect(groupPromptRoute).toMatchObject({
+      type: 'route',
+      method: 'group.prompt',
+      params: { botId: 'coder', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2 },
+    })
+
     const followUpRoute = parseClientFrame({
       type: 'route',
       id: 'rt-grp-follow',

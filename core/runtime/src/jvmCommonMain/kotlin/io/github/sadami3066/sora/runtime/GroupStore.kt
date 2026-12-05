@@ -1,6 +1,9 @@
 package io.github.sadami3066.sora.runtime
 
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,8 +27,12 @@ class GroupStore(
     private val rootDir: File,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    val storageDir: File
+        get() = rootDir
+
     private val mutex = Mutex()
     private val groupsFile: File = File(rootDir, "groups.json")
+    private val feedCache = HashMap<String, MutableList<GroupMessage>>()
 
     suspend fun listGroups(): List<ProjectGroup> = mutex.withLock {
         readGroupsLocked()
@@ -48,11 +55,15 @@ class GroupStore(
     ): ProjectGroup = mutex.withLock {
         val cleanName = name.trim().take(64)
         require(cleanName.isNotEmpty()) { "Group name is required" }
-        val cleanId = id?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val rawId = id?.trim().orEmpty()
+        if (rawId.isNotEmpty()) {
+            require(GROUP_ID_REGEX.matches(rawId)) { "Invalid group id: $rawId" }
+        }
+        val cleanId = rawId.ifEmpty { "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         val existing = readGroupsLocked().toMutableList()
         require(existing.none { it.id == cleanId }) { "Group already exists: $cleanId" }
         val normalizedRefs = normalizeMemberRefs(memberBotRefs)
+        require(normalizedRefs.size <= 64) { "Group exceeds 64 members" }
         validateRefsAvailableLocked(cleanId, normalizedRefs, existing)
         val now = clock()
         val created = ProjectGroup(
@@ -109,6 +120,10 @@ class GroupStore(
         val filtered = existing.filterNot { it.id == id }
         if (filtered.size == existing.size) return@withLock false
         writeGroupsLocked(filtered)
+        feedCache.remove(id)
+        if (GROUP_ID_REGEX.matches(id)) {
+            runCatching { File(rootDir, id).takeIf { it.exists() }?.deleteRecursively() }
+        }
         true
     }
 
@@ -173,7 +188,7 @@ class GroupStore(
     suspend fun listMessages(groupId: String, limit: Int = 40, beforeSeq: Long? = null): GroupFeedPage = mutex.withLock {
         val all = readMessagesLocked(groupId)
         val clamped = limit.coerceIn(1, 100)
-        val eligible = if (beforeSeq != null) all.filter { it.seq < beforeSeq } else all
+        val eligible = if (beforeSeq != null) all.filter { it.seq > 0L && it.seq < beforeSeq } else all
         val hasMore = eligible.size > clamped
         val slice = if (hasMore) eligible.takeLast(clamped) else eligible
         val nextBefore = if (hasMore && slice.isNotEmpty()) slice.first().seq else null
@@ -190,25 +205,31 @@ class GroupStore(
             val prev = existing[incoming.id]
             existing[incoming.id] = if (prev == null) incoming else mergeMessageLocked(prev, incoming)
         }
-        val sorted = existing.values.sortedWith(compareBy<GroupMessage> { it.seq }.thenBy { it.createdAt }.thenBy { it.id })
-        writeMessagesLocked(groupId, sorted)
+        val sorted = existing.values.sortedWith(MESSAGE_COMPARATOR)
+        writeMessagesLocked(groupId, sorted, compactToCap = false)
     }
 
-    suspend fun appendOrMergeMessage(message: GroupMessage): GroupMessage = mutex.withLock {
+    suspend fun appendOrMergeMessage(message: GroupMessage, assignLocalSeq: Boolean = true): GroupMessage = mutex.withLock {
         val list = readMessagesLocked(message.groupId).toMutableList()
         val idx = list.indexOfFirst { it.id == message.id }
         if (idx >= 0) {
             val merged = mergeMessageLocked(list[idx], message)
             list[idx] = merged
+            list.sortWith(MESSAGE_COMPARATOR)
             writeMessagesLocked(message.groupId, list)
             return@withLock merged
         }
-        val nextSeq = if (message.seq > 0L) message.seq else (list.maxOfOrNull { it.seq } ?: 0L) + 1L
+        val nextSeq = when {
+            message.seq > 0L -> message.seq
+            !assignLocalSeq -> 0L
+            else -> (list.maxOfOrNull { it.seq } ?: 0L) + 1L
+        }
         val stored = message.copy(seq = nextSeq)
         list += stored
-        list.sortWith(compareBy<GroupMessage> { it.seq }.thenBy { it.createdAt }.thenBy { it.id })
+        list.sortWith(MESSAGE_COMPARATOR)
         writeMessagesLocked(message.groupId, list)
         val snippet = SessionJsonlHistoryOps.normalizePreviewText(stored.text)
+            .ifEmpty { if (stored.images.isNotEmpty()) "[图片]" else "" }
         if (snippet.isNotEmpty()) {
             updateGroupPreviewLocked(stored.groupId, snippet, stored.createdAt)
         }
@@ -224,16 +245,22 @@ class GroupStore(
         val rIdx = replies.indexOfFirst { it.botRef == reply.botRef }
         val resolved: GroupReply = if (rIdx >= 0) {
             val prev = replies[rIdx]
-            if (prev.updatedAt > reply.updatedAt && !(reply.status.isTerminal && !prev.status.isTerminal)) {
+            if (shouldKeepCurrentReply(prev, reply)) {
                 return@withLock prev
             }
-            val nextTs = if (reply.updatedAt <= prev.updatedAt) prev.updatedAt + 1L else reply.updatedAt
-            val updated = reply.copy(updatedAt = nextTs)
+            val nextTs = maxOf(reply.updatedAt, prev.updatedAt)
+            val nextRev = if (reply.attempt != prev.attempt) {
+                maxOf(1L, reply.revision)
+            } else {
+                maxOf(prev.revision, reply.revision)
+            }
+            val updated = reply.copy(updatedAt = nextTs, revision = nextRev)
             replies[rIdx] = updated
             updated
         } else {
-            replies += reply
-            reply
+            val initial = reply.copy(revision = maxOf(0L, reply.revision))
+            replies += initial
+            initial
         }
         list[msgIdx] = msg.copy(replies = replies)
         writeMessagesLocked(reply.groupId, list)
@@ -244,6 +271,51 @@ class GroupStore(
             }
         }
         resolved
+    }
+
+    suspend fun markStaleLocalRepliesAborted(
+        selfDeviceId: String,
+        now: Long,
+        reason: String,
+    ): List<GroupReply> = mutex.withLock {
+        val groups = readGroupsLocked()
+        val aborted = mutableListOf<GroupReply>()
+        for (group in groups) {
+            if (!GROUP_ID_REGEX.matches(group.id)) continue
+            val messages = readMessagesLocked(group.id).toMutableList()
+            var dirty = false
+            for (mIdx in messages.indices) {
+                val msg = messages[mIdx]
+                var msgDirty = false
+                val nextReplies = msg.replies.map { reply ->
+                    val ownsReply = reply.deviceId == selfDeviceId ||
+                        reply.botRef.startsWith("bot:$selfDeviceId:")
+                    if (ownsReply && !reply.status.isTerminal) {
+                        msgDirty = true
+                        val updated = reply.copy(
+                            status = GroupReplyStatus.ABORTED,
+                            error = reply.error?.takeIf { it.isNotBlank() } ?: reason,
+                            pendingQuestion = null,
+                            stage = null,
+                            revision = maxOf(1L, reply.revision + 1L),
+                            updatedAt = maxOf(now, reply.updatedAt + 1L),
+                        )
+                        aborted += updated
+                        updated
+                    } else {
+                        reply
+                    }
+                }
+                if (msgDirty) {
+                    messages[mIdx] = msg.copy(replies = nextReplies)
+                    dirty = true
+                }
+            }
+            if (dirty) {
+                writeMessagesLocked(group.id, messages)
+            }
+        }
+        aborted
     }
 
     private fun updateGroupPreviewLocked(groupId: String, preview: String, ts: Long) {
@@ -264,12 +336,10 @@ class GroupStore(
         val byRef = prev.replies.associateBy { it.botRef }.toMutableMap()
         for (incReply in incoming.replies) {
             val cur = byRef[incReply.botRef]
-            byRef[incReply.botRef] = if (cur == null) {
+            byRef[incReply.botRef] = if (cur == null || !shouldKeepCurrentReply(cur, incReply)) {
                 incReply
-            } else if (cur.updatedAt > incReply.updatedAt && !(incReply.status.isTerminal && !cur.status.isTerminal)) {
-                cur
             } else {
-                incReply
+                cur
             }
         }
         val mergedReplies = byRef.values.sortedWith(compareBy<GroupReply> { it.botName }.thenBy { it.botRef })
@@ -277,6 +347,26 @@ class GroupStore(
             seq = if (incoming.seq > 0L) incoming.seq else prev.seq,
             replies = mergedReplies,
         )
+    }
+
+    private fun shouldKeepCurrentReply(cur: GroupReply, incoming: GroupReply): Boolean {
+        if (incoming.attempt < cur.attempt) return true
+        if (incoming.attempt > cur.attempt) return false
+        if (cur.status.isTerminal && !incoming.status.isTerminal) return true
+        if (incoming.revision > 0L && cur.revision > 0L) {
+            if (incoming.revision != cur.revision) return incoming.revision < cur.revision
+            if (cur.status.isTerminal && incoming.status.isTerminal) {
+                return cur.text.length > incoming.text.length && incoming.updatedAt <= cur.updatedAt
+            }
+            return cur.updatedAt > incoming.updatedAt
+        }
+        if (incoming.revision == 0L && cur.revision > 0L && !incoming.status.isTerminal) {
+            return true
+        }
+        if (cur.status.isTerminal && incoming.status.isTerminal && cur.updatedAt >= incoming.updatedAt) {
+            return cur.updatedAt > incoming.updatedAt || cur.text.length > incoming.text.length
+        }
+        return cur.updatedAt > incoming.updatedAt && !(incoming.status.isTerminal && !cur.status.isTerminal)
     }
 
     private fun validateRefsAvailableLocked(targetGroupId: String, refs: List<String>, allGroups: List<ProjectGroup>) {
@@ -302,12 +392,19 @@ class GroupStore(
     private fun normalizeMemberRefs(refs: List<String>): List<String> =
         refs.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 256 }.distinct()
 
-    private fun feedFile(groupId: String): File = File(File(rootDir, groupId), "feed.json")
+    private fun feedFile(groupId: String): File {
+        require(GROUP_ID_REGEX.matches(groupId)) { "Invalid group id: $groupId" }
+        return File(File(rootDir, groupId), "feed.json")
+    }
 
     private fun readGroupsLocked(): List<ProjectGroup> {
         if (!groupsFile.isFile) return emptyList()
-        val arr = runCatching { JSON.parseToJsonElement(groupsFile.readText(Charsets.UTF_8)) as? JsonArray }
-            .getOrNull() ?: return emptyList()
+        val raw = runCatching { groupsFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
+        val arr = runCatching { JSON.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+        if (arr == null) {
+            quarantineCorruptFile(groupsFile)
+            return emptyList()
+        }
         return arr.mapNotNull { el -> decodeGroup(el as? JsonObject ?: return@mapNotNull null) }
     }
 
@@ -319,35 +416,68 @@ class GroupStore(
     }
 
     private fun readMessagesLocked(groupId: String): List<GroupMessage> {
+        feedCache[groupId]?.let { return it }
         val file = feedFile(groupId)
         if (!file.isFile) return emptyList()
-        val arr = runCatching { JSON.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonArray }
-            .getOrNull() ?: return emptyList()
-        return arr.mapNotNull { el -> decodeMessage(el as? JsonObject ?: return@mapNotNull null) }
-            .sortedWith(compareBy<GroupMessage> { it.seq }.thenBy { it.createdAt }.thenBy { it.id })
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
+        val arr = runCatching { JSON.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+        if (arr == null) {
+            quarantineCorruptFile(file)
+            return emptyList()
+        }
+        val parsed = arr.mapNotNull { el -> decodeMessage(el as? JsonObject ?: return@mapNotNull null) }
+            .sortedWith(MESSAGE_COMPARATOR)
+            .toMutableList()
+        feedCache[groupId] = parsed
+        return parsed
     }
 
-    private fun writeMessagesLocked(groupId: String, messages: List<GroupMessage>) {
-        val capped = if (messages.size > MAX_LOCAL_FEED_MESSAGES) messages.takeLast(MAX_LOCAL_FEED_MESSAGES) else messages
+    private fun writeMessagesLocked(groupId: String, messages: List<GroupMessage>, compactToCap: Boolean = true) {
+        val next = if (compactToCap && messages.size > MAX_LOCAL_FEED_MESSAGES) {
+            messages.takeLast(MAX_LOCAL_FEED_MESSAGES)
+        } else {
+            messages
+        }
+        feedCache[groupId] = next.toMutableList()
         val arr = buildJsonArray {
-            for (m in capped) add(encodeMessage(m))
+            for (m in next) add(encodeMessage(m))
         }
         atomicWrite(feedFile(groupId), arr.toString())
     }
 
+    private fun quarantineCorruptFile(file: File) {
+        runCatching {
+            val backup = File(file.parentFile, "${file.name}.corrupt.${clock()}")
+            Files.move(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
     private fun atomicWrite(target: File, content: String) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         tmp.writeText(content, Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
-            tmp.delete()
+        try {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
     companion object {
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        private const val MAX_LOCAL_FEED_MESSAGES = 500
+        private val GROUP_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private const val MAX_LOCAL_FEED_MESSAGES = 2000
+        private val MESSAGE_COMPARATOR = compareBy<GroupMessage>(
+            { if (it.seq > 0L) 0 else 1 },
+            { it.seq },
+            { it.createdAt },
+            { it.id },
+        )
 
         fun encodeGroup(g: ProjectGroup): JsonObject = buildJsonObject {
             put("id", g.id)
@@ -417,6 +547,9 @@ class GroupStore(
             )
             put("error", r.error?.let(::JsonPrimitive) ?: JsonNull)
             put("updatedAt", r.updatedAt)
+            put("attempt", r.attempt)
+            put("revision", r.revision)
+            put("stage", r.stage?.let(::JsonPrimitive) ?: JsonNull)
         }
 
         fun decodeReply(obj: JsonObject): GroupReply? {
@@ -445,6 +578,9 @@ class GroupStore(
                 pendingQuestion = pq,
                 error = obj.str("error"),
                 updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                attempt = (obj["attempt"]?.jsonPrimitive?.longOrNull ?: 1L).toInt().coerceAtLeast(1),
+                revision = (obj["revision"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L),
+                stage = obj.str("stage"),
             )
         }
 

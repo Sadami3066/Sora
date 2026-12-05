@@ -2,13 +2,17 @@ package io.github.sadami3066.sora.remote
 
 import io.github.sadami3066.sora.data.relay.GroupRelayGateway
 import io.github.sadami3066.sora.data.relay.GroupRelayPushEvent
+import io.github.sadami3066.sora.data.relay.RelayException
+import io.github.sadami3066.sora.data.relay.RelayFailure
 import io.github.sadami3066.sora.data.relay.RelayGroupMutationResult
 import io.github.sadami3066.sora.data.relay.RemoteCallError
+import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
 import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupReply
 import io.github.sadami3066.sora.runtime.GroupReplyStatus
+import io.github.sadami3066.sora.runtime.GroupRuntimeEvent
 import io.github.sadami3066.sora.runtime.GroupStore
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.ProjectGroup
@@ -19,12 +23,14 @@ import io.github.sadami3066.sora.runtime.QuestionOutcome
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
+import io.github.sadami3066.sora.runtime.TurnSource
 import io.github.sadami3066.sora.runtime.UserQuestion
 import io.github.sadami3066.sora.ui.chat.testing.FakeAgentRuntime
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -64,9 +70,9 @@ class GroupCoordinatorTest {
 
             assertTrue(broadcast.isBroadcast)
             assertEquals(listOf("bot:pc:api", "bot:phone:qa"), broadcast.targetBotRefs)
-            assertEquals(listOf("Status check"), fixture.runtime.sent)
-            assertEquals(1, fixture.transport.calls.count { it.to == "phone" && it.method == "bot.prompt" })
-            val remoteCall = fixture.transport.calls.last { it.method == "bot.prompt" }
+            assertEquals(listOf("Status check"), fixture.runtime.dispatched.map { it.third })
+            assertEquals(1, fixture.transport.calls.count { it.to == "phone" && it.method == "group.prompt" })
+            val remoteCall = fixture.transport.calls.last { it.method == "group.prompt" }
             assertEquals("qa", remoteCall.params["botId"]?.jsonPrimitive?.content)
             assertEquals(group.id, remoteCall.params["groupId"]?.jsonPrimitive?.content)
             assertEquals(broadcast.id, remoteCall.params["groupMessageId"]?.jsonPrimitive?.content)
@@ -80,15 +86,15 @@ class GroupCoordinatorTest {
 
             assertFalse(targeted.isBroadcast)
             assertEquals(listOf("bot:phone:qa"), targeted.targetBotRefs)
-            assertEquals(listOf("Status check"), fixture.runtime.sent)
-            assertEquals(2, fixture.transport.calls.count { it.to == "phone" && it.method == "bot.prompt" })
+            assertEquals(listOf("Status check"), fixture.runtime.dispatched.map { it.third })
+            assertEquals(2, fixture.transport.calls.count { it.to == "phone" && it.method == "group.prompt" })
         } finally {
             fixture.close()
         }
     }
 
     @Test
-    fun busySessionUsesFollowUpWithoutLeakingPriorPrivateTurn() = runTest {
+    fun busySessionUsesDispatchQueueAndSeparatesMultiStepTextWithoutLeakingPrivateTurn() = runTest {
         val fixture = Fixture(this)
         try {
             val group = fixture.coordinator.createGroup(
@@ -97,11 +103,13 @@ class GroupCoordinatorTest {
             )
             fixture.runtime.registerBotSession("api", "sess-api")
             fixture.runtime.setBusy(setOf("sess-api"))
+            fixture.runtime.dispatchQueuedResponse = true
 
             val msg = fixture.coordinator.sendMessage(group.id, "Implement endpoint")
             runCurrent()
 
-            assertEquals(listOf("Implement endpoint"), fixture.runtime.followUps)
+            val (_, dispatchId, dispatchedText) = fixture.runtime.dispatched.single()
+            assertEquals("Implement endpoint", dispatchedText)
             val queuedSlot = fixture.coordinator.listMessages(group.id).messages.single().replies.single()
             assertEquals(GroupReplyStatus.QUEUED, queuedSlot.status)
 
@@ -116,9 +124,13 @@ class GroupCoordinatorTest {
             assertEquals(GroupReplyStatus.QUEUED, afterPrivate.status)
             assertEquals("", afterPrivate.text)
 
-            // Now queued Group turn starts and completes.
+            // Now queued Group dispatch starts and executes multi-step tools + text.
+            fixture.runtime.emitDispatchStarted(
+                BotDispatchStarted(dispatchId, "api", "sess-api", "grp-run", TurnSource.GROUP),
+            )
             fixture.runtime.emitFor("sess-api", RuntimeEvent.RunStarted("grp-run", 3L, "Implement endpoint"))
             fixture.runtime.emitFor("sess-api", RuntimeEvent.ReasoningDelta("grp-run", "hidden reasoning"))
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.TextDelta("grp-run", "Checking code"))
             fixture.runtime.emitFor("sess-api", RuntimeEvent.ToolStarted("grp-run", "tc1", "edit", emptyMap(), 4L))
             fixture.runtime.emitFor("sess-api", RuntimeEvent.ActivityChanged("grp-run", RuntimeActivity.Thinking))
             fixture.runtime.emitFor("sess-api", RuntimeEvent.TextDelta("grp-run", "Endpoint ready"))
@@ -127,7 +139,8 @@ class GroupCoordinatorTest {
 
             val doneReply = fixture.coordinator.listMessages(group.id).messages.single().replies.single()
             assertEquals(GroupReplyStatus.DONE, doneReply.status)
-            assertEquals("Endpoint ready", doneReply.text)
+            // Accumulated multi-step text preserved with separator instead of truncating "Checking code"
+            assertEquals("Checking code\n\nEndpoint ready", doneReply.text)
             assertEquals(msg.id, doneReply.messageId)
         } finally {
             fixture.close()
@@ -152,23 +165,24 @@ class GroupCoordinatorTest {
                 .replies.first { it.botRef == "bot:phone:qa" }
             assertEquals(GroupReplyStatus.OFFLINE, qaSlot.status)
             assertEquals(0, fixture.transport.calls.count { it.to == "phone" })
-            assertEquals(1, fixture.runtime.sent.size)
+            assertEquals(1, fixture.runtime.dispatched.size)
 
             fixture.phoneOnline = true
             val retried = fixture.coordinator.retryReply(group.id, msg.id, "bot:phone:qa")
             settle()
 
             assertEquals(GroupReplyStatus.PENDING, retried.status)
-            assertEquals(1, fixture.transport.calls.count { it.to == "phone" && it.method == "bot.prompt" })
+            assertEquals(2, retried.attempt)
+            assertEquals(1, fixture.transport.calls.count { it.to == "phone" && it.method == "group.prompt" })
             // Retrying QA did NOT re-run local API bot
-            assertEquals(1, fixture.runtime.sent.size)
+            assertEquals(1, fixture.runtime.dispatched.size)
         } finally {
             fixture.close()
         }
     }
 
     @Test
-    fun deliverableCardsAndPendingQuestionsAreForwardedAndAnswerable() = runTest {
+    fun presentToolDeliverablesAreCapturedWhileTodoWriteAndCapabilitiesAreFiltered() = runTest {
         val fixture = Fixture(this)
         try {
             val group = fixture.coordinator.createGroup(
@@ -179,21 +193,28 @@ class GroupCoordinatorTest {
 
             val msg = fixture.coordinator.sendMessage(group.id, "Generate report")
             runCurrent()
-            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunStarted("run-card", 10L))
-            // Capabilities notice must be ignored in Group timeline
+            val dispatchId = fixture.runtime.dispatched.single().second
+            val runId = "run-$dispatchId"
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunStarted(runId, 10L))
+            // Capabilities notice and todo_write must BOTH be ignored in Group timeline
             fixture.runtime.emitFor(
                 "sess-api",
-                RuntimeEvent.PluginCustomMessage("run-card", CAPABILITIES_NOTICE_CUSTOM_TYPE, "{}", "caps", true),
+                RuntimeEvent.PluginCustomMessage(runId, CAPABILITIES_NOTICE_CUSTOM_TYPE, "{}", "caps", true),
             )
-            // Deliverable present card must be captured
             fixture.runtime.emitFor(
                 "sess-api",
-                RuntimeEvent.PluginCustomMessage(
-                    runId = "run-card",
-                    customType = "sora.present",
-                    payload = """{"cardId":"card-1","type":"summary","title":"Build Report","data":{"ok":true}}""",
-                    text = "Build Report",
-                    display = true,
+                RuntimeEvent.PluginCustomMessage(runId, "todo_write", """{"todos":[{"id":"1"}]}""", "todo", true),
+            )
+            // Real ToolFinished(name = "present") deliverable must be captured
+            fixture.runtime.emitFor(
+                "sess-api",
+                RuntimeEvent.ToolFinished(
+                    runId = runId,
+                    callId = "call-present-1",
+                    name = "present",
+                    result = """{"items":[{"type":"file","path":"report.md","name":"report.md"}]}""",
+                    isError = false,
+                    durationMs = 5L,
                 ),
             )
             runCurrent()
@@ -234,7 +255,7 @@ class GroupCoordinatorTest {
             val clearedReply = fixture.coordinator.listMessages(group.id).messages.single().replies.single()
             assertNull(clearedReply.pendingQuestion)
 
-            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished("run-card", "Done", RunStatus.DONE, 20L))
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished(runId, "Done", RunStatus.DONE, 20L))
             settle()
             val finalReply = fixture.coordinator.listMessages(group.id).messages.single().replies.single()
             assertEquals(GroupReplyStatus.DONE, finalReply.status)
@@ -253,7 +274,7 @@ class GroupCoordinatorTest {
                 memberBotRefs = listOf("bot:pc:api"),
             )
             val msg = GroupMessage(
-                id = "gmsg-remote-1",
+                id = "gmsg_remote_1",
                 groupId = group.id,
                 seq = 1L,
                 senderDeviceId = "phone",
@@ -263,7 +284,7 @@ class GroupCoordinatorTest {
                 createdAt = 100L,
                 replies = listOf(
                     GroupReply(
-                        messageId = "gmsg-remote-1",
+                        messageId = "gmsg_remote_1",
                         groupId = group.id,
                         botRef = "bot:pc:api",
                         botName = "API",
@@ -276,24 +297,124 @@ class GroupCoordinatorTest {
             fixture.relay.seedMessage(msg)
             fixture.groupStore.appendOrMergeMessage(msg)
 
-            fixture.coordinator.onGroupTurnDispatched(
-                sessionId = "sess-api",
+            val remoteAccepted = fixture.coordinator.handleIncomingRemoteGroupTurn(
                 botId = "api",
                 groupId = group.id,
                 groupMessageId = msg.id,
-                queued = false,
+                text = "Run tests from phone",
+                images = emptyList(),
+                attempt = 1,
             )
             runCurrent()
+            val runId = remoteAccepted.runId!!
 
-            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunStarted("run-owner", 110L))
-            fixture.runtime.emitFor("sess-api", RuntimeEvent.TextDelta("run-owner", "All 42 passed"))
-            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished("run-owner", "All 42 passed", RunStatus.DONE, 120L))
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunStarted(runId, 110L))
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.TextDelta(runId, "All 42 passed"))
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished(runId, "All 42 passed", RunStatus.DONE, 120L))
             settle()
 
             val relayReply = fixture.relay.upsertedReplies.lastOrNull { it.messageId == msg.id }
             assertNotNull(relayReply)
             assertEquals(GroupReplyStatus.DONE, relayReply?.status)
             assertEquals("All 42 passed", relayReply?.text)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun startupReconcilesStaleRepliesOfflineOutboxFlushesBeforeMergeAndSplitsPreviewEvents() = runTest {
+        val fixture = Fixture(this)
+        try {
+            // Seed a stale running reply left behind before restart
+            val seededGroup = fixture.groupStore.createGroup(
+                id = "grp_restart",
+                name = "RestartGroup",
+                memberBotRefs = listOf("bot:pc:api"),
+            )
+            fixture.relay.seedGroup(seededGroup)
+            val staleMsg = GroupMessage(
+                id = "gmsg_stale",
+                groupId = seededGroup.id,
+                seq = 1L,
+                senderDeviceId = "pc",
+                text = "Before crash",
+                targetBotRefs = listOf("bot:pc:api"),
+                isBroadcast = false,
+                createdAt = 500L,
+                replies = listOf(
+                    GroupReply(
+                        messageId = "gmsg_stale",
+                        groupId = seededGroup.id,
+                        botRef = "bot:pc:api",
+                        botName = "API",
+                        deviceId = "pc",
+                        status = GroupReplyStatus.RUNNING,
+                        revision = 2L,
+                        updatedAt = 510L,
+                    ),
+                ),
+            )
+            fixture.groupStore.appendOrMergeMessage(staleMsg)
+            fixture.relay.seedMessage(staleMsg)
+
+            fixture.coordinator.reconcileStaleRepliesOnStartup()
+            settle()
+
+            val aborted = fixture.coordinator.listMessages(seededGroup.id).messages.single().replies.single()
+            assertEquals(GroupReplyStatus.ABORTED, aborted.status)
+            assertTrue(aborted.revision >= 3L)
+
+            // Test offline structural mutation + offline message survive reconnect via Outbox
+            fixture.relay.online = false
+            val offlineGroup = fixture.coordinator.createGroup(
+                id = "grp_offline",
+                name = "OfflineCreated",
+                memberBotRefs = emptyList(),
+            )
+            fixture.coordinator.inviteMembers(offlineGroup.id, listOf("bot:pc:build"))
+            val offlineMsg = fixture.coordinator.sendMessage(offlineGroup.id, "Offline queued")
+            assertEquals(0L, offlineMsg.seq)
+            assertTrue(fixture.relay.groupsSnapshot().none { it.id == offlineGroup.id })
+
+            // Come back online via stale RelayOnline snapshot (missing offlineGroup):
+            // outbox flushes first and coordinator fetches fresh post-flush groups.
+            val fetchesBefore = fixture.relay.fetchGroupsCount
+            fixture.relay.online = true
+            fixture.relay.push(GroupRelayPushEvent.RelayOnline(listOf(seededGroup)))
+            settle()
+
+            assertTrue(fixture.relay.fetchGroupsCount > fetchesBefore)
+            val groupsAfterReconnect = fixture.coordinator.listGroups()
+            assertTrue(groupsAfterReconnect.any { it.id == offlineGroup.id && "bot:pc:build" in it.memberBotRefs })
+            val flushedMessages = fixture.coordinator.listMessages(offlineGroup.id).messages
+            assertTrue(flushedMessages.any { it.id == offlineMsg.id && it.seq > 0L })
+
+            // Preview updates must emit GroupPreviewUpdated, NOT GroupsChanged
+            val emittedEvents = mutableListOf<GroupRuntimeEvent>()
+            val collector = backgroundScope.launch {
+                fixture.coordinator.events.collect { emittedEvents += it }
+            }
+            runCurrent()
+            fixture.coordinator.sendMessage(offlineGroup.id, "Preview check")
+            settle()
+            assertTrue(emittedEvents.any { it is GroupRuntimeEvent.GroupPreviewUpdated && it.groupId == offlineGroup.id })
+            assertTrue(emittedEvents.none { it is GroupRuntimeEvent.GroupsChanged })
+            collector.cancel()
+
+            // Online POST /messages 4xx failure must abort BEFORE dispatching remote bots
+            fixture.relay.failNextCreateMessage = RelayException(RelayFailure.BadResponse, "payload_too_large", httpStatus = 413)
+            val remoteGroup = fixture.coordinator.createGroup(
+                id = "grp_remote_fail",
+                name = "FailGuard",
+                memberBotRefs = listOf("bot:phone:qa"),
+            )
+            val callsBefore = fixture.transport.calls.size
+            val err = runCatching {
+                fixture.coordinator.sendMessage(remoteGroup.id, "Should abort before remote dispatch")
+            }.exceptionOrNull()
+            assertNotNull(err)
+            assertEquals(callsBefore, fixture.transport.calls.size)
         } finally {
             fixture.close()
         }
@@ -417,6 +538,17 @@ class GroupCoordinatorTest {
                         cwd = "/bots/api",
                     ),
                     GroupBotTarget(
+                        botRef = "bot:pc:build",
+                        botId = "build",
+                        botName = "Build",
+                        deviceId = "pc",
+                        deviceName = "PC",
+                        isLocal = true,
+                        isHome = false,
+                        online = true,
+                        cwd = "/bots/build",
+                    ),
+                    GroupBotTarget(
                         botRef = "bot:phone:qa",
                         botId = "qa",
                         botName = "QA",
@@ -447,18 +579,36 @@ class GroupCoordinatorTest {
         private val groupsFlow = MutableStateFlow<List<ProjectGroup>>(emptyList())
         private val pushFlow = MutableSharedFlow<GroupRelayPushEvent>(extraBufferCapacity = 32)
         val upsertedReplies = mutableListOf<GroupReply>()
+        var fetchGroupsCount: Int = 0
+        var online: Boolean = true
+        var failNextCreateMessage: Exception? = null
         private var seq = 1L
 
         override val relayGroups: StateFlow<List<ProjectGroup>> = groupsFlow.asStateFlow()
         override val relayGroupPushEvents: SharedFlow<GroupRelayPushEvent> = pushFlow.asSharedFlow()
 
-        override fun isRelayGroupsOnline(): Boolean = true
+        override fun isRelayGroupsOnline(): Boolean = online
+
+        fun groupsSnapshot(): List<ProjectGroup> = groups.toList()
+
+        fun seedGroup(group: ProjectGroup) {
+            groups.removeAll { it.id == group.id }
+            groups += group
+            groupsFlow.value = groups.toList()
+        }
+
+        fun push(event: GroupRelayPushEvent) {
+            pushFlow.tryEmit(event)
+        }
 
         fun seedMessage(msg: GroupMessage) {
             messages.getOrPut(msg.groupId) { mutableListOf() }.add(msg)
         }
 
-        override suspend fun fetchGroupsRemote(): List<ProjectGroup> = groups.toList()
+        override suspend fun fetchGroupsRemote(): List<ProjectGroup> {
+            fetchGroupsCount += 1
+            return groups.toList()
+        }
 
         override suspend fun createGroupRemote(
             id: String?,
@@ -532,6 +682,10 @@ class GroupCoordinatorTest {
         }
 
         override suspend fun createGroupMessageRemote(groupId: String, message: GroupMessage): GroupMessage {
+            failNextCreateMessage?.let { err ->
+                failNextCreateMessage = null
+                throw err
+            }
             val stored = message.copy(seq = seq++)
             messages.getOrPut(groupId) { mutableListOf() }.add(stored)
             return stored

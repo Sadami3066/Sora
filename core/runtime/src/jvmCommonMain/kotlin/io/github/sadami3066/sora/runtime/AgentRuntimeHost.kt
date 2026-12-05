@@ -103,6 +103,12 @@ class AgentRuntimeHost internal constructor(
     )
     override val dispatchResults: SharedFlow<BotDispatchTurnResult> = dispatchResultsBuffer.asSharedFlow()
 
+    private val dispatchStartedBuffer = MutableSharedFlow<BotDispatchStarted>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    override val dispatchStarted: SharedFlow<BotDispatchStarted> = dispatchStartedBuffer.asSharedFlow()
+
     private val sdkEventsBuffer = MutableSharedFlow<SessionSdkEvent>(
         extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -147,6 +153,7 @@ class AgentRuntimeHost internal constructor(
         commands = commands,
         eventsBuffer = eventsBuffer,
         dispatchResultsBuffer = dispatchResultsBuffer,
+        dispatchStartedBuffer = dispatchStartedBuffer,
         busyState = busyState,
         activeRunState = activeRunState,
         backgroundScope = backgroundScope,
@@ -445,7 +452,11 @@ class AgentRuntimeHost internal constructor(
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
-    ): DispatchAccepted = runs.dispatchToBot(botId, dispatchId, text, images)
+        source: TurnSource,
+    ): DispatchAccepted = runs.dispatchToBot(botId, dispatchId, text, images, source)
+
+    override fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean =
+        runs.cancelQueuedDispatch(botId, dispatchId)
 
     override fun botSessionId(botId: String): String? = pool.botSessionId(botId)
 

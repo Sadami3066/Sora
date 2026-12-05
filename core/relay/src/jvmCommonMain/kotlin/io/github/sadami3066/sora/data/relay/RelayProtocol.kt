@@ -282,6 +282,9 @@ internal object RelayProtocol {
         )
         put("error", reply.error?.let(::JsonPrimitive) ?: JsonNull)
         if (reply.updatedAt > 0L) put("updatedAt", reply.updatedAt)
+        put("attempt", reply.attempt)
+        put("revision", reply.revision)
+        put("stage", reply.stage?.let(::JsonPrimitive) ?: JsonNull)
     }.toString()
 
     fun parseGroupListResponse(body: String): List<ProjectGroup>? {

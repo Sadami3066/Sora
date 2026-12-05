@@ -82,6 +82,9 @@ data class GroupReply(
     val pendingQuestion: GroupReplyQuestion? = null,
     val error: String? = null,
     val updatedAt: Long = 0L,
+    val attempt: Int = 1,
+    val revision: Long = 0L,
+    val stage: String? = null,
 )
 
 data class GroupMessageImage(
@@ -111,6 +114,11 @@ data class GroupFeedPage(
 
 sealed interface GroupRuntimeEvent {
     data class GroupsChanged(val groups: List<ProjectGroup>) : GroupRuntimeEvent
+    data class GroupPreviewUpdated(
+        val groupId: String,
+        val lastMessagePreview: String?,
+        val lastMessageAt: Long?,
+    ) : GroupRuntimeEvent
     data class MessageAdded(val groupId: String, val message: GroupMessage) : GroupRuntimeEvent
     data class ReplyUpdated(
         val groupId: String,
@@ -123,6 +131,7 @@ sealed interface GroupRuntimeEvent {
         val messageId: String,
         val botRef: String,
         val delta: String,
+        val runId: String? = null,
     ) : GroupRuntimeEvent
 }
 

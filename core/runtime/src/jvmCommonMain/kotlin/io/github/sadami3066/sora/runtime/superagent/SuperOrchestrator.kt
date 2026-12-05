@@ -1102,6 +1102,7 @@ class SuperOrchestrator(
     }
 
     private suspend fun handleLocalDispatchResult(result: BotDispatchTurnResult) {
+        if (result.source != TurnSource.SORA_DISPATCH) return
         val selfId = currentSelfDeviceId()
         val botRef = SuperRuntime.canonicalBotRef(selfId, result.botId)
         val removed = dispatchTracker.removeDispatch(botRef, expectedDispatchId = result.dispatchId)

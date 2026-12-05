@@ -9,6 +9,7 @@ import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupReply
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionCenter
@@ -84,6 +85,7 @@ class RelayLive(
     resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     resolveGroupWorkingDir: suspend (String) -> String? = { null },
     onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int) -> GroupPromptRemoteResult)? = null,
     deviceFileHandler: DeviceFileSystemHandler? = null,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
@@ -110,6 +112,7 @@ class RelayLive(
         resolveWorkingDir = resolveWorkingDir,
         resolveGroupWorkingDir = resolveGroupWorkingDir,
         onGroupTurnDispatched = onGroupTurnDispatched,
+        onGroupRemotePrompt = onGroupRemotePrompt,
         allowRemote = { _allowRemote.value },
         deviceFileHandler = deviceFileHandler,
     )
@@ -852,9 +855,6 @@ class RelayLive(
                 _userProfile.value = frame.profile
                 frame.groups?.let { synced ->
                     _groups.value = synced
-                    if (!_groupPushEvents.tryEmit(GroupRelayPushEvent.GroupsSynced(synced))) {
-                        scope.launch { _groupPushEvents.emit(GroupRelayPushEvent.GroupsSynced(synced)) }
-                    }
                 }
                 val currentAccount = account
                 val self = currentAccount?.deviceId
@@ -879,6 +879,12 @@ class RelayLive(
                 if (pendingOnline || socket.state.value == RelaySocketState.Online) {
                     if (started && account != null) {
                         _state.value = RelayLiveState.Online
+                    }
+                }
+                if ("groups-v1" in frame.capabilities) {
+                    val ev = GroupRelayPushEvent.RelayOnline(frame.groups)
+                    if (!_groupPushEvents.tryEmit(ev)) {
+                        scope.launch { _groupPushEvents.emit(ev) }
                     }
                 }
                 onRemoteMemoryChanged(frame.memoryVersion)

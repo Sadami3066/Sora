@@ -31,6 +31,7 @@ import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.TimerPatch
 import io.github.sadami3066.sora.runtime.TimerService
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
+import io.github.sadami3066.sora.runtime.TurnSource
 import io.github.sadami3066.sora.runtime.invocationKey
 import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.runtime.toSuperTimerItem
@@ -116,6 +117,7 @@ class RemoteAgentServer(
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
     private val onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int) -> GroupPromptRemoteResult)? = null,
     private val allowRemote: () -> Boolean = { true },
     private val deviceFileHandler: DeviceFileSystemHandler? = null,
 ) {
@@ -211,6 +213,7 @@ class RemoteAgentServer(
         try {
             when (frame.method) {
                 "bot.prompt" -> prompt(frame)
+                "group.prompt" -> groupPrompt(frame)
                 "bot.dispatch" -> dispatch(frame)
                 "bot.steer" -> steer(frame)
                 "bot.follow_up" -> followUp(frame)
@@ -408,7 +411,7 @@ class RemoteAgentServer(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                emitFailureEvents(sessionId, feed, error.message ?: "the bot failed")
+                emitNonTerminalFailureEvent(feed, error.message ?: "the bot failed")
             }
             return
         }
@@ -425,6 +428,54 @@ class RemoteAgentServer(
             pendingUserMessages.remove(sessionId)
             emitFailureEvents(sessionId, feed, error.message ?: "the bot failed")
         }
+    }
+
+    private suspend fun groupPrompt(frame: RelayServerFrame.Route) {
+        if (!allowRemote()) {
+            reject(frame, "permission_denied", "Remote access is disabled on this device")
+            return
+        }
+        lookupIdempotent(frame)?.let { cached ->
+            respondOk(frame.id, cached.response)
+            return
+        }
+        val botId = requireAvailableBotId(frame) ?: return
+        val groupId = frame.params.string("groupId").trim()
+        val groupMessageId = frame.params.string("groupMessageId").trim()
+        if (groupId.isEmpty() || groupMessageId.isEmpty()) {
+            reject(frame, "bad_request", "groupId and groupMessageId are required")
+            return
+        }
+        val rawText = frame.params.string("text")
+        val images = parseImageParts(frame.params)
+        if (rawText.isBlank() && images.isEmpty()) {
+            reject(frame, "bad_request", "text or images is required")
+            return
+        }
+        val attempt = (frame.params["attempt"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val result = if (onGroupRemotePrompt != null) {
+            onGroupRemotePrompt.invoke(botId, groupId, groupMessageId, rawText, images, attempt)
+        } else {
+            val accepted = host.dispatchToBot(
+                botId = botId,
+                dispatchId = "grp:$groupId:$groupMessageId:$botId:a$attempt",
+                text = rawText,
+                images = images,
+                source = TurnSource.GROUP,
+            )
+            GroupPromptRemoteResult(
+                sessionId = accepted.sessionId,
+                queued = accepted.queued,
+                runId = accepted.runId,
+            )
+        }
+        val response = buildJsonObject {
+            put("sessionId", result.sessionId)
+            put("queued", result.queued)
+            result.runId?.let { put("runId", it) }
+        }
+        recordIdempotent(frame, response, sessionId = result.sessionId)
+        respondOk(frame.id, response)
     }
 
     private suspend fun dispatch(frame: RelayServerFrame.Route) {
@@ -559,7 +610,7 @@ class RemoteAgentServer(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (feed != null) emitFailureEvents(sessionId, feed, error.message ?: "the bot failed")
+            if (feed != null) emitNonTerminalFailureEvent(feed, error.message ?: "the bot failed")
         }
     }
 
@@ -612,7 +663,7 @@ class RemoteAgentServer(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (feed != null) emitFailureEvents(sessionId, feed, error.message ?: "the bot failed")
+            if (feed != null) emitNonTerminalFailureEvent(feed, error.message ?: "the bot failed")
         }
     }
 
@@ -785,6 +836,19 @@ class RemoteAgentServer(
         )
         emitFeedEvents(feed, events, terminal = true)
         if (feeds[sessionId] === feed) pruneFinishedFeeds()
+    }
+
+    private fun emitNonTerminalFailureEvent(feed: Feed, message: String) {
+        emitFeedEvents(
+            feed,
+            listOf(
+                buildJsonObject {
+                    put("type", "error")
+                    put("message", message)
+                },
+            ),
+            terminal = false,
+        )
     }
 
     private suspend fun abort(frame: RelayServerFrame.Route) {
@@ -3207,6 +3271,7 @@ class RemoteAgentServer(
     }
 
     private suspend fun onDispatchResult(result: BotDispatchTurnResult) {
+        if (result.source != TurnSource.SORA_DISPATCH) return
         synchronized(dispatchQueueLock) {
             if (activeSessionDispatch[result.sessionId] == result.dispatchId) {
                 activeSessionDispatch.remove(result.sessionId)
@@ -3323,7 +3388,8 @@ class RemoteAgentServer(
             return events
         }
         val ownerBotId = sessionBots[sessionId] ?: resolveSessionBotId(sessionId) ?: return events
-        val cwd = localWorkspaceById(ownerBotId)?.cwd
+        val workspace = localWorkspaceById(ownerBotId)
+        val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
         val enriched = enrichPresentedOutput(ownerBotId, cwd, toolFinished.result)
         if (enriched == toolFinished.result) return events
         return events.map { event ->

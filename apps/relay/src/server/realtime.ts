@@ -40,8 +40,8 @@ export interface RealtimeHub {
   broadcastSuperHostChanged(superHost: SuperHostInfo | null, reason: SuperHostChangeReason): void
   broadcastProfileChanged(profile: UserProfileDto): void
   broadcastGroupsChanged(groups: GroupRecordWire[]): void
-  broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire): void
-  broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire): void
+  broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire, excludeDeviceId?: string): void
+  broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string): void
   disconnectDevice(deviceId: string): void
   notifyDeviceRenamed(deviceId: string, name: string): void
 }
@@ -81,6 +81,7 @@ const MAX_ROUTE_LIFETIME_MS = 2 * 60 * 60 * 1000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000
 const MAX_WS_PAYLOAD_BYTES = 8 * 1024 * 1024
+const MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024
 const MAX_ROUTE_RESULT_BYTES = 4 * 1024 * 1024
 const ALLOWED_ERROR_CODES = new Set<string>(ERROR_CODES)
 const MAX_PENDING_SOCKETS = 256
@@ -172,9 +173,17 @@ export function createRealtimeHub(
 
   function send(connection: Connection, frame: ServerFrame): void {
     if (connection.state === 'closed') return
-    if (connection.socket.readyState === WebSocket.OPEN) {
-      connection.socket.send(encodeFrame(frame))
+    if (connection.socket.readyState !== WebSocket.OPEN) return
+    if (connection.socket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+      connection.state = 'closed'
+      if (connections.get(connection.deviceId) === connection) {
+        connections.delete(connection.deviceId)
+        dropDevice(connection.deviceId, `device ${connection.deviceId} backpressure exceeded`)
+      }
+      safeClose(connection.socket, 1001, 'backpressure exceeded')
+      return
     }
+    connection.socket.send(encodeFrame(frame))
   }
 
   function dropDevice(deviceId: string, reason: string): void {
@@ -742,13 +751,15 @@ export function createRealtimeHub(
         send(connection, { type: 'groups_changed', groups })
       }
     },
-    broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire) {
+    broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire, excludeDeviceId?: string) {
       for (const connection of connections.values()) {
+        if (excludeDeviceId !== undefined && connection.deviceId === excludeDeviceId) continue
         send(connection, { type: 'group_message_changed', groupId, message })
       }
     },
-    broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire) {
+    broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string) {
       for (const connection of connections.values()) {
+        if (excludeDeviceId !== undefined && connection.deviceId === excludeDeviceId) continue
         send(connection, { type: 'group_reply_changed', groupId, messageId, reply })
       }
     },

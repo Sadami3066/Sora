@@ -1,15 +1,22 @@
 package io.github.sadami3066.sora.remote
 
+import io.github.sadami3066.sora.data.relay.GroupPromptRemoteResult
 import io.github.sadami3066.sora.data.relay.GroupRelayGateway
 import io.github.sadami3066.sora.data.relay.GroupRelayPushEvent
+import io.github.sadami3066.sora.data.relay.RelayException
 import io.github.sadami3066.sora.data.relay.RelayFrames
 import io.github.sadami3066.sora.data.relay.RemoteCallOutcome
 import io.github.sadami3066.sora.data.relay.RouteImagePart
 import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.BotDispatchStarted
+import io.github.sadami3066.sora.runtime.BotDispatchTurnResult
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
 import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupMessageImage
+import io.github.sadami3066.sora.runtime.GroupOutboxOp
+import io.github.sadami3066.sora.runtime.GroupOutboxOpKind
+import io.github.sadami3066.sora.runtime.GroupOutboxStore
 import io.github.sadami3066.sora.runtime.GroupReply
 import io.github.sadami3066.sora.runtime.GroupReplyQuestion
 import io.github.sadami3066.sora.runtime.GroupReplyStatus
@@ -21,8 +28,10 @@ import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionCenter
 import io.github.sadami3066.sora.runtime.RunStatus
+import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.runtime.TurnSource
 import io.github.sadami3066.sora.runtime.toGroupReplyQuestion
 import java.io.File
 import java.util.UUID
@@ -41,8 +50,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -65,7 +76,8 @@ data class GroupBotTarget(
 
 /**
  * Coordinates cross-device project Groups: membership & settings sync, non-blocking fan-out,
- * @mention targeting, FIFO busy-session correlation, owner-side Relay persistence, and Group prompt context.
+ * @mention targeting, explicit dispatchId/runId correlation, owner-side monotonic Relay sync,
+ * durable offline outbox replay, and Group prompt context.
  */
 class GroupCoordinator(
     private val scope: CoroutineScope,
@@ -78,21 +90,26 @@ class GroupCoordinator(
     private val relayGateway: GroupRelayGateway? = null,
     private val remoteTransport: RemoteAgentTransport? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val outboxStore: GroupOutboxStore = GroupOutboxStore(groupStore.storageDir, clock),
 ) {
     private val groupsState = MutableStateFlow<List<ProjectGroup>>(emptyList())
     val groups: StateFlow<List<ProjectGroup>> = groupsState.asStateFlow()
 
-    private val eventsFlow = MutableSharedFlow<GroupRuntimeEvent>(extraBufferCapacity = 128)
+    private val eventsFlow = MutableSharedFlow<GroupRuntimeEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<GroupRuntimeEvent> = eventsFlow.asSharedFlow()
 
     private val trackerMutex = Mutex()
-    private val sessionTrackers = HashMap<String, SessionGroupTracker>()
+    private val pendingByDispatchId = HashMap<String, TrackedGroupTurn>()
+    private val activeByRunId = HashMap<String, TrackedGroupTurn>()
+    private val outboxFlushMutex = Mutex()
 
     private val dirtySyncReplies = ConcurrentHashMap<String, GroupReply>()
     private val activeSyncJobs = ConcurrentHashMap<String, Job>()
     private val trailingDeltaSyncJobs = ConcurrentHashMap<String, Job>()
     private val lastRelaySyncAt = ConcurrentHashMap<String, Long>()
     private val lastLocalDeltaPersistAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var outboxRetryJob: Job? = null
 
     private val cardJson = Json {
         ignoreUnknownKeys = true
@@ -104,8 +121,26 @@ class GroupCoordinator(
             groupsState.value = runCatching { groupStore.listGroups() }.getOrDefault(emptyList())
         }
         observeRelayPushEvents()
+        observeDispatchStarted()
         observeRuntimeEvents()
+        observeDispatchResults()
         observeQuestions()
+    }
+
+    suspend fun reconcileStaleRepliesOnStartup() {
+        val selfDeviceId = selfDeviceIdProvider().trim()
+        if (selfDeviceId.isEmpty()) return
+        val aborted = runCatching {
+            groupStore.markStaleLocalRepliesAborted(
+                selfDeviceId = selfDeviceId,
+                now = clock(),
+                reason = "Interrupted by restart",
+            )
+        }.getOrDefault(emptyList())
+        for (reply in aborted) {
+            emitControl(GroupRuntimeEvent.ReplyUpdated(reply.groupId, reply.messageId, reply))
+            enqueueRelayReplySync(reply)
+        }
     }
 
     private fun observeRelayPushEvents() {
@@ -113,18 +148,31 @@ class GroupCoordinator(
         scope.launch {
             gateway.relayGroupPushEvents.collect { push ->
                 when (push) {
-                    is GroupRelayPushEvent.GroupsSynced -> applyExternalGroupsSnapshot(push.groups)
+                    is GroupRelayPushEvent.RelayOnline -> scope.launch { onRelayOnline(push.groups) }
+                    is GroupRelayPushEvent.GroupsSynced -> {
+                        val pendingStructural = pendingStructuralGroupIds()
+                        applyExternalGroupsSnapshot(push.groups, preservePendingGroupIds = pendingStructural)
+                    }
                     is GroupRelayPushEvent.MessageChanged -> {
                         val stored = groupStore.appendOrMergeMessage(push.message)
-                        emitGroupsSnapshotOnly()
-                        eventsFlow.tryEmit(GroupRuntimeEvent.MessageAdded(stored.groupId, stored))
+                        emitPreviewIfChanged(stored.groupId)
+                        emitControl(GroupRuntimeEvent.MessageAdded(stored.groupId, stored))
                     }
                     is GroupRelayPushEvent.ReplyChanged -> {
                         val stored = groupStore.upsertReply(push.reply) ?: return@collect
-                        if (stored.text.isNotBlank()) emitGroupsSnapshotOnly()
-                        eventsFlow.tryEmit(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
+                        if (stored.text.isNotBlank()) emitPreviewIfChanged(stored.groupId)
+                        emitControl(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
                     }
                 }
+            }
+        }
+    }
+
+    private fun observeDispatchStarted() {
+        scope.launch {
+            runtimeHost.dispatchStarted.collect { started ->
+                if (started.source != TurnSource.GROUP) return@collect
+                promotePendingDispatch(started.dispatchId, started.runId, started.sessionId)
             }
         }
     }
@@ -132,21 +180,35 @@ class GroupCoordinator(
     private fun observeRuntimeEvents() {
         scope.launch {
             runtimeHost.events.collect { sessionEvent ->
-                val sessionId = sessionEvent.sessionId
                 when (val event = sessionEvent.event) {
-                    is RuntimeEvent.RunStarted -> handleRunStarted(sessionId, event.runId)
-                    is RuntimeEvent.TextDelta -> handleTextDelta(sessionId, event.runId, event.text)
-                    is RuntimeEvent.PluginCustomMessage -> handleCustomMessage(sessionId, event)
-                    is RuntimeEvent.RunFinished -> handleRunFinished(sessionId, event)
-                    is RuntimeEvent.RunFailed -> handleRunFailed(sessionId, event)
+                    is RuntimeEvent.TurnInjected -> {
+                        val dispatchId = event.dispatchId
+                        if (event.source == TurnSource.GROUP && !dispatchId.isNullOrBlank()) {
+                            promotePendingDispatch(dispatchId, event.runId, sessionEvent.sessionId)
+                        }
+                    }
+                    is RuntimeEvent.RunStarted -> handleRunStarted(event.runId)
+                    is RuntimeEvent.ActivityChanged -> handleActivityChanged(event.runId, event.activity)
+                    is RuntimeEvent.ToolStarted -> handleToolStarted(event.runId, event.name)
+                    is RuntimeEvent.TextDelta -> handleTextDelta(event.runId, event.text)
+                    is RuntimeEvent.ToolFinished -> handleToolFinished(event.runId, event)
+                    is RuntimeEvent.PluginCustomMessage -> handleCustomMessage(event.runId, event)
+                    is RuntimeEvent.RunFinished -> handleRunFinished(event.runId, event)
+                    is RuntimeEvent.RunFailed -> handleRunFailed(event.runId, event)
                     is RuntimeEvent.ReasoningDelta,
-                    is RuntimeEvent.ToolStarted,
                     is RuntimeEvent.ToolCallStarted,
-                    is RuntimeEvent.ToolFinished,
-                    is RuntimeEvent.ActivityChanged,
-                    -> Unit // Intentionally hidden in minimalist Group timeline
+                    -> Unit // Thinking & raw tool args are hidden in Group timeline
                     else -> Unit
                 }
+            }
+        }
+    }
+
+    private fun observeDispatchResults() {
+        scope.launch {
+            runtimeHost.dispatchResults.collect { result ->
+                if (result.source != TurnSource.GROUP) return@collect
+                handleDispatchTurnResult(result)
             }
         }
     }
@@ -157,13 +219,12 @@ class GroupCoordinator(
                 val bySession = pendingList.groupBy { it.sessionId }
                 val updates = mutableListOf<GroupReply>()
                 trackerMutex.withLock {
-                    for ((sessionId, tracker) in sessionTrackers) {
-                        val active = tracker.active ?: continue
-                        val match = bySession[sessionId]?.lastOrNull()
+                    for (active in activeByRunId.values) {
+                        val match = bySession[active.sessionId]?.lastOrNull()
                         val nextQuestion: GroupReplyQuestion? = match?.toGroupReplyQuestion()
                         if (active.pendingQuestion != nextQuestion) {
                             active.pendingQuestion = nextQuestion
-                            updates += active.toGroupReply(clock(), statusOverride = GroupReplyStatus.RUNNING)
+                            updates += active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
                         }
                     }
                 }
@@ -182,12 +243,24 @@ class GroupCoordinator(
 
     suspend fun getGroup(groupId: String): ProjectGroup? = groupStore.getGroup(groupId)
 
-    suspend fun syncGroupsFromRelay(): List<ProjectGroup> {
+    suspend fun onRelayOnline(remoteSnapshot: List<ProjectGroup>? = null): List<ProjectGroup> {
         val gateway = relayGateway ?: return listGroups()
-        val fetched = gateway.fetchGroupsRemote() ?: return listGroups()
-        applyExternalGroupsSnapshot(fetched)
-        return fetched
+        if (!gateway.isRelayGroupsOnline()) return listGroups()
+        val flushResult = flushOutbox()
+        val fetched = if (flushResult.flushedAny || remoteSnapshot == null) {
+            gateway.fetchGroupsRemote() ?: remoteSnapshot
+        } else {
+            remoteSnapshot
+        }
+        if (fetched != null) {
+            val preserve = if (flushResult.clean) emptySet() else pendingStructuralGroupIds()
+            applyExternalGroupsSnapshot(fetched, preservePendingGroupIds = preserve)
+            return groupsState.value
+        }
+        return listGroups()
     }
+
+    suspend fun syncGroupsFromRelay(): List<ProjectGroup> = onRelayOnline(null)
 
     suspend fun createGroup(
         name: String,
@@ -206,7 +279,7 @@ class GroupCoordinator(
             ?: "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
         val gateway = relayGateway
-        val created = if (gateway != null && gateway.isRelayGroupsOnline()) {
+        if (gateway != null && gateway.isRelayGroupsOnline()) {
             val res = gateway.createGroupRemote(
                 id = groupId,
                 name = cleanName,
@@ -215,21 +288,32 @@ class GroupCoordinator(
                 memberBotRefs = normalizedRefs,
             ) ?: error("Failed to create group on relay")
             val nextList = res.groups ?: (groupStore.listGroups().filterNot { it.id == res.group.id } + res.group)
-            applyExternalGroupsSnapshot(nextList)
-            res.group
-        } else {
-            val prevGroups = groupStore.listGroups()
-            val local = groupStore.createGroup(
-                id = groupId,
-                name = cleanName,
-                projectBrief = projectBrief,
-                workingDir = workingDir,
-                memberBotRefs = normalizedRefs,
-            )
-            applyLocalGroupsMutation(prevGroups)
-            local
+            applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
+            return res.group
         }
-        return created
+        val prevGroups = groupStore.listGroups()
+        val local = groupStore.createGroup(
+            id = groupId,
+            name = cleanName,
+            projectBrief = projectBrief,
+            workingDir = workingDir,
+            memberBotRefs = normalizedRefs,
+        )
+        if (gateway != null) {
+            outboxStore.enqueue(
+                GroupOutboxOp(
+                    kind = GroupOutboxOpKind.CREATE_GROUP,
+                    groupId = local.id,
+                    name = local.name,
+                    projectBrief = local.projectBrief,
+                    workingDir = local.workingDir,
+                    memberBotRefs = local.memberBotRefs,
+                    createdAt = clock(),
+                ),
+            )
+        }
+        applyLocalGroupsMutation(prevGroups)
+        return local
     }
 
     suspend fun updateGroup(
@@ -241,7 +325,7 @@ class GroupCoordinator(
     ): ProjectGroup {
         val prevGroups = groupStore.listGroups()
         val gateway = relayGateway
-        return if (gateway != null && gateway.isRelayGroupsOnline()) {
+        if (gateway != null && gateway.isRelayGroupsOnline()) {
             val res = gateway.updateGroupRemote(
                 groupId = groupId,
                 name = name,
@@ -250,30 +334,53 @@ class GroupCoordinator(
                 clearWorkingDir = clearWorkingDir,
             ) ?: error("Failed to update group on relay")
             val nextList = res.groups ?: (prevGroups.map { if (it.id == res.group.id) res.group else it })
-            applyExternalGroupsSnapshot(nextList)
-            res.group
-        } else {
-            val updated = groupStore.updateGroup(
-                id = groupId,
-                name = name,
-                projectBrief = projectBrief,
-                workingDir = workingDir,
-                clearWorkingDir = clearWorkingDir,
-            )
-            applyLocalGroupsMutation(prevGroups)
-            updated
+            applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
+            return res.group
         }
+        val updated = groupStore.updateGroup(
+            id = groupId,
+            name = name,
+            projectBrief = projectBrief,
+            workingDir = workingDir,
+            clearWorkingDir = clearWorkingDir,
+        )
+        if (gateway != null) {
+            outboxStore.enqueue(
+                GroupOutboxOp(
+                    kind = GroupOutboxOpKind.UPDATE_GROUP,
+                    groupId = groupId,
+                    name = name,
+                    projectBrief = projectBrief,
+                    workingDir = workingDir,
+                    clearWorkingDir = clearWorkingDir,
+                    createdAt = clock(),
+                ),
+            )
+        }
+        applyLocalGroupsMutation(prevGroups)
+        return updated
     }
 
     suspend fun deleteGroup(groupId: String) {
         val prevGroups = groupStore.listGroups()
+        cancelGroupTrackedTurns(groupId, targetBotRef = null)
+        outboxStore.removeAllForGroup(groupId)
         val gateway = relayGateway
         if (gateway != null && gateway.isRelayGroupsOnline()) {
             val remaining = gateway.deleteGroupRemote(groupId)
                 ?: error("Failed to disband group on relay")
-            applyExternalGroupsSnapshot(remaining)
+            applyExternalGroupsSnapshot(remaining, preservePendingGroupIds = pendingStructuralGroupIds())
         } else {
             val removed = groupStore.deleteGroup(groupId)
+            if (gateway != null) {
+                outboxStore.enqueue(
+                    GroupOutboxOp(
+                        kind = GroupOutboxOpKind.DELETE_GROUP,
+                        groupId = groupId,
+                        createdAt = clock(),
+                    ),
+                )
+            }
             if (removed) {
                 applyLocalGroupsMutation(prevGroups)
             }
@@ -288,34 +395,53 @@ class GroupCoordinator(
         require(normalizedRefs.isNotEmpty()) { "At least one member is required" }
         val prevGroups = groupStore.listGroups()
         val gateway = relayGateway
-        return if (gateway != null && gateway.isRelayGroupsOnline()) {
+        if (gateway != null && gateway.isRelayGroupsOnline()) {
             val res = gateway.inviteGroupMembersRemote(groupId, normalizedRefs)
                 ?: error("Failed to invite group members on relay")
             val nextList = res.groups ?: prevGroups.map { if (it.id == res.group.id) res.group else it }
-            applyExternalGroupsSnapshot(nextList)
-            res.group
-        } else {
-            val updated = groupStore.inviteMembers(groupId, normalizedRefs)
-            applyLocalGroupsMutation(prevGroups)
-            updated
+            applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
+            return res.group
         }
+        val updated = groupStore.inviteMembers(groupId, normalizedRefs)
+        if (gateway != null) {
+            outboxStore.enqueue(
+                GroupOutboxOp(
+                    kind = GroupOutboxOpKind.INVITE_MEMBERS,
+                    groupId = groupId,
+                    memberBotRefs = normalizedRefs,
+                    createdAt = clock(),
+                ),
+            )
+        }
+        applyLocalGroupsMutation(prevGroups)
+        return updated
     }
 
     suspend fun kickMember(groupId: String, botRef: String): ProjectGroup {
         val canonical = canonicalizeRef(botRef)
         val prevGroups = groupStore.listGroups()
+        cancelGroupTrackedTurns(groupId, targetBotRef = canonical)
         val gateway = relayGateway
-        return if (gateway != null && gateway.isRelayGroupsOnline()) {
+        if (gateway != null && gateway.isRelayGroupsOnline()) {
             val res = gateway.kickGroupMemberRemote(groupId, canonical)
                 ?: error("Failed to remove member on relay")
             val nextList = res.groups ?: prevGroups.map { if (it.id == res.group.id) res.group else it }
-            applyExternalGroupsSnapshot(nextList)
-            res.group
-        } else {
-            val updated = groupStore.kickMember(groupId, canonical)
-            applyLocalGroupsMutation(prevGroups)
-            updated
+            applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
+            return res.group
         }
+        val updated = groupStore.kickMember(groupId, canonical)
+        if (gateway != null) {
+            outboxStore.enqueue(
+                GroupOutboxOp(
+                    kind = GroupOutboxOpKind.KICK_MEMBER,
+                    groupId = groupId,
+                    targetBotRef = canonical,
+                    createdAt = clock(),
+                ),
+            )
+        }
+        applyLocalGroupsMutation(prevGroups)
+        return updated
     }
 
     suspend fun removeBotReferences(botRef: String) {
@@ -323,14 +449,29 @@ class GroupCoordinator(
         val prevGroups = groupStore.listGroups()
         val matchingGroups = prevGroups.filter { canonical in it.memberBotRefs }
         if (matchingGroups.isEmpty()) return
+        for (group in matchingGroups) {
+            cancelGroupTrackedTurns(group.id, targetBotRef = canonical)
+        }
         val gateway = relayGateway
         if (gateway != null && gateway.isRelayGroupsOnline()) {
             for (group in matchingGroups) {
                 runCatching { gateway.kickGroupMemberRemote(group.id, canonical) }
             }
-            syncGroupsFromRelay()
+            onRelayOnline(null)
         } else {
             groupStore.removeBotFromAllGroups(canonical)
+            if (gateway != null) {
+                for (group in matchingGroups) {
+                    outboxStore.enqueue(
+                        GroupOutboxOp(
+                            kind = GroupOutboxOpKind.KICK_MEMBER,
+                            groupId = group.id,
+                            targetBotRef = canonical,
+                            createdAt = clock(),
+                        ),
+                    )
+                }
+            }
             applyLocalGroupsMutation(prevGroups)
         }
     }
@@ -343,6 +484,28 @@ class GroupCoordinator(
             }.getOrNull()
             if (remotePage != null) {
                 groupStore.mergeRemoteMessages(groupId, remotePage.messages)
+                val mergedMessages = if (beforeSeq == null) {
+                    val localPage = groupStore.listMessages(
+                        groupId = groupId,
+                        limit = maxOf(limit, remotePage.messages.size),
+                        beforeSeq = null,
+                    )
+                    val remoteIds = remotePage.messages.mapTo(HashSet()) { it.id }
+                    val pendingMessageIds = outboxStore.list()
+                        .filter { it.kind == GroupOutboxOpKind.CREATE_MESSAGE && it.groupId == groupId }
+                        .mapNotNullTo(HashSet()) { it.messageId }
+                    val localUnsent = localPage.messages.filter {
+                        it.id !in remoteIds && (it.seq == 0L || it.id in pendingMessageIds)
+                    }
+                    remotePage.messages + localUnsent
+                } else {
+                    remotePage.messages
+                }
+                return GroupFeedPage(
+                    messages = mergedMessages,
+                    hasMore = remotePage.hasMore,
+                    nextBefore = remotePage.nextBefore,
+                )
             }
         }
         return groupStore.listMessages(groupId, limit = limit, beforeSeq = beforeSeq)
@@ -371,21 +534,30 @@ class GroupCoordinator(
         val now = clock()
         val messageId = "gmsg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
+        val gateway = relayGateway
+        val relayOnline = gateway != null && gateway.isRelayGroupsOnline()
+        val selfDevId = selfDeviceIdProvider()
+
         val initialReplies = effectiveTargetRefs.map { ref ->
             val target = knownBots[ref]
-            val parsed = SuperRuntime.parseAnyBotRef(ref, selfDeviceIdProvider())
+            val parsed = SuperRuntime.parseAnyBotRef(ref, selfDevId)
             val deviceId = target?.deviceId ?: parsed?.first.orEmpty()
             val botName = target?.botName ?: parsed?.second ?: ref
-            val status = if (target != null && target.online) GroupReplyStatus.PENDING else GroupReplyStatus.OFFLINE
+            val isLocalTarget = target?.isLocal == true || deviceId == selfDevId
+            val canReachNow = target != null && target.online && (isLocalTarget || relayOnline)
+            val status = if (canReachNow) GroupReplyStatus.PENDING else GroupReplyStatus.OFFLINE
             GroupReply(
                 messageId = messageId,
                 groupId = groupId,
                 botRef = ref,
                 botName = botName,
-                botAvatar = target?.botAvatar,
+                botAvatar = sanitizeReplyAvatar(target?.botAvatar),
                 deviceId = deviceId,
                 status = status,
                 updatedAt = now,
+                attempt = 1,
+                revision = 0L,
+                stage = if (status == GroupReplyStatus.PENDING) "contacting" else null,
             )
         }
 
@@ -393,7 +565,7 @@ class GroupCoordinator(
             id = messageId,
             groupId = groupId,
             seq = 0L,
-            senderDeviceId = selfDeviceIdProvider(),
+            senderDeviceId = selfDevId,
             text = trimmedText,
             images = images,
             targetBotRefs = effectiveTargetRefs,
@@ -402,19 +574,73 @@ class GroupCoordinator(
             replies = initialReplies,
         )
 
-        val gateway = relayGateway
-        val persisted = if (gateway != null && gateway.isRelayGroupsOnline()) {
-            val remoteMsg = gateway.createGroupMessageRemote(groupId, draft)
-            groupStore.appendOrMergeMessage(remoteMsg ?: draft)
+        var storedOnRelay = false
+        val persisted = if (relayOnline) {
+            val remoteMsg = try {
+                gateway.createGroupMessageRemote(groupId, draft)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (!isPermanentOutboxError(err) && images.isEmpty()) {
+                    null
+                } else {
+                    throw IllegalStateException(err.message ?: "Failed to send message via relay", err)
+                }
+            }
+            if (remoteMsg != null) {
+                storedOnRelay = true
+                groupStore.appendOrMergeMessage(remoteMsg)
+            } else {
+                // Only reached for transient non-4xx error while relayOnline flipped or timed out
+                if (images.isNotEmpty()) {
+                    throw IllegalStateException("Failed to deliver message to relay")
+                }
+                val localStored = groupStore.appendOrMergeMessage(draft, assignLocalSeq = false)
+                outboxStore.enqueue(
+                    GroupOutboxOp(
+                        kind = GroupOutboxOpKind.CREATE_MESSAGE,
+                        groupId = groupId,
+                        messageId = localStored.id,
+                        messageJson = GroupStore.encodeMessage(localStored).toString(),
+                        createdAt = now,
+                    ),
+                )
+                localStored
+            }
         } else {
-            groupStore.appendOrMergeMessage(draft)
+            val localStored = groupStore.appendOrMergeMessage(draft, assignLocalSeq = gateway == null)
+            if (gateway != null) {
+                outboxStore.enqueue(
+                    GroupOutboxOp(
+                        kind = GroupOutboxOpKind.CREATE_MESSAGE,
+                        groupId = groupId,
+                        messageId = localStored.id,
+                        messageJson = GroupStore.encodeMessage(localStored).toString(),
+                        createdAt = now,
+                    ),
+                )
+            }
+            localStored
         }
-        emitGroupsSnapshotOnly()
-        eventsFlow.tryEmit(GroupRuntimeEvent.MessageAdded(groupId, persisted))
+
+        emitPreviewIfChanged(groupId)
+        emitControl(GroupRuntimeEvent.MessageAdded(groupId, persisted))
 
         for (reply in persisted.replies) {
             if (reply.status == GroupReplyStatus.OFFLINE) continue
             val target = knownBots[reply.botRef] ?: continue
+            val isLocalTarget = target.isLocal || target.deviceId == selfDevId
+            if (!isLocalTarget && !storedOnRelay) {
+                // Never dispatch remote bot when Relay didn't record the parent message
+                val failed = reply.copy(
+                    status = GroupReplyStatus.OFFLINE,
+                    stage = null,
+                    revision = reply.revision + 1L,
+                    updatedAt = clock(),
+                )
+                persistAndEmitReply(failed, syncRelayImmediate = false)
+                continue
+            }
             scope.launch {
                 dispatchToTarget(
                     group = group,
@@ -435,20 +661,28 @@ class GroupCoordinator(
             ?: throw NoSuchElementException("Group message not found: $messageId")
         val existing = msg.replies.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
             ?: throw NoSuchElementException("Reply slot not found for $canonicalRef")
+        require(existing.status.isTerminal) { "Reply is already active (${existing.status.wireValue()})" }
 
         val target = botsProvider().firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
-        if (target == null || !target.online) {
+        val nextAttempt = existing.attempt + 1
+        val isLocalTarget = target != null && (target.isLocal || target.deviceId == selfDeviceIdProvider())
+        val canReachRemote = target != null && target.online && (isLocalTarget || relayGateway == null || relayGateway.isRelayGroupsOnline())
+
+        if (target == null || !target.online || !canReachRemote) {
             val offline = existing.copy(
                 status = GroupReplyStatus.OFFLINE,
                 error = null,
-                updatedAt = clock(),
+                stage = null,
+                attempt = nextAttempt,
+                revision = 1L,
+                updatedAt = maxOf(clock(), existing.updatedAt + 1L),
             )
             return persistAndEmitReply(offline, syncRelayImmediate = true) ?: offline
         }
 
         val reset = existing.copy(
             botName = target.botName,
-            botAvatar = target.botAvatar ?: existing.botAvatar,
+            botAvatar = sanitizeReplyAvatar(target.botAvatar) ?: existing.botAvatar,
             deviceId = target.deviceId,
             status = GroupReplyStatus.PENDING,
             text = "",
@@ -456,9 +690,15 @@ class GroupCoordinator(
             pendingQuestion = null,
             error = null,
             runId = null,
-            updatedAt = clock(),
+            attempt = nextAttempt,
+            revision = 1L,
+            stage = "contacting",
+            updatedAt = maxOf(clock(), existing.updatedAt + 1L),
         )
         val stored = persistAndEmitReply(reset, syncRelayImmediate = true) ?: reset
+        if (stored.attempt != nextAttempt || stored.status != GroupReplyStatus.PENDING) {
+            return stored
+        }
         scope.launch {
             dispatchToTarget(
                 group = group,
@@ -479,17 +719,21 @@ class GroupCoordinator(
     ) {
         val canonicalRef = canonicalizeRef(botRef)
         val target = botsProvider().firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
-        if (target == null || target.isLocal || target.deviceId == selfDeviceIdProvider()) {
+            ?: throw NoSuchElementException("Target bot is not available: $canonicalRef")
+        if (target.isLocal || target.deviceId == selfDeviceIdProvider()) {
             questionCenter.answer(requestId, answers)
             return
         }
-        val transport = remoteTransport ?: return
+        val transport = remoteTransport ?: error("Remote transport is unavailable")
         val params = buildJsonObject {
             put("botId", target.botId)
             put("approvalId", requestId)
             put("answers", RelayFrames.questionAnswersArray(answers))
         }
-        transport.callWithOutcome(target.deviceId, "bot.approval", params)
+        when (val outcome = transport.callWithOutcome(target.deviceId, "bot.approval", params)) {
+            is RemoteCallOutcome.Ok -> Unit
+            is RemoteCallOutcome.Failed -> throw IllegalStateException(outcome.error.message)
+        }
     }
 
     suspend fun cancelReplyQuestion(
@@ -500,22 +744,111 @@ class GroupCoordinator(
     ) {
         val canonicalRef = canonicalizeRef(botRef)
         val target = botsProvider().firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
-        if (target == null || target.isLocal || target.deviceId == selfDeviceIdProvider()) {
+            ?: throw NoSuchElementException("Target bot is not available: $canonicalRef")
+        if (target.isLocal || target.deviceId == selfDeviceIdProvider()) {
             questionCenter.cancel(requestId)
             return
         }
-        val transport = remoteTransport ?: return
+        val transport = remoteTransport ?: error("Remote transport is unavailable")
         val params = buildJsonObject {
             put("botId", target.botId)
             put("approvalId", requestId)
             put("dismissed", true)
         }
-        transport.callWithOutcome(target.deviceId, "bot.approval", params)
+        when (val outcome = transport.callWithOutcome(target.deviceId, "bot.approval", params)) {
+            is RemoteCallOutcome.Ok -> Unit
+            is RemoteCallOutcome.Failed -> throw IllegalStateException(outcome.error.message)
+        }
     }
 
     /**
-     * Registers a local Bot turn triggered by a remote device (via Relay `bot.prompt` / `bot.follow_up`)
-     * so this owner device streams updates, cards, questions, and final reply directly to Relay.
+     * Handles an incoming `group.prompt` RPC from a remote device on this owner device.
+     * Routes directly into `RuntimeRuns.dispatchToBot(..., source = TurnSource.GROUP)` for
+     * isolated queued execution without touching single-chat streaming feeds.
+     */
+    suspend fun handleIncomingRemoteGroupTurn(
+        botId: String,
+        groupId: String,
+        groupMessageId: String,
+        text: String,
+        images: List<ImagePart>,
+        attempt: Int = 1,
+    ): GroupPromptRemoteResult {
+        val selfDevId = selfDeviceIdProvider()
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDevId, botId)
+        val bot = botsProvider().firstOrNull { it.botId == botId && it.isLocal }
+        val existingReply = runCatching { groupStore.getMessage(groupId, groupMessageId) }.getOrNull()
+            ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val cleanAttempt = attempt.coerceAtLeast(existingReply?.attempt ?: 1)
+        val dispatchId = dispatchIdFor(groupId, groupMessageId, canonicalRef, cleanAttempt)
+        val botName = bot?.botName ?: existingReply?.botName ?: botId
+        val slot = TrackedGroupTurn(
+            dispatchId = dispatchId,
+            groupId = groupId,
+            messageId = groupMessageId,
+            botRef = canonicalRef,
+            botId = botId,
+            botName = botName,
+            botAvatar = sanitizeReplyAvatar(bot?.botAvatar) ?: existingReply?.botAvatar,
+            deviceId = selfDevId,
+            sessionId = runtimeHost.botSessionId(botId) ?: AgentRuntime.botSessionId(botId),
+            attempt = cleanAttempt,
+            revision = if (existingReply?.attempt == cleanAttempt) maxOf(1L, existingReply.revision) else 1L,
+        )
+        trackerMutex.withLock {
+            pendingByDispatchId[dispatchId] = slot
+        }
+        return try {
+            val accepted = runtimeHost.dispatchToBot(
+                botId = botId,
+                dispatchId = dispatchId,
+                text = text,
+                images = images,
+                source = TurnSource.GROUP,
+            )
+            val acceptedRunId = accepted.runId
+            val snapshot: GroupReply? = trackerMutex.withLock {
+                slot.sessionId = accepted.sessionId
+                if (!accepted.queued && acceptedRunId != null) {
+                    bindRunIdLocked(slot, acceptedRunId)
+                    slot.stage = "thinking"
+                    slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+                } else if (slot.runId == null && slot.status == null) {
+                    slot.stage = "queued"
+                    slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.QUEUED)
+                } else {
+                    null
+                }
+            }
+            if (snapshot != null) {
+                persistAndEmitReply(snapshot, syncRelayImmediate = true)
+            }
+            GroupPromptRemoteResult(
+                sessionId = accepted.sessionId,
+                queued = accepted.queued,
+                runId = accepted.runId,
+            )
+        } catch (cancelled: CancellationException) {
+            trackerMutex.withLock { pendingByDispatchId.remove(dispatchId) }
+            throw cancelled
+        } catch (error: Exception) {
+            val failed = trackerMutex.withLock {
+                pendingByDispatchId.remove(dispatchId)
+                slot.stage = null
+                slot.nextSnapshot(
+                    clock(),
+                    statusOverride = GroupReplyStatus.ERROR,
+                    errorOverride = error.message ?: "Local dispatch failed",
+                )
+            }
+            persistAndEmitReply(failed, syncRelayImmediate = true)
+            throw error
+        }
+    }
+
+    /**
+     * Compatibility bridge for legacy callers; delegates queued dispatch into [handleIncomingRemoteGroupTurn]
+     * only when `dispatchId` tracking is not already active.
      */
     suspend fun onGroupTurnDispatched(
         sessionId: String,
@@ -524,21 +857,35 @@ class GroupCoordinator(
         groupMessageId: String,
         queued: Boolean,
     ) {
-        val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceIdProvider(), botId)
-        val bot = botsProvider().firstOrNull { it.botId == botId && it.isLocal }
+        val selfDevId = selfDeviceIdProvider()
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDevId, botId)
         val existingReply = runCatching { groupStore.getMessage(groupId, groupMessageId) }.getOrNull()
             ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val attempt = existingReply?.attempt ?: 1
+        val dispatchId = dispatchIdFor(groupId, groupMessageId, canonicalRef, attempt)
+        val alreadyTracked = trackerMutex.withLock {
+            pendingByDispatchId.containsKey(dispatchId) || activeByRunId.values.any { it.dispatchId == dispatchId }
+        }
+        if (alreadyTracked) return
+        val bot = botsProvider().firstOrNull { it.botId == botId && it.isLocal }
         val slot = TrackedGroupTurn(
+            dispatchId = dispatchId,
             groupId = groupId,
             messageId = groupMessageId,
             botRef = canonicalRef,
+            botId = botId,
             botName = bot?.botName ?: existingReply?.botName ?: botId,
-            botAvatar = bot?.botAvatar ?: existingReply?.botAvatar,
-            deviceId = selfDeviceIdProvider(),
+            botAvatar = sanitizeReplyAvatar(bot?.botAvatar) ?: existingReply?.botAvatar,
+            deviceId = selfDevId,
             sessionId = sessionId,
+            attempt = attempt,
+            revision = maxOf(1L, existingReply?.revision ?: 0L),
+            stage = if (queued) "queued" else "thinking",
         )
-        registerTurnSlot(sessionId = sessionId, slot = slot, expectedQueued = queued)
-        val updated = slot.toGroupReply(
+        trackerMutex.withLock {
+            pendingByDispatchId[dispatchId] = slot
+        }
+        val updated = slot.nextSnapshot(
             now = clock(),
             statusOverride = if (queued) GroupReplyStatus.QUEUED else GroupReplyStatus.RUNNING,
         )
@@ -649,43 +996,63 @@ class GroupCoordinator(
         reply: GroupReply,
         target: GroupBotTarget,
     ) {
+        val dispatchId = dispatchIdFor(message.groupId, message.id, reply.botRef, reply.attempt)
+        val slot = TrackedGroupTurn(
+            dispatchId = dispatchId,
+            groupId = message.groupId,
+            messageId = message.id,
+            botRef = reply.botRef,
+            botId = target.botId,
+            botName = target.botName,
+            botAvatar = sanitizeReplyAvatar(target.botAvatar) ?: reply.botAvatar,
+            deviceId = target.deviceId,
+            sessionId = runtimeHost.botSessionId(target.botId) ?: AgentRuntime.botSessionId(target.botId),
+            attempt = reply.attempt,
+            revision = maxOf(1L, reply.revision),
+        )
+        trackerMutex.withLock {
+            pendingByDispatchId[dispatchId] = slot
+        }
         try {
-            val opened = runtimeHost.openBotSession(target.botId)
-            val sessionId = opened.sessionId
-            val busy = sessionId in runtimeHost.busySessionIds.value
-            val slot = TrackedGroupTurn(
-                groupId = message.groupId,
-                messageId = message.id,
-                botRef = reply.botRef,
-                botName = target.botName,
-                botAvatar = target.botAvatar ?: reply.botAvatar,
-                deviceId = target.deviceId,
-                sessionId = sessionId,
-            )
-            registerTurnSlot(sessionId = sessionId, slot = slot, expectedQueued = busy)
-            persistAndEmitReply(
-                slot.toGroupReply(
-                    now = clock(),
-                    statusOverride = if (busy) GroupReplyStatus.QUEUED else GroupReplyStatus.RUNNING,
-                ),
-                syncRelayImmediate = true,
-            )
             val imageParts = message.images.map { ImagePart(data = it.data, mimeType = it.mimeType) }
-            if (busy) {
-                runtimeHost.followUp(sessionId, message.text, imageParts)
-            } else {
-                runtimeHost.send(sessionId, message.text, imageParts)
+            val accepted = runtimeHost.dispatchToBot(
+                botId = target.botId,
+                dispatchId = dispatchId,
+                text = message.text,
+                images = imageParts,
+                source = TurnSource.GROUP,
+            )
+            val acceptedRunId = accepted.runId
+            val snapshot: GroupReply? = trackerMutex.withLock {
+                slot.sessionId = accepted.sessionId
+                if (!accepted.queued && acceptedRunId != null) {
+                    bindRunIdLocked(slot, acceptedRunId)
+                    slot.stage = "thinking"
+                    slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+                } else if (slot.runId == null && slot.status == null) {
+                    slot.stage = "queued"
+                    slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.QUEUED)
+                } else {
+                    null
+                }
+            }
+            if (snapshot != null) {
+                persistAndEmitReply(snapshot, syncRelayImmediate = true)
             }
         } catch (cancelled: CancellationException) {
+            trackerMutex.withLock { pendingByDispatchId.remove(dispatchId) }
             throw cancelled
         } catch (error: Exception) {
-            clearPendingSlot(message.id, reply.botRef)
-            val failed = reply.copy(
-                status = GroupReplyStatus.ERROR,
-                error = error.message ?: "Local dispatch failed",
-                pendingQuestion = null,
-                updatedAt = clock(),
-            )
+            val failed = trackerMutex.withLock {
+                pendingByDispatchId.remove(dispatchId)
+                slot.runId?.let { activeByRunId.remove(it) }
+                slot.stage = null
+                slot.nextSnapshot(
+                    clock(),
+                    statusOverride = GroupReplyStatus.ERROR,
+                    errorOverride = error.message ?: "Local dispatch failed",
+                )
+            }
             persistAndEmitReply(failed, syncRelayImmediate = true)
         }
     }
@@ -698,7 +1065,12 @@ class GroupCoordinator(
     ) {
         val transport = remoteTransport
         if (transport == null) {
-            val offline = reply.copy(status = GroupReplyStatus.OFFLINE, updatedAt = clock())
+            val offline = reply.copy(
+                status = GroupReplyStatus.OFFLINE,
+                stage = null,
+                revision = reply.revision + 1L,
+                updatedAt = clock(),
+            )
             persistAndEmitReply(offline, syncRelayImmediate = true)
             return
         }
@@ -707,6 +1079,7 @@ class GroupCoordinator(
             put("text", message.text)
             put("groupId", group.id)
             put("groupMessageId", message.id)
+            put("attempt", reply.attempt)
             if (message.images.isNotEmpty()) {
                 put(
                     "images",
@@ -714,19 +1087,30 @@ class GroupCoordinator(
                 )
             }
         }
-        when (val outcome = transport.callWithOutcome(target.deviceId, "bot.prompt", params)) {
+        when (val outcome = transport.callWithOutcome(target.deviceId, "group.prompt", params)) {
             is RemoteCallOutcome.Ok -> {
                 val sid = outcome.result?.get("sessionId")?.jsonPrimitive?.contentOrNull
                 val queued = outcome.result?.get("queued")?.jsonPrimitive?.booleanOrNull == true
+                val remoteRunId = outcome.result?.get("runId")?.jsonPrimitive?.contentOrNull
                 val nextStatus = if (queued) GroupReplyStatus.QUEUED else GroupReplyStatus.RUNNING
-                // Only advance if owner hasn't already pushed terminal/streaming state newer than our dispatch.
+                val nextStage = if (queued) "queued" else "thinking"
+                // Never overwrite owner's newer revision/terminal update with sender wall clock.
                 val currentStored = runCatching { groupStore.getMessage(group.id, message.id) }.getOrNull()
                     ?.replies?.firstOrNull { it.botRef == reply.botRef }
-                if (currentStored == null || (!currentStored.status.isTerminal && currentStored.status == GroupReplyStatus.PENDING)) {
+                val shouldAdvance = currentStored == null || (
+                    currentStored.attempt == reply.attempt &&
+                        !currentStored.status.isTerminal &&
+                        currentStored.revision == 0L &&
+                        currentStored.status == GroupReplyStatus.PENDING
+                    )
+                if (shouldAdvance) {
                     val running = reply.copy(
                         sessionId = sid ?: reply.sessionId,
+                        runId = remoteRunId ?: reply.runId,
                         status = nextStatus,
-                        updatedAt = clock(),
+                        stage = nextStage,
+                        revision = 1L,
+                        updatedAt = maxOf(clock(), currentStored?.updatedAt ?: reply.updatedAt),
                     )
                     persistAndEmitReply(running, syncRelayImmediate = false)
                 }
@@ -736,6 +1120,8 @@ class GroupCoordinator(
                 val failed = reply.copy(
                     status = if (isOfflineCode) GroupReplyStatus.OFFLINE else GroupReplyStatus.ERROR,
                     error = if (isOfflineCode) null else outcome.error.message,
+                    stage = null,
+                    revision = reply.revision + 1L,
                     updatedAt = clock(),
                 )
                 persistAndEmitReply(failed, syncRelayImmediate = true)
@@ -743,74 +1129,99 @@ class GroupCoordinator(
         }
     }
 
-    private suspend fun registerTurnSlot(
-        sessionId: String,
-        slot: TrackedGroupTurn,
-        expectedQueued: Boolean,
-    ) {
-        trackerMutex.withLock {
-            val tracker = sessionTrackers.getOrPut(sessionId) { SessionGroupTracker() }
-            if (!expectedQueued && tracker.active == null && !tracker.externalActiveRun && tracker.queued.isEmpty()) {
-                tracker.active = slot
-            } else {
-                if (expectedQueued && tracker.active == null) {
-                    tracker.externalActiveRun = true
-                }
-                // Deduplicate same message/bot re-registration if triggered twice
-                val alreadyActive = tracker.active?.let { it.messageId == slot.messageId && it.botRef == slot.botRef } == true
-                val alreadyQueued = tracker.queued.any { it.messageId == slot.messageId && it.botRef == slot.botRef }
-                if (!alreadyActive && !alreadyQueued) {
-                    tracker.queued.addLast(slot)
-                }
-            }
-        }
-    }
-
-    private suspend fun clearPendingSlot(messageId: String, botRef: String) {
-        trackerMutex.withLock {
-            for (tracker in sessionTrackers.values) {
-                val active = tracker.active
-                if (active != null && active.messageId == messageId && active.botRef == botRef) {
-                    tracker.active = null
-                }
-                tracker.queued.removeAll { it.messageId == messageId && it.botRef == botRef }
-            }
-        }
-    }
-
-    private suspend fun handleRunStarted(sessionId: String, runId: String) {
+    private suspend fun promotePendingDispatch(dispatchId: String, runId: String, sessionId: String) {
+        if (runId.isBlank()) return
         val promoted: GroupReply? = trackerMutex.withLock {
-            val tracker = sessionTrackers[sessionId] ?: return@withLock null
-            val active = tracker.active
-            if (active != null) {
-                if (active.runId == null) {
-                    active.runId = runId
-                    return@withLock active.toGroupReply(clock(), statusOverride = GroupReplyStatus.RUNNING)
-                }
-                return@withLock null
-            }
-            if (!tracker.externalActiveRun && tracker.queued.isNotEmpty()) {
-                val next = tracker.queued.removeFirst()
-                next.runId = runId
-                tracker.active = next
-                return@withLock next.toGroupReply(clock(), statusOverride = GroupReplyStatus.RUNNING)
-            }
-            tracker.externalActiveRun = true
-            null
+            val slot = pendingByDispatchId.remove(dispatchId)
+                ?: activeByRunId.values.firstOrNull { it.dispatchId == dispatchId }
+                ?: return@withLock null
+            slot.sessionId = sessionId
+            val alreadyBound = slot.runId == runId && slot.status == GroupReplyStatus.RUNNING
+            bindRunIdLocked(slot, runId)
+            if (alreadyBound) return@withLock null
+            slot.stage = slot.stage?.takeIf { it != "queued" && it != "contacting" } ?: "thinking"
+            slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
         }
         if (promoted != null) {
             persistAndEmitReply(promoted, syncRelayImmediate = true)
         }
     }
 
-    private suspend fun handleTextDelta(sessionId: String, runId: String, delta: String) {
-        if (delta.isEmpty()) return
+    private fun bindRunIdLocked(slot: TrackedGroupTurn, runId: String) {
+        slot.runId = runId
+        activeByRunId[runId] = slot
+    }
+
+    private suspend fun handleRunStarted(runId: String) {
+        if (runId.isBlank()) return
         val snapshot: GroupReply? = trackerMutex.withLock {
-            val active = sessionTrackers[sessionId]?.active ?: return@withLock null
-            if (active.runId != null && active.runId != runId) return@withLock null
-            if (active.runId == null) active.runId = runId
+            val active = activeByRunId[runId] ?: return@withLock null
+            if (active.status == GroupReplyStatus.RUNNING && active.stage == "thinking") return@withLock null
+            active.stage = active.stage ?: "thinking"
+            active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+        }
+        if (snapshot != null) {
+            persistAndEmitReply(snapshot, syncRelayImmediate = true)
+        }
+    }
+
+    private suspend fun handleActivityChanged(runId: String, activity: RuntimeActivity?) {
+        val nextStage = when (activity) {
+            RuntimeActivity.Thinking -> "thinking"
+            is RuntimeActivity.RunningTool -> coarseStageForTool(activity.name)
+            else -> null
+        } ?: return
+        updateStageOnly(runId, nextStage)
+    }
+
+    private suspend fun handleToolStarted(runId: String, toolName: String) {
+        val nextStage = coarseStageForTool(toolName)
+        var snapshot: GroupReply? = null
+        trackerMutex.withLock {
+            val active = activeByRunId[runId] ?: return@withLock
+            if (active.text.isNotEmpty()) active.sawToolSinceLastText = true
+            if (active.stage != nextStage) {
+                active.stage = nextStage
+                snapshot = active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+            }
+        }
+        if (snapshot != null) {
+            emitControl(GroupRuntimeEvent.ReplyUpdated(snapshot!!.groupId, snapshot!!.messageId, snapshot!!))
+            persistDeltaThrottled(snapshot!!, writeLocalStore = false)
+        }
+    }
+
+    private suspend fun updateStageOnly(runId: String, nextStage: String) {
+        val snapshot: GroupReply? = trackerMutex.withLock {
+            val active = activeByRunId[runId] ?: return@withLock null
+            if (active.stage == nextStage) return@withLock null
+            active.stage = nextStage
+            active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+        }
+        if (snapshot != null) {
+            emitControl(GroupRuntimeEvent.ReplyUpdated(snapshot.groupId, snapshot.messageId, snapshot))
+            persistDeltaThrottled(snapshot, writeLocalStore = false)
+        }
+    }
+
+    private suspend fun handleTextDelta(runId: String, delta: String) {
+        if (delta.isEmpty()) return
+        var separator = ""
+        val snapshot: GroupReply? = trackerMutex.withLock {
+            val active = activeByRunId[runId] ?: return@withLock null
+            if (active.sawToolSinceLastText && active.text.isNotEmpty()) {
+                val trailing = active.text.takeLast(2)
+                separator = when {
+                    trailing.endsWith("\n\n") -> ""
+                    trailing.endsWith("\n") -> "\n"
+                    else -> "\n\n"
+                }
+                active.text.append(separator)
+                active.sawToolSinceLastText = false
+            }
             active.text.append(delta)
-            active.toGroupReply(clock(), statusOverride = GroupReplyStatus.RUNNING)
+            active.stage = "responding"
+            active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
         }
         if (snapshot != null) {
             eventsFlow.tryEmit(
@@ -818,15 +1229,43 @@ class GroupCoordinator(
                     groupId = snapshot.groupId,
                     messageId = snapshot.messageId,
                     botRef = snapshot.botRef,
-                    delta = delta,
+                    delta = separator + delta,
+                    runId = runId,
                 ),
             )
-            persistDeltaThrottled(snapshot)
+            persistDeltaThrottled(snapshot, writeLocalStore = true)
         }
     }
 
-    private suspend fun handleCustomMessage(sessionId: String, event: RuntimeEvent.PluginCustomMessage) {
-        if (!event.display || event.customType == CAPABILITIES_NOTICE_CUSTOM_TYPE) return
+    private suspend fun handleToolFinished(runId: String, event: RuntimeEvent.ToolFinished) {
+        trackerMutex.withLock {
+            activeByRunId[runId]?.let { active ->
+                if (active.text.isNotEmpty()) active.sawToolSinceLastText = true
+            }
+        }
+        if (event.isError || event.name != "present" || event.result.isBlank()) return
+        val rootObj = runCatching { cardJson.parseToJsonElement(event.result) as? JsonObject }.getOrNull() ?: return
+        val items = rootObj["items"] as? JsonArray ?: return
+        if (items.isEmpty()) return
+        val cardObj = buildJsonObject {
+            put("customType", "sora.present")
+            put("payload", rootObj)
+        }
+        val snapshot: GroupReply? = trackerMutex.withLock {
+            val active = activeByRunId[runId] ?: return@withLock null
+            if (cardObj !in active.cards) {
+                active.cards += cardObj
+            }
+            active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
+        }
+        if (snapshot != null) {
+            persistAndEmitReply(snapshot, syncRelayImmediate = true)
+        }
+    }
+
+    private suspend fun handleCustomMessage(runId: String, event: RuntimeEvent.PluginCustomMessage) {
+        if (!event.display) return
+        if (event.customType == CAPABILITIES_NOTICE_CUSTOM_TYPE || event.customType == TODO_WRITE_CUSTOM_TYPE) return
         val parsedPayload = runCatching {
             val trimmed = event.payload.trim()
             if (trimmed.isEmpty()) JsonNull else cardJson.parseToJsonElement(trimmed)
@@ -838,47 +1277,34 @@ class GroupCoordinator(
             if (event.text.isNotBlank()) put("text", event.text)
         }
         val snapshot: GroupReply? = trackerMutex.withLock {
-            val active = sessionTrackers[sessionId]?.active ?: return@withLock null
-            if (active.runId != null && event.runId.isNotEmpty() && active.runId != event.runId) {
-                return@withLock null
-            }
+            val active = activeByRunId[runId] ?: return@withLock null
             if (cardObj !in active.cards) {
                 active.cards += cardObj
             }
-            active.toGroupReply(clock(), statusOverride = GroupReplyStatus.RUNNING)
+            active.nextSnapshot(clock(), statusOverride = GroupReplyStatus.RUNNING)
         }
         if (snapshot != null) {
             persistAndEmitReply(snapshot, syncRelayImmediate = true)
         }
     }
 
-    private suspend fun handleRunFinished(sessionId: String, event: RuntimeEvent.RunFinished) {
+    private suspend fun handleRunFinished(runId: String, event: RuntimeEvent.RunFinished) {
         val terminal: GroupReply? = trackerMutex.withLock {
-            val tracker = sessionTrackers[sessionId] ?: return@withLock null
-            val active = tracker.active
-            if (active == null) {
-                tracker.externalActiveRun = false
-                if (tracker.queued.isEmpty()) sessionTrackers.remove(sessionId)
-                return@withLock null
-            }
-            if (active.runId != null && event.runId.isNotEmpty() && active.runId != event.runId) {
-                return@withLock null
-            }
+            val active = activeByRunId.remove(runId) ?: return@withLock null
+            pendingByDispatchId.remove(active.dispatchId)
             val finalStatus = when (event.status) {
                 RunStatus.DONE -> GroupReplyStatus.DONE
                 RunStatus.STOPPED -> GroupReplyStatus.ABORTED
                 RunStatus.FAILED -> GroupReplyStatus.ERROR
             }
-            val finalText = event.text.ifBlank { active.text.toString() }
-            active.text.setLength(0)
-            active.text.append(finalText)
-            active.pendingQuestion = null
-            val reply = active.toGroupReply(clock(), statusOverride = finalStatus)
-            tracker.active = null
-            if (tracker.queued.isEmpty() && !tracker.externalActiveRun) {
-                sessionTrackers.remove(sessionId)
+            // Keep accumulated multi-step assistant text across tool calls; fall back to event.text only when blank.
+            val accumulated = active.text.toString()
+            if (accumulated.isBlank() && event.text.isNotBlank()) {
+                active.text.append(event.text)
             }
-            reply
+            active.pendingQuestion = null
+            active.stage = null
+            active.nextSnapshot(clock(), statusOverride = finalStatus)
         }
         if (terminal != null) {
             cancelTrailingDeltaSync(terminal)
@@ -886,29 +1312,17 @@ class GroupCoordinator(
         }
     }
 
-    private suspend fun handleRunFailed(sessionId: String, event: RuntimeEvent.RunFailed) {
+    private suspend fun handleRunFailed(runId: String, event: RuntimeEvent.RunFailed) {
         val terminal: GroupReply? = trackerMutex.withLock {
-            val tracker = sessionTrackers[sessionId] ?: return@withLock null
-            val active = tracker.active
-            if (active == null) {
-                tracker.externalActiveRun = false
-                if (tracker.queued.isEmpty()) sessionTrackers.remove(sessionId)
-                return@withLock null
-            }
-            if (active.runId != null && event.runId.isNotEmpty() && active.runId != event.runId) {
-                return@withLock null
-            }
+            val active = activeByRunId.remove(runId) ?: return@withLock null
+            pendingByDispatchId.remove(active.dispatchId)
             active.pendingQuestion = null
-            val reply = active.toGroupReply(
+            active.stage = null
+            active.nextSnapshot(
                 now = clock(),
                 statusOverride = GroupReplyStatus.ERROR,
                 errorOverride = event.message,
             )
-            tracker.active = null
-            if (tracker.queued.isEmpty() && !tracker.externalActiveRun) {
-                sessionTrackers.remove(sessionId)
-            }
-            reply
         }
         if (terminal != null) {
             cancelTrailingDeltaSync(terminal)
@@ -916,15 +1330,45 @@ class GroupCoordinator(
         }
     }
 
-    private suspend fun persistDeltaThrottled(reply: GroupReply) {
+    private suspend fun handleDispatchTurnResult(result: BotDispatchTurnResult) {
+        val terminal: GroupReply? = trackerMutex.withLock {
+            val slot = pendingByDispatchId.remove(result.dispatchId)
+                ?: result.runId.takeIf { it.isNotEmpty() }?.let { activeByRunId.remove(it) }
+                ?: return@withLock null
+            slot.runId?.let { activeByRunId.remove(it) }
+            val finalStatus = when (result.status) {
+                RunStatus.DONE -> GroupReplyStatus.DONE
+                RunStatus.STOPPED -> GroupReplyStatus.ABORTED
+                RunStatus.FAILED -> GroupReplyStatus.ERROR
+            }
+            if (slot.text.isEmpty() && result.summaryText.isNotBlank()) {
+                slot.text.append(result.summaryText)
+            }
+            slot.pendingQuestion = null
+            slot.stage = null
+            slot.nextSnapshot(
+                now = maxOf(clock(), result.finishedAt),
+                statusOverride = finalStatus,
+                errorOverride = result.errorMessage,
+            )
+        }
+        if (terminal != null) {
+            cancelTrailingDeltaSync(terminal)
+            persistAndEmitReply(terminal, syncRelayImmediate = true)
+        }
+    }
+
+    private suspend fun persistDeltaThrottled(reply: GroupReply, writeLocalStore: Boolean) {
         val key = replyKey(reply)
         val now = clock()
-        val lastLocal = lastLocalDeltaPersistAt[key] ?: 0L
-        if (now - lastLocal >= LOCAL_DELTA_PERSIST_MS) {
-            lastLocalDeltaPersistAt[key] = now
-            val stored = groupStore.upsertReply(reply)
-            if (stored != null) {
-                eventsFlow.tryEmit(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
+        if (writeLocalStore) {
+            val lastLocal = lastLocalDeltaPersistAt[key] ?: 0L
+            if (now - lastLocal >= LOCAL_DELTA_PERSIST_MS) {
+                lastLocalDeltaPersistAt[key] = now
+                val stored = groupStore.upsertReply(reply)
+                if (stored != null) {
+                    emitControl(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
+                }
             }
         }
         val gateway = relayGateway ?: return
@@ -936,11 +1380,37 @@ class GroupCoordinator(
             val remainingMs = (RELAY_DELTA_SYNC_MS - (now - lastRemote)).coerceAtLeast(50L)
             trailingDeltaSyncJobs[key] = scope.launch {
                 delay(remainingMs)
-                val latestMsg = runCatching { groupStore.getMessage(reply.groupId, reply.messageId) }.getOrNull()
-                val latestReply = latestMsg?.replies?.firstOrNull { it.botRef == reply.botRef } ?: reply
-                if (!latestReply.status.isTerminal && gateway.isRelayGroupsOnline()) {
+                val latestFromTracker = trackerMutex.withLock {
+                    activeByRunId.values.firstOrNull {
+                        it.groupId == reply.groupId && it.messageId == reply.messageId && it.botRef == reply.botRef
+                    }?.let { active ->
+                        GroupReply(
+                            messageId = active.messageId,
+                            groupId = active.groupId,
+                            botRef = active.botRef,
+                            botName = active.botName,
+                            botAvatar = active.botAvatar,
+                            deviceId = active.deviceId,
+                            sessionId = active.sessionId,
+                            runId = active.runId,
+                            status = active.status ?: GroupReplyStatus.RUNNING,
+                            text = active.text.toString(),
+                            cards = active.cards.toList(),
+                            pendingQuestion = active.pendingQuestion,
+                            error = null,
+                            updatedAt = clock(),
+                            attempt = active.attempt,
+                            revision = active.revision,
+                            stage = active.stage,
+                        )
+                    }
+                }
+                val latestStored = runCatching { groupStore.getMessage(reply.groupId, reply.messageId) }.getOrNull()
+                    ?.replies?.firstOrNull { it.botRef == reply.botRef }
+                val candidate = latestFromTracker ?: latestStored ?: reply
+                if (!candidate.status.isTerminal) {
                     lastRelaySyncAt[key] = clock()
-                    enqueueRelayReplySync(latestReply)
+                    enqueueRelayReplySync(candidate)
                 }
             }
         }
@@ -951,22 +1421,40 @@ class GroupCoordinator(
         syncRelayImmediate: Boolean,
     ): GroupReply? {
         val stored = groupStore.upsertReply(reply)
-        if (stored != null) {
-            if (stored.text.isNotBlank()) emitGroupsSnapshotOnly()
-            eventsFlow.tryEmit(GroupRuntimeEvent.ReplyUpdated(stored.groupId, stored.messageId, stored))
-            if (syncRelayImmediate) {
-                lastRelaySyncAt[replyKey(stored)] = clock()
-                enqueueRelayReplySync(stored)
-            }
+        val effective = stored ?: reply
+        if (stored != null && stored.text.isNotBlank()) {
+            emitPreviewIfChanged(stored.groupId)
+        }
+        emitControl(GroupRuntimeEvent.ReplyUpdated(effective.groupId, effective.messageId, effective))
+        if (syncRelayImmediate) {
+            lastRelaySyncAt[replyKey(effective)] = clock()
+            enqueueRelayReplySync(effective)
         }
         return stored
     }
 
-    private suspend fun emitGroupsSnapshotOnly() {
-        val next = groupStore.listGroups()
-        if (next != groupsState.value) {
-            groupsState.value = next
-            eventsFlow.tryEmit(GroupRuntimeEvent.GroupsChanged(next))
+    private suspend fun emitPreviewIfChanged(groupId: String) {
+        val prev = groupsState.value.firstOrNull { it.id == groupId }
+        val freshList = groupStore.listGroups()
+        val fresh = freshList.firstOrNull { it.id == groupId }
+        groupsState.value = freshList
+        if (
+            fresh != null &&
+            (fresh.lastMessagePreview != prev?.lastMessagePreview || fresh.lastMessageAt != prev?.lastMessageAt)
+        ) {
+            emitControl(
+                GroupRuntimeEvent.GroupPreviewUpdated(
+                    groupId = groupId,
+                    lastMessagePreview = fresh.lastMessagePreview,
+                    lastMessageAt = fresh.lastMessageAt,
+                ),
+            )
+        }
+    }
+
+    private suspend fun emitControl(event: GroupRuntimeEvent) {
+        if (!eventsFlow.tryEmit(event)) {
+            eventsFlow.emit(event)
         }
     }
 
@@ -983,8 +1471,20 @@ class GroupCoordinator(
         activeSyncJobs[key] = scope.launch {
             while (true) {
                 val next = dirtySyncReplies.remove(key) ?: break
-                if (gateway.isRelayGroupsOnline()) {
-                    runCatching { gateway.upsertGroupReplyRemote(next) }
+                if (!gateway.isRelayGroupsOnline()) {
+                    outboxStore.coalesceReply(next)
+                } else {
+                    val outcome = runCatching { gateway.upsertGroupReplyRemote(next) }
+                    outcome.onSuccess { synced ->
+                        if (synced != null) {
+                            groupStore.upsertReply(synced)
+                        }
+                    }.onFailure { err ->
+                        if (!isPermanentOutboxError(err)) {
+                            outboxStore.coalesceReply(next)
+                            scheduleOutboxRetry()
+                        }
+                    }
                 }
                 if (!dirtySyncReplies.containsKey(key)) break
             }
@@ -992,19 +1492,202 @@ class GroupCoordinator(
         }
     }
 
-    private suspend fun applyExternalGroupsSnapshot(nextGroups: List<ProjectGroup>) {
+    private fun scheduleOutboxRetry() {
+        val existing = outboxRetryJob
+        if (existing != null && existing.isActive) return
+        outboxRetryJob = scope.launch {
+            var delayMs = 2_000L
+            repeat(5) {
+                delay(delayMs)
+                val gateway = relayGateway ?: return@launch
+                if (!gateway.isRelayGroupsOnline()) return@launch
+                val pending = outboxStore.list()
+                if (pending.isEmpty()) return@launch
+                if (flushOutbox().clean) return@launch
+                delayMs = (delayMs * 2L).coerceAtMost(30_000L)
+            }
+        }
+    }
+
+    private data class OutboxFlushResult(
+        val clean: Boolean,
+        val flushedAny: Boolean,
+    )
+
+    private suspend fun flushOutbox(): OutboxFlushResult = outboxFlushMutex.withLock {
+        val gateway = relayGateway ?: return@withLock OutboxFlushResult(clean = true, flushedAny = false)
+        if (!gateway.isRelayGroupsOnline()) return@withLock OutboxFlushResult(clean = false, flushedAny = false)
+        var flushedAny = false
+        while (true) {
+            val ops = outboxStore.list()
+            if (ops.isEmpty()) return@withLock OutboxFlushResult(clean = true, flushedAny = flushedAny)
+            val op = ops.first()
+            val result = runCatching { executeOutboxOp(gateway, op) }
+            if (result.isSuccess) {
+                flushedAny = true
+                outboxStore.remove(op.clientOpId)
+                continue
+            }
+            val err = result.exceptionOrNull()!!
+            if (err is CancellationException) throw err
+            if (isPermanentOutboxError(err)) {
+                // Drop permanent client rejections (400/404/409/413/422) so they don't wedge the queue
+                outboxStore.remove(op.clientOpId)
+                continue
+            }
+            outboxStore.incrementRetry(op.clientOpId)
+            return@withLock OutboxFlushResult(clean = false, flushedAny = flushedAny)
+        }
+        OutboxFlushResult(clean = true, flushedAny = flushedAny)
+    }
+
+    private suspend fun executeOutboxOp(gateway: GroupRelayGateway, op: GroupOutboxOp) {
+        when (op.kind) {
+            GroupOutboxOpKind.CREATE_GROUP -> {
+                val localGroup = groupStore.getGroup(op.groupId)
+                val name = localGroup?.name ?: op.name ?: return
+                val brief = localGroup?.projectBrief ?: op.projectBrief.orEmpty()
+                val wd = localGroup?.workingDir ?: op.workingDir
+                val members = localGroup?.memberBotRefs ?: op.memberBotRefs
+                gateway.createGroupRemote(
+                    id = op.groupId,
+                    name = name,
+                    projectBrief = brief,
+                    workingDir = wd,
+                    memberBotRefs = members,
+                ) ?: throw IllegalStateException("Relay rejected group create")
+            }
+            GroupOutboxOpKind.UPDATE_GROUP -> {
+                gateway.updateGroupRemote(
+                    groupId = op.groupId,
+                    name = op.name,
+                    projectBrief = op.projectBrief,
+                    workingDir = op.workingDir,
+                    clearWorkingDir = op.clearWorkingDir,
+                ) ?: throw IllegalStateException("Relay rejected group update")
+            }
+            GroupOutboxOpKind.DELETE_GROUP -> {
+                gateway.deleteGroupRemote(op.groupId) ?: throw IllegalStateException("Relay rejected group delete")
+            }
+            GroupOutboxOpKind.INVITE_MEMBERS -> {
+                gateway.inviteGroupMembersRemote(op.groupId, op.memberBotRefs)
+                    ?: throw IllegalStateException("Relay rejected invite")
+            }
+            GroupOutboxOpKind.KICK_MEMBER -> {
+                val target = op.targetBotRef ?: return
+                gateway.kickGroupMemberRemote(op.groupId, target)
+                    ?: throw IllegalStateException("Relay rejected kick")
+            }
+            GroupOutboxOpKind.CREATE_MESSAGE -> {
+                val msg = outboxStore.decodeMessage(op) ?: return
+                val localLatest = groupStore.getMessage(op.groupId, msg.id) ?: msg
+                val remoteMsg = gateway.createGroupMessageRemote(op.groupId, localLatest)
+                    ?: throw IllegalStateException("Relay rejected message create")
+                val stored = groupStore.appendOrMergeMessage(remoteMsg)
+                emitControl(GroupRuntimeEvent.MessageAdded(stored.groupId, stored))
+            }
+            GroupOutboxOpKind.UPSERT_REPLY -> {
+                val opReply = outboxStore.decodeReply(op) ?: return
+                val storedReply = groupStore.getMessage(op.groupId, opReply.messageId)
+                    ?.replies?.firstOrNull { it.botRef == opReply.botRef }
+                val latest = if (storedReply != null && (
+                        storedReply.attempt > opReply.attempt ||
+                            (storedReply.attempt == opReply.attempt && storedReply.revision > opReply.revision)
+                        )
+                ) {
+                    storedReply
+                } else {
+                    opReply
+                }
+                val synced = gateway.upsertGroupReplyRemote(latest)
+                    ?: throw IllegalStateException("Relay rejected reply upsert")
+                groupStore.upsertReply(synced)
+                emitControl(GroupRuntimeEvent.ReplyUpdated(synced.groupId, synced.messageId, synced))
+            }
+        }
+    }
+
+    private suspend fun pendingStructuralGroupIds(): Set<String> {
+        val ops = outboxStore.list()
+        val ids = HashSet<String>()
+        for (op in ops) {
+            if (
+                op.kind == GroupOutboxOpKind.CREATE_GROUP ||
+                op.kind == GroupOutboxOpKind.UPDATE_GROUP ||
+                op.kind == GroupOutboxOpKind.DELETE_GROUP ||
+                op.kind == GroupOutboxOpKind.INVITE_MEMBERS ||
+                op.kind == GroupOutboxOpKind.KICK_MEMBER
+            ) {
+                ids += op.groupId
+            }
+        }
+        return ids
+    }
+
+    private suspend fun applyExternalGroupsSnapshot(
+        nextGroups: List<ProjectGroup>,
+        preservePendingGroupIds: Set<String> = emptySet(),
+    ) {
         val prevGroups = groupStore.listGroups()
-        groupStore.replaceGroups(nextGroups)
-        groupsState.value = nextGroups
-        eventsFlow.tryEmit(GroupRuntimeEvent.GroupsChanged(nextGroups))
-        reconfigureAffectedLocalBots(prevGroups, nextGroups)
+        val finalGroups = if (preservePendingGroupIds.isEmpty()) {
+            nextGroups
+        } else {
+            val prevById = prevGroups.associateBy { it.id }
+            val deletedIds = outboxStore.list()
+                .filter { it.kind == GroupOutboxOpKind.DELETE_GROUP }
+                .mapTo(HashSet()) { it.groupId }
+            val merged = nextGroups
+                .filterNot { it.id in deletedIds }
+                .map { remote ->
+                    if (remote.id in preservePendingGroupIds) prevById[remote.id] ?: remote else remote
+                }
+                .toMutableList()
+            val mergedIds = merged.mapTo(HashSet()) { it.id }
+            for (pendingId in preservePendingGroupIds) {
+                if (pendingId !in deletedIds && pendingId !in mergedIds) {
+                    prevById[pendingId]?.let { merged += it }
+                }
+            }
+            merged
+        }
+        groupStore.replaceGroups(finalGroups)
+        groupsState.value = finalGroups
+        emitControl(GroupRuntimeEvent.GroupsChanged(finalGroups))
+        reconfigureAffectedLocalBots(prevGroups, finalGroups)
     }
 
     private suspend fun applyLocalGroupsMutation(prevGroups: List<ProjectGroup>) {
         val nextGroups = groupStore.listGroups()
         groupsState.value = nextGroups
-        eventsFlow.tryEmit(GroupRuntimeEvent.GroupsChanged(nextGroups))
+        emitControl(GroupRuntimeEvent.GroupsChanged(nextGroups))
         reconfigureAffectedLocalBots(prevGroups, nextGroups)
+    }
+
+    private suspend fun cancelGroupTrackedTurns(groupId: String, targetBotRef: String?) {
+        val toCancel = trackerMutex.withLock {
+            val cancelled = mutableListOf<Pair<String, String>>()
+            val pendingIt = pendingByDispatchId.entries.iterator()
+            while (pendingIt.hasNext()) {
+                val entry = pendingIt.next()
+                val slot = entry.value
+                if (slot.groupId == groupId && (targetBotRef == null || slot.botRef == targetBotRef)) {
+                    cancelled += slot.botId to slot.dispatchId
+                    pendingIt.remove()
+                }
+            }
+            val activeIt = activeByRunId.entries.iterator()
+            while (activeIt.hasNext()) {
+                val entry = activeIt.next()
+                val slot = entry.value
+                if (slot.groupId == groupId && (targetBotRef == null || slot.botRef == targetBotRef)) {
+                    activeIt.remove()
+                }
+            }
+            cancelled
+        }
+        for ((botId, dispatchId) in toCancel) {
+            runCatching { runtimeHost.cancelQueuedDispatch(botId, dispatchId) }
+        }
     }
 
     private suspend fun reconfigureAffectedLocalBots(
@@ -1039,7 +1722,7 @@ class GroupCoordinator(
     }
 
     private fun ProjectGroup.signature(): String =
-        "$id|$name|$projectBrief|${workingDir?.deviceId.orEmpty()}:${workingDir?.path.orEmpty()}"
+        "$id|$name|$projectBrief|${workingDir?.deviceId.orEmpty()}:${workingDir?.path.orEmpty()}|${memberBotRefs.sorted().joinToString(",")}"
 
     private suspend fun canonicalizeAndValidateMembers(
         candidateRefs: List<String>,
@@ -1068,51 +1751,89 @@ class GroupCoordinator(
     private fun replyKey(reply: GroupReply): String =
         "${reply.groupId}:${reply.messageId}:${reply.botRef}"
 
+    private fun dispatchIdFor(groupId: String, messageId: String, botRef: String, attempt: Int): String =
+        "grp:$groupId:$messageId:$botRef:a$attempt"
+
+    private fun sanitizeReplyAvatar(raw: String?): String? {
+        val clean = raw?.trim() ?: return null
+        if (clean.isEmpty() || clean.length > 512 || clean.startsWith("data:")) return null
+        return clean
+    }
+
+    private fun isPermanentOutboxError(error: Throwable): Boolean {
+        val relayErr = error as? RelayException ?: return false
+        val code = relayErr.httpStatus ?: return false
+        return code in 400..499 && code != 401 && code != 403 && code != 408 && code != 429
+    }
+
+    private fun coarseStageForTool(toolName: String): String {
+        val lower = toolName.trim().lowercase()
+        return when {
+            lower.contains("read") || lower.contains("list") || lower.contains("glob") ||
+                lower.contains("grep") || lower.contains("stat") || lower.contains("inspect") ||
+                lower == "find" || lower == "ls" -> "reading"
+            lower.contains("edit") || lower.contains("write") || lower.contains("patch") ||
+                lower.contains("mkdir") || lower.contains("rename") || lower.contains("delete") -> "editing"
+            lower.contains("search") || lower.contains("web") || lower.contains("fetch") ||
+                lower.contains("browser") -> "searching"
+            else -> "running"
+        }
+    }
+
     private class TrackedGroupTurn(
+        val dispatchId: String,
         val groupId: String,
         val messageId: String,
         val botRef: String,
+        val botId: String,
         val botName: String,
         val botAvatar: String?,
         val deviceId: String,
-        val sessionId: String,
+        var sessionId: String,
+        val attempt: Int,
         var runId: String? = null,
+        var revision: Long = 1L,
+        var status: GroupReplyStatus? = null,
+        var stage: String? = null,
         val text: StringBuilder = StringBuilder(),
+        var sawToolSinceLastText: Boolean = false,
         val cards: MutableList<JsonElement> = mutableListOf(),
         var pendingQuestion: GroupReplyQuestion? = null,
     ) {
-        fun toGroupReply(
+        fun nextSnapshot(
             now: Long,
             statusOverride: GroupReplyStatus,
             errorOverride: String? = null,
-        ): GroupReply = GroupReply(
-            messageId = messageId,
-            groupId = groupId,
-            botRef = botRef,
-            botName = botName,
-            botAvatar = botAvatar,
-            deviceId = deviceId,
-            sessionId = sessionId,
-            runId = runId,
-            status = statusOverride,
-            text = text.toString(),
-            cards = cards.toList(),
-            pendingQuestion = pendingQuestion,
-            error = errorOverride,
-            updatedAt = now,
-        )
-    }
-
-    private class SessionGroupTracker {
-        var active: TrackedGroupTurn? = null
-        val queued: ArrayDeque<TrackedGroupTurn> = ArrayDeque()
-        var externalActiveRun: Boolean = false
+        ): GroupReply {
+            status = statusOverride
+            revision += 1L
+            return GroupReply(
+                messageId = messageId,
+                groupId = groupId,
+                botRef = botRef,
+                botName = botName,
+                botAvatar = botAvatar,
+                deviceId = deviceId,
+                sessionId = sessionId,
+                runId = runId,
+                status = statusOverride,
+                text = text.toString(),
+                cards = cards.toList(),
+                pendingQuestion = pendingQuestion,
+                error = errorOverride,
+                updatedAt = now,
+                attempt = attempt,
+                revision = revision,
+                stage = stage,
+            )
+        }
     }
 
     companion object {
         private const val MAX_BOT_PERSONA_CHARS = 16_384
         private const val LOCAL_DELTA_PERSIST_MS = 200L
         private const val RELAY_DELTA_SYNC_MS = 500L
+        private const val TODO_WRITE_CUSTOM_TYPE = "todo_write"
         private val OFFLINE_ERROR_CODES = setOf("device_offline", "offline", "not_connected", "unreachable", "timeout")
     }
 }

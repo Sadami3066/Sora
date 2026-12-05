@@ -101,6 +101,14 @@ data class DispatchAccepted(
     val queued: Boolean,
 )
 
+data class BotDispatchStarted(
+    val dispatchId: String,
+    val botId: String,
+    val sessionId: String,
+    val runId: String,
+    val source: TurnSource,
+)
+
 data class DispatchedArtifactRef(
     val artifactId: String,
     val botRef: String,
@@ -139,6 +147,7 @@ data class BotDispatchTurnResult(
     val artifacts: List<DispatchedArtifactRef> = emptyList(),
     val cards: List<DispatchedCardRef> = emptyList(),
     val finishedAt: Long = System.currentTimeMillis(),
+    val source: TurnSource = TurnSource.SORA_DISPATCH,
 )
 
 data class SessionRuntimeEvent(
@@ -394,6 +403,7 @@ sealed interface RuntimeEvent {
         val text: String,
         val reminder: String?,
         val source: TurnSource = TurnSource.USER,
+        val dispatchId: String? = null,
     ) : RuntimeEvent
 
     data class UserInputAdmitted(
@@ -468,7 +478,10 @@ interface SessionCommands {
         dispatchId: String,
         text: String,
         images: List<ImagePart> = emptyList(),
+        source: TurnSource = TurnSource.SORA_DISPATCH,
     ): DispatchAccepted
+
+    fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean = false
 
     suspend fun closeSession(sessionId: String)
 
@@ -511,6 +524,9 @@ interface ConversationQueries {
     val dispatchResults: SharedFlow<BotDispatchTurnResult>
         get() = EMPTY_DISPATCH_RESULTS
 
+    val dispatchStarted: SharedFlow<BotDispatchStarted>
+        get() = EMPTY_DISPATCH_STARTED
+
     val busySessionIds: StateFlow<Set<String>>
 
     val activeRuns: StateFlow<Map<String, ActiveRunSnapshot>>
@@ -541,6 +557,8 @@ interface ConversationQueries {
     private companion object {
         val EMPTY_DISPATCH_RESULTS: SharedFlow<BotDispatchTurnResult> =
             MutableSharedFlow<BotDispatchTurnResult>().asSharedFlow()
+        val EMPTY_DISPATCH_STARTED: SharedFlow<BotDispatchStarted> =
+            MutableSharedFlow<BotDispatchStarted>().asSharedFlow()
         val EMPTY_BOT_PREVIEWS: StateFlow<Map<String, BotMessagePreview>> =
             MutableStateFlow(emptyMap<String, BotMessagePreview>())
     }

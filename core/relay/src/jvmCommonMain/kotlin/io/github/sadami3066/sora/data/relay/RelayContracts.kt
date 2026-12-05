@@ -79,7 +79,14 @@ data class RelayGroupMutationResult(
     val groups: List<ProjectGroup>?,
 )
 
+data class GroupPromptRemoteResult(
+    val sessionId: String,
+    val queued: Boolean,
+    val runId: String? = null,
+)
+
 sealed interface GroupRelayPushEvent {
+    data class RelayOnline(val groups: List<ProjectGroup>?) : GroupRelayPushEvent
     data class GroupsSynced(val groups: List<ProjectGroup>) : GroupRelayPushEvent
     data class MessageChanged(val groupId: String, val message: GroupMessage) : GroupRelayPushEvent
     data class ReplyChanged(

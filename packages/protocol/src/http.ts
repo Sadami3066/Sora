@@ -166,6 +166,9 @@ export interface UpsertGroupReplyRequest {
   pendingQuestion?: unknown | null
   error?: string | null
   updatedAt?: number
+  attempt?: number
+  revision?: number
+  stage?: string | null
 }
 
 export interface GroupReplyResponse {

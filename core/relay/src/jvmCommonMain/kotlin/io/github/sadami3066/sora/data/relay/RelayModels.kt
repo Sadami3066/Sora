@@ -47,6 +47,7 @@ class RelayException(
     val failure: RelayFailure,
     message: String = failure.name,
     cause: Throwable? = null,
+    val httpStatus: Int? = null,
 ) : Exception(message, cause)
 
 data class RelaySuperHostInfo(

@@ -4,6 +4,7 @@ import io.github.sadami3066.sora.runtime.ActiveRunSnapshot
 import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ArchivedSessionSummary
 import io.github.sadami3066.sora.runtime.AssistantMessage
+import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.BotDispatchTurnResult
 import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.DispatchAccepted
@@ -20,6 +21,7 @@ import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.runtime.SessionRuntimeEvent
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.TurnSource
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,10 +37,12 @@ class FakeAgentRuntime(
 ) : AgentRuntime {
     private val flow = MutableSharedFlow<SessionRuntimeEvent>(extraBufferCapacity = 64)
     private val dispatchFlow = MutableSharedFlow<BotDispatchTurnResult>(extraBufferCapacity = 64)
+    private val dispatchStartedFlow = MutableSharedFlow<BotDispatchStarted>(extraBufferCapacity = 64)
     private val busy = MutableStateFlow<Set<String>>(emptySet())
     val runId = "run-1"
     override val events: SharedFlow<SessionRuntimeEvent> = flow
     override val dispatchResults: SharedFlow<BotDispatchTurnResult> = dispatchFlow
+    override val dispatchStarted: SharedFlow<BotDispatchStarted> = dispatchStartedFlow
     override val busySessionIds: StateFlow<Set<String>> = busy
     val interruptedRunState = MutableStateFlow<List<InterruptedRun>>(emptyList())
     override val interruptedRuns: StateFlow<List<InterruptedRun>> = interruptedRunState
@@ -215,17 +219,26 @@ class FakeAgentRuntime(
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
+        source: TurnSource,
     ): DispatchAccepted {
         val opened = openBotSession(botId)
         dispatched += Triple(botId, dispatchId, text)
         sentImages += images
+        val runId = "run-$dispatchId"
+        if (!dispatchQueuedResponse) {
+            dispatchStartedFlow.tryEmit(BotDispatchStarted(dispatchId, botId, opened.sessionId, runId, source))
+        }
         return DispatchAccepted(
             dispatchId = dispatchId,
             botId = botId,
             sessionId = opened.sessionId,
-            runId = "run-$dispatchId",
+            runId = if (dispatchQueuedResponse) null else runId,
             queued = dispatchQueuedResponse,
         )
+    }
+
+    suspend fun emitDispatchStarted(started: BotDispatchStarted) {
+        dispatchStartedFlow.emit(started)
     }
 
     override suspend fun closeSession(sessionId: String) = Unit

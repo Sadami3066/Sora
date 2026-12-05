@@ -44,6 +44,7 @@ export interface DeviceRecord {
 export type PairCodeStatus = 'ok' | 'missing' | 'used' | 'expired' | 'too_many_attempts'
 
 const PAIR_CODE_ATTEMPTS = 5
+const SAFE_GROUP_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 export class RelayStore {
   private readonly db: DatabaseSync
@@ -146,6 +147,7 @@ export class RelayStore {
       );
     `)
     this.ensureGroupsPreviewColumns()
+    this.ensureGroupRepliesColumns()
     this.ensureValidExistingSuperHost()
   }
 
@@ -158,6 +160,21 @@ export class RelayStore {
     if (!existing.has('last_message_at')) {
       this.db.exec('ALTER TABLE groups ADD COLUMN last_message_at INTEGER')
     }
+  }
+
+  private ensureGroupRepliesColumns(): void {
+    const cols = this.db.prepare('PRAGMA table_info(group_replies)').all() as Array<{ name?: string }>
+    const existing = new Set(cols.map((c) => c.name))
+    if (!existing.has('attempt')) {
+      this.db.exec('ALTER TABLE group_replies ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1')
+    }
+    if (!existing.has('revision')) {
+      this.db.exec('ALTER TABLE group_replies ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!existing.has('stage')) {
+      this.db.exec('ALTER TABLE group_replies ADD COLUMN stage TEXT')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_replies_group_id ON group_replies(group_id)')
   }
 
   close(): void {
@@ -634,10 +651,17 @@ export class RelayStore {
   ): GroupRecordWire {
     const name = typeof input.name === 'string' ? input.name.trim().slice(0, 64) : ''
     if (!name) throw new GroupStoreError(400, 'bad_request', 'group name is required')
-    const id = input.id?.trim() || `grp_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const rawId = typeof input.id === 'string' ? input.id.trim() : ''
+    if (rawId && !SAFE_GROUP_ID_PATTERN.test(rawId)) {
+      throw new GroupStoreError(400, 'bad_request', 'invalid group id')
+    }
+    const id = rawId || `grp_${randomUUID().replace(/-/g, '').slice(0, 16)}`
     const projectBrief = typeof input.projectBrief === 'string' ? input.projectBrief.slice(0, 32 * 1024) : ''
     const workingDir = normalizeWorkingDirInput(input.workingDir)
     const initialRefs = normalizeMemberRefsInput(input.memberBotRefs ?? [])
+    if (initialRefs.length > 64) {
+      throw new GroupStoreError(400, 'bad_request', 'group exceeds 64 members')
+    }
 
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -687,9 +711,22 @@ export class RelayStore {
       if (!current) throw new GroupStoreError(404, 'not_found', `group not found: ${id}`)
       let nextName = current.name
       if (patch.name !== undefined) {
+        if (typeof patch.name !== 'string') {
+          throw new GroupStoreError(400, 'bad_request', 'group name must be a string')
+        }
         const clean = patch.name.trim().slice(0, 64)
         if (!clean) throw new GroupStoreError(400, 'bad_request', 'group name must not be empty')
         nextName = clean
+      }
+      if (patch.projectBrief !== undefined && typeof patch.projectBrief !== 'string') {
+        throw new GroupStoreError(400, 'bad_request', 'projectBrief must be a string')
+      }
+      if (
+        patch.workingDir !== undefined &&
+        patch.workingDir !== null &&
+        (typeof patch.workingDir !== 'object' || Array.isArray(patch.workingDir))
+      ) {
+        throw new GroupStoreError(400, 'bad_request', 'workingDir must be an object or null')
       }
       const nextBrief =
         patch.projectBrief !== undefined ? patch.projectBrief.slice(0, 32 * 1024) : current.projectBrief
@@ -737,6 +774,8 @@ export class RelayStore {
            WHERE id = ? AND deleted_at IS NULL`,
         )
         .run(now, Math.max(now, current.updatedAt), id)
+      this.db.prepare('DELETE FROM group_replies WHERE group_id = ?').run(id)
+      this.db.prepare('DELETE FROM group_messages WHERE group_id = ?').run(id)
       this.db.exec('COMMIT')
       return true
     } catch (error) {
@@ -837,7 +876,7 @@ export class RelayStore {
       const placeholders = messageIds.map(() => '?').join(',')
       const replyRows = this.db
         .prepare(
-          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
            FROM group_replies WHERE message_id IN (${placeholders}) ORDER BY bot_name ASC, bot_ref ASC`,
         )
         .all(...messageIds) as unknown as GroupReplyRow[]
@@ -871,8 +910,24 @@ export class RelayStore {
       }>
     },
     now: number,
-  ): GroupMessageWire {
-    const id = input.id?.trim() || `gmsg_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+  ): { message: GroupMessageWire; created: boolean } {
+    const rawMsgId = typeof input.id === 'string' ? input.id.trim() : ''
+    if (rawMsgId && !SAFE_GROUP_ID_PATTERN.test(rawMsgId)) {
+      throw new GroupStoreError(400, 'bad_request', 'invalid message id')
+    }
+    const id = rawMsgId || `gmsg_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    for (const r of input.initialReplies) {
+      if (
+        !r ||
+        typeof r !== 'object' ||
+        typeof r.botRef !== 'string' ||
+        typeof r.botName !== 'string' ||
+        typeof r.deviceId !== 'string' ||
+        !(GROUP_REPLY_STATUSES as readonly string[]).includes(r.status)
+      ) {
+        throw new GroupStoreError(400, 'bad_request', 'invalid initial reply entry')
+      }
+    }
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (!this.getGroup(groupId)) {
@@ -887,12 +942,12 @@ export class RelayStore {
       if (existingRow) {
         const replyRows = this.db
           .prepare(
-            `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+            `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
              FROM group_replies WHERE message_id = ? ORDER BY bot_name ASC, bot_ref ASC`,
           )
           .all(id) as unknown as GroupReplyRow[]
         this.db.exec('COMMIT')
-        return toGroupMessage(existingRow, replyRows.map(toGroupReply))
+        return { message: toGroupMessage(existingRow, replyRows.map(toGroupReply)), created: false }
       }
       const seqRow = this.db
         .prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM group_messages WHERE group_id = ?')
@@ -915,31 +970,34 @@ export class RelayStore {
           now,
         )
       const insertReply = this.db.prepare(
-        `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, '', '[]', NULL, ?, ?)`,
+        `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, '', '[]', NULL, ?, ?, 1, 0, ?)`,
       )
       for (const r of input.initialReplies) {
+        const initialStage = r.status === 'pending' ? 'contacting' : r.status === 'queued' ? 'queued' : null
         insertReply.run(
           id,
           groupId,
           r.botRef,
           r.botName,
-          r.botAvatar ?? null,
+          sanitizeReplyAvatar(r.botAvatar),
           r.deviceId,
           r.status,
           r.error ?? null,
           now,
+          initialStage,
         )
       }
-      const msgPreview = formatGroupPreviewSnippet(input.text)
+      const images = input.images ?? []
+      const msgPreview = formatGroupPreviewSnippet(input.text) || (images.length > 0 ? '[图片]' : '')
       if (msgPreview) {
         this.db
           .prepare(
             `UPDATE groups
              SET last_message_preview = ?, last_message_at = ?, updated_at = MAX(updated_at, ?)
-             WHERE id = ? AND deleted_at IS NULL`,
+             WHERE id = ? AND deleted_at IS NULL AND COALESCE(last_message_at, 0) <= ?`,
           )
-          .run(msgPreview, now, now, groupId)
+          .run(msgPreview, now, now, groupId, now)
       }
       const msgRow = this.db
         .prepare(
@@ -949,12 +1007,12 @@ export class RelayStore {
         .get(id) as unknown as GroupMessageRow
       const replyRows = this.db
         .prepare(
-          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
            FROM group_replies WHERE message_id = ? ORDER BY bot_name ASC, bot_ref ASC`,
         )
         .all(id) as unknown as GroupReplyRow[]
       this.db.exec('COMMIT')
-      return toGroupMessage(msgRow, replyRows.map(toGroupReply))
+      return { message: toGroupMessage(msgRow, replyRows.map(toGroupReply)), created: true }
     } catch (error) {
       try {
         this.db.exec('ROLLBACK')
@@ -979,14 +1037,20 @@ export class RelayStore {
       pendingQuestion?: unknown | null
       error?: string | null
       updatedAt?: number
+      attempt?: number
+      revision?: number
+      stage?: string | null
     },
     now: number,
-  ): GroupReplyWire {
+  ): { reply: GroupReplyWire; changed: boolean } {
     if (!(GROUP_REPLY_STATUSES as readonly string[]).includes(input.status)) {
       throw new GroupStoreError(400, 'bad_request', `invalid reply status: ${input.status}`)
     }
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      if (!this.getGroup(groupId)) {
+        throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
+      }
       const msg = this.db
         .prepare('SELECT id FROM group_messages WHERE id = ? AND group_id = ?')
         .get(messageId, groupId)
@@ -995,7 +1059,7 @@ export class RelayStore {
       }
       const existing = this.db
         .prepare(
-          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
            FROM group_replies WHERE message_id = ? AND bot_ref = ?`,
         )
         .get(messageId, botRef) as unknown as GroupReplyRow | undefined
@@ -1003,15 +1067,51 @@ export class RelayStore {
         typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) && input.updatedAt > 0
           ? Math.floor(input.updatedAt)
           : now
-      if (existing && existing.updated_at > incomingTs && !(isTerminalStatus(input.status) && !isTerminalStatus(existing.status))) {
-        this.db.exec('COMMIT')
-        return toGroupReply(existing)
+      const existingAttempt = existing?.attempt ?? 1
+      const incomingAttempt =
+        typeof input.attempt === 'number' && Number.isFinite(input.attempt) && input.attempt >= 1
+          ? Math.floor(input.attempt)
+          : existingAttempt
+      const incomingRev =
+        typeof input.revision === 'number' && Number.isFinite(input.revision) && input.revision >= 0
+          ? Math.floor(input.revision)
+          : 0
+
+      if (existing) {
+        if (incomingAttempt < existingAttempt) {
+          this.db.exec('COMMIT')
+          return { reply: toGroupReply(existing), changed: false }
+        }
+        if (incomingAttempt === existingAttempt) {
+          if (isTerminalStatus(existing.status) && !isTerminalStatus(input.status)) {
+            this.db.exec('COMMIT')
+            return { reply: toGroupReply(existing), changed: false }
+          }
+          if (incomingRev > 0 && incomingRev < existing.revision) {
+            this.db.exec('COMMIT')
+            return { reply: toGroupReply(existing), changed: false }
+          }
+          if (
+            incomingRev === 0 &&
+            existing.updated_at > incomingTs &&
+            !(isTerminalStatus(input.status) && !isTerminalStatus(existing.status))
+          ) {
+            this.db.exec('COMMIT')
+            return { reply: toGroupReply(existing), changed: false }
+          }
+        }
       }
       const nextTs = existing && existing.updated_at >= incomingTs ? existing.updated_at + 1 : incomingTs
+      const nextRev =
+        existing && existingAttempt === incomingAttempt
+          ? Math.max(existing.revision, incomingRev) + 1
+          : Math.max(1, incomingRev)
+      const nextStage =
+        typeof input.stage === 'string' && input.stage.trim() !== '' ? input.stage.trim().slice(0, 32) : null
       this.db
         .prepare(
-          `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO group_replies (message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(message_id, bot_ref) DO UPDATE SET
              bot_name = excluded.bot_name,
              bot_avatar = excluded.bot_avatar,
@@ -1023,14 +1123,17 @@ export class RelayStore {
              cards_json = excluded.cards_json,
              pending_question_json = excluded.pending_question_json,
              error = excluded.error,
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at,
+             attempt = excluded.attempt,
+             revision = excluded.revision,
+             stage = excluded.stage`,
         )
         .run(
           messageId,
           groupId,
           botRef,
           input.botName,
-          input.botAvatar ?? null,
+          sanitizeReplyAvatar(input.botAvatar),
           input.deviceId,
           input.sessionId ?? null,
           input.runId ?? null,
@@ -1042,6 +1145,9 @@ export class RelayStore {
             : JSON.stringify(input.pendingQuestion),
           input.error ?? null,
           nextTs,
+          incomingAttempt,
+          nextRev,
+          nextStage,
         )
       const replySnippet = formatGroupPreviewSnippet(
         input.text.trim() ? `${input.botName}: ${input.text}` : '',
@@ -1051,18 +1157,18 @@ export class RelayStore {
           .prepare(
             `UPDATE groups
              SET last_message_preview = ?, last_message_at = ?, updated_at = MAX(updated_at, ?)
-             WHERE id = ? AND deleted_at IS NULL`,
+             WHERE id = ? AND deleted_at IS NULL AND COALESCE(last_message_at, 0) <= ?`,
           )
-          .run(replySnippet, nextTs, nextTs, groupId)
+          .run(replySnippet, nextTs, nextTs, groupId, nextTs)
       }
       const saved = this.db
         .prepare(
-          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at
+          `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
            FROM group_replies WHERE message_id = ? AND bot_ref = ?`,
         )
         .get(messageId, botRef) as unknown as GroupReplyRow
       this.db.exec('COMMIT')
-      return toGroupReply(saved)
+      return { reply: toGroupReply(saved), changed: true }
     } catch (error) {
       try {
         this.db.exec('ROLLBACK')
@@ -1165,6 +1271,16 @@ interface GroupReplyRow {
   pending_question_json: string | null
   error: string | null
   updated_at: number
+  attempt: number
+  revision: number
+  stage: string | null
+}
+
+function sanitizeReplyAvatar(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const clean = raw.trim()
+  if (!clean || clean.length > 512 || clean.startsWith('data:')) return null
+  return clean
 }
 
 function isHomeBotRef(botRef: string): boolean {
@@ -1269,6 +1385,9 @@ function toGroupReply(row: GroupReplyRow): GroupReplyWire {
     pendingQuestion: safeParseNullableJson(row.pending_question_json),
     error: row.error,
     updatedAt: row.updated_at,
+    attempt: row.attempt ?? 1,
+    revision: row.revision ?? 0,
+    stage: row.stage ?? null,
   }
   return reply
 }

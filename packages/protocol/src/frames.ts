@@ -44,6 +44,7 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
 
 export const ROUTE_METHODS = [
   'bot.prompt',
+  'group.prompt',
   'bot.dispatch',
   'bot.steer',
   'bot.follow_up',
@@ -412,6 +413,9 @@ export interface GroupReplyWire {
   pendingQuestion?: unknown | null
   error?: string | null
   updatedAt: number
+  attempt?: number
+  revision?: number
+  stage?: string | null
 }
 
 export interface GroupMessageWire {
@@ -1348,6 +1352,17 @@ function validateRouteParams(
       }
       return params
     }
+    case 'group.prompt': {
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'groupId', routeId)
+      requireRouteIdentifier(params, 'groupMessageId', routeId)
+      if (params.attempt !== undefined && params.attempt !== null) {
+        if (typeof params.attempt !== 'number' || !Number.isInteger(params.attempt) || params.attempt < 1) {
+          throw new RouteValidationError(routeId, 'attempt must be a positive integer')
+        }
+      }
+      return requireRouteBoundedTextOrImages(params, 'text', 64_000, routeId)
+    }
     case 'bot.follow_up': {
       if (params.groupId !== undefined && params.groupId !== null) {
         requireRouteIdentifier(params, 'groupId', routeId)
@@ -2132,7 +2147,7 @@ export function parseGroupReply(value: unknown): GroupReplyWire {
   if (typeof status !== 'string' || !(GROUP_REPLY_STATUSES as readonly string[]).includes(status)) {
     throw new ProtocolError('groupReply.status is invalid')
   }
-  const text = typeof value.text === 'string' ? value.text : ''
+  const text = typeof value.text === 'string' ? value.text.slice(0, 2_000_000) : ''
   const updatedAt = requireNumber(value, 'updatedAt')
   const reply: GroupReplyWire = {
     messageId,
@@ -2145,13 +2160,13 @@ export function parseGroupReply(value: unknown): GroupReplyWire {
     updatedAt,
   }
   if (value.botAvatar !== undefined) {
-    reply.botAvatar = typeof value.botAvatar === 'string' ? value.botAvatar : null
+    reply.botAvatar = typeof value.botAvatar === 'string' && value.botAvatar.length <= 512 ? value.botAvatar : null
   }
   if (value.sessionId !== undefined) {
-    reply.sessionId = typeof value.sessionId === 'string' ? value.sessionId : null
+    reply.sessionId = typeof value.sessionId === 'string' ? value.sessionId.slice(0, 128) : null
   }
   if (value.runId !== undefined) {
-    reply.runId = typeof value.runId === 'string' ? value.runId : null
+    reply.runId = typeof value.runId === 'string' ? value.runId.slice(0, 128) : null
   }
   if (Array.isArray(value.cards)) {
     reply.cards = value.cards
@@ -2160,7 +2175,16 @@ export function parseGroupReply(value: unknown): GroupReplyWire {
     reply.pendingQuestion = value.pendingQuestion
   }
   if (value.error !== undefined) {
-    reply.error = typeof value.error === 'string' ? value.error : null
+    reply.error = typeof value.error === 'string' ? value.error.slice(0, 4096) : null
+  }
+  if (typeof value.attempt === 'number' && Number.isInteger(value.attempt) && value.attempt >= 1) {
+    reply.attempt = value.attempt
+  }
+  if (typeof value.revision === 'number' && Number.isInteger(value.revision) && value.revision >= 0) {
+    reply.revision = value.revision
+  }
+  if (value.stage !== undefined) {
+    reply.stage = typeof value.stage === 'string' && value.stage.trim() !== '' ? value.stage.trim().slice(0, 32) : null
   }
   return reply
 }

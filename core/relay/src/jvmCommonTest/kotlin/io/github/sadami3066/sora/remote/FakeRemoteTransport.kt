@@ -67,7 +67,7 @@ internal class FakeRemoteTransport(
     var beforeCallReturn: (suspend (FakeCall) -> Unit)? = null
 
     var result: (FakeCall) -> JsonObject? = { call ->
-        if (call.method == "bot.prompt") {
+        if (call.method == "bot.prompt" || call.method == "group.prompt") {
             buildJsonObject { put("sessionId", PEER_SESSION_ID) }
         } else {
             buildJsonObject {}

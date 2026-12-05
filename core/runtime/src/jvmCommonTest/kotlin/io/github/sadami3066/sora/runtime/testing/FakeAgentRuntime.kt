@@ -19,6 +19,7 @@ import io.github.sadami3066.sora.runtime.SessionModelSnapshot
 import io.github.sadami3066.sora.runtime.SessionRuntimeEvent
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.TurnSource
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,6 +149,7 @@ class FakeAgentRuntime : AgentRuntime {
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
+        source: TurnSource,
     ): DispatchAccepted {
         dispatches += DispatchRecord(botId, dispatchId, text, images)
         dispatchHandler?.let { return it(botId, dispatchId, text, images) }

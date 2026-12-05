@@ -65,8 +65,8 @@ export interface RelayServerOptions {
   onSuperHostChanged?: (superHost: SuperHostInfo | null, reason: SuperHostChangeReason) => void
   onProfileChanged?: (profile: UserProfileDto) => void
   onGroupsChanged?: (groups: GroupRecordWire[]) => void
-  onGroupMessageChanged?: (groupId: string, message: GroupMessageWire) => void
-  onGroupReplyChanged?: (groupId: string, messageId: string, reply: GroupReplyWire) => void
+  onGroupMessageChanged?: (groupId: string, message: GroupMessageWire, excludeDeviceId?: string) => void
+  onGroupReplyChanged?: (groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string) => void
   onDeviceRevoked?: (deviceId: string) => void
   onDeviceRenamed?: (deviceId: string, name: string) => void
   enrollRateLimit?: EnrollRateLimitOptions
@@ -84,6 +84,9 @@ export interface RelayServer {
 
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000
 const BODY_LIMIT = 64 * 1024
+const GROUP_META_BODY_LIMIT = 256 * 1024
+const GROUP_MESSAGE_BODY_LIMIT = 4 * 1024 * 1024
+const GROUP_REPLY_BODY_LIMIT = 2 * 1024 * 1024
 const MEMORY_BODY_LIMIT = 4 * 1024 * 1024
 const SUPER_SNAPSHOT_BODY_LIMIT = 8 * 1024 * 1024
 const ENROLL_BODY_TIMEOUT_MS = 15_000
@@ -924,7 +927,7 @@ async function handleGroupRoutes(
   }
 
   if (url.pathname === '/v1/groups' && method === 'POST') {
-    const payload = await readJson(request, BODY_LIMIT)
+    const payload = await readJson(request, GROUP_META_BODY_LIMIT)
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       throw new HttpError(400, 'bad_request', 'body must be an object')
     }
@@ -962,7 +965,7 @@ async function handleGroupRoutes(
       return true
     }
     if (method === 'PATCH') {
-      const payload = await readJson(request, BODY_LIMIT)
+      const payload = await readJson(request, GROUP_META_BODY_LIMIT)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -1033,7 +1036,7 @@ async function handleGroupRoutes(
       return true
     }
     if (method === 'POST') {
-      const payload = await readJson(request, 2 * 1024 * 1024)
+      const payload = await readJson(request, GROUP_MESSAGE_BODY_LIMIT)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -1041,7 +1044,7 @@ async function handleGroupRoutes(
       if (typeof req.text !== 'string') {
         throw new HttpError(400, 'bad_request', 'text is required')
       }
-      const message = options.store.createGroupMessage(
+      const result = options.store.createGroupMessage(
         groupId,
         {
           id: typeof req.id === 'string' ? req.id : undefined,
@@ -1054,8 +1057,10 @@ async function handleGroupRoutes(
         },
         currentNow,
       )
-      options.onGroupMessageChanged?.(groupId, message)
-      const body: GroupMessageResponse = { message }
+      if (result.created) {
+        options.onGroupMessageChanged?.(groupId, result.message, device.id)
+      }
+      const body: GroupMessageResponse = { message: result.message }
       sendJson(response, 201, body)
       return true
     }
@@ -1066,7 +1071,7 @@ async function handleGroupRoutes(
     const groupId = decodeGroupSegment(parts[0]!, 'group id')
     const messageId = decodeGroupSegment(parts[2]!, 'message id')
     const botRef = decodeGroupSegment(parts[4]!, 'botRef', true)
-    const payload = await readJson(request, 512 * 1024)
+    const payload = await readJson(request, GROUP_REPLY_BODY_LIMIT)
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       throw new HttpError(400, 'bad_request', 'body must be an object')
     }
@@ -1074,7 +1079,7 @@ async function handleGroupRoutes(
     if (typeof req.botName !== 'string' || typeof req.deviceId !== 'string' || typeof req.status !== 'string') {
       throw new HttpError(400, 'bad_request', 'botName, deviceId, and status are required')
     }
-    const reply = options.store.upsertGroupReply(
+    const result = options.store.upsertGroupReply(
       groupId,
       messageId,
       botRef,
@@ -1090,11 +1095,16 @@ async function handleGroupRoutes(
         pendingQuestion: req.pendingQuestion,
         error: req.error,
         updatedAt: req.updatedAt,
+        attempt: req.attempt,
+        revision: req.revision,
+        stage: req.stage,
       },
       currentNow,
     )
-    options.onGroupReplyChanged?.(groupId, messageId, reply)
-    const body: GroupReplyResponse = { reply }
+    if (result.changed) {
+      options.onGroupReplyChanged?.(groupId, messageId, result.reply, device.id)
+    }
+    const body: GroupReplyResponse = { reply: result.reply }
     sendJson(response, 200, body)
     return true
   }

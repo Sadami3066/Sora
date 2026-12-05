@@ -78,8 +78,10 @@ async function startHarness(): Promise<Harness> {
       return clock
     },
     onGroupsChanged: (groups) => hub.broadcastGroupsChanged(groups),
-    onGroupMessageChanged: (groupId, message) => hub.broadcastGroupMessageChanged(groupId, message),
-    onGroupReplyChanged: (groupId, messageId, reply) => hub.broadcastGroupReplyChanged(groupId, messageId, reply),
+    onGroupMessageChanged: (groupId, message, excludeDeviceId) =>
+      hub.broadcastGroupMessageChanged(groupId, message, excludeDeviceId),
+    onGroupReplyChanged: (groupId, messageId, reply, excludeDeviceId) =>
+      hub.broadcastGroupReplyChanged(groupId, messageId, reply, excludeDeviceId),
     online: (deviceId) => hub.isOnline(deviceId),
     botsOf: (deviceId) => hub.botsOf(deviceId),
     capabilitiesOf: (deviceId) => hub.capabilitiesOf(deviceId),
@@ -331,5 +333,223 @@ describe('relay groups-v1', () => {
     expect(helloOk && helloOk.type === 'hello_ok' ? helloOk.groups : []).toMatchObject([
       { id: createB.group.id, memberBotRefs: [botA] },
     ])
+  })
+
+  it('enforces monotonic (attempt, revision) reply ordering, payload limits, traversal safety, and non-regressing previews', async () => {
+    const harness = await startHarness()
+    const pc = await enrollDevice(harness, 'PC', 'desktop')
+    const phone = await enrollDevice(harness, 'Phone', 'android')
+    const pcConn = await connectWs(harness, pc.token, pc.deviceId)
+    const phoneConn = await connectWs(harness, phone.token, phone.deviceId)
+
+    // Path traversal ID rejection
+    const badIdRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: { ...auth(pc.token), 'content-type': 'application/json' },
+      body: JSON.stringify({ id: '../evil', name: 'Bad' }),
+    })
+    expect(badIdRes.status).toBe(400)
+
+    // >64 members rejection on createGroup
+    const tooManyRefs = Array.from({ length: 65 }, (_, i) => `bot:${pc.deviceId}:b${i}`)
+    const tooManyRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: { ...auth(pc.token), 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Big', memberBotRefs: tooManyRefs }),
+    })
+    expect(tooManyRes.status).toBe(400)
+
+    // 32K CJK projectBrief (~96 KiB UTF-8 > old 64 KiB cap) succeeds
+    const largeBrief = '中'.repeat(32 * 1024)
+    const createRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: { ...auth(pc.token), 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Large Brief Group', projectBrief: largeBrief }),
+    })
+    expect(createRes.status).toBe(201)
+    const group = ((await createRes.json()) as GroupResponse).group
+    expect(group.projectBrief.length).toBe(32 * 1024)
+
+    // Bad PATCH type returns 400 (not 500)
+    const badPatch = await fetch(`${harness.baseUrl}/v1/groups/${group.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(pc.token), 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 12345 }),
+    })
+    expect(badPatch.status).toBe(400)
+
+    const botA = `bot:${pc.deviceId}:coder`
+    // Post two messages: m1 (older) and m2 (newer)
+    const m1Res = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      method: 'POST',
+      headers: { ...auth(phone.token), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'gmsg_old',
+        text: 'Older message',
+        targetBotRefs: [botA],
+        isBroadcast: true,
+        initialReplies: [{ botRef: botA, botName: 'Coder', botAvatar: 'data:image/png;base64,AAAA', deviceId: pc.deviceId, status: 'pending' }],
+      }),
+    })
+    expect(m1Res.status).toBe(201)
+    const m1 = ((await m1Res.json()) as GroupMessageResponse).message
+    expect(m1.replies[0]?.botAvatar).toBeNull()
+
+    // Image-only message generates [图片] preview and does NOT echo back to sender WS
+    const senderReplyCountBefore = phoneConn.frames.filter((f) => f.type === 'group_message_changed').length
+    const m2Res = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      method: 'POST',
+      headers: { ...auth(phone.token), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'gmsg_img',
+        text: '',
+        images: [{ mimeType: 'image/png', data: 'AAAA' }],
+        targetBotRefs: [botA],
+        isBroadcast: true,
+        initialReplies: [{ botRef: botA, botName: 'Coder', deviceId: pc.deviceId, status: 'running' }],
+      }),
+    })
+    expect(m2Res.status).toBe(201)
+    await waitFor(() => pcConn.frames.some((f) => f.type === 'group_message_changed' && f.message.id === 'gmsg_img'))
+    expect(phoneConn.frames.filter((f) => f.type === 'group_message_changed').length).toBe(senderReplyCountBefore)
+
+    // Monotonic revision + attempt handling (fast sender clock cannot block lower-clock owner, stale revision doesn't broadcast)
+    const ownerDone = await fetch(
+      `${harness.baseUrl}/v1/groups/${group.id}/messages/gmsg_img/replies/${encodeURIComponent(botA)}`,
+      {
+        method: 'PUT',
+        headers: { ...auth(pc.token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          botName: 'Coder',
+          deviceId: pc.deviceId,
+          status: 'done',
+          text: 'Latest reply',
+          attempt: 1,
+          revision: 2,
+          updatedAt: 900_000_000_000,
+        }),
+      },
+    )
+    expect(ownerDone.status).toBe(200)
+    const doneBody = ((await ownerDone.json()) as GroupReplyResponse).reply
+    expect(doneBody.status).toBe('done')
+    expect(doneBody.revision).toBe(3)
+
+    await waitFor(() =>
+      phoneConn.frames.some((f) => f.type === 'group_reply_changed' && f.messageId === 'gmsg_img' && f.reply.status === 'done'),
+    )
+    const phoneReplyFramesBeforeStale = phoneConn.frames.filter((f) => f.type === 'group_reply_changed').length
+
+    // Stale lower revision write returns existing done without broadcasting
+    const staleRev = await fetch(
+      `${harness.baseUrl}/v1/groups/${group.id}/messages/gmsg_img/replies/${encodeURIComponent(botA)}`,
+      {
+        method: 'PUT',
+        headers: { ...auth(phone.token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          botName: 'Coder',
+          deviceId: pc.deviceId,
+          status: 'running',
+          text: 'Stale running',
+          attempt: 1,
+          revision: 1,
+          updatedAt: 9_999_999_999_999,
+        }),
+      },
+    )
+    expect(((await staleRev.json()) as GroupReplyResponse).reply.status).toBe('done')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(phoneConn.frames.filter((f) => f.type === 'group_reply_changed').length).toBe(phoneReplyFramesBeforeStale)
+
+    // Retry increments attempt to 2 and resets to pending cleanly
+    const retryRes = await fetch(
+      `${harness.baseUrl}/v1/groups/${group.id}/messages/gmsg_img/replies/${encodeURIComponent(botA)}`,
+      {
+        method: 'PUT',
+        headers: { ...auth(phone.token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          botName: 'Coder',
+          deviceId: pc.deviceId,
+          status: 'pending',
+          text: '',
+          attempt: 2,
+          revision: 1,
+          stage: 'contacting',
+        }),
+      },
+    )
+    const retryReply = ((await retryRes.json()) as GroupReplyResponse).reply
+    expect(retryReply.attempt).toBe(2)
+    expect(retryReply.status).toBe('pending')
+    expect(retryReply.stage).toBe('contacting')
+
+    // Disbanding clears replies and prevents subsequent reply writes (404)
+    const delRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}`, {
+      method: 'DELETE',
+      headers: auth(pc.token),
+    })
+    expect(delRes.status).toBe(200)
+    const afterDeleteUpsert = await fetch(
+      `${harness.baseUrl}/v1/groups/${group.id}/messages/gmsg_img/replies/${encodeURIComponent(botA)}`,
+      {
+        method: 'PUT',
+        headers: { ...auth(pc.token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          botName: 'Coder',
+          deviceId: pc.deviceId,
+          status: 'done',
+          text: 'Ghost',
+          attempt: 2,
+          revision: 2,
+        }),
+      },
+    )
+    expect(afterDeleteUpsert.status).toBe(404)
+  })
+
+  it('forwards group.prompt route and delivers route_ok without hanging stream', async () => {
+    const harness = await startHarness()
+    const pc = await enrollDevice(harness, 'PC', 'desktop')
+    const phone = await enrollDevice(harness, 'Phone', 'android')
+    const pcConn = await connectWs(harness, pc.token, pc.deviceId)
+    const phoneConn = await connectWs(harness, phone.token, phone.deviceId)
+
+    phoneConn.ws.send(
+      encodeFrame({
+        type: 'route',
+        id: 'route_grp_1',
+        to: pc.deviceId,
+        method: 'group.prompt',
+        params: {
+          botId: 'coder',
+          text: 'Hello group',
+          groupId: 'grp_test_route',
+          groupMessageId: 'gmsg_route_1',
+          attempt: 1,
+        },
+      }),
+    )
+
+    await waitFor(() =>
+      pcConn.frames.some((f) => f.type === 'route' && f.id === 'route_grp_1' && f.method === 'group.prompt'),
+    )
+    const delivered = pcConn.frames.find((f) => f.type === 'route' && f.id === 'route_grp_1')
+    expect(delivered && delivered.type === 'route' ? delivered.params.groupId : null).toBe('grp_test_route')
+
+    pcConn.ws.send(
+      encodeFrame({
+        type: 'route_ok',
+        id: 'route_grp_1',
+        result: { sessionId: 'sess-coder', queued: false, runId: 'run-1' },
+      }),
+    )
+
+    await waitFor(() => phoneConn.frames.some((f) => f.type === 'route_ok' && f.id === 'route_grp_1'))
+    const okFrame = phoneConn.frames.find((f) => f.type === 'route_ok' && f.id === 'route_grp_1')
+    expect(okFrame && okFrame.type === 'route_ok' ? okFrame.result : null).toEqual({
+      sessionId: 'sess-coder',
+      queued: false,
+      runId: 'run-1',
+    })
   })
 })

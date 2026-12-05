@@ -531,10 +531,12 @@ class RelayClient(
                 val text = response.body.string()
                 when {
                     response.isSuccessful -> parse(text)
-                    response.code == 401 || response.code == 403 -> throw RelayException(RelayFailure.Unauthorized)
+                    response.code == 401 || response.code == 403 ->
+                        throw RelayException(RelayFailure.Unauthorized, httpStatus = response.code)
                     else -> throw RelayException(
                         RelayFailure.BadResponse,
                         RelayProtocol.parseErrorMessage(text) ?: "bad response (${response.code})",
+                        httpStatus = response.code,
                     )
                 }
             }

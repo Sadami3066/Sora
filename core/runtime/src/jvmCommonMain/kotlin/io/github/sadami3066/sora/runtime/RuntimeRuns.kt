@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,12 +38,14 @@ private data class PendingSoraDispatch(
     val dispatchId: String,
     val text: String,
     val images: List<ImagePart>,
+    val source: TurnSource = TurnSource.SORA_DISPATCH,
 )
 
 private class ActiveDispatchCapture(
     val dispatchId: String,
     val botId: String,
     val runId: String,
+    val source: TurnSource = TurnSource.SORA_DISPATCH,
 ) {
     private val lock = Any()
     private val artifacts = mutableListOf<DispatchedArtifactRef>()
@@ -67,6 +70,7 @@ internal class RuntimeRuns(
     private val commands: SessionCommandPlane,
     private val eventsBuffer: MutableSharedFlow<SessionRuntimeEvent>,
     private val dispatchResultsBuffer: MutableSharedFlow<BotDispatchTurnResult>,
+    private val dispatchStartedBuffer: MutableSharedFlow<BotDispatchStarted>? = null,
     private val busyState: MutableStateFlow<Set<String>>,
     private val activeRunState: MutableStateFlow<Map<String, ActiveRunSnapshot>>,
     private val backgroundScope: CoroutineScope,
@@ -111,13 +115,14 @@ internal class RuntimeRuns(
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
+        source: TurnSource = TurnSource.SORA_DISPATCH,
     ): DispatchAccepted {
         val cleanText = text.trim()
         require(cleanText.isNotEmpty() || images.isNotEmpty()) { "Dispatch message must not be empty" }
         val opened = openBotSession(botId)
-        val turn = beginTurn(opened.sessionId, TurnSource.SORA_DISPATCH, promptPreview = cleanText)
+        val turn = beginTurn(opened.sessionId, source, promptPreview = cleanText)
         if (turn != null) {
-            launchDispatchTurn(turn.handle, turn.start.runId, botId, dispatchId, cleanText, images)
+            launchDispatchTurn(turn.handle, turn.start.runId, botId, dispatchId, cleanText, images, source)
             return DispatchAccepted(
                 dispatchId = dispatchId,
                 botId = botId,
@@ -128,14 +133,17 @@ internal class RuntimeRuns(
         }
         synchronized(dispatchQueueLock) {
             pendingDispatches.getOrPut(botId) { ArrayDeque() }
-                .addLast(PendingSoraDispatch(botId, dispatchId, cleanText, images))
+                .addLast(PendingSoraDispatch(botId, dispatchId, cleanText, images, source))
         }
-        val retryTurn = beginTurn(opened.sessionId, TurnSource.SORA_DISPATCH, promptPreview = cleanText)
+        val retryTurn = beginTurn(opened.sessionId, source, promptPreview = cleanText)
         if (retryTurn != null) {
             val head = synchronized(dispatchQueueLock) {
                 pendingDispatches[botId]?.removeFirstOrNull()
             }
             if (head != null) {
+                if (head.source != source) {
+                    commands.setTurnSource(opened.sessionId, retryTurn.start.runId, head.source)
+                }
                 launchDispatchTurn(
                     handle = retryTurn.handle,
                     runId = retryTurn.start.runId,
@@ -143,6 +151,7 @@ internal class RuntimeRuns(
                     dispatchId = head.dispatchId,
                     cleanText = head.text,
                     images = head.images,
+                    source = head.source,
                 )
                 return DispatchAccepted(
                     dispatchId = dispatchId,
@@ -170,11 +179,27 @@ internal class RuntimeRuns(
         dispatchId: String,
         cleanText: String,
         images: List<ImagePart>,
+        source: TurnSource = TurnSource.SORA_DISPATCH,
     ) {
         val sessionId = handle.session.sessionId
-        activeDispatchBySession[sessionId] = ActiveDispatchCapture(dispatchId, botId, runId)
-        emit(handle, RuntimeEvent.TurnInjected(runId, cleanText, null, TurnSource.SORA_DISPATCH))
-        val wirePrompt = formatSoraWirePrompt(cleanText)
+        activeDispatchBySession[sessionId] = ActiveDispatchCapture(dispatchId, botId, runId, source)
+        dispatchStartedBuffer?.let { buffer ->
+            val started = BotDispatchStarted(dispatchId, botId, sessionId, runId, source)
+            if (!buffer.tryEmit(started)) {
+                backgroundScope.launch { buffer.emit(started) }
+            }
+        }
+        emit(
+            handle,
+            RuntimeEvent.TurnInjected(
+                runId = runId,
+                text = cleanText,
+                reminder = null,
+                source = source,
+                dispatchId = if (source == TurnSource.GROUP) dispatchId else null,
+            ),
+        )
+        val wirePrompt = if (source == TurnSource.SORA_DISPATCH) formatSoraWirePrompt(cleanText) else cleanText
         backgroundScope.launch {
             runTurn(handle, runId, wirePrompt, images)
         }
@@ -495,21 +520,53 @@ internal class RuntimeRuns(
             }
             val sessionId = botSessionId(botId).orEmpty()
             drained.forEach { queued ->
-                dispatchResultsBuffer.tryEmit(
-                    BotDispatchTurnResult(
-                        dispatchId = queued.dispatchId,
-                        botId = queued.botId,
-                        sessionId = sessionId,
-                        runId = "",
-                        status = RunStatus.STOPPED,
-                        summaryText = "",
-                        finishedAt = clock(),
-                    ),
+                val result = BotDispatchTurnResult(
+                    dispatchId = queued.dispatchId,
+                    botId = queued.botId,
+                    sessionId = sessionId,
+                    runId = "",
+                    status = RunStatus.STOPPED,
+                    summaryText = "",
+                    finishedAt = clock(),
+                    source = queued.source,
                 )
+                if (!dispatchResultsBuffer.tryEmit(result)) {
+                    backgroundScope.launch { dispatchResultsBuffer.emit(result) }
+                }
             }
         }
         val sessionId = botSessionId(botId) ?: return emptyList()
         return stop(sessionId)
+    }
+
+    fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean {
+        val removed = synchronized(dispatchQueueLock) {
+            val queue = pendingDispatches[botId] ?: return@synchronized null
+            val idx = queue.indexOfFirst { it.dispatchId == dispatchId }
+            if (idx < 0) {
+                null
+            } else {
+                val item = queue.elementAt(idx)
+                queue.remove(item)
+                if (queue.isEmpty()) pendingDispatches.remove(botId)
+                item
+            }
+        } ?: return false
+        val sessionId = botSessionId(botId).orEmpty()
+        val result = BotDispatchTurnResult(
+            dispatchId = removed.dispatchId,
+            botId = removed.botId,
+            sessionId = sessionId,
+            runId = "",
+            status = RunStatus.STOPPED,
+            summaryText = "",
+            finishedAt = clock(),
+            source = removed.source,
+        )
+        if (!dispatchResultsBuffer.tryEmit(result)) {
+            backgroundScope.launch { dispatchResultsBuffer.emit(result) }
+        }
+        return true
     }
 
     suspend fun postPluginMessage(
@@ -563,23 +620,41 @@ internal class RuntimeRuns(
         text: String,
         images: List<ImagePart>,
     ) {
-        val turn = beginTurn(sessionId, TurnSource.USER, promptPreview = text)
-        if (turn != null) {
-            runTurn(turn.handle, turn.start.runId, text, images)
-            return
-        }
-        val handle = handleFor(sessionId)
-        handle.pending.enqueue(kind, text)
-        emitQueueChanged(handle, handle.state.runId.orEmpty())
-        try {
-            handle.session.prompt(text, images, kind.behavior())
-            recordPromptPreview(handle.botId, text)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            handle.pending.discard(kind, text)
+        var spin = 0
+        while (true) {
+            val turn = beginTurn(sessionId, TurnSource.USER, promptPreview = text)
+            if (turn != null) {
+                runTurn(turn.handle, turn.start.runId, text, images)
+                return
+            }
+            val handle = handleFor(sessionId)
+            if (commands.snapshot(sessionId)?.busy != true || !handle.session.isBusy) {
+                if (++spin <= 20) yield() else delay(5L)
+                continue
+            }
+            handle.pending.enqueue(kind, text)
             emitQueueChanged(handle, handle.state.runId.orEmpty())
-            throw error
+            try {
+                if (commands.snapshot(sessionId)?.busy != true || !handle.session.isBusy) {
+                    handle.pending.discard(kind, text)
+                    emitQueueChanged(handle, handle.state.runId.orEmpty())
+                    if (++spin <= 20) yield() else delay(5L)
+                    continue
+                }
+                handle.session.prompt(text, images, kind.behavior())
+                recordPromptPreview(handle.botId, text)
+                return
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handle.pending.discard(kind, text)
+                emitQueueChanged(handle, handle.state.runId.orEmpty())
+                if (commands.snapshot(sessionId)?.busy != true) {
+                    if (++spin <= 20) yield() else delay(5L)
+                    continue
+                }
+                throw error
+            }
         }
     }
 
@@ -743,6 +818,7 @@ internal class RuntimeRuns(
                 artifacts = artifacts,
                 cards = cards,
                 finishedAt = clock(),
+                source = capture.source,
             )
             if (!dispatchResultsBuffer.tryEmit(result)) {
                 backgroundScope.launch { dispatchResultsBuffer.emit(result) }
@@ -767,7 +843,7 @@ internal class RuntimeRuns(
         if (nextDispatch != null) {
             backgroundScope.launch {
                 runCatching {
-                    val turn = beginTurn(sessionId, TurnSource.SORA_DISPATCH, promptPreview = nextDispatch.text)
+                    val turn = beginTurn(sessionId, nextDispatch.source, promptPreview = nextDispatch.text)
                     if (turn != null) {
                         launchDispatchTurn(
                             handle = turn.handle,
@@ -776,6 +852,7 @@ internal class RuntimeRuns(
                             dispatchId = nextDispatch.dispatchId,
                             cleanText = nextDispatch.text,
                             images = nextDispatch.images,
+                            source = nextDispatch.source,
                         )
                     } else {
                         synchronized(dispatchQueueLock) {
@@ -794,6 +871,7 @@ internal class RuntimeRuns(
                             summaryText = "",
                             errorMessage = err.message ?: "Failed to launch queued dispatch",
                             finishedAt = clock(),
+                            source = nextDispatch.source,
                         ),
                     )
                 }
