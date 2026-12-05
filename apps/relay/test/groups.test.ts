@@ -576,4 +576,73 @@ describe('relay groups-v1', () => {
       expect(idx).toBeGreaterThanOrEqual(0)
     }
   })
+
+  it('persists and broadcasts group message attachments metadata', async () => {
+    const harness = await startHarness()
+    const pc = await enrollDevice(harness, 'PC', 'desktop')
+    const phone = await enrollDevice(harness, 'Phone', 'android')
+    const phoneConn = await connectWs(harness, phone.token, phone.deviceId)
+
+    const createRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${pc.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Attachments Group',
+        memberBotRefs: [`bot:${pc.deviceId}:coder`],
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const { group } = (await createRes.json()) as { group: { id: string } }
+
+    const attachmentMeta = {
+      id: 'gatt_001',
+      name: 'spec.pdf',
+      mimeType: 'application/pdf',
+      size: 2048,
+      sha256: 'a'.repeat(64),
+      sourceDeviceId: pc.deviceId,
+      sourcePath: '/tmp/groups/spec.pdf',
+      kind: 'file',
+      stagedDevices: { [pc.deviceId]: '/tmp/groups/spec.pdf' },
+    }
+
+    const msgRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${pc.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: 'gmsg_att_1',
+        text: '',
+        attachments: [attachmentMeta],
+        targetBotRefs: [`bot:${pc.deviceId}:coder`],
+        isBroadcast: true,
+        initialReplies: [
+          {
+            botRef: `bot:${pc.deviceId}:coder`,
+            botName: 'Coder',
+            deviceId: pc.deviceId,
+            status: 'pending',
+          },
+        ],
+      }),
+    })
+    expect(msgRes.status).toBe(201)
+    const createdBody = (await msgRes.json()) as { message: { id: string; attachments?: unknown[] } }
+    expect(createdBody.message.attachments).toEqual([attachmentMeta])
+
+    await waitFor(() =>
+      phoneConn.frames.some((f) => f.type === 'group_message_changed' && f.message.id === 'gmsg_att_1'),
+    )
+    const feedRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      headers: { authorization: `Bearer ${pc.token}` },
+    })
+    expect(feedRes.status).toBe(200)
+    const feed = (await feedRes.json()) as { messages: Array<{ id: string; attachments?: unknown[] }> }
+    expect(feed.messages[0]?.attachments).toEqual([attachmentMeta])
+  })
 })

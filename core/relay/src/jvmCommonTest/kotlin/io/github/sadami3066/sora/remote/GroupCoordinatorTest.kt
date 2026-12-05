@@ -10,6 +10,7 @@ import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupReply
 import io.github.sadami3066.sora.runtime.GroupReplyStatus
@@ -38,14 +39,17 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -567,6 +571,112 @@ class GroupCoordinatorTest {
         }
     }
 
+    @Test
+    fun attachmentsStageOncePerRemoteDeviceAndEmitProgress() = runTest {
+        val fixture = Fixture(this)
+        try {
+            val payload = "group cross-device spec v1".toByteArray()
+            val sha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+            val localFile = File(fixture.rootDir, "spec.md").apply { writeBytes(payload) }
+
+            fixture.transport.result = { call ->
+                when (call.method) {
+                    "fs.roots" -> buildJsonObject {
+                        put(
+                            "roots",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("id", "sora")
+                                        put("label", "Sora")
+                                        put("path", "/home/alice/.sora")
+                                        put("kind", "sora")
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    "fs.write_chunk" -> buildJsonObject {
+                        put("transferId", call.params.getValue("transferId").jsonPrimitive.content)
+                        put("written", payload.size.toLong())
+                        put("eof", true)
+                        put("sha256", sha)
+                        put("modifiedAt", 42L)
+                    }
+                    "group.prompt" -> buildJsonObject {
+                        put("sessionId", "remote-sess-${call.params["botId"]?.jsonPrimitive?.content}")
+                    }
+                    else -> buildJsonObject {}
+                }
+            }
+
+            val events = mutableListOf<GroupRuntimeEvent.AttachmentTransferProgress>()
+            val collectJob = backgroundScope.launch {
+                fixture.coordinator.events.collect { evt ->
+                    if (evt is GroupRuntimeEvent.AttachmentTransferProgress) {
+                        events += evt
+                    }
+                }
+            }
+            runCurrent()
+
+            val group = fixture.coordinator.createGroup(
+                name = "StagingGroup",
+                memberBotRefs = listOf(
+                    "bot:pc:api",
+                    "bot:${FakeRemoteTransport.DEVICE_ID}:alpha",
+                    "bot:${FakeRemoteTransport.DEVICE_ID}:beta",
+                ),
+            )
+            fixture.runtime.registerBotSession("api", "sess-api")
+
+            val sent = fixture.coordinator.sendMessage(
+                groupId = group.id,
+                text = "",
+                attachments = listOf(
+                    GroupLocalAttachment(
+                        id = "gatt_stage_1",
+                        name = "spec.md",
+                        mimeType = "text/markdown",
+                        size = payload.size.toLong(),
+                        sha256 = sha,
+                        localPath = localFile.absolutePath,
+                    ),
+                ),
+            )
+            settle()
+            collectJob.cancel()
+
+            // Two bots share DEVICE_ID -> uploaded ONCE to DEVICE_ID!
+            val writeCalls = fixture.transport.calls.filter {
+                it.to == FakeRemoteTransport.DEVICE_ID && it.method == "fs.write_chunk"
+            }
+            assertEquals(1, writeCalls.size)
+            val expectedRemotePath = "/home/alice/.sora/group-attachments/${group.id}/gatt_stage_1_spec.md"
+            assertEquals(expectedRemotePath, writeCalls.single().params["path"]?.jsonPrimitive?.content)
+
+            // Local bot received local path, both remote bots received staged remote path.
+            assertEquals(1, fixture.runtime.dispatched.size)
+            assertTrue(fixture.runtime.dispatched.single().third.contains(localFile.absolutePath))
+
+            val promptCalls = fixture.transport.calls.filter { it.method == "group.prompt" }
+            assertEquals(2, promptCalls.size)
+            for (pc in promptCalls) {
+                val promptText = pc.params["text"]?.jsonPrimitive?.content.orEmpty()
+                assertTrue(promptText.contains("<attachments>"))
+                assertTrue(promptText.contains(expectedRemotePath))
+            }
+
+            // Attachment stagedDevices map updated cleanly
+            val persistedAtt = fixture.coordinator.listMessages(group.id).messages.single { it.id == sent.id }.attachments.single()
+            assertEquals(expectedRemotePath, persistedAtt.stagedDevices[FakeRemoteTransport.DEVICE_ID])
+            assertTrue(events.any { it.status == "staging" && it.attachmentId == "gatt_stage_1" })
+            assertTrue(events.any { it.status == "done" && it.attachmentId == "gatt_stage_1" && it.transferred == payload.size.toLong() })
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun TestScope.settle() {
         repeat(32) {
             runCurrent()
@@ -634,12 +744,38 @@ class GroupCoordinatorTest {
                         online = phoneOnline,
                         cwd = "/phone/qa",
                     ),
+                    GroupBotTarget(
+                        botRef = "bot:${FakeRemoteTransport.DEVICE_ID}:alpha",
+                        botId = "alpha",
+                        botName = "Alpha",
+                        deviceId = FakeRemoteTransport.DEVICE_ID,
+                        deviceName = "Workstation",
+                        isLocal = false,
+                        isHome = false,
+                        online = true,
+                        cwd = "/work/alpha",
+                    ),
+                    GroupBotTarget(
+                        botRef = "bot:${FakeRemoteTransport.DEVICE_ID}:beta",
+                        botId = "beta",
+                        botName = "Beta",
+                        deviceId = FakeRemoteTransport.DEVICE_ID,
+                        deviceName = "Workstation",
+                        isLocal = false,
+                        isHome = false,
+                        online = true,
+                        cwd = "/work/beta",
+                    ),
                 )
             },
             selfDeviceIdProvider = { "pc" },
             selfDeviceNameProvider = { "PC" },
             relayGateway = relay,
             remoteTransport = transport,
+            remoteFileClient = RemoteFileClient(
+                transport = transport,
+                ioDispatcher = StandardTestDispatcher(testScope.testScheduler),
+            ),
             clock = { now++ },
         )
 

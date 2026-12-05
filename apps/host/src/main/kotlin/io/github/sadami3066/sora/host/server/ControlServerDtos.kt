@@ -1625,6 +1625,19 @@ data class GroupMessageImageDto(
 )
 
 @Serializable
+data class GroupAttachmentMetaDto(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val sha256: String,
+    val sourceDeviceId: String,
+    val sourcePath: String,
+    val kind: String = "file",
+    val stagedDevices: Map<String, String> = emptyMap(),
+)
+
+@Serializable
 data class GroupMessageDto(
     val id: String,
     val groupId: String,
@@ -1632,6 +1645,7 @@ data class GroupMessageDto(
     val senderDeviceId: String,
     val text: String = "",
     val images: List<GroupMessageImageDto> = emptyList(),
+    val attachments: List<GroupAttachmentMetaDto> = emptyList(),
     val targetBotRefs: List<String> = emptyList(),
     val isBroadcast: Boolean = true,
     val createdAt: Long = 0L,
@@ -1670,6 +1684,7 @@ data class InviteGroupMembersRequest(
 data class SendGroupMessageRequest(
     val text: String = "",
     val images: List<GroupMessageImageDto> = emptyList(),
+    val attachments: List<GroupAttachmentMetaDto> = emptyList(),
     val targetBotRefs: List<String> = emptyList(),
     val mode: String? = null,
 )
@@ -1745,6 +1760,18 @@ internal fun io.github.sadami3066.sora.runtime.GroupReply.toDto(): GroupReplyDto
     stage = stage,
 )
 
+internal fun io.github.sadami3066.sora.runtime.GroupAttachmentMeta.toDto(): GroupAttachmentMetaDto = GroupAttachmentMetaDto(
+    id = id,
+    name = name,
+    mimeType = mimeType,
+    size = size,
+    sha256 = sha256,
+    sourceDeviceId = sourceDeviceId,
+    sourcePath = sourcePath,
+    kind = kind,
+    stagedDevices = stagedDevices,
+)
+
 internal fun io.github.sadami3066.sora.runtime.GroupMessage.toDto(): GroupMessageDto = GroupMessageDto(
     id = id,
     groupId = groupId,
@@ -1752,6 +1779,7 @@ internal fun io.github.sadami3066.sora.runtime.GroupMessage.toDto(): GroupMessag
     senderDeviceId = senderDeviceId,
     text = text,
     images = images.map { GroupMessageImageDto(data = it.data, mimeType = it.mimeType, name = it.name) },
+    attachments = attachments.map { it.toDto() },
     targetBotRefs = targetBotRefs,
     isBroadcast = isBroadcast,
     createdAt = createdAt,

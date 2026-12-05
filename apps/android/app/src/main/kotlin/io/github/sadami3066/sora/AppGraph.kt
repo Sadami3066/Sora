@@ -250,6 +250,15 @@ class AppGraph(context: Context) : AppDependencies {
             selfDeviceNameProvider = ::localDeviceDisplayName,
             relayGateway = relayLive,
             remoteTransport = remoteTransport,
+            remoteFileClient = remoteFileClient,
+            deviceNameProvider = { devId ->
+                if (devId == currentSelfDeviceId()) {
+                    localDeviceDisplayName().takeIf { it.isNotBlank() }
+                } else {
+                    remoteBots.value.firstOrNull { it.deviceId == devId }?.deviceName?.takeIf { it.isNotBlank() }
+                        ?: relayLive.devices.value.firstOrNull { it.deviceId == devId }?.name?.takeIf { it.isNotBlank() }
+                }
+            },
         )
     }
 
@@ -391,6 +400,23 @@ class AppGraph(context: Context) : AppDependencies {
                 )
             },
             deviceFileHandler = localDeviceFileSystem,
+            artifactFileAccessor = object : io.github.sadami3066.sora.data.relay.ArtifactFileAccessor {
+                override fun canonicalPath(file: File): String? =
+                    dataGraph.hostFiles.canonical(file)?.path ?: runCatching { file.canonicalFile.path }.getOrNull()
+
+                override fun stat(file: File): io.github.sadami3066.sora.data.relay.ArtifactFileStat? {
+                    val meta = dataGraph.hostFiles.metadata(file) ?: return null
+                    if (!meta.isRegularFile) return null
+                    return io.github.sadami3066.sora.data.relay.ArtifactFileStat(
+                        isRegularFile = true,
+                        size = meta.size ?: 0L,
+                        lastModified = meta.lastModifiedAtMillis ?: file.lastModified(),
+                    )
+                }
+
+                override fun readRange(file: File, offset: Long, length: Int): ByteArray? =
+                    dataGraph.hostFiles.readRange(file, offset, length)
+            },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -1128,6 +1154,9 @@ class AppGraph(context: Context) : AppDependencies {
         },
         groupPromptSections = { botId, sandboxDir ->
             groupCoordinator.buildGroupPromptSections(botId, sandboxDir)
+        },
+        groupExtraTools = { botId, localCwd ->
+            groupCoordinator.buildGroupToolsForLocalBot(botId, localCwd)
         },
         groupInfoForBotRef = { botRef ->
             if (groupCoordinatorLazy.isInitialized()) {

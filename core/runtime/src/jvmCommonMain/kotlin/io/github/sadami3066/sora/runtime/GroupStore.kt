@@ -230,11 +230,50 @@ class GroupStore(
         list.sortWith(MESSAGE_COMPARATOR)
         writeMessagesLocked(message.groupId, list)
         val snippet = SessionJsonlHistoryOps.normalizePreviewText(stored.text)
-            .ifEmpty { if (stored.images.isNotEmpty()) "[图片]" else "" }
+            .ifEmpty {
+                when {
+                    stored.images.isNotEmpty() -> "[图片]"
+                    stored.attachments.isNotEmpty() -> "[文件]"
+                    else -> ""
+                }
+            }
         if (snippet.isNotEmpty()) {
             updateGroupPreviewLocked(stored.groupId, snippet, stored.createdAt)
         }
         stored
+    }
+
+    suspend fun findAttachment(groupId: String, attachmentId: String): GroupAttachmentMeta? = mutex.withLock {
+        val messages = readMessagesLocked(groupId)
+        for (i in messages.indices.reversed()) {
+            messages[i].attachments.firstOrNull { it.id == attachmentId }?.let { return@withLock it }
+        }
+        null
+    }
+
+    suspend fun updateMessageAttachmentStagedPath(
+        groupId: String,
+        messageId: String,
+        attachmentId: String,
+        deviceId: String,
+        remotePath: String,
+    ) = mutex.withLock {
+        val list = readMessagesLocked(groupId).toMutableList()
+        val msgIdx = list.indexOfFirst { it.id == messageId }
+        if (msgIdx < 0) return@withLock
+        val msg = list[msgIdx]
+        var changed = false
+        val nextAttachments = msg.attachments.map { att ->
+            if (att.id == attachmentId && att.stagedDevices[deviceId] != remotePath) {
+                changed = true
+                att.copy(stagedDevices = att.stagedDevices + (deviceId to remotePath))
+            } else {
+                att
+            }
+        }
+        if (!changed) return@withLock
+        list[msgIdx] = msg.copy(attachments = nextAttachments)
+        writeMessagesLocked(groupId, list)
     }
 
     suspend fun upsertReply(reply: GroupReply): GroupReply? = mutex.withLock {
@@ -344,8 +383,18 @@ class GroupStore(
             }
         }
         val mergedReplies = byRef.values.sortedWith(compareBy<GroupReply> { it.botName }.thenBy { it.botRef })
+        val prevAttsById = prev.attachments.associateBy { it.id }
+        val mergedAttachments = if (incoming.attachments.isNotEmpty()) {
+            incoming.attachments.map { incAtt ->
+                val prevAtt = prevAttsById[incAtt.id]
+                if (prevAtt == null) incAtt else incAtt.copy(stagedDevices = prevAtt.stagedDevices + incAtt.stagedDevices)
+            }
+        } else {
+            prev.attachments
+        }
         return incoming.copy(
             seq = if (incoming.seq > 0L) incoming.seq else prev.seq,
+            attachments = mergedAttachments,
             replies = mergedReplies,
         )
     }
@@ -602,6 +651,34 @@ class GroupStore(
                     )
                 }
             })
+            if (m.attachments.isNotEmpty()) {
+                put("attachments", buildJsonArray {
+                    m.attachments.forEach { att ->
+                        add(
+                            buildJsonObject {
+                                put("id", att.id)
+                                put("name", att.name)
+                                put("mimeType", att.mimeType)
+                                put("size", att.size)
+                                put("sha256", att.sha256)
+                                put("sourceDeviceId", att.sourceDeviceId)
+                                put("sourcePath", att.sourcePath)
+                                put("kind", att.kind)
+                                if (att.stagedDevices.isNotEmpty()) {
+                                    put(
+                                        "stagedDevices",
+                                        buildJsonObject {
+                                            att.stagedDevices.forEach { (devId, path) ->
+                                                put(devId, path)
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                })
+            }
             put("targetBotRefs", buildJsonArray { m.targetBotRefs.forEach { add(JsonPrimitive(it)) } })
             put("isBroadcast", m.isBroadcast)
             put("createdAt", m.createdAt)
@@ -617,6 +694,32 @@ class GroupStore(
                 val mime = o.str("mimeType") ?: return@mapNotNull null
                 GroupMessageImage(data = data, mimeType = mime, name = o.str("name"))
             }.orEmpty()
+            val atts = (obj["attachments"] as? JsonArray)?.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val attId = o.str("id") ?: return@mapNotNull null
+                val attName = o.str("name") ?: return@mapNotNull null
+                val mime = o.str("mimeType") ?: "application/octet-stream"
+                val size = o["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                val sha256 = o["sha256"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val sourceDeviceId = o.str("sourceDeviceId") ?: return@mapNotNull null
+                val sourcePath = o["sourcePath"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val kind = o.str("kind") ?: "file"
+                val staged = (o["stagedDevices"] as? JsonObject)?.entries?.mapNotNull { (k, v) ->
+                    val pathVal = (v as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
+                    if (k.isNotBlank() && !pathVal.isNullOrEmpty()) k to pathVal else null
+                }?.toMap().orEmpty()
+                GroupAttachmentMeta(
+                    id = attId,
+                    name = attName,
+                    mimeType = mime,
+                    size = size,
+                    sha256 = sha256,
+                    sourceDeviceId = sourceDeviceId,
+                    sourcePath = sourcePath,
+                    kind = kind,
+                    stagedDevices = staged,
+                )
+            }.orEmpty()
             val targets = (obj["targetBotRefs"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
                 .orEmpty()
@@ -630,6 +733,7 @@ class GroupStore(
                 senderDeviceId = obj.str("senderDeviceId") ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
                 text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 images = imgs,
+                attachments = atts,
                 targetBotRefs = targets,
                 isBroadcast = obj["isBroadcast"]?.jsonPrimitive?.booleanOrNull ?: true,
                 createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,

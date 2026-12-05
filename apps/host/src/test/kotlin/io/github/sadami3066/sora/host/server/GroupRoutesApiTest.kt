@@ -142,6 +142,40 @@ class GroupRoutesApiTest {
         val entries = json.parseToJsonElement(filesResp.body!!.string()).jsonObject["entries"]!!.jsonArray
         assertTrue(entries.any { it.jsonObject["name"]!!.jsonPrimitive.content == "README.md" })
 
+        // Verify Group attachment staging stream, message send with attachment, attachment download, and local artifact fetch
+        val attPayload = "hello pure-relay group attachment".toByteArray()
+        val stageResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/attachments/stream?name=notes.txt&mimeType=text/plain")
+                .post(attPayload.toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+        ).execute()
+        assertEquals(201, stageResp.code)
+        val stagedJson = json.parseToJsonElement(stageResp.body!!.string()).jsonObject
+        val attId = stagedJson["id"]!!.jsonPrimitive.content
+        assertEquals(attPayload.size.toLong(), stagedJson["size"]!!.jsonPrimitive.content.toLong())
+
+        val msgWithAttResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/messages").post(
+                jsonBody("""{"text":"Inspect notes","attachments":[$stagedJson],"targetBotRefs":["$bot1Ref"]}"""),
+            ).build(),
+        ).execute()
+        assertEquals(201, msgWithAttResp.code)
+        val msgWithAttObj = json.parseToJsonElement(msgWithAttResp.body!!.string()).jsonObject
+        assertEquals(1, msgWithAttObj["attachments"]!!.jsonArray.size)
+
+        val dlAttResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/attachments/$attId?download=1").get().build(),
+        ).execute()
+        assertEquals(200, dlAttResp.code)
+        assertEquals("hello pure-relay group attachment", dlAttResp.body!!.string())
+
+        val encodedBot1ForArtifact = URLEncoder.encode(bot1Ref, Charsets.UTF_8)
+        val artResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/artifacts/$encodedBot1ForArtifact/_path?path=README.md").get().build(),
+        ).execute()
+        assertEquals(200, artResp.code)
+        assertTrue(artResp.body!!.string().isNotEmpty())
+
         // Verify Send & List messages in Group (including explicit queue mode)
         val sendResp = http.newCall(
             authReq(port, "/api/v1/groups/$group1Id/messages").post(
@@ -174,8 +208,8 @@ class GroupRoutesApiTest {
         val feedResp = http.newCall(authReq(port, "/api/v1/groups/$group1Id/messages").get().build()).execute()
         assertEquals(200, feedResp.code)
         val feedMessages = json.parseToJsonElement(feedResp.body!!.string()).jsonObject["messages"]!!.jsonArray
-        assertEquals(1, feedMessages.size)
-        assertEquals("Hello group", feedMessages.single().jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals(2, feedMessages.size)
+        assertEquals("Hello group", feedMessages.last().jsonObject["text"]!!.jsonPrimitive.content)
 
         // Kick bot2
         val encodedRef = URLEncoder.encode(bot2Ref, Charsets.UTF_8)

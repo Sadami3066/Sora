@@ -82,5 +82,6 @@ internal class RuntimeGraphDeps(
     val federatedTimerGateway: () -> io.github.sadami3066.sora.runtime.FederatedTimerGateway? = { null },
     val resolveWorkingDir: suspend (botId: String, defaultCwd: String) -> String = { _, cwd -> cwd },
     val groupPromptSections: suspend (botId: String, sandboxDir: String) -> Map<String, String> = { _, _ -> emptyMap() },
+    val groupExtraTools: (botId: String, localCwd: String) -> List<CodingTool> = { _, _ -> emptyList() },
     val groupInfoForBotRef: (botRef: String) -> ProjectGroup? = { null },
 )

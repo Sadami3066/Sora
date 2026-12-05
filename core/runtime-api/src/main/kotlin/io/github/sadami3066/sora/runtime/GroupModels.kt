@@ -105,6 +105,29 @@ data class GroupMessageImage(
     val name: String? = null,
 )
 
+@Serializable
+data class GroupAttachmentMeta(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val sha256: String,
+    val sourceDeviceId: String,
+    val sourcePath: String,
+    val kind: String = "file",
+    val stagedDevices: Map<String, String> = emptyMap(),
+)
+
+data class GroupLocalAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val sha256: String,
+    val localPath: String,
+    val kind: String = "file",
+)
+
 data class GroupMessage(
     val id: String,
     val groupId: String,
@@ -112,6 +135,7 @@ data class GroupMessage(
     val senderDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
     val text: String = "",
     val images: List<GroupMessageImage> = emptyList(),
+    val attachments: List<GroupAttachmentMeta> = emptyList(),
     val targetBotRefs: List<String> = emptyList(),
     val isBroadcast: Boolean = true,
     val createdAt: Long = 0L,
@@ -144,6 +168,17 @@ sealed interface GroupRuntimeEvent {
         val botRef: String,
         val delta: String,
         val runId: String? = null,
+    ) : GroupRuntimeEvent
+
+    data class AttachmentTransferProgress(
+        val groupId: String,
+        val messageId: String,
+        val attachmentId: String,
+        val targetDeviceId: String,
+        val transferred: Long,
+        val total: Long,
+        val status: String,
+        val error: String? = null,
     ) : GroupRuntimeEvent
 }
 

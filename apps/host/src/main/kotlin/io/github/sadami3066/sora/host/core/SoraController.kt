@@ -643,6 +643,15 @@ class SoraController(
             selfDeviceNameProvider = { settingsStore.current().deviceName },
             relayGateway = relayLive,
             remoteTransport = remoteTransport,
+            remoteFileClient = remoteFileClient,
+            deviceNameProvider = { devId ->
+                if (devId == currentSelfDeviceId()) {
+                    settingsStore.current().deviceName.takeIf { it.isNotBlank() }
+                } else {
+                    _remoteBots.value.firstOrNull { it.deviceId == devId }?.deviceName?.takeIf { it.isNotBlank() }
+                        ?: relayLive.devices.value.firstOrNull { it.deviceId == devId }?.name?.takeIf { it.isNotBlank() }
+                }
+            },
         )
     }
     val groupCoordinator: GroupCoordinator by groupCoordinatorLazy
@@ -1440,6 +1449,9 @@ class SoraController(
             extraSkillDirs = externalSkillDirs,
             extraSystemPromptSectionsProvider = {
                 botId?.let { groupCoordinator.buildGroupPromptSections(it, ownerCwd) }.orEmpty()
+            },
+            extraToolsProvider = {
+                botId?.let { groupCoordinator.buildGroupToolsForLocalBot(it, cwd.absolutePath) }.orEmpty()
             },
         )
     }

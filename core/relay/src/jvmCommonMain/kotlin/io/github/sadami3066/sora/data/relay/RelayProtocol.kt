@@ -247,6 +247,29 @@ internal object RelayProtocol {
                 )
             }
         })
+        if (message.attachments.isNotEmpty()) {
+            put("attachments", buildJsonArray {
+                message.attachments.forEach { att ->
+                    add(
+                        buildJsonObject {
+                            put("id", att.id)
+                            put("name", att.name)
+                            put("mimeType", att.mimeType)
+                            put("size", att.size)
+                            put("sha256", att.sha256)
+                            put("sourceDeviceId", att.sourceDeviceId)
+                            put("sourcePath", att.sourcePath)
+                            put("kind", att.kind)
+                            if (att.stagedDevices.isNotEmpty()) {
+                                put("stagedDevices", buildJsonObject {
+                                    att.stagedDevices.forEach { (k, v) -> put(k, v) }
+                                })
+                            }
+                        },
+                    )
+                }
+            })
+        }
         put("targetBotRefs", buildJsonArray { message.targetBotRefs.forEach { add(JsonPrimitive(it)) } })
         put("isBroadcast", message.isBroadcast)
         put("initialReplies", buildJsonArray {

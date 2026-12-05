@@ -428,6 +428,9 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             extraSystemPromptSectionsProvider = {
                 botId?.let { deps.groupPromptSections(it, policyCwd) }.orEmpty()
             },
+            extraToolsProvider = {
+                botId?.let { deps.groupExtraTools(it, cwd.absolutePath) }.orEmpty()
+            },
         )
     }
 

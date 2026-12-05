@@ -36,6 +36,7 @@ internal val LOW_PRIORITY_SSE_EVENTS = setOf(
     "super_activity_changed",
     "super_usage_changed",
     "group_reply_delta",
+    "group_attachment_progress",
 )
 
 internal data class SseReplayFrame(
@@ -362,6 +363,26 @@ internal class SseEventHub(
                             botRef = evt.botRef,
                             runId = evt.runId,
                             delta = evt.delta,
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.AttachmentTransferProgress -> publish(
+                        "group_attachment_progress",
+                        SseEventPayload(
+                            type = "group_attachment_progress",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            deviceId = evt.targetDeviceId,
+                            status = evt.status,
+                            payload = buildJsonObject {
+                                put("groupId", evt.groupId)
+                                put("messageId", evt.messageId)
+                                put("attachmentId", evt.attachmentId)
+                                put("targetDeviceId", evt.targetDeviceId)
+                                put("transferred", evt.transferred)
+                                put("total", evt.total)
+                                put("status", evt.status)
+                                evt.error?.let { put("error", it) }
+                            }.toString(),
                         ),
                     )
                 }

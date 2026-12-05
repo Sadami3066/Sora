@@ -4,6 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   ErrorCode,
+  GroupAttachmentMetaWire,
   GroupMessageWire,
   GroupRecordWire,
   GroupReplyStatusWire,
@@ -11,7 +12,7 @@ import type {
   GroupWorkingDirWire,
   SuperHostInfo,
 } from '@sora/protocol'
-import { GROUP_REPLY_STATUSES } from '@sora/protocol'
+import { GROUP_REPLY_STATUSES, parseGroupAttachmentMeta } from '@sora/protocol'
 
 export class GroupStoreError extends Error {
   readonly status: number
@@ -122,6 +123,7 @@ export class RelayStore {
         sender_device_id TEXT NOT NULL,
         text TEXT NOT NULL,
         images_json TEXT NOT NULL DEFAULT '[]',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
         target_bot_refs_json TEXT NOT NULL DEFAULT '[]',
         is_broadcast INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL
@@ -147,8 +149,17 @@ export class RelayStore {
       );
     `)
     this.ensureGroupsPreviewColumns()
+    this.ensureGroupMessagesColumns()
     this.ensureGroupRepliesColumns()
     this.ensureValidExistingSuperHost()
+  }
+
+  private ensureGroupMessagesColumns(): void {
+    const cols = this.db.prepare('PRAGMA table_info(group_messages)').all() as Array<{ name?: string }>
+    const existing = new Set(cols.map((c) => c.name))
+    if (!existing.has('attachments_json')) {
+      this.db.exec("ALTER TABLE group_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+    }
   }
 
   private ensureGroupsPreviewColumns(): void {
@@ -857,13 +868,13 @@ export class RelayStore {
       beforeSeq !== undefined && beforeSeq !== null
         ? (this.db
             .prepare(
-              `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+              `SELECT id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at
                FROM group_messages WHERE group_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
             )
             .all(groupId, beforeSeq, fetchLimit) as unknown as GroupMessageRow[])
         : (this.db
             .prepare(
-              `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+              `SELECT id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at
                FROM group_messages WHERE group_id = ? ORDER BY seq DESC LIMIT ?`,
             )
             .all(groupId, fetchLimit) as unknown as GroupMessageRow[])
@@ -898,6 +909,7 @@ export class RelayStore {
       senderDeviceId: string
       text: string
       images?: unknown[]
+      attachments?: unknown[]
       targetBotRefs: string[]
       isBroadcast: boolean
       initialReplies: Array<{
@@ -933,9 +945,18 @@ export class RelayStore {
       if (!this.getGroup(groupId)) {
         throw new GroupStoreError(404, 'not_found', `group not found: ${groupId}`)
       }
+      const rawAttachments = Array.isArray(input.attachments) ? input.attachments : []
+      let attachments: GroupAttachmentMetaWire[] = []
+      if (rawAttachments.length > 0) {
+        try {
+          attachments = rawAttachments.map((item) => parseGroupAttachmentMeta(item))
+        } catch (err) {
+          throw new GroupStoreError(400, 'bad_request', err instanceof Error ? err.message : 'invalid attachment metadata')
+        }
+      }
       const existingRow = this.db
         .prepare(
-          `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+          `SELECT id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at
            FROM group_messages WHERE id = ? AND group_id = ?`,
         )
         .get(id, groupId) as unknown as GroupMessageRow | undefined
@@ -955,8 +976,8 @@ export class RelayStore {
       const seq = seqRow.next_seq
       this.db
         .prepare(
-          `INSERT INTO group_messages (id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO group_messages (id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -965,6 +986,7 @@ export class RelayStore {
           input.senderDeviceId,
           input.text,
           JSON.stringify(input.images ?? []),
+          JSON.stringify(attachments),
           JSON.stringify(input.targetBotRefs),
           input.isBroadcast ? 1 : 0,
           now,
@@ -989,7 +1011,9 @@ export class RelayStore {
         )
       }
       const images = input.images ?? []
-      const msgPreview = formatGroupPreviewSnippet(input.text) || (images.length > 0 ? '[图片]' : '')
+      const msgPreview =
+        formatGroupPreviewSnippet(input.text) ||
+        (images.length > 0 ? '[图片]' : attachments.length > 0 ? '[文件]' : '')
       if (msgPreview) {
         this.db
           .prepare(
@@ -1001,7 +1025,7 @@ export class RelayStore {
       }
       const msgRow = this.db
         .prepare(
-          `SELECT id, group_id, seq, sender_device_id, text, images_json, target_bot_refs_json, is_broadcast, created_at
+          `SELECT id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at
            FROM group_messages WHERE id = ?`,
         )
         .get(id) as unknown as GroupMessageRow
@@ -1251,6 +1275,7 @@ interface GroupMessageRow {
   sender_device_id: string
   text: string
   images_json: string
+  attachments_json?: string
   target_bot_refs_json: string
   is_broadcast: number
   created_at: number
@@ -1393,6 +1418,7 @@ function toGroupReply(row: GroupReplyRow): GroupReplyWire {
 }
 
 function toGroupMessage(row: GroupMessageRow, replies: GroupReplyWire[]): GroupMessageWire {
+  const attachments = safeParseJsonArray(row.attachments_json ?? '[]') as GroupAttachmentMetaWire[]
   return {
     id: row.id,
     groupId: row.group_id,
@@ -1400,6 +1426,7 @@ function toGroupMessage(row: GroupMessageRow, replies: GroupReplyWire[]): GroupM
     senderDeviceId: row.sender_device_id,
     text: row.text,
     images: safeParseJsonArray(row.images_json),
+    attachments,
     targetBotRefs: safeParseStringArray(row.target_bot_refs_json),
     isBroadcast: row.is_broadcast !== 0,
     createdAt: row.created_at,

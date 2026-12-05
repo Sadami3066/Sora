@@ -11,8 +11,10 @@ import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.BotDispatchTurnResult
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
+import io.github.sadami3066.sora.runtime.GroupAttachmentMeta
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupMessageImage
 import io.github.sadami3066.sora.runtime.GroupOutboxOp
@@ -34,6 +36,7 @@ import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.TurnSource
 import io.github.sadami3066.sora.runtime.toGroupReplyQuestion
+import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -90,8 +93,11 @@ class GroupCoordinator(
     private val selfDeviceNameProvider: () -> String = { "" },
     private val relayGateway: GroupRelayGateway? = null,
     private val remoteTransport: RemoteAgentTransport? = null,
+    private val remoteFileClient: RemoteFileClient? = null,
+    private val deviceNameProvider: (String) -> String? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val outboxStore: GroupOutboxStore = GroupOutboxStore(groupStore.storageDir, clock),
+    private val stagingCacheDir: File = File(groupStore.storageDir, "_transfer_cache"),
 ) {
     private val groupsState = MutableStateFlow<List<ProjectGroup>>(emptyList())
     val groups: StateFlow<List<ProjectGroup>> = groupsState.asStateFlow()
@@ -109,6 +115,7 @@ class GroupCoordinator(
     private val trailingDeltaSyncJobs = ConcurrentHashMap<String, Job>()
     private val lastRelaySyncAt = ConcurrentHashMap<String, Long>()
     private val lastLocalDeltaPersistAt = ConcurrentHashMap<String, Long>()
+    private val deviceStagingRootCache = ConcurrentHashMap<String, String>()
     @Volatile
     private var outboxRetryJob: Job? = null
 
@@ -518,11 +525,14 @@ class GroupCoordinator(
         images: List<GroupMessageImage> = emptyList(),
         targetBotRefs: List<String> = emptyList(),
         mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
+        attachments: List<GroupLocalAttachment> = emptyList(),
     ): GroupMessage {
         val group = groupStore.getGroup(groupId)
             ?: throw NoSuchElementException("Group not found: $groupId")
         val trimmedText = text.trim()
-        require(trimmedText.isNotEmpty() || images.isNotEmpty()) { "Message text or images is required" }
+        require(trimmedText.isNotEmpty() || images.isNotEmpty() || attachments.isNotEmpty()) {
+            "Message text, images, or attachments is required"
+        }
         require(group.memberBotRefs.isNotEmpty()) { "Group has no members" }
 
         val canonicalRequested = targetBotRefs.map(::canonicalizeRef).distinct()
@@ -539,6 +549,21 @@ class GroupCoordinator(
         val gateway = relayGateway
         val relayOnline = gateway != null && gateway.isRelayGroupsOnline()
         val selfDevId = selfDeviceIdProvider()
+
+        val attachmentMetas = attachments.map { att ->
+            GroupAttachmentMeta(
+                id = att.id,
+                name = att.name,
+                mimeType = att.mimeType,
+                size = att.size,
+                sha256 = att.sha256,
+                sourceDeviceId = selfDevId,
+                sourcePath = att.localPath,
+                kind = att.kind,
+                stagedDevices = mapOf(selfDevId to att.localPath),
+            )
+        }
+        val localFilesByAttId = attachments.associate { it.id to File(it.localPath) }
 
         val initialReplies = effectiveTargetRefs.map { ref ->
             val target = knownBots[ref]
@@ -570,6 +595,7 @@ class GroupCoordinator(
             senderDeviceId = selfDevId,
             text = trimmedText,
             images = images,
+            attachments = attachmentMetas,
             targetBotRefs = effectiveTargetRefs,
             isBroadcast = isBroadcast,
             createdAt = now,
@@ -577,13 +603,14 @@ class GroupCoordinator(
         )
 
         var storedOnRelay = false
+        val hasBinaryMedia = images.isNotEmpty() || attachmentMetas.isNotEmpty()
         val persisted = if (relayOnline) {
             val remoteMsg = try {
                 gateway.createGroupMessageRemote(groupId, draft)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                if (!isPermanentOutboxError(err) && images.isEmpty()) {
+                if (!isPermanentOutboxError(err) && !hasBinaryMedia) {
                     null
                 } else {
                     throw IllegalStateException(err.message ?: "Failed to send message via relay", err)
@@ -594,7 +621,7 @@ class GroupCoordinator(
                 groupStore.appendOrMergeMessage(remoteMsg)
             } else {
                 // Only reached for transient non-4xx error while relayOnline flipped or timed out
-                if (images.isNotEmpty()) {
+                if (hasBinaryMedia) {
                     throw IllegalStateException("Failed to deliver message to relay")
                 }
                 val localStored = groupStore.appendOrMergeMessage(draft, assignLocalSeq = false)
@@ -628,6 +655,9 @@ class GroupCoordinator(
         emitPreviewIfChanged(groupId)
         emitControl(GroupRuntimeEvent.MessageAdded(groupId, persisted))
 
+        val localDispatchList = mutableListOf<Pair<GroupReply, GroupBotTarget>>()
+        val remoteByDevice = LinkedHashMap<String, MutableList<Pair<GroupReply, GroupBotTarget>>>()
+
         for (reply in persisted.replies) {
             if (reply.status == GroupReplyStatus.OFFLINE) continue
             val target = knownBots[reply.botRef] ?: continue
@@ -643,14 +673,56 @@ class GroupCoordinator(
                 persistAndEmitReply(failed, syncRelayImmediate = false)
                 continue
             }
+            if (isLocalTarget) {
+                localDispatchList += reply to target
+            } else {
+                remoteByDevice.getOrPut(target.deviceId) { mutableListOf() }.add(reply to target)
+            }
+        }
+
+        val localPromptText = formatPromptWithAttachments(
+            baseText = persisted.text,
+            resolvedAttachments = persisted.attachments.map { it to it.sourcePath },
+            missingAttachments = emptyList(),
+        )
+        for ((reply, target) in localDispatchList) {
             scope.launch {
-                dispatchToTarget(
-                    group = group,
+                dispatchLocalTarget(
                     message = persisted,
                     reply = reply,
                     target = target,
                     mode = mode,
+                    promptTextOverride = localPromptText,
                 )
+            }
+        }
+
+        for ((targetDeviceId, targetsOnDevice) in remoteByDevice) {
+            scope.launch {
+                val stagedText = if (persisted.attachments.isNotEmpty()) {
+                    val (resolved, missing) = stageAttachmentsForDevice(
+                        groupId = groupId,
+                        messageId = persisted.id,
+                        attachments = persisted.attachments,
+                        targetDeviceId = targetDeviceId,
+                        localSourceOverrides = localFilesByAttId,
+                    )
+                    formatPromptWithAttachments(persisted.text, resolved, missing)
+                } else {
+                    persisted.text
+                }
+                for ((reply, target) in targetsOnDevice) {
+                    launch {
+                        dispatchRemoteTarget(
+                            group = group,
+                            message = persisted,
+                            reply = reply,
+                            target = target,
+                            mode = mode,
+                            promptTextOverride = stagedText,
+                        )
+                    }
+                }
             }
         }
         return persisted
@@ -703,11 +775,23 @@ class GroupCoordinator(
             return stored
         }
         scope.launch {
+            val promptText = if (msg.attachments.isNotEmpty()) {
+                val (resolved, missing) = stageAttachmentsForDevice(
+                    groupId = groupId,
+                    messageId = msg.id,
+                    attachments = msg.attachments,
+                    targetDeviceId = if (isLocalTarget) selfDeviceIdProvider() else target.deviceId,
+                )
+                formatPromptWithAttachments(msg.text, resolved, missing)
+            } else {
+                msg.text
+            }
             dispatchToTarget(
                 group = group,
                 message = msg,
                 reply = stored,
                 target = target,
+                promptTextOverride = promptText,
             )
         }
         return stored
@@ -1213,6 +1297,33 @@ class GroupCoordinator(
         return workingDir.path.trim().takeIf { it.isNotEmpty() }
     }
 
+    fun buildGroupToolsForLocalBot(botId: String, localCwd: String): List<CodingTool> {
+        val fileClient = remoteFileClient ?: return emptyList()
+        val selfDeviceId = selfDeviceIdProvider()
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceId, botId)
+        val group = groupsState.value.firstOrNull { canonicalRef in it.memberBotRefs }
+            ?: return emptyList()
+        val workingDir = group.workingDir ?: return emptyList()
+        if (workingDir.deviceId == selfDeviceId || workingDir.path.isBlank()) return emptyList()
+        val hostName = resolveDeviceDisplayName(workingDir.deviceId, botsProvider())
+        return GroupWorkingDirTools.build(
+            remoteFileClient = fileClient,
+            targetDeviceId = workingDir.deviceId,
+            targetDeviceName = hostName,
+            remoteRootPath = workingDir.path,
+            localCwd = localCwd,
+        )
+    }
+
+    private fun resolveDeviceDisplayName(deviceId: String, bots: List<GroupBotTarget>): String {
+        if (deviceId == selfDeviceIdProvider()) {
+            return selfDeviceNameProvider().trim().ifEmpty { "this device" }
+        }
+        return deviceNameProvider(deviceId)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: bots.firstOrNull { it.deviceId == deviceId && it.deviceName.isNotBlank() }?.deviceName?.trim()
+            ?: "remote device"
+    }
+
     suspend fun buildGroupPromptSections(botId: String, sandboxDir: String): Map<String, String> {
         val selfDeviceId = selfDeviceIdProvider()
         val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceId, botId)
@@ -1249,10 +1360,20 @@ class GroupCoordinator(
                 if (workingDir.deviceId == selfDeviceId) {
                     add("Shared group working directory on this device: ${workingDir.path}")
                 } else {
+                    val hostName = resolveDeviceDisplayName(workingDir.deviceId, allBots)
                     add(
-                        "Group working directory is hosted on device ${workingDir.deviceId} (${workingDir.path}). " +
+                        "Group working directory is hosted on device \"$hostName\" (${workingDir.path}). " +
                             "Your session runs in your local workspace: $effectiveCwd",
                     )
+                    if (remoteFileClient != null) {
+                        add(
+                            "Cross-device group directory tools (operating on \"$hostName\" via Relay): " +
+                                "group_dir_list, group_dir_search, group_dir_read, group_dir_pull, group_dir_push. " +
+                                "All paths are relative to ${workingDir.path}. When modifying an existing remote file, " +
+                                "first read/pull it to obtain its sha256 and pass baseSha256 to group_dir_push (or pass createOnly=true for new files). " +
+                                "If group_dir_push reports a CONFLICT, inspect the latest remote file with group_dir_read or group_dir_pull before pushing again.",
+                        )
+                    }
                 }
             }
             if (group.projectBrief.isNotBlank()) {
@@ -1287,11 +1408,12 @@ class GroupCoordinator(
         reply: GroupReply,
         target: GroupBotTarget,
         mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
+        promptTextOverride: String = message.text,
     ) {
         if (target.isLocal || target.deviceId == selfDeviceIdProvider()) {
-            dispatchLocalTarget(message, reply, target, mode)
+            dispatchLocalTarget(message, reply, target, mode, promptTextOverride)
         } else {
-            dispatchRemoteTarget(group, message, reply, target, mode)
+            dispatchRemoteTarget(group, message, reply, target, mode, promptTextOverride)
         }
     }
 
@@ -1300,6 +1422,7 @@ class GroupCoordinator(
         reply: GroupReply,
         target: GroupBotTarget,
         mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
+        promptTextOverride: String = message.text,
     ) {
         val dispatchId = dispatchIdFor(message.groupId, message.id, reply.botRef, reply.attempt)
         val slot = TrackedGroupTurn(
@@ -1323,7 +1446,7 @@ class GroupCoordinator(
             val accepted = runtimeHost.dispatchToBot(
                 botId = target.botId,
                 dispatchId = dispatchId,
-                text = message.text,
+                text = promptTextOverride,
                 images = imageParts,
                 source = TurnSource.GROUP,
                 frontOfQueue = mode == GroupDispatchMode.STEER,
@@ -1369,6 +1492,7 @@ class GroupCoordinator(
         reply: GroupReply,
         target: GroupBotTarget,
         mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
+        promptTextOverride: String = message.text,
     ) {
         val transport = remoteTransport
         if (transport == null) {
@@ -1383,7 +1507,7 @@ class GroupCoordinator(
         }
         val params = buildJsonObject {
             put("botId", target.botId)
-            put("text", message.text)
+            put("text", promptTextOverride)
             put("groupId", group.id)
             put("groupMessageId", message.id)
             put("attempt", reply.attempt)
@@ -2053,6 +2177,281 @@ class GroupCoordinator(
         return normalized
     }
 
+    private suspend fun stageAttachmentsForDevice(
+        groupId: String,
+        messageId: String,
+        attachments: List<GroupAttachmentMeta>,
+        targetDeviceId: String,
+        localSourceOverrides: Map<String, File> = emptyMap(),
+    ): Pair<List<Pair<GroupAttachmentMeta, String>>, List<Pair<GroupAttachmentMeta, String>>> {
+        val selfDevId = selfDeviceIdProvider()
+        val resolved = mutableListOf<Pair<GroupAttachmentMeta, String>>()
+        val missing = mutableListOf<Pair<GroupAttachmentMeta, String>>()
+        for (att in attachments) {
+            val already = att.stagedDevices[targetDeviceId]
+            if (!already.isNullOrBlank()) {
+                resolved += att to already
+                continue
+            }
+            if (targetDeviceId == selfDevId) {
+                val localFile = resolveLocalSourceFileForAttachment(groupId, att, localSourceOverrides[att.id])
+                if (localFile != null && localFile.isFile) {
+                    val path = localFile.absolutePath
+                    groupStore.updateMessageAttachmentStagedPath(groupId, messageId, att.id, targetDeviceId, path)
+                    emitControl(
+                        GroupRuntimeEvent.AttachmentTransferProgress(
+                            groupId = groupId,
+                            messageId = messageId,
+                            attachmentId = att.id,
+                            targetDeviceId = targetDeviceId,
+                            transferred = att.size,
+                            total = att.size,
+                            status = "done",
+                        ),
+                    )
+                    resolved += att to path
+                } else {
+                    val err = "source file unavailable"
+                    emitControl(
+                        GroupRuntimeEvent.AttachmentTransferProgress(
+                            groupId = groupId,
+                            messageId = messageId,
+                            attachmentId = att.id,
+                            targetDeviceId = targetDeviceId,
+                            transferred = 0L,
+                            total = att.size,
+                            status = "error",
+                            error = err,
+                        ),
+                    )
+                    missing += att to err
+                }
+                continue
+            }
+            val fileClient = remoteFileClient
+            if (fileClient == null) {
+                missing += att to "remote file client unavailable"
+                continue
+            }
+            val sourceFile = resolveLocalSourceFileForAttachment(groupId, att, localSourceOverrides[att.id])
+            if (sourceFile == null || !sourceFile.isFile) {
+                val err = "source file unavailable"
+                emitControl(
+                    GroupRuntimeEvent.AttachmentTransferProgress(
+                        groupId = groupId,
+                        messageId = messageId,
+                        attachmentId = att.id,
+                        targetDeviceId = targetDeviceId,
+                        transferred = 0L,
+                        total = att.size,
+                        status = "error",
+                        error = err,
+                    ),
+                )
+                missing += att to err
+                continue
+            }
+            val stagingRoot = resolveDeviceStagingRoot(fileClient, targetDeviceId)
+            if (stagingRoot == null) {
+                val err = "device storage root unavailable"
+                emitControl(
+                    GroupRuntimeEvent.AttachmentTransferProgress(
+                        groupId = groupId,
+                        messageId = messageId,
+                        attachmentId = att.id,
+                        targetDeviceId = targetDeviceId,
+                        transferred = 0L,
+                        total = att.size,
+                        status = "error",
+                        error = err,
+                    ),
+                )
+                missing += att to err
+                continue
+            }
+            val safeName = sanitizeGroupAttachmentFileName(att.name)
+            val remotePath = "${stagingRoot.trimEnd('/')}/$groupId/${att.id}_$safeName"
+            val totalBytes = sourceFile.length().coerceAtLeast(att.size)
+            emitControl(
+                GroupRuntimeEvent.AttachmentTransferProgress(
+                    groupId = groupId,
+                    messageId = messageId,
+                    attachmentId = att.id,
+                    targetDeviceId = targetDeviceId,
+                    transferred = 0L,
+                    total = totalBytes,
+                    status = "staging",
+                ),
+            )
+            var lastProgressEmitAt = 0L
+            val uploadRes = try {
+                sourceFile.inputStream().buffered().use { stream ->
+                    fileClient.uploadDeviceFromStream(
+                        deviceId = targetDeviceId,
+                        remotePath = remotePath,
+                        inputStream = stream,
+                        totalBytes = totalBytes,
+                        overwrite = true,
+                    ) { progress ->
+                        val nowMs = clock()
+                        if (nowMs - lastProgressEmitAt >= ATTACHMENT_PROGRESS_INTERVAL_MS ||
+                            progress.transferred >= totalBytes
+                        ) {
+                            lastProgressEmitAt = nowMs
+                            eventsFlow.tryEmit(
+                                GroupRuntimeEvent.AttachmentTransferProgress(
+                                    groupId = groupId,
+                                    messageId = messageId,
+                                    attachmentId = att.id,
+                                    targetDeviceId = targetDeviceId,
+                                    transferred = progress.transferred,
+                                    total = totalBytes,
+                                    status = "staging",
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                RemoteFileResult.Error("internal", err.message ?: "upload failed")
+            }
+            when (uploadRes) {
+                is RemoteFileResult.Ok -> {
+                    groupStore.updateMessageAttachmentStagedPath(
+                        groupId = groupId,
+                        messageId = messageId,
+                        attachmentId = att.id,
+                        deviceId = targetDeviceId,
+                        remotePath = remotePath,
+                    )
+                    emitControl(
+                        GroupRuntimeEvent.AttachmentTransferProgress(
+                            groupId = groupId,
+                            messageId = messageId,
+                            attachmentId = att.id,
+                            targetDeviceId = targetDeviceId,
+                            transferred = totalBytes,
+                            total = totalBytes,
+                            status = "done",
+                        ),
+                    )
+                    resolved += att to remotePath
+                }
+                is RemoteFileResult.Error -> {
+                    emitControl(
+                        GroupRuntimeEvent.AttachmentTransferProgress(
+                            groupId = groupId,
+                            messageId = messageId,
+                            attachmentId = att.id,
+                            targetDeviceId = targetDeviceId,
+                            transferred = 0L,
+                            total = totalBytes,
+                            status = "error",
+                            error = uploadRes.message,
+                        ),
+                    )
+                    missing += att to uploadRes.message
+                }
+            }
+        }
+        return resolved to missing
+    }
+
+    private suspend fun resolveDeviceStagingRoot(
+        fileClient: RemoteFileClient,
+        deviceId: String,
+    ): String? {
+        deviceStagingRootCache[deviceId]?.let { return it }
+        val res = fileClient.deviceRoots(deviceId)
+        val roots = (res as? RemoteFileResult.Ok)?.value.orEmpty()
+        if (roots.isEmpty()) return null
+        val soraRoot = roots.firstOrNull {
+            it.label.equals("Sora", ignoreCase = true) ||
+                it.label.equals("Sora Files", ignoreCase = true) ||
+                it.path.trimEnd('/').endsWith("/.sora")
+        }
+        val base = if (soraRoot != null) {
+            soraRoot.path.trimEnd('/')
+        } else {
+            "${roots.first().path.trimEnd('/')}/.sora"
+        }
+        val resolved = "$base/group-attachments"
+        deviceStagingRootCache[deviceId] = resolved
+        return resolved
+    }
+
+    private suspend fun resolveLocalSourceFileForAttachment(
+        groupId: String,
+        att: GroupAttachmentMeta,
+        overrideFile: File?,
+    ): File? {
+        if (overrideFile != null && overrideFile.isFile) return overrideFile
+        val selfDevId = selfDeviceIdProvider()
+        if (att.sourcePath.isNotBlank() && (att.sourceDeviceId == selfDevId || File(att.sourcePath).isFile)) {
+            val candidate = File(att.sourcePath)
+            if (candidate.isFile) return candidate
+        }
+        att.stagedDevices[selfDevId]?.let { staged ->
+            val candidate = File(staged)
+            if (candidate.isFile) return candidate
+        }
+        val safeName = sanitizeGroupAttachmentFileName(att.name)
+        val cacheDir = File(stagingCacheDir, "$groupId/${att.id}")
+        val cachedDirect = File(cacheDir, "${att.id}_$safeName")
+        if (cachedDirect.isFile) return cachedDirect
+        val fileClient = remoteFileClient ?: return null
+        val candidates = buildList {
+            if (att.sourceDeviceId.isNotBlank() && att.sourcePath.isNotBlank()) {
+                add(att.sourceDeviceId to att.sourcePath)
+            }
+            for ((devId, remotePath) in att.stagedDevices) {
+                if (devId != selfDevId && remotePath.isNotBlank()) {
+                    add(devId to remotePath)
+                }
+            }
+        }
+        for ((devId, remotePath) in candidates) {
+            val dl = fileClient.downloadDeviceToCacheFile(devId, remotePath, cacheDir)
+            if (dl is RemoteFileResult.Ok && dl.value.isFile) {
+                return dl.value
+            }
+        }
+        return null
+    }
+
+    private fun formatPromptWithAttachments(
+        baseText: String,
+        resolvedAttachments: List<Pair<GroupAttachmentMeta, String>>,
+        missingAttachments: List<Pair<GroupAttachmentMeta, String>>,
+    ): String {
+        if (resolvedAttachments.isEmpty() && missingAttachments.isEmpty()) return baseText
+        return buildString {
+            if (baseText.isNotBlank()) {
+                append(baseText)
+                append("\n\n")
+            }
+            append("<attachments>\n")
+            for ((att, path) in resolvedAttachments) {
+                append("- ${att.name} (${att.mimeType}, ${att.size} bytes, sha256=${att.sha256.take(12)}): $path\n")
+            }
+            for ((att, err) in missingAttachments) {
+                append("- ${att.name} (staging unavailable: $err)\n")
+            }
+            append("</attachments>")
+        }
+    }
+
+    private fun sanitizeGroupAttachmentFileName(raw: String): String {
+        val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+            .replace("\u0000", "")
+            .replace("..", "_")
+            .filter { it >= ' ' && it != ':' && it != '*' && it != '?' && it != '"' && it != '<' && it != '>' && it != '|' }
+            .trim()
+        return base.take(160).ifEmpty { "attachment.bin" }
+    }
+
     private fun canonicalizeRef(ref: String): String =
         SuperRuntime.toCanonicalBotRef(ref, selfDeviceIdProvider())
 
@@ -2141,6 +2540,7 @@ class GroupCoordinator(
         private const val MAX_BOT_PERSONA_CHARS = 16_384
         private const val LOCAL_DELTA_PERSIST_MS = 200L
         private const val RELAY_DELTA_SYNC_MS = 500L
+        private const val ATTACHMENT_PROGRESS_INTERVAL_MS = 150L
         private const val TODO_WRITE_CUSTOM_TYPE = "todo_write"
         private val OFFLINE_ERROR_CODES = setOf("device_offline", "offline", "not_connected", "unreachable", "timeout")
     }

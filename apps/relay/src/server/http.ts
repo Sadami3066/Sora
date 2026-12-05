@@ -1051,6 +1051,7 @@ async function handleGroupRoutes(
           senderDeviceId: device.id,
           text: req.text,
           images: Array.isArray(req.images) ? req.images : [],
+          attachments: Array.isArray(req.attachments) ? req.attachments : [],
           targetBotRefs: Array.isArray(req.targetBotRefs) ? req.targetBotRefs : [],
           isBroadcast: Boolean(req.isBroadcast),
           initialReplies: Array.isArray(req.initialReplies) ? req.initialReplies : [],

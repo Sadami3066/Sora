@@ -88,6 +88,7 @@ class PiSessionEngine(
     private val excludedSkillsProvider: (suspend () -> Set<String>)? = null,
     private val excludedMcpServersProvider: (suspend () -> Set<String>)? = null,
     private val botId: String? = null,
+    private val extraToolsProvider: (() -> List<CodingTool>)? = null,
 ) : SessionEngine {
     private suspend fun currentExcludedSkills(): Set<String> = excludedSkillsProvider?.invoke() ?: excludedSkills
 
@@ -524,6 +525,7 @@ class PiSessionEngine(
             toolContext?.let { context ->
                 addAll(appTools(cwd, context, binding, session, includeDeferred))
             }
+            extraToolsProvider?.invoke()?.let(::addAll)
         }
         val baseGuarded = toolContext?.let { ctx ->
             rawTools.map { tool ->
