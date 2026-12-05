@@ -83,7 +83,7 @@ export function AppShell() {
   }, [isElectron]);
 
   const [activeView, setActiveView] = useState<MainViewId>("chat");
-  const [returnView, setReturnView] = useState<"chat" | "super">("chat");
+  const [returnView, setReturnView] = useState<"chat" | "super" | "group">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [managementSection, setManagementSection] = useState<ManagementSectionId>("general");
   const [autoCheckUpdateTick, setAutoCheckUpdateTick] = useState(0);
@@ -167,6 +167,7 @@ export function AppShell() {
     (group: ProjectGroupDto) => {
       setSelectedGroupId(group.id);
       setSettingsGroupId(group.id);
+      setReturnView("group");
       setActiveView("group-settings");
     },
     [setSelectedGroupId],
@@ -174,7 +175,7 @@ export function AppShell() {
 
   const openCreateBot = useCallback(
     (target?: { deviceId: string; deviceName: string }) => {
-      setReturnView(activeView === "super" ? "super" : "chat");
+      setReturnView(activeView === "super" ? "super" : activeView === "group" ? "group" : "chat");
       setCreateBotTargetDevice(target ?? null);
       setActiveView("bot-create");
     },
@@ -183,7 +184,7 @@ export function AppShell() {
 
   const openBotSettings = useCallback(
     (bot: HostBotDto) => {
-      setReturnView(activeView === "super" ? "super" : "chat");
+      setReturnView(activeView === "super" ? "super" : activeView === "group" ? "group" : "chat");
       setSettingsBotId(bot.id);
       setActiveView("bot-settings");
     },
@@ -202,6 +203,18 @@ export function AppShell() {
   useEffect(() => {
     if (activeView === "super") {
       document.title = `${t("super.title")} — ${t("app.name")}`;
+      return;
+    }
+    if (activeView === "group" && selectedGroup) {
+      document.title = `${selectedGroup.name} — ${t("app.name")}`;
+      return;
+    }
+    if (activeView === "group-create") {
+      document.title = `${t("group.create")} — ${t("app.name")}`;
+      return;
+    }
+    if (activeView === "group-settings" && settingsGroup) {
+      document.title = `${settingsGroup.name} — ${t("app.name")}`;
       return;
     }
     if (activeView === "bot-create") {
@@ -233,11 +246,11 @@ export function AppShell() {
       return;
     }
     document.title = activeBot?.name ? `${activeBot.name} — ${t("app.name")}` : t("app.name");
-  }, [activeBot?.name, activeView, managementSection, settingsBot, t]);
+  }, [activeBot?.name, activeView, managementSection, selectedGroup, settingsBot, settingsGroup, t]);
 
   const openManagement = useCallback(
     (section: ManagementSectionId = "general") => {
-      if (activeView === "chat" || activeView === "super") {
+      if (activeView === "chat" || activeView === "super" || activeView === "group") {
         setReturnView(activeView);
       }
       setManagementSection(section);
@@ -273,6 +286,10 @@ export function AppShell() {
           state.botIdBySessionId[cmd.sessionId] ??
           (bots.some((b) => b.id === cmd.sessionId) ? cmd.sessionId : undefined);
         openBotChat(mappedBot);
+        return;
+      }
+      if (cmd.kind === "group") {
+        openGroup(cmd.groupId);
         return;
       }
       if (cmd.kind === "super") {

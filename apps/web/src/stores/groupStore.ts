@@ -37,7 +37,25 @@ interface GroupState {
     text: string,
     targetBotRefs?: string[],
     images?: GroupMessageImageDto[],
+    mode?: "queue" | "steer",
   ) => Promise<GroupMessageDto>;
+  stopGroup: (
+    client: HostClient,
+    groupId: string,
+    opts?: { botRef?: string; messageId?: string; cancelQueued?: boolean },
+  ) => Promise<void>;
+  cancelQueuedReply: (
+    client: HostClient,
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ) => Promise<void>;
+  promoteQueuedReply: (
+    client: HostClient,
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ) => Promise<void>;
   retryReply: (
     client: HostClient,
     groupId: string,
@@ -316,14 +334,29 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     }
   },
 
-  sendMessage: async (client, groupId, text, targetBotRefs = [], images = []) => {
+  sendMessage: async (client, groupId, text, targetBotRefs = [], images = [], mode) => {
     const created = await client.sendGroupMessage(groupId, {
       text,
       targetBotRefs,
       images,
+      ...(mode ? { mode } : {}),
     });
     get().applyMessageAdded(created);
     return created;
+  },
+
+  stopGroup: async (client, groupId, opts = {}) => {
+    await client.stopGroup(groupId, opts);
+  },
+
+  cancelQueuedReply: async (client, groupId, messageId, botRef) => {
+    const updated = await client.cancelGroupQueuedReply(groupId, messageId, botRef);
+    get().applyReplyUpdated(updated);
+  },
+
+  promoteQueuedReply: async (client, groupId, messageId, botRef) => {
+    const updated = await client.promoteGroupQueuedReply(groupId, messageId, botRef);
+    get().applyReplyUpdated(updated);
   },
 
   retryReply: async (client, groupId, messageId, botRef) => {

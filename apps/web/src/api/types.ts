@@ -531,6 +531,13 @@ export interface SendGroupMessageRequest {
   text: string;
   images?: GroupMessageImageDto[];
   targetBotRefs?: string[];
+  mode?: "queue" | "steer";
+}
+
+export interface StopGroupRequest {
+  botRef?: string;
+  messageId?: string;
+  cancelQueued?: boolean;
 }
 
 export interface ToolTraceItem {

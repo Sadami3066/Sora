@@ -1255,4 +1255,13 @@ export const en: Record<I18nKey, string> = {
   "group.stage.searching": "Searching…",
   "group.stage.responding": "Replying…",
   "group.abortedOnRestart": "Interrupted by restart",
+  "group.stopOne": "Stop this reply",
+  "group.queuePromote": "Run next",
+  "group.queueEditBack": "Edit",
+  "group.queueCancel": "Cancel",
+  "group.queueTrayTitle": "Queued ({count})",
+  "group.targetAll": "Sending to all {count} members",
+  "group.unsupportedAttachment": "Unsupported file \"{name}\" (groups support images and UTF-8 text files up to 256 KB)",
+  "group.imagePlaceholder": "[Image]",
+  "group.quote": "Quote",
 };

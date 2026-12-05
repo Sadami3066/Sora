@@ -1,4 +1,4 @@
-import { memo, type MutableRefObject, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { classifyAttachmentKind, formatAttachmentSize } from "../../api/mappers";
 import type {
   BrowserElementComment,
@@ -114,28 +114,41 @@ export const Composer = memo(function Composer({
   sessionId,
   controlledValue,
   onControlledValueChange,
+  queuedInputs,
   providers,
   slashCommands = [],
   currentModel,
   currentThinking,
   allowFolderAttach = true,
   allowAttachments = true,
+  allowSlashMenu = true,
   showModelPicker = true,
   modelsLoading = false,
   modelsError = null,
   onRetryLoadModels,
   isRemote = false,
   remoteOffline = false,
+  disabled = false,
   isBusy = false,
   isStreamingOverride,
+  stopBadgeCount,
   placeholderOverride,
   sendKey,
   sendWhileRunning,
+  primaryActionWhileStreaming = "steer",
+  topSlot,
+  overlayMenu,
+  onCaretChange,
+  onTextareaKeyDown,
+  textareaRefExternal,
   onModelChange,
   onOpenProvidersSettings,
   onSend,
   onSendFollowUp,
+  onSendSteer,
   onStop,
+  onRemoveQueued,
+  onPromoteQueued,
   onSnapToBottom,
   attachFilesRef,
 }: {
@@ -151,21 +164,31 @@ export const Composer = memo(function Composer({
   currentThinking: ThinkingLevel;
   allowFolderAttach?: boolean;
   allowAttachments?: boolean;
+  allowSlashMenu?: boolean;
   showModelPicker?: boolean;
   modelsLoading?: boolean;
   modelsError?: string | null;
   onRetryLoadModels?: () => void;
   isRemote?: boolean;
   remoteOffline?: boolean;
+  disabled?: boolean;
   isBusy?: boolean;
   isStreamingOverride?: boolean;
+  stopBadgeCount?: number;
   placeholderOverride?: string;
   sendKey: "enter" | "mod_enter";
   sendWhileRunning: "steer" | "queue";
+  primaryActionWhileStreaming?: "steer" | "queue";
+  topSlot?: ReactNode;
+  overlayMenu?: ReactNode;
+  onCaretChange?: (value: string, caret: number) => void;
+  onTextareaKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean | void;
+  textareaRefExternal?: MutableRefObject<HTMLTextAreaElement | null>;
   onModelChange: (model: string, thinking: ThinkingLevel) => Promise<void> | void;
   onOpenProvidersSettings: () => void;
   onSend: (overrideText?: string, attachments?: ComposerAttachment[]) => Promise<boolean | void> | boolean | void;
   onSendFollowUp?: (overrideText?: string, attachments?: ComposerAttachment[]) => Promise<boolean | void> | boolean | void;
+  onSendSteer?: (overrideText?: string, attachments?: ComposerAttachment[]) => Promise<boolean | void> | boolean | void;
   onStop: () => void;
   onRemoveQueued?: (kind: "steer" | "follow_up", text: string) => Promise<void>;
   onPromoteQueued?: (text: string) => Promise<void>;
@@ -195,12 +218,17 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const effectiveDisabled = remoteOffline || disabled;
   const isStreaming = isStreamingOverride !== undefined ? isStreamingOverride : liveStreaming || isBusy;
   const onClearQuote = () => setQuotedText(sessionId, null);
 
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const assignTextareaRef = (el: HTMLTextAreaElement | null) => {
+    textareaRef.current = el;
+    if (textareaRefExternal) textareaRefExternal.current = el;
+  };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const warningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -237,11 +265,11 @@ export const Composer = memo(function Composer({
   }, [sessionId]);
 
   useEffect(() => {
-    if (remoteOffline || composerFocusTick === 0) return;
+    if (effectiveDisabled || composerFocusTick === 0) return;
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
     });
-  }, [composerFocusTick, remoteOffline]);
+  }, [composerFocusTick, effectiveDisabled]);
 
   useEffect(() => {
     return () => {
@@ -287,7 +315,7 @@ export const Composer = memo(function Composer({
   const [slashDismissed, setSlashDismissed] = useState(false);
 
   const showSlashMenu =
-    !slashDismissed && composerText.startsWith("/") && !composerText.includes(" ");
+    allowSlashMenu && !slashDismissed && composerText.startsWith("/") && !composerText.includes(" ");
   const filteredCommands = useMemo(() => {
     if (!showSlashMenu) return [];
     const needle = composerText.toLowerCase();
@@ -389,7 +417,7 @@ export const Composer = memo(function Composer({
     };
   }, [attachFilesRef]);
 
-  const triggerSend = async (overrideText?: string, asFollowUp = false) => {
+  const triggerSend = async (overrideText?: string, modeArg: boolean | "steer" = false) => {
     if (sendingRef.current) return;
     const hasElementComments = !overrideText && elementComments.length > 0;
     const commentImageAttachments: ComposerAttachment[] = hasElementComments
@@ -429,9 +457,11 @@ export const Composer = memo(function Composer({
     try {
       const sendOverride = overrideText ?? (hasElementComments ? textToSend : undefined);
       const ok =
-        asFollowUp && onSendFollowUp
-          ? await onSendFollowUp(sendOverride, files)
-          : await onSend(sendOverride, files);
+        modeArg === "steer" && onSendSteer
+          ? await onSendSteer(sendOverride, files)
+          : modeArg === true && onSendFollowUp
+            ? await onSendFollowUp(sendOverride, files)
+            : await onSend(sendOverride, files);
       if (ok !== false && !overrideText) {
         for (const f of attachments) {
           if (f.previewUrl) pendingObjectUrlsRef.current.delete(f.previewUrl);
@@ -450,12 +480,52 @@ export const Composer = memo(function Composer({
 
   const canSend =
     (composerText.trim().length > 0 || attachments.length > 0 || elementComments.length > 0) &&
-    !remoteOffline;
+    !effectiveDisabled;
   const isHero = variant === "hero";
 
   return (
     <div className={isHero ? "w-full" : "pi-chat-gutter shrink-0 pt-1 pb-4"}>
       <div className={`relative mx-auto w-full ${isHero ? "max-w-[680px]" : "max-w-[760px]"}`}>
+        {overlayMenu}
+        {topSlot}
+        {!topSlot && queuedInputs && queuedInputs.length > 0 && (
+          <div className="mb-2 space-y-1">
+            {queuedInputs.map((q, idx) => (
+              <div
+                key={`${q.kind}:${idx}:${q.text}`}
+                className="flex items-center gap-2 rounded-[10px] px-3 py-1.5 text-[12px]"
+                style={{
+                  background: "var(--pi-wash)",
+                  border: "0.5px solid var(--pi-hairline)",
+                  color: "var(--pi-ink-secondary)",
+                }}
+              >
+                <span className="min-w-0 flex-1 truncate">{q.text}</span>
+                {onPromoteQueued && (
+                  <button
+                    type="button"
+                    onClick={() => void onPromoteQueued(q.text)}
+                    aria-label={t("chat.steerTag")}
+                    className="rounded px-1.5 py-0.5 hover:bg-[var(--pi-hover)]"
+                    style={{ color: "var(--pi-accent)" }}
+                  >
+                    ↑
+                  </button>
+                )}
+                {onRemoveQueued && (
+                  <button
+                    type="button"
+                    onClick={() => void onRemoveQueued(q.kind, q.text)}
+                    aria-label={t("common.close")}
+                    className="rounded px-1.5 py-0.5 hover:bg-[var(--pi-hover)]"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {showSlashMenu && filteredCommands.length > 0 && (
           <div className="pi-popover absolute right-0 bottom-full left-0 z-30 mb-2 max-h-[240px] overflow-y-auto p-1.5">
             {filteredCommands.map((cmd, idx) => (
@@ -715,11 +785,24 @@ export const Composer = memo(function Composer({
           />
 
           <textarea
-            ref={textareaRef}
+            ref={assignTextareaRef}
             rows={isHero ? 2 : 1}
-            disabled={remoteOffline}
+            disabled={effectiveDisabled}
             value={composerText}
-            onChange={(e) => onComposerChange(e.target.value)}
+            onChange={(e) => {
+              onComposerChange(e.target.value);
+              onCaretChange?.(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            }}
+            onClick={(e) => {
+              const target = e.target as HTMLTextAreaElement;
+              onCaretChange?.(target.value, target.selectionStart ?? target.value.length);
+            }}
+            onKeyUp={(e) => {
+              if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                const target = e.target as HTMLTextAreaElement;
+                onCaretChange?.(target.value, target.selectionStart ?? target.value.length);
+              }
+            }}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData?.files ?? []);
               if (files.length > 0) {
@@ -729,6 +812,7 @@ export const Composer = memo(function Composer({
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (onTextareaKeyDown?.(e) === true) return;
               if (e.key === "Escape") {
                 if (showSlashMenu && filteredCommands.length > 0) {
                   e.preventDefault();
@@ -829,7 +913,10 @@ export const Composer = memo(function Composer({
               isHero ? "min-h-[58px]" : "min-h-[36px]"
             }`}
             style={{
-              color: composerText.trimStart().startsWith("/") ? "var(--pi-accent)" : "var(--pi-ink)",
+              color:
+                allowSlashMenu && composerText.trimStart().startsWith("/")
+                  ? "var(--pi-accent)"
+                  : "var(--pi-ink)",
             }}
           />
 
@@ -842,7 +929,7 @@ export const Composer = memo(function Composer({
                     <IconButton
                       size="sm"
                       label={t("chat.attach")}
-                      disabled={remoteOffline}
+                      disabled={effectiveDisabled}
                     >
                       <BrandIcon name="action/add" size={16} />
                     </IconButton>
@@ -884,7 +971,19 @@ export const Composer = memo(function Composer({
                 />
               )}
 
-              {isStreaming && !remoteOffline && canSend && onSendFollowUp && (
+              {isStreaming && !effectiveDisabled && canSend && onSendSteer && primaryActionWhileStreaming === "queue" && (
+                <button
+                  type="button"
+                  onClick={() => void triggerSend(undefined, "steer")}
+                  aria-label={t("chat.steerTag")}
+                  title={t("chat.steerPendingHint")}
+                  className="flex h-8 shrink-0 items-center justify-center rounded-full px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{ color: "var(--pi-accent)" }}
+                >
+                  {t("chat.steerTag")}
+                </button>
+              )}
+              {isStreaming && !effectiveDisabled && canSend && onSendFollowUp && (
                 <button
                   type="button"
                   onClick={() => void triggerSend(undefined, true)}
@@ -896,13 +995,13 @@ export const Composer = memo(function Composer({
                   {t("chat.queueButton")}
                 </button>
               )}
-              {isStreaming && !remoteOffline && (
+              {isStreaming && !effectiveDisabled && (
                 <button
                   type="button"
                   onClick={onStop}
                   aria-label={t("chat.stop")}
                   title={t("chat.stop")}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[opacity,transform] duration-150 hover:opacity-90 motion-safe:active:scale-[0.94]"
+                  className="flex h-8 shrink-0 items-center justify-center gap-1 rounded-full transition-[opacity,transform] duration-150 hover:opacity-90 motion-safe:active:scale-[0.94] px-2.5"
                   style={{ background: "var(--pi-accent)", color: "var(--pi-on-accent)" }}
                 >
                   <span
@@ -910,15 +1009,32 @@ export const Composer = memo(function Composer({
                     className="h-[11px] w-[11px] rounded-[2.5px]"
                     style={{ background: "currentColor" }}
                   />
+                  {stopBadgeCount !== undefined && stopBadgeCount > 1 && (
+                    <span className="text-[11px] font-medium tabular-nums">
+                      {stopBadgeCount}
+                    </span>
+                  )}
                 </button>
               )}
-              {(!isStreaming || remoteOffline || canSend) && (
+              {(!isStreaming || effectiveDisabled || canSend) && (
                 <button
                   type="button"
                   onClick={() => void triggerSend()}
                   disabled={!canSend}
-                  aria-label={isStreaming ? t("chat.steerTag") : t("chat.send")}
-                  title={isStreaming ? t("chat.steerPendingHint") : t("chat.send")}
+                  aria-label={
+                    isStreaming
+                      ? primaryActionWhileStreaming === "queue"
+                        ? t("chat.queueButton")
+                        : t("chat.steerTag")
+                      : t("chat.send")
+                  }
+                  title={
+                    isStreaming
+                      ? primaryActionWhileStreaming === "queue"
+                        ? t("chat.followUpPendingHint")
+                        : t("chat.steerPendingHint")
+                      : t("chat.send")
+                  }
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[opacity,transform] duration-150 hover:opacity-90 motion-safe:active:scale-[0.94] disabled:opacity-35"
                   style={{ background: "var(--pi-accent)", color: "var(--pi-on-accent)" }}
                 >

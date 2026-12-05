@@ -186,6 +186,26 @@ export function WorkbenchDock({
       : null;
   const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? null;
   const useGroupWorkspace = Boolean(activeGroup && activeGroup.workingDir);
+  const groupWdDevice = activeGroup?.workingDir?.deviceId ?? "";
+  const groupWdPath = activeGroup?.workingDir?.path ?? "";
+  const groupIdKey = activeGroup?.id ?? "";
+  const lastSyncedGroupRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!useGroupWorkspace || !groupIdKey || !groupWdPath) {
+      lastSyncedGroupRef.current = "";
+      return;
+    }
+    const syncKey = `${groupIdKey}:${groupWdDevice}:${groupWdPath}`;
+    if (lastSyncedGroupRef.current === syncKey) return;
+    lastSyncedGroupRef.current = syncKey;
+    const apiDev =
+      groupWdDevice && groupWdDevice !== "local" && groupWdDevice !== localDeviceId
+        ? groupWdDevice
+        : "";
+    useWorkbenchStore.getState().setWorkbenchTarget(apiDev, groupWdPath);
+  }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace]);
+
   const botId = useGroupWorkspace ? `group:${activeGroup!.id}` : activeBotId || bots[0]?.id || "home";
   const activeSessionId = useGroupWorkspace ? null : (sessionIdByBot[botId] ?? null);
   const activeBot = bots.find((b) => b.id === botId);

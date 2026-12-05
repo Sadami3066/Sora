@@ -33,6 +33,12 @@ let sseUnsubscribe: (() => void) | null = null;
 let desktopHostStatusUnsub: (() => void) | null = null;
 let desktopSystemResumedUnsub: (() => void) | null = null;
 let connectGeneration = 0;
+const notifiedGroupEvents = new Set<string>();
+
+function resolveGroupNotifyLabel(groupId: string, botName: string): string {
+  const grp = useGroupStore.getState().groups.find((g) => g.id === groupId);
+  return grp?.name ? `${grp.name} · ${botName}` : botName;
+}
 
 function reconcileAllBots(client: HostClient): void {
   const sStore = useSessionStore.getState();
@@ -289,7 +295,54 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     if (ev.payload) {
       try {
         const parsed = JSON.parse(ev.payload) as import("../api/types").GroupReplyDto;
+        const prevMsg = (useGroupStore.getState().messagesByGroup[parsed.groupId] ?? []).find(
+          (m) => m.id === parsed.messageId,
+        );
+        const prevReply = prevMsg?.replies.find((r) => r.botRef === parsed.botRef);
         useGroupStore.getState().applyReplyUpdated(parsed);
+
+        const attempt = parsed.attempt ?? 1;
+        if (parsed.pendingQuestion) {
+          const qKey = `gq:${parsed.groupId}:${parsed.messageId}:${parsed.botRef}:${parsed.pendingQuestion.requestId}`;
+          if (!notifiedGroupEvents.has(qKey)) {
+            notifiedGroupEvents.add(qKey);
+            void showDesktopNotification({
+              tag: qKey,
+              title: translate(locale, "notify.questionTitle", {
+                title: resolveGroupNotifyLabel(parsed.groupId, parsed.botName),
+              }),
+              body: translate(locale, "notify.questionBody"),
+              command: { kind: "group", groupId: parsed.groupId },
+            });
+          }
+        } else if (
+          (parsed.status === "done" || parsed.status === "error") &&
+          prevReply &&
+          prevReply.status !== parsed.status
+        ) {
+          const rKey = `gr:${parsed.groupId}:${parsed.messageId}:${parsed.botRef}:a${attempt}:${parsed.status}`;
+          if (!notifiedGroupEvents.has(rKey)) {
+            notifiedGroupEvents.add(rKey);
+            if (notifiedGroupEvents.size > 400) {
+              const first = notifiedGroupEvents.values().next().value;
+              if (first) notifiedGroupEvents.delete(first);
+            }
+            const label = resolveGroupNotifyLabel(parsed.groupId, parsed.botName);
+            void showDesktopNotification({
+              tag: rKey,
+              title: translate(
+                locale,
+                parsed.status === "done" ? "notify.chatDoneTitle" : "notify.chatFailedTitle",
+                { title: label },
+              ),
+              body:
+                parsed.status === "done"
+                  ? parsed.text.trim().slice(0, 100) || translate(locale, "notify.chatDoneBody")
+                  : parsed.error?.trim() || translate(locale, "notify.chatFailedBody"),
+              command: { kind: "group", groupId: parsed.groupId },
+            });
+          }
+        }
       } catch {
         if (ev.groupId) void useGroupStore.getState().loadMessages(client, ev.groupId);
       }
@@ -827,6 +880,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
     useStreamStore.getState().resetAll();
     useSuperStore.getState().reset();
     useGroupStore.getState().reset();
+    notifiedGroupEvents.clear();
     resetNotificationBaselines();
   },
 }));

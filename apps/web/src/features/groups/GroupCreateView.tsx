@@ -36,6 +36,14 @@ export function GroupCreateView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
+  const localDeviceId = useMemo(
+    () =>
+      bots.find((b) => !b.isRemote && b.deviceId)?.deviceId ||
+      relayStatus?.deviceId ||
+      undefined,
+    [bots, relayStatus?.deviceId],
+  );
   const eligibleBots = useMemo(
     () => bots.filter((b) => !b.isHome && b.remoteBotId !== "home" && b.id !== "home" && !b.groupId),
     [bots],
@@ -44,9 +52,13 @@ export function GroupCreateView({
   const selectedDeviceMeta = useMemo(() => {
     if (!wdDeviceId) return null;
     const localBot = bots.find((b) => !b.isRemote);
-    if (localBot?.deviceId === wdDeviceId) {
+    if (
+      wdDeviceId === "local" ||
+      (localDeviceId && wdDeviceId === localDeviceId) ||
+      localBot?.deviceId === wdDeviceId
+    ) {
       return {
-        label: localBot.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
+        label: localBot?.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
         platform: desktopEnv?.platform,
         capabilities: undefined,
       };
@@ -60,10 +72,10 @@ export function GroupCreateView({
       };
     }
     return { label: wdDeviceId, platform: undefined, capabilities: undefined };
-  }, [bots, desktopEnv?.platform, hostSettings?.deviceName, relayDevices, t, wdDeviceId]);
+  }, [bots, desktopEnv?.platform, hostSettings?.deviceName, localDeviceId, relayDevices, t, wdDeviceId]);
 
   const toggleMember = (bot: HostBotDto) => {
-    const ref = botRefForHostBot(bot);
+    const ref = botRefForHostBot(bot, localDeviceId);
     setSelectedRefs((prev) =>
       prev.includes(ref) ? prev.filter((r) => r !== ref) : [...prev, ref],
     );
@@ -252,7 +264,7 @@ export function GroupCreateView({
             ) : (
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 {eligibleBots.map((bot) => {
-                  const ref = botRefForHostBot(bot);
+                  const ref = botRefForHostBot(bot, localDeviceId);
                   const checked = selectedRefs.includes(ref);
                   return (
                     <button

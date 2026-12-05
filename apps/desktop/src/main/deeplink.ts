@@ -40,6 +40,12 @@ export function parseDeepLinkUrl(rawUrl: string): DesktopNavigateCommand | null 
     return { kind: "chat", sessionId };
   }
 
+  if (host === "group") {
+    const groupId = segments[0];
+    if (!groupId) return null;
+    return { kind: "group", groupId };
+  }
+
   if (host === "super") {
     return { kind: "super" };
   }

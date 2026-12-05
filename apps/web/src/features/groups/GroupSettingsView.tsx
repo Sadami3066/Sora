@@ -24,6 +24,7 @@ export function GroupSettingsView({
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const dark = useSettingsStore((s) => s.dark);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
   const bots = useBotStore((s) => s.bots);
   const refreshBots = useBotStore((s) => s.refreshBots);
@@ -32,10 +33,19 @@ export function GroupSettingsView({
   const inviteMembers = useGroupStore((s) => s.inviteMembers);
   const kickMember = useGroupStore((s) => s.kickMember);
 
+  const localDeviceId = useMemo(
+    () =>
+      bots.find((b) => !b.isRemote && b.deviceId)?.deviceId ||
+      relayStatus?.deviceId ||
+      undefined,
+    [bots, relayStatus?.deviceId],
+  );
+
   const [name, setName] = useState(group.name);
   const [brief, setBrief] = useState(group.projectBrief);
   const [wdDeviceId, setWdDeviceId] = useState(group.workingDir?.deviceId ?? "");
   const [wdPath, setWdPath] = useState(group.workingDir?.path ?? "");
+  const [dirty, setDirty] = useState(false);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
@@ -46,30 +56,43 @@ export function GroupSettingsView({
     setBrief(group.projectBrief);
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
-  }, [group.id, group.name, group.projectBrief, group.workingDir?.deviceId, group.workingDir?.path]);
+    setDirty(false);
+  }, [group.id]);
+
+  useEffect(() => {
+    if (dirty) return;
+    setName(group.name);
+    setBrief(group.projectBrief);
+    setWdDeviceId(group.workingDir?.deviceId ?? "");
+    setWdPath(group.workingDir?.path ?? "");
+  }, [dirty, group.name, group.projectBrief, group.workingDir?.deviceId, group.workingDir?.path]);
 
   const botByRef = useMemo(() => {
     const map = new Map<string, HostBotDto>();
-    for (const bot of bots) map.set(botRefForHostBot(bot), bot);
+    for (const bot of bots) map.set(botRefForHostBot(bot, localDeviceId), bot);
     return map;
-  }, [bots]);
+  }, [bots, localDeviceId]);
 
   const inviteCandidates = useMemo(
     () =>
       bots.filter((b) => {
         if (b.isHome || b.remoteBotId === "home" || b.id === "home") return false;
-        const ref = botRefForHostBot(b);
+        const ref = botRefForHostBot(b, localDeviceId);
         return !b.groupId && !group.memberBotRefs.includes(ref);
       }),
-    [bots, group.memberBotRefs],
+    [bots, group.memberBotRefs, localDeviceId],
   );
 
   const selectedDeviceMeta = useMemo(() => {
     if (!wdDeviceId) return null;
     const localBot = bots.find((b) => !b.isRemote);
-    if (localBot?.deviceId === wdDeviceId) {
+    if (
+      wdDeviceId === "local" ||
+      (localDeviceId && wdDeviceId === localDeviceId) ||
+      localBot?.deviceId === wdDeviceId
+    ) {
       return {
-        label: localBot.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
+        label: localBot?.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
         platform: desktopEnv?.platform,
         capabilities: undefined,
       };
@@ -83,7 +106,7 @@ export function GroupSettingsView({
       };
     }
     return { label: wdDeviceId, platform: undefined, capabilities: undefined };
-  }, [bots, desktopEnv?.platform, hostSettings?.deviceName, relayDevices, t, wdDeviceId]);
+  }, [bots, desktopEnv?.platform, hostSettings?.deviceName, localDeviceId, relayDevices, t, wdDeviceId]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,6 +129,7 @@ export function GroupSettingsView({
         workingDir,
         clearWorkingDir,
       });
+      setDirty(false);
       await refreshBots(client);
       onBack();
     } catch (err) {
@@ -119,7 +143,7 @@ export function GroupSettingsView({
     if (!client) return;
     setError(null);
     try {
-      await inviteMembers(client, group.id, [botRefForHostBot(bot)]);
+      await inviteMembers(client, group.id, [botRefForHostBot(bot, localDeviceId)]);
       await refreshBots(client);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -162,7 +186,10 @@ export function GroupSettingsView({
             </label>
             <input
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setDirty(true);
+                setName(e.target.value);
+              }}
               maxLength={64}
               className="h-9 w-full rounded-[9px] px-3 text-[13.5px] outline-none"
               style={{
@@ -179,7 +206,10 @@ export function GroupSettingsView({
             </label>
             <textarea
               value={brief}
-              onChange={(e) => setBrief(e.target.value)}
+              onChange={(e) => {
+                setDirty(true);
+                setBrief(e.target.value);
+              }}
               placeholder={t("group.briefPlaceholder")}
               rows={3}
               className="min-h-[84px] max-h-[168px] w-full resize-none overflow-y-auto rounded-[9px] px-3 py-2 text-[13px] outline-none"
@@ -227,6 +257,7 @@ export function GroupSettingsView({
                     type="button"
                     aria-label={t("group.workingDirNone")}
                     onClick={() => {
+                      setDirty(true);
                       setWdDeviceId("");
                       setWdPath("");
                     }}
@@ -260,6 +291,7 @@ export function GroupSettingsView({
             initialPath={wdPath || undefined}
             allowUnset
             onSelect={(picked) => {
+              setDirty(true);
               if (!picked) {
                 setWdDeviceId("");
                 setWdPath("");
@@ -392,9 +424,15 @@ export function GroupSettingsView({
           danger
           onConfirm={async () => {
             if (!client) return;
-            await deleteGroup(client, group.id);
-            await refreshBots(client);
-            onDisbanded();
+            setError(null);
+            try {
+              await deleteGroup(client, group.id);
+              await refreshBots(client);
+              onDisbanded();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+              throw err;
+            }
           }}
         />
       </div>

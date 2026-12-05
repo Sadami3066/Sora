@@ -1253,6 +1253,15 @@ export const zhCN = {
   "group.stage.searching": "正在搜索…",
   "group.stage.responding": "正在回复…",
   "group.abortedOnRestart": "应用重启，回复已中断",
+  "group.stopOne": "停止此回复",
+  "group.queuePromote": "插队",
+  "group.queueEditBack": "撤回编辑",
+  "group.queueCancel": "撤回",
+  "group.queueTrayTitle": "排队中（{count}）",
+  "group.targetAll": "将发送给全部 {count} 位成员",
+  "group.unsupportedAttachment": "暂不支持发送文件「{name}」（群聊支持图片与 256KB 以内文本文件）",
+  "group.imagePlaceholder": "[图片]",
+  "group.quote": "引用",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

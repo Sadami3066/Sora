@@ -1314,6 +1314,66 @@ export class MockHostClient extends HostClient {
     return clone(created);
   }
 
+  override async stopGroup(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
+  }
+
+  override async cancelGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const msg = list.find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    const next: import("../api/types").GroupReplyDto = {
+      ...(existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        text: "",
+        cards: [],
+      }),
+      status: "aborted",
+      stage: null,
+      updatedAt: Date.now(),
+    };
+    if (msg) {
+      msg.replies = msg.replies.map((r) => (r.botRef === botRef ? next : r));
+    }
+    return clone(next);
+  }
+
+  override async promoteGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const msg = list.find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    const next: import("../api/types").GroupReplyDto = {
+      ...(existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        text: "",
+        cards: [],
+      }),
+      status: "running",
+      stage: "thinking",
+      updatedAt: Date.now(),
+    };
+    if (msg) {
+      msg.replies = msg.replies.map((r) => (r.botRef === botRef ? next : r));
+    }
+    return clone(next);
+  }
+
   override async retryGroupReply(
     groupId: string,
     messageId: string,

@@ -337,6 +337,9 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
     if (context.activeView === "super") {
       return SUPER_SESSION_ID;
     }
+    if (context.activeView === "group" && context.botId.startsWith("group:")) {
+      return context.botId;
+    }
     return useSessionStore.getState().activeBotId || context.botId || activeBotId;
   }, [activeBotId, context.activeView, context.botId]);
 

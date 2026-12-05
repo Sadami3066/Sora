@@ -1871,6 +1871,38 @@ export class HostClient {
     });
   }
 
+  stopGroup(
+    groupId: string,
+    req: import("./types").StopGroupRequest = {},
+  ): Promise<HostHealthDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/stop`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  cancelGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/queue/${encodeURIComponent(messageId)}/${encodeURIComponent(botRef)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  promoteGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/queue/${encodeURIComponent(messageId)}/${encodeURIComponent(botRef)}/promote`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  }
+
   retryGroupReply(
     groupId: string,
     messageId: string,

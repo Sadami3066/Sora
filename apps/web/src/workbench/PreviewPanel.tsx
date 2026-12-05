@@ -112,7 +112,12 @@ export default function PreviewPanel({
   const openPanel = useWorkbenchStore((s) => s.openPanel);
 
   const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
-  const composerTargetKey = context.activeView === "super" ? SUPER_SESSION_ID : activeBotId;
+  const composerTargetKey =
+    context.activeView === "super"
+      ? SUPER_SESSION_ID
+      : context.activeView === "group" && context.botId.startsWith("group:")
+        ? context.botId
+        : activeBotId;
   const setComposerText = useSessionStore((s) => s.setComposerText);
 
   const activeTarget: OpenPreviewTarget | null = useMemo(() => {

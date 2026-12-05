@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconLayoutSidebarRight } from "@tabler/icons-react";
 import type {
+  ComposerAttachment,
   GroupMessageDto,
   GroupMessageImageDto,
   GroupReplyDto,
@@ -14,12 +15,15 @@ import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { replyStreamKey, useGroupStore } from "../../stores/groupStore";
+import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import { IconButton } from "../../ui";
 import { AskQuestionCard } from "../chat/AskQuestionCard";
+import { Composer } from "../chat/Composer";
 import { MarkdownView } from "../chat/MarkdownView";
 import { PresentCard } from "../chat/PresentCard";
+import { useChatScroll } from "../chat/scrollPolicy";
 import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
 import { GroupAvatar } from "./GroupAvatar";
 import {
@@ -115,6 +119,10 @@ function GroupReplyBlock({
   dark,
   onOpenBot,
   onRetry,
+  onStopReply,
+  onPromoteQueued,
+  onCancelQueued,
+  onQuote,
   onAnswerQuestion,
   onCancelQuestion,
 }: {
@@ -124,6 +132,10 @@ function GroupReplyBlock({
   dark: boolean;
   onOpenBot: () => void;
   onRetry: () => void;
+  onStopReply: () => void;
+  onPromoteQueued: () => void;
+  onCancelQueued: () => void;
+  onQuote: (text: string) => void;
   onAnswerQuestion: (
     requestId: string,
     answers: Array<{ questionId: string; selected: string[]; custom?: string | null; skipped?: boolean }>,
@@ -256,6 +268,36 @@ function GroupReplyBlock({
               <span>{t("group.retry")}</span>
             </button>
           )}
+
+          {hasBubbleContent && reply.status === "running" && (
+            <button
+              type="button"
+              onClick={onStopReply}
+              aria-label={t("group.stopOne")}
+              title={t("group.stopOne")}
+              className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--pi-hover)]"
+              style={{ color: "var(--pi-ink-tertiary)" }}
+            >
+              <span
+                aria-hidden="true"
+                className="h-2.5 w-2.5 rounded-[2px]"
+                style={{ background: "currentColor" }}
+              />
+            </button>
+          )}
+
+          {displayText.trim().length > 0 && (
+            <button
+              type="button"
+              onClick={() => onQuote(displayText.slice(0, 400))}
+              aria-label={t("group.quote")}
+              title={t("group.quote")}
+              className="ml-1 inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+              style={{ color: "var(--pi-ink-tertiary)" }}
+            >
+              <BrandIcon name="action/quote" size={11} />
+            </button>
+          )}
         </div>
 
         {hasBubbleContent ? (
@@ -304,7 +346,7 @@ function GroupReplyBlock({
           </div>
         ) : isWaitingInProgress ? (
           <div
-            className="flex items-center gap-1.5 py-0.5 text-[12px]"
+            className="flex flex-wrap items-center gap-2 py-0.5 text-[12px]"
             style={{ color: "var(--pi-ink-secondary)" }}
           >
             {reply.status === "running" ? (
@@ -321,6 +363,42 @@ function GroupReplyBlock({
             <span className={reply.status === "running" ? "pi-text-shimmer" : undefined}>
               {stageLabel}
             </span>
+            {reply.status === "running" && (
+              <button
+                type="button"
+                onClick={onStopReply}
+                aria-label={t("group.stopOne")}
+                title={t("group.stopOne")}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{ color: "var(--pi-ink-tertiary)" }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 rounded-[2px]"
+                  style={{ background: "currentColor" }}
+                />
+              </button>
+            )}
+            {reply.status === "queued" && (
+              <>
+                <button
+                  type="button"
+                  onClick={onPromoteQueued}
+                  className="rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{ color: "var(--pi-accent)" }}
+                >
+                  {t("group.queuePromote")}
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelQueued}
+                  className="rounded-[5px] px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{ color: "var(--pi-ink-tertiary)" }}
+                >
+                  {t("group.queueCancel")}
+                </button>
+              </>
+            )}
           </div>
         ) : null}
       </div>
@@ -329,6 +407,8 @@ function GroupReplyBlock({
 }
 
 const EMPTY_GROUP_MESSAGES: GroupMessageDto[] = [];
+const MAX_GROUP_INLINE_TEXT_BYTES = 256 * 1024;
+const EMPTY_PROVIDERS: import("../../api/types").HostProviderDto[] = [];
 
 export function GroupWorkspace({
   group,
@@ -343,38 +423,113 @@ export function GroupWorkspace({
   const client = useConnectionStore((s) => s.client);
   const dark = useSettingsStore((s) => s.dark);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
   const bots = useBotStore((s) => s.bots);
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const toggleWorkbench = useWorkbenchStore((s) => s.toggleWorkbench);
   const setWorkbenchTarget = useWorkbenchStore((s) => s.setWorkbenchTarget);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
 
+  const composerKey = `group:${group.id}`;
+  const text = useSessionStore((s) => s.composerTextBySession[composerKey] ?? "");
+  const setComposerText = useSessionStore((s) => s.setComposerText);
+  const quotedText = useSessionStore((s) => s.quotedTextBySession[composerKey] ?? null);
+  const setQuotedText = useSessionStore((s) => s.setQuotedText);
+
   const rawMessages = useGroupStore((s) => s.messagesByGroup[group.id]);
   const messages = rawMessages ?? EMPTY_GROUP_MESSAGES;
   const hasMore = useGroupStore((s) => Boolean(s.hasMoreByGroup[group.id]));
   const loading = useGroupStore((s) => Boolean(s.loadingByGroup[group.id]));
+  const streamingByGroup = useGroupStore((s) => s.streamingTextByKey);
   const loadMessages = useGroupStore((s) => s.loadMessages);
   const loadMoreMessages = useGroupStore((s) => s.loadMoreMessages);
   const sendMessage = useGroupStore((s) => s.sendMessage);
+  const stopGroup = useGroupStore((s) => s.stopGroup);
+  const cancelQueuedReply = useGroupStore((s) => s.cancelQueuedReply);
+  const promoteQueuedReply = useGroupStore((s) => s.promoteQueuedReply);
   const retryReply = useGroupStore((s) => s.retryReply);
   const answerQuestion = useGroupStore((s) => s.answerQuestion);
   const cancelQuestion = useGroupStore((s) => s.cancelQuestion);
 
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<GroupMessageImageDto[]>([]);
-  const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [boundMentionRefs, setBoundMentionRefs] = useState<string[]>([]);
   const [membersPopoverOpen, setMembersPopoverOpen] = useState(false);
+  const [queueTrayOpen, setQueueTrayOpen] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
 
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachFilesRef = useRef<((files: FileList | File[]) => void) | null>(null);
+  const dragDepthRef = useRef(0);
   const membersPopoverRef = useRef<HTMLDivElement | null>(null);
+  const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+
+  const localDeviceId = useMemo(
+    () =>
+      bots.find((b) => !b.isRemote && b.deviceId)?.deviceId ||
+      relayStatus?.deviceId ||
+      undefined,
+    [bots, relayStatus?.deviceId],
+  );
+  const localDeviceName = useMemo(
+    () =>
+      bots.find((b) => !b.isRemote && b.deviceName)?.deviceName ||
+      hostSettings?.deviceName ||
+      undefined,
+    [bots, hostSettings?.deviceName],
+  );
+
+  const { activeReplyCount, queuedItems } = useMemo(() => {
+    let active = 0;
+    const queued: Array<{ msg: GroupMessageDto; reply: GroupReplyDto }> = [];
+    for (const m of messages) {
+      for (const r of m.replies) {
+        if (r.status === "pending" || r.status === "queued" || r.status === "running") {
+          active += 1;
+        }
+        if (r.status === "queued") {
+          queued.push({ msg: m, reply: r });
+        }
+      }
+    }
+    return { activeReplyCount: active, queuedItems: queued };
+  }, [messages]);
+
+  const scrollSignal = useMemo(() => {
+    const tail = messages[messages.length - 1];
+    if (!tail) return "empty";
+    let streamLen = 0;
+    for (const r of tail.replies) {
+      streamLen += (
+        streamingByGroup[replyStreamKey(group.id, tail.id, r.botRef, r.attempt ?? 1)] ?? r.text
+      ).length;
+    }
+    return `${tail.id}:${tail.replies.map((r) => `${r.status}:${r.stage ?? ""}`).join(",")}:${streamLen}`;
+  }, [group.id, messages, streamingByGroup]);
+
+  const { scrollRef, contentRef, showJumpToBottom, snapToBottom, disengageFollowing } =
+    useChatScroll(`group:${group.id}`, scrollSignal, { isStreaming: activeReplyCount > 0 });
+
+  useLayoutEffect(() => {
+    const pending = prependAnchorRef.current;
+    const el = scrollRef.current;
+    if (!pending || !el || loading) return;
+    prependAnchorRef.current = null;
+    const delta = el.scrollHeight - pending.prevHeight;
+    if (delta > 0) {
+      el.scrollTop = pending.prevTop + delta;
+    }
+  }, [loading, messages.length, scrollRef]);
 
   useEffect(() => {
     setMembersPopoverOpen(false);
+    setBoundMentionRefs([]);
+    setMentionTrigger(null);
+    setSendError(null);
+    dragDepthRef.current = 0;
+    setDraggingFiles(false);
+    prependAnchorRef.current = null;
     if (client) {
       void loadMessages(client, group.id);
     }
@@ -400,36 +555,44 @@ export function GroupWorkspace({
     };
   }, [membersPopoverOpen]);
 
-  useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ block: "end" });
-  }, [group.id, messages.length]);
-
   const botByRef = useMemo(() => {
     const map = new Map<string, HostBotDto>();
     for (const bot of bots) {
-      map.set(botRefForHostBot(bot), bot);
+      map.set(botRefForHostBot(bot, localDeviceId), bot);
     }
     return map;
-  }, [bots]);
+  }, [bots, localDeviceId]);
 
   const mentionOptions = useMemo(
-    () => buildGroupMentionOptions(bots, group.memberBotRefs),
-    [bots, group.memberBotRefs],
+    () => buildGroupMentionOptions(bots, group.memberBotRefs, localDeviceId, localDeviceName),
+    [bots, group.memberBotRefs, localDeviceId, localDeviceName],
   );
+
+  const mentionByRef = useMemo(() => {
+    const map = new Map<string, GroupMentionOption>();
+    for (const opt of mentionOptions) map.set(opt.botRef, opt);
+    return map;
+  }, [mentionOptions]);
 
   const filteredMentions = useMemo(() => {
     if (!mentionTrigger) return [];
     return filterMentionOptions(mentionOptions, mentionTrigger.query);
   }, [mentionOptions, mentionTrigger]);
 
+  const parsedDraftTargets = useMemo(
+    () => extractMentionTargets(text, mentionOptions, boundMentionRefs),
+    [boundMentionRefs, mentionOptions, text],
+  );
+
   const applyMentionOption = (opt: GroupMentionOption) => {
     if (!mentionTrigger) return;
     const { nextText, nextCaret } = insertMentionToken(text, mentionTrigger, opt);
-    setText(nextText);
+    setComposerText(composerKey, nextText);
+    setBoundMentionRefs((prev) => (prev.includes(opt.botRef) ? prev : [...prev, opt.botRef]));
     setMentionTrigger(null);
     setMentionIndex(0);
     requestAnimationFrame(() => {
-      const el = inputRef.current;
+      const el = textareaRef.current;
       if (el) {
         el.focus();
         el.setSelectionRange(nextCaret, nextCaret);
@@ -437,52 +600,88 @@ export function GroupWorkspace({
     });
   };
 
-  const handleTextChange = (nextVal: string, caret: number) => {
-    setText(nextVal);
-    const nextTrigger = detectMentionTrigger(nextVal, caret);
-    setMentionTrigger(nextTrigger);
-    setMentionIndex(0);
+  const removeTargetedMember = (botRef: string) => {
+    const opt = mentionByRef.get(botRef);
+    setBoundMentionRefs((prev) => prev.filter((r) => r !== botRef));
+    if (!opt) return;
+    const escaped = opt.mentionHandle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const nextText = text
+      .replace(new RegExp(`@${escaped}\\s*`, "gi"), "")
+      .replace(/^\s+/, "");
+    setComposerText(composerKey, nextText);
   };
 
-  const handlePickImages = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const added: GroupMessageImageDto[] = [];
-    for (const file of Array.from(files).slice(0, 6)) {
-      if (!file.type.startsWith("image/")) continue;
-      const b64 = await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = typeof reader.result === "string" ? reader.result : "";
-          const comma = result.indexOf(",");
-          resolve(comma >= 0 ? result.slice(comma + 1) : null);
-        };
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(file);
-      });
-      if (b64) {
-        added.push({ data: b64, mimeType: file.type, name: file.name });
+  const handleLoadEarlier = () => {
+    if (!client || loading) return;
+    const el = scrollRef.current;
+    if (el) {
+      prependAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+    }
+    disengageFollowing();
+    void loadMoreMessages(client, group.id);
+  };
+
+  const convertAttachmentsAndSend = async (
+    mode: "queue" | "steer",
+    overrideText?: string,
+    atts: ComposerAttachment[] = [],
+  ): Promise<boolean> => {
+    if (!client) return false;
+    const rawText = (overrideText ?? useSessionStore.getState().composerTextBySession[composerKey] ?? "").trim();
+    const quotePrefix = !overrideText && quotedText ? `> ${quotedText.replace(/\n/g, "\n> ")}\n\n` : "";
+    const parsed = extractMentionTargets(rawText, mentionOptions, boundMentionRefs);
+
+    const imgs: GroupMessageImageDto[] = [];
+    const textBlocks: string[] = [];
+    for (const att of atts) {
+      if (att.isInlineImage && att.dataBase64) {
+        imgs.push({ data: att.dataBase64, mimeType: att.mimeType, name: att.name });
+        continue;
       }
+      if (
+        (att.kind === "text" || att.mimeType.startsWith("text/")) &&
+        att.file &&
+        att.size <= MAX_GROUP_INLINE_TEXT_BYTES
+      ) {
+        try {
+          const content = await att.file.text();
+          textBlocks.push(`<attached_file name="${att.name}">\n${content}\n</attached_file>`);
+          continue;
+        } catch {
+          // fall through to unsupported error
+        }
+      }
+      setSendError(t("group.unsupportedAttachment", { name: att.name }));
+      return false;
     }
-    if (added.length > 0) {
-      setImages((prev) => [...prev, ...added].slice(0, 6));
-    }
-  };
 
-  const handleSend = async () => {
-    if (!client || sending) return;
-    const parsed = extractMentionTargets(text, mentionOptions);
-    if (!parsed.cleanText && images.length === 0) return;
-    setSending(true);
+    const combinedBody = [quotePrefix + parsed.cleanText, ...textBlocks]
+      .filter((s) => s.trim().length > 0)
+      .join("\n\n")
+      .trim();
+    if (!combinedBody && imgs.length === 0) return false;
+
     setSendError(null);
     try {
-      await sendMessage(client, group.id, parsed.cleanText, parsed.targetBotRefs, images);
-      setText("");
-      setImages([]);
-      setMentionTrigger(null);
+      await sendMessage(
+        client,
+        group.id,
+        combinedBody,
+        parsed.targetBotRefs,
+        imgs.slice(0, 6),
+        mode,
+      );
+      if (!overrideText) {
+        setComposerText(composerKey, "");
+        if (quotedText) setQuotedText(composerKey, null);
+        setBoundMentionRefs([]);
+        setMentionTrigger(null);
+      }
+      snapToBottom();
+      return true;
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
+      return false;
     }
   };
 
@@ -513,7 +712,42 @@ export function GroupWorkspace({
   const sendKeyMode = hostSettings?.sendKey === "mod_enter" ? "mod_enter" : "enter";
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+      onDragEnter={(e) => {
+        if (group.memberBotRefs.length === 0 || !Array.from(e.dataTransfer.types).includes("Files")) {
+          return;
+        }
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (group.memberBotRefs.length === 0 || !Array.from(e.dataTransfer.types).includes("Files")) {
+          return;
+        }
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        if (!draggingFiles) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setDraggingFiles(false);
+        }
+      }}
+      onDrop={(e) => {
+        dragDepthRef.current = 0;
+        setDraggingFiles(false);
+        if (group.memberBotRefs.length === 0) return;
+        const files = e.dataTransfer.files;
+        if (files && files.length > 0) {
+          e.preventDefault();
+          attachFilesRef.current?.(files);
+        }
+      }}
+    >
       <header
         data-ui-id="GroupWorkspace > Header"
         className="pi-workspace-header flex h-[46px] shrink-0 items-center justify-between gap-3 px-5"
@@ -651,121 +885,246 @@ export function GroupWorkspace({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
-          {hasMore && (
-            <div className="flex justify-center">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => client && void loadMoreMessages(client, group.id)}
-                className="rounded-full px-3 py-1 text-[12px] transition-colors hover:bg-[var(--pi-hover)]"
-                style={{
-                  color: "var(--pi-ink-secondary)",
-                  border: "0.5px solid var(--pi-hairline)",
-                }}
-              >
-                {t("group.loadEarlier")}
-              </button>
-            </div>
-          )}
-
-          {messages.length === 0 ? (
-            <div
-              className="py-12 text-center text-[13px]"
-              style={{ color: "var(--pi-ink-tertiary)" }}
-            >
-              {group.memberBotRefs.length === 0 ? t("group.emptyMembers") : t("group.emptyMessages")}
-            </div>
-          ) : (
-            messages.map((msg) => (
-              <div key={msg.id} className="space-y-2.5">
-                <div className="flex flex-col items-end gap-1">
-                  <div
-                    className="max-w-[82%] rounded-[18px] rounded-br-[4px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
-                    style={{
-                      background: "var(--pi-user-bubble)",
-                      border: "1px solid var(--pi-user-bubble-border)",
-                      color: "var(--pi-ink)",
-                    }}
-                  >
-                    {msg.isBroadcast && (
-                      <span
-                        className="mr-1.5 inline-block rounded px-1.5 py-0.2 text-[10.5px] font-medium"
-                        style={{
-                          background: "var(--pi-accent-soft)",
-                          color: "var(--pi-accent)",
-                        }}
-                      >
-                        {t("group.broadcastTag")}
-                      </span>
-                    )}
-                    {msg.text && renderUserText(msg)}
-                    {msg.images.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {msg.images.map((img, i) => (
-                          <img
-                            key={i}
-                            src={`data:${img.mimeType};base64,${img.data}`}
-                            alt={img.name ?? "image"}
-                            className="max-h-36 rounded-[8px] object-cover"
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {msg.replies.length > 0 && (
-                  <div className="space-y-2">
-                    {msg.replies.map((reply) => {
-                      const hostBot = botByRef.get(reply.botRef);
-                      return (
-                        <GroupReplyBlock
-                          key={reply.botRef}
-                          groupId={group.id}
-                          reply={reply}
-                          bot={hostBot}
-                          dark={dark}
-                          onOpenBot={() => hostBot && onOpenBot(hostBot.id)}
-                          onRetry={() => {
-                            if (!client) return;
-                            setSendError(null);
-                            void retryReply(client, group.id, msg.id, reply.botRef).catch((err) => {
-                              setSendError(
-                                err instanceof Error ? err.message : t("chat.failedGeneric"),
-                              );
-                            });
-                          }}
-                          onAnswerQuestion={async (reqId, answers) => {
-                            if (!client) return;
-                            await answerQuestion(client, group.id, msg.id, reqId, reply.botRef, answers);
-                          }}
-                          onCancelQuestion={async (reqId) => {
-                            if (!client) return;
-                            await cancelQuestion(client, group.id, msg.id, reqId, reply.botRef);
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          className="h-full overflow-y-auto px-5 py-4"
+        >
+          <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
+            {hasMore && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleLoadEarlier}
+                  className="rounded-full px-3 py-1 text-[12px] transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{
+                    color: "var(--pi-ink-secondary)",
+                    border: "0.5px solid var(--pi-hairline)",
+                  }}
+                >
+                  {t("group.loadEarlier")}
+                </button>
               </div>
-            ))
-          )}
-          <div ref={feedEndRef} />
+            )}
+
+            {messages.length === 0 ? (
+              <div
+                className="py-12 text-center text-[13px]"
+                style={{ color: "var(--pi-ink-tertiary)" }}
+              >
+                {group.memberBotRefs.length === 0 ? t("group.emptyMembers") : t("group.emptyMessages")}
+              </div>
+            ) : (
+              messages.map((msg) => (
+                <div key={msg.id} className="space-y-2.5">
+                  <div className="flex flex-col items-end gap-1">
+                    <div
+                      className="max-w-[82%] rounded-[18px] rounded-br-[4px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
+                      style={{
+                        background: "var(--pi-user-bubble)",
+                        border: "1px solid var(--pi-user-bubble-border)",
+                        color: "var(--pi-ink)",
+                      }}
+                    >
+                      {msg.isBroadcast && (
+                        <span
+                          className="mr-1.5 inline-block rounded px-1.5 py-0.2 text-[10.5px] font-medium"
+                          style={{
+                            background: "var(--pi-accent-soft)",
+                            color: "var(--pi-accent)",
+                          }}
+                        >
+                          {t("group.broadcastTag")}
+                        </span>
+                      )}
+                      {msg.text && renderUserText(msg)}
+                      {msg.images.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {msg.images.map((img, i) => (
+                            <img
+                              key={i}
+                              src={`data:${img.mimeType};base64,${img.data}`}
+                              alt={img.name ?? "image"}
+                              className="max-h-36 rounded-[8px] object-cover"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {msg.replies.length > 0 && (
+                    <div className="space-y-2">
+                      {msg.replies.map((reply) => {
+                        const hostBot = botByRef.get(reply.botRef);
+                        return (
+                          <GroupReplyBlock
+                            key={reply.botRef}
+                            groupId={group.id}
+                            reply={reply}
+                            bot={hostBot}
+                            dark={dark}
+                            onOpenBot={() => hostBot && onOpenBot(hostBot.id)}
+                            onRetry={() => {
+                              if (!client) return;
+                              setSendError(null);
+                              void retryReply(client, group.id, msg.id, reply.botRef).catch((err) => {
+                                setSendError(
+                                  err instanceof Error ? err.message : t("chat.failedGeneric"),
+                                );
+                              });
+                            }}
+                            onStopReply={() => {
+                              if (!client) return;
+                              setSendError(null);
+                              void stopGroup(client, group.id, {
+                                botRef: reply.botRef,
+                                messageId: msg.id,
+                                cancelQueued: false,
+                              }).catch((err) => {
+                                setSendError(
+                                  err instanceof Error ? err.message : t("chat.failedGeneric"),
+                                );
+                              });
+                            }}
+                            onPromoteQueued={() => {
+                              if (!client) return;
+                              setSendError(null);
+                              void promoteQueuedReply(client, group.id, msg.id, reply.botRef).catch(
+                                (err) => {
+                                  setSendError(
+                                    err instanceof Error ? err.message : t("chat.failedGeneric"),
+                                  );
+                                },
+                              );
+                            }}
+                            onCancelQueued={() => {
+                              if (!client) return;
+                              setSendError(null);
+                              void cancelQueuedReply(client, group.id, msg.id, reply.botRef).catch(
+                                (err) => {
+                                  setSendError(
+                                    err instanceof Error ? err.message : t("chat.failedGeneric"),
+                                  );
+                                },
+                              );
+                            }}
+                            onQuote={(quoteSnippet) => {
+                              setQuotedText(composerKey, quoteSnippet);
+                              textareaRef.current?.focus();
+                            }}
+                            onAnswerQuestion={async (reqId, answers) => {
+                              if (!client) return;
+                              await answerQuestion(client, group.id, msg.id, reqId, reply.botRef, answers);
+                            }}
+                            onCancelQuestion={async (reqId) => {
+                              if (!client) return;
+                              await cancelQuestion(client, group.id, msg.id, reqId, reply.botRef);
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
+
+        {showJumpToBottom && (
+          <button
+            type="button"
+            onClick={snapToBottom}
+            aria-label={t("chat.jumpBottom")}
+            title={t("chat.jumpBottom")}
+            className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full transition-transform duration-150 hover:scale-105 motion-safe:active:scale-[0.95]"
+            style={{
+              background: "var(--pi-canvas)",
+              border: "1px solid var(--pi-canvas-border)",
+              boxShadow: "var(--pi-composer-shadow)",
+              color: "var(--pi-ink)",
+            }}
+          >
+            <BrandIcon name="navigation/chevron_down" size={16} />
+          </button>
+        )}
       </div>
 
-      <div className="shrink-0 px-5 pt-2 pb-4">
-        <div className="relative mx-auto w-full max-w-[780px]">
-          {mentionTrigger && filteredMentions.length > 0 && (
+      {sendError && (
+        <div
+          className="mx-auto mb-1 flex w-full max-w-[760px] items-center justify-between gap-2 px-5 text-[12px]"
+          style={{ color: "var(--pi-danger)" }}
+        >
+          <span className="truncate">{sendError}</span>
+          <button
+            type="button"
+            onClick={() => setSendError(null)}
+            className="shrink-0 opacity-75 hover:opacity-100"
+          >
+            <BrandIcon name="navigation/close" size={12} />
+          </button>
+        </div>
+      )}
+
+      <Composer
+        dark={dark}
+        sessionId={composerKey}
+        providers={EMPTY_PROVIDERS}
+        currentModel=""
+        currentThinking="off"
+        allowFolderAttach={false}
+        allowAttachments
+        allowSlashMenu={false}
+        showModelPicker={false}
+        disabled={group.memberBotRefs.length === 0}
+        isStreamingOverride={activeReplyCount > 0}
+        stopBadgeCount={activeReplyCount}
+        placeholderOverride={
+          group.memberBotRefs.length === 0
+            ? t("group.emptyMembers")
+            : t("group.composerPlaceholder")
+        }
+        sendKey={sendKeyMode}
+        sendWhileRunning="queue"
+        primaryActionWhileStreaming="queue"
+        textareaRefExternal={textareaRef}
+        attachFilesRef={attachFilesRef}
+        onSnapToBottom={snapToBottom}
+        onCaretChange={(nextVal, caret) => {
+          setMentionTrigger(detectMentionTrigger(nextVal, caret, mentionOptions));
+          setMentionIndex(0);
+        }}
+        onTextareaKeyDown={(e) => {
+          if (mentionTrigger && filteredMentions.length > 0) {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setMentionIndex((i) => (i + 1) % filteredMentions.length);
+              return true;
+            }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setMentionIndex((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
+              return true;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+              e.preventDefault();
+              applyMentionOption(filteredMentions[mentionIndex] ?? filteredMentions[0]);
+              return true;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setMentionTrigger(null);
+              return true;
+            }
+          }
+          return false;
+        }}
+        overlayMenu={
+          mentionTrigger && filteredMentions.length > 0 ? (
             <div
-              className="absolute bottom-full left-0 z-20 mb-2 max-h-52 w-64 overflow-y-auto rounded-[10px] p-1 shadow-lg"
-              style={{
-                background: "var(--pi-surface)",
-                border: "0.5px solid var(--pi-hairline)",
-              }}
+              className="pi-popover absolute bottom-full left-0 z-30 mb-2 max-h-52 w-72 overflow-y-auto p-1.5"
             >
               {filteredMentions.map((opt, idx) => (
                 <button
@@ -775,7 +1134,7 @@ export function GroupWorkspace({
                     e.preventDefault();
                     applyMentionOption(opt);
                   }}
-                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px]"
+                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px]"
                   style={{
                     background: idx === mentionIndex ? "var(--pi-wash)" : "transparent",
                     color: "var(--pi-ink)",
@@ -791,122 +1150,144 @@ export function GroupWorkspace({
                 </button>
               ))}
             </div>
-          )}
-
-          {sendError && (
-            <div className="mb-1.5 text-[12px]" style={{ color: "var(--pi-danger)" }}>
-              {sendError}
-            </div>
-          )}
-
-          <div
-            className="pi-composer-shell rounded-[18px] px-3 py-2"
-            style={{
-              background: "var(--pi-composer)",
-              border: "1px solid var(--pi-hairline)",
-              boxShadow: "var(--pi-composer-shadow)",
-            }}
-          >
-            {images.length > 0 && (
-              <div className="mb-2 flex flex-wrap gap-2">
-                {images.map((img, i) => (
-                  <div key={i} className="relative">
-                    <img
-                      src={`data:${img.mimeType};base64,${img.data}`}
-                      alt={img.name ?? "attachment"}
-                      className="h-14 w-14 rounded-[8px] object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
-                      className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full"
-                      style={{ background: "var(--pi-ink)", color: "var(--pi-canvas)" }}
-                    >
-                      <BrandIcon name="navigation/close" size={10} />
-                    </button>
+          ) : null
+        }
+        topSlot={
+          <div className="mb-1.5 space-y-1">
+            {queuedItems.length > 0 && (
+              <div
+                className="rounded-[10px] px-3 py-1.5"
+                style={{
+                  background: "var(--pi-wash)",
+                  border: "0.5px solid var(--pi-hairline)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setQueueTrayOpen((o) => !o)}
+                  className="flex w-full items-center justify-between text-[12px] font-medium"
+                  style={{ color: "var(--pi-ink-secondary)" }}
+                >
+                  <span>{t("group.queueTrayTitle", { count: queuedItems.length })}</span>
+                  <span style={{ color: "var(--pi-ink-tertiary)" }}>
+                    {queueTrayOpen ? "▾" : "▸"}
+                  </span>
+                </button>
+                {queueTrayOpen && (
+                  <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto">
+                    {queuedItems.map(({ msg, reply }) => (
+                      <div
+                        key={`${msg.id}:${reply.botRef}`}
+                        className="flex items-center gap-2 rounded-[7px] px-2 py-1 text-[11.5px]"
+                        style={{ background: "var(--pi-surface)", color: "var(--pi-ink)" }}
+                      >
+                        <span className="shrink-0 font-medium" style={{ color: "var(--pi-accent)" }}>
+                          @{reply.botName}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate"
+                          style={{ color: "var(--pi-ink-secondary)" }}
+                        >
+                          {msg.text || t("group.imagePlaceholder")}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            client && void promoteQueuedReply(client, group.id, msg.id, reply.botRef)
+                          }
+                          className="shrink-0 rounded px-1.5 py-0.5 font-medium hover:bg-[var(--pi-hover)]"
+                          style={{ color: "var(--pi-accent)" }}
+                        >
+                          {t("group.queuePromote")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!client) return;
+                            void cancelQueuedReply(client, group.id, msg.id, reply.botRef).then(() => {
+                              if (msg.text) setComposerText(composerKey, msg.text);
+                              textareaRef.current?.focus();
+                            });
+                          }}
+                          className="shrink-0 rounded px-1.5 py-0.5 hover:bg-[var(--pi-hover)]"
+                          style={{ color: "var(--pi-ink-secondary)" }}
+                        >
+                          {t("group.queueEditBack")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            client && void cancelQueuedReply(client, group.id, msg.id, reply.botRef)
+                          }
+                          className="shrink-0 rounded px-1.5 py-0.5 hover:bg-[var(--pi-hover)]"
+                          style={{ color: "var(--pi-ink-tertiary)" }}
+                        >
+                          {t("group.queueCancel")}
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
 
-            <div className="flex items-end gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  void handlePickImages(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <IconButton
-                size="sm"
-                label={t("chat.attach")}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <BrandIcon name="file/attachment" size={16} />
-              </IconButton>
-
-              <textarea
-                ref={inputRef}
-                value={text}
-                onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-                onClick={(e) => handleTextChange(text, (e.target as HTMLTextAreaElement).selectionStart ?? text.length)}
-                onKeyDown={(e) => {
-                  if (mentionTrigger && filteredMentions.length > 0) {
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      setMentionIndex((i) => (i + 1) % filteredMentions.length);
-                      return;
-                    }
-                    if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      setMentionIndex((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
-                      return;
-                    }
-                    if (e.key === "Enter" || e.key === "Tab") {
-                      e.preventDefault();
-                      applyMentionOption(filteredMentions[mentionIndex] ?? filteredMentions[0]);
-                      return;
-                    }
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setMentionTrigger(null);
-                      return;
-                    }
-                  }
-                  const isSubmit =
-                    sendKeyMode === "mod_enter"
-                      ? e.key === "Enter" && (e.metaKey || e.ctrlKey)
-                      : e.key === "Enter" && !e.shiftKey;
-                  if (isSubmit) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={t("group.composerPlaceholder")}
-                rows={1}
-                disabled={group.memberBotRefs.length === 0}
-                className="max-h-36 min-h-[32px] flex-1 resize-none bg-transparent py-1 text-[13.5px] leading-[1.45] outline-none"
-                style={{ color: "var(--pi-ink)" }}
-              />
-
-              <button
-                type="button"
-                disabled={sending || group.memberBotRefs.length === 0 || (!text.trim() && images.length === 0)}
-                onClick={() => void handleSend()}
-                aria-label={t("chat.send")}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40"
-                style={{ background: "var(--pi-accent)", color: "#FAFAFC" }}
-              >
-                <BrandIcon name="navigation/arrow_up" size={16} />
-              </button>
-            </div>
+            {group.memberBotRefs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11.5px]">
+                {parsedDraftTargets.isBroadcast ? (
+                  <span style={{ color: "var(--pi-ink-tertiary)" }}>
+                    {t("group.targetAll", { count: group.memberBotRefs.length })}
+                  </span>
+                ) : (
+                  parsedDraftTargets.targetBotRefs.map((ref) => {
+                    const opt = mentionByRef.get(ref);
+                    const fallbackLabel = ref.split(":").slice(2).join(":") || ref;
+                    return (
+                      <span
+                        key={ref}
+                        className="inline-flex items-center gap-1"
+                        style={{ color: "var(--pi-accent)" }}
+                      >
+                        <span>@{opt?.mentionHandle ?? fallbackLabel}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeTargetedMember(ref)}
+                          className="opacity-70 hover:opacity-100"
+                          aria-label={t("common.close")}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
+        }
+        onModelChange={() => undefined}
+        onOpenProvidersSettings={() => undefined}
+        onSend={(overrideText, atts) => convertAttachmentsAndSend("queue", overrideText, atts)}
+        onSendSteer={(overrideText, atts) => convertAttachmentsAndSend("steer", overrideText, atts)}
+        onStop={() => {
+          if (!client) return;
+          void stopGroup(client, group.id, { cancelQueued: false }).catch((err) => {
+            setSendError(err instanceof Error ? err.message : t("chat.failedGeneric"));
+          });
+        }}
+      />
+
+      {draggingFiles && group.memberBotRefs.length > 0 && (
+        <div
+          className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[18px] border-2 border-dashed"
+          style={{
+            borderColor: "var(--pi-accent)",
+            background: "var(--pi-accent-soft)",
+            color: "var(--pi-accent)",
+          }}
+        >
+          <span className="text-[14px] font-medium">{t("chat.attach")}</span>
         </div>
-      </div>
+      )}
     </div>
   );
 }
