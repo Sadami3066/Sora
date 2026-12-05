@@ -1185,7 +1185,7 @@ private fun EmptyState(
 }
 
 @Composable
-private fun JumpToBottomChip(
+internal fun JumpToBottomChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {

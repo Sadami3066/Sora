@@ -33,14 +33,38 @@ internal fun buildGroupMentionOptions(
     selfDeviceId: String,
     localDeviceName: String = "",
 ): List<GroupMentionOption> {
-    val counts = members.groupingBy { it.name.trim().lowercase() }.eachCount()
+    val nameCounts = members.groupingBy { it.name.trim().lowercase() }.eachCount()
+    val nameDeviceCounts = members.groupingBy { ws ->
+        val dev = resolveDeviceDisplayLabel(ws, selfDeviceId, localDeviceName)
+        "${ws.name.trim().lowercase()}::${dev.trim().lowercase()}"
+    }.eachCount()
+    val used = mutableMapOf<String, Int>()
     return members.map { ws ->
-        val dup = (counts[ws.name.trim().lowercase()] ?: 0) > 1
-        val devName = ws.remote?.deviceName?.takeIf { it.isNotBlank() }
-            ?: localDeviceName.takeIf { it.isNotBlank() }
-            ?: ws.remote?.deviceId
-            ?: selfDeviceId
-        val insertName = if (dup && devName.isNotBlank()) "${ws.name}($devName)" else ws.name
+        val nameKey = ws.name.trim().lowercase()
+        val devName = resolveDeviceDisplayLabel(ws, selfDeviceId, localDeviceName)
+        val ndKey = "$nameKey::${devName.trim().lowercase()}"
+        val dupName = (nameCounts[nameKey] ?: 0) > 1
+        val dupSameDevice = (nameDeviceCounts[ndKey] ?: 0) > 1
+        val rawBotId = ws.remote?.botId ?: ws.id
+        val shortId = (if (rawBotId.length <= 8) rawBotId else rawBotId.takeLast(4)).ifBlank { ws.id.takeLast(4) }
+        var insertName = when {
+            dupSameDevice && devName.isNotBlank() -> "${ws.name} ($devName · #$shortId)"
+            dupSameDevice -> "${ws.name} (#$shortId)"
+            dupName && devName.isNotBlank() -> "${ws.name} ($devName)"
+            else -> ws.name
+        }
+        val k = insertName.lowercase()
+        val count = (used[k] ?: 0) + 1
+        used[k] = count
+        if (count > 1) {
+            val baseSuffix = rawBotId.ifBlank { count.toString() }
+            var candidate = "${ws.name} (#$baseSuffix)"
+            if (used.containsKey(candidate.lowercase())) {
+                candidate = "${ws.name} (#$baseSuffix-$count)"
+            }
+            insertName = candidate
+            used[candidate.lowercase()] = (used[candidate.lowercase()] ?: 0) + 1
+        }
         GroupMentionOption(
             ref = canonicalBotRefForWorkspace(ws, selfDeviceId),
             label = insertName,
@@ -50,14 +74,72 @@ internal fun buildGroupMentionOptions(
     }
 }
 
-internal fun detectMentionTrigger(text: String, cursor: Int = text.length): MentionTrigger? {
+private fun resolveDeviceDisplayLabel(
+    ws: RuntimeWorkspace,
+    selfDeviceId: String,
+    localDeviceName: String,
+): String {
+    val remote = ws.remote
+    if (remote != null) {
+        return remote.deviceName.trim().takeIf {
+            it.isNotEmpty() &&
+                it != "local" &&
+                it != remote.deviceId &&
+                it != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+        } ?: ""
+    }
+    return localDeviceName.trim().takeIf {
+        it.isNotEmpty() &&
+            it != "local" &&
+            it != selfDeviceId &&
+            it != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+    } ?: ""
+}
+
+private fun isAsciiWordOrDot(ch: Char): Boolean =
+    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch == '.'
+
+private fun isCjkChar(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x4E00..0x9FFF ||
+        code in 0x3400..0x4DBF ||
+        code in 0x3040..0x30FF ||
+        code in 0xAC00..0xD7AF
+}
+
+private fun isValidMentionLeftBoundary(text: String, atIndex: Int): Boolean {
+    if (atIndex <= 0) return true
+    return !isAsciiWordOrDot(text[atIndex - 1])
+}
+
+private fun isValidMentionRightBoundary(text: String, endIndex: Int): Boolean {
+    if (endIndex >= text.length) return true
+    val next = text[endIndex]
+    return next.isWhitespace() ||
+        next in ".,!?;:()[]{}\"'，。！？；：（）【】、/" ||
+        isCjkChar(next)
+}
+
+internal fun detectMentionTrigger(
+    text: String,
+    cursor: Int = text.length,
+    options: List<GroupMentionOption> = emptyList(),
+): MentionTrigger? {
     val safeCursor = cursor.coerceIn(0, text.length)
     val prefix = text.substring(0, safeCursor)
     val atIndex = prefix.lastIndexOf('@')
     if (atIndex < 0) return null
-    if (atIndex > 0 && !prefix[atIndex - 1].isWhitespace()) return null
+    if (!isValidMentionLeftBoundary(prefix, atIndex)) return null
     val query = prefix.substring(atIndex + 1)
-    if (query.any { it.isWhitespace() || it == '@' }) return null
+    if (query.any { it == '\n' || it == '\r' || it == '@' }) return null
+    if (query.any { it.isWhitespace() }) {
+        if (options.isEmpty()) return null
+        val qLower = query.lowercase()
+        val matchesWithSpace = options.any { opt ->
+            opt.label.lowercase().contains(qLower) || opt.workspace.name.lowercase().contains(qLower)
+        }
+        if (!matchesWithSpace) return null
+    }
     return MentionTrigger(startIndex = atIndex, endIndex = safeCursor, query = query)
 }
 
@@ -84,22 +166,33 @@ internal fun insertMentionToken(
 internal fun extractMentionTargets(
     text: String,
     options: List<GroupMentionOption>,
+    boundRefs: Set<String> = emptySet(),
 ): List<String> {
     if (text.isBlank() || options.isEmpty()) return emptyList()
     val sorted = options.sortedByDescending { it.insertName.length }
+    val spans = mutableListOf<IntRange>()
     val matched = linkedSetOf<String>()
     for (opt in sorted) {
         val token = "@${opt.insertName}"
-        var idx = text.indexOf(token, ignoreCase = false)
+        var idx = text.indexOf(token, ignoreCase = true)
         while (idx >= 0) {
             val end = idx + token.length
-            val leftOk = idx == 0 || text[idx - 1].isWhitespace()
-            val rightOk = end == text.length || text[end].isWhitespace() || text[end] in ",.;:!?，。；：！？"
-            if (leftOk && rightOk) {
+            val span = idx until end
+            val overlaps = spans.any { existing -> span.first <= existing.last && span.last >= existing.first }
+            if (!overlaps && isValidMentionLeftBoundary(text, idx) && isValidMentionRightBoundary(text, end)) {
+                spans += span
                 matched += opt.ref
                 break
             }
-            idx = text.indexOf(token, startIndex = idx + 1, ignoreCase = false)
+            idx = text.indexOf(token, startIndex = idx + 1, ignoreCase = true)
+        }
+    }
+    for (ref in boundRefs) {
+        if (ref !in matched) {
+            val opt = options.firstOrNull { it.ref == ref } ?: continue
+            if (text.contains("@${opt.insertName}", ignoreCase = true)) {
+                matched += ref
+            }
         }
     }
     return matched.toList()

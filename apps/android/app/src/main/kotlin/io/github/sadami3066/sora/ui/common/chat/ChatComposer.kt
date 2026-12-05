@@ -128,6 +128,9 @@ data class ChatComposerState(
     val manageProvidersVisible: Boolean = true,
     val modelsLoading: Boolean = false,
     val blockedReason: String? = null,
+    val placeholderOverride: String? = null,
+    val sendWhileRunningQueueDefault: Boolean = false,
+    val slashHighlightEnabled: Boolean = true,
 )
 
 data class ChatComposerActions(
@@ -147,6 +150,7 @@ data class ChatComposerActions(
     val onModelsOpenChange: (Boolean) -> Unit,
     val onOpenPluginPage: (String, String) -> Unit,
     val onSendFollowUp: (() -> Unit)? = null,
+    val onCursorChange: ((Int) -> Unit)? = null,
 )
 
 @Composable
@@ -155,6 +159,7 @@ internal fun ChatComposer(
     actions: ChatComposerActions,
     voiceLanguage: AppLanguage = AppLanguage.SYSTEM,
     modifier: Modifier = Modifier,
+    topSlot: (@Composable () -> Unit)? = null,
 ) {
     val colors = soraColors()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -169,6 +174,7 @@ internal fun ChatComposer(
     }
     val placeholder = when {
         !state.configured -> stringResource(R.string.assistant_configure_input)
+        !state.placeholderOverride.isNullOrBlank() -> state.placeholderOverride
         else -> stringResource(R.string.assistant_hint)
     }
     val canSend = state.inputEnabled && state.ready && state.configured &&
@@ -176,6 +182,7 @@ internal fun ChatComposer(
     val stops = state.sending && !canSend
     val sendDescription = when {
         stops -> stringResource(R.string.assistant_stop)
+        state.sending && state.sendWhileRunningQueueDefault -> stringResource(R.string.assistant_send_queue)
         state.sending -> stringResource(R.string.assistant_send_steer)
         else -> stringResource(R.string.assistant_send)
     }
@@ -277,6 +284,7 @@ internal fun ChatComposer(
                     .fillMaxWidth()
                     .padding(horizontal = horizontalInset),
             ) {
+                topSlot?.invoke()
                 VoiceTranscriptPreview(
                     buffer = voice.buffer,
                     partial = voice.partial,
@@ -654,7 +662,8 @@ private fun ChatComposerExpandedContent(
                     .onFocusChanged { onInputFocusChanged(it.isFocused) },
                 enabled = state.configured && state.inputEnabled,
                 maxLines = 8,
-                visualTransformation = SlashCommandColor(colors.accent),
+                visualTransformation = if (state.slashHighlightEnabled) SlashCommandColor(colors.accent) else VisualTransformation.None,
+                onCursorChange = actions.onCursorChange,
                 focusRequester = focusRequester,
                 testTag = "assistant_input",
             )
@@ -742,16 +751,21 @@ private fun ChatComposerExpandedContent(
             }
         }
         if (state.sending && canSend && actions.onSendFollowUp != null) {
+            val secondaryLabel = if (state.sendWhileRunningQueueDefault) {
+                stringResource(R.string.assistant_send_steer)
+            } else {
+                stringResource(R.string.assistant_send_queue)
+            }
             DdPressable(
                 onClick = actions.onSendFollowUp,
                 modifier = Modifier
                     .heightIn(min = 44.dp)
                     .testTag("assistant_send_queue"),
                 shape = DdShapes.Small,
-                contentDescription = stringResource(R.string.assistant_send_queue),
+                contentDescription = secondaryLabel,
             ) {
                 Text(
-                    text = stringResource(R.string.assistant_send_queue),
+                    text = secondaryLabel,
                     modifier = Modifier.padding(horizontal = DdSpacing.Sm),
                     style = DdType.chip,
                     color = colors.inkSecondary,

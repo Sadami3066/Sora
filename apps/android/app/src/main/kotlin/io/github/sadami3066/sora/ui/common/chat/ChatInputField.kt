@@ -40,6 +40,7 @@ internal fun ChatInputField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     focusRequester: FocusRequester? = null,
     testTag: String = "assistant_input",
+    onCursorChange: ((Int) -> Unit)? = null,
 ) {
     val colors = soraColors()
     val textStyle = DdType.body.copy(
@@ -53,6 +54,7 @@ internal fun ChatInputField(
     LaunchedEffect(value) {
         if (textFieldValue.text != value) {
             textFieldValue = TextFieldValue(value, TextRange(value.length))
+            onCursorChange?.invoke(value.length)
         }
     }
     BasicTextField(
@@ -60,6 +62,7 @@ internal fun ChatInputField(
         onValueChange = { next ->
             textFieldValue = next
             onValueChange(next.text)
+            onCursorChange?.invoke(next.selection.end)
         },
         modifier = modifier
             .heightIn(min = 38.dp)

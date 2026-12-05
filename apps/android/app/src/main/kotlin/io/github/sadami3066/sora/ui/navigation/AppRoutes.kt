@@ -3,6 +3,7 @@ package io.github.sadami3066.sora.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -11,7 +12,6 @@ import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.ui.groups.GroupChatScreen
 import io.github.sadami3066.sora.ui.groups.GroupCreateScreen
 import io.github.sadami3066.sora.ui.groups.GroupSettingsScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -300,33 +300,10 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
         is AppDestination.GroupMemberChat -> Box(Modifier.fillMaxSize())
 
         is AppDestination.GroupChat -> {
-            val coordinator = dependencies.groupCoordinator
-            val groupsFlow = remember(coordinator) { coordinator?.groups ?: MutableStateFlow(emptyList<ProjectGroup>()) }
-            val groups by groupsFlow.collectAsStateWithLifecycle()
-            val relayState by dependencies.relayLive.state.collectAsStateWithLifecycle()
-            val group = groups.firstOrNull { it.id == destination.groupId }
-            GroupChatScreen(
-                group = group,
-                coordinator = coordinator,
-                workspaces = host.chat.workspaces,
-                selfDeviceId = host.selfDeviceId,
-                localDeviceName = host.localDeviceName,
-                relayState = relayState,
-                remoteTransport = dependencies.remoteTransport,
-                remoteArtifactClient = dependencies.remoteArtifactClient,
-                onOpenMemberBot = host.onOpenBotFromGroup,
-                onOpenWorkingDir = { devId, path ->
-                    host.navigator.push(
-                        AppDestination.Files(
-                            rootPath = path,
-                            deviceId = devId.takeIf { it.isNotBlank() && it != host.selfDeviceId && it != "local" },
-                        ),
-                    )
-                },
-                onOpenSettings = { groupId -> host.navigator.push(AppDestination.GroupSettings(groupId)) },
-                onOpenFile = host.onOpenFile,
-                onBack = onBack,
-            )
+            LaunchedEffect(destination.groupId) {
+                host.onSelectGroup(destination.groupId)
+            }
+            Box(Modifier.fillMaxSize())
         }
 
         is AppDestination.GroupSettings -> {

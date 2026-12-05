@@ -102,11 +102,14 @@ internal fun GroupSettingsScreen(
     var brief by rememberSaveable(group.id) { mutableStateOf(group.projectBrief) }
     var wdDeviceId by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.deviceId.orEmpty()) }
     var wdPath by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.path.orEmpty()) }
+    var dirty by rememberSaveable(group.id) { mutableStateOf(false) }
     LaunchedEffect(group.name, group.projectBrief, group.workingDir?.deviceId, group.workingDir?.path) {
-        name = group.name
-        brief = group.projectBrief
-        wdDeviceId = group.workingDir?.deviceId.orEmpty()
-        wdPath = group.workingDir?.path.orEmpty()
+        if (!dirty) {
+            name = group.name
+            brief = group.projectBrief
+            wdDeviceId = group.workingDir?.deviceId.orEmpty()
+            wdPath = group.workingDir?.path.orEmpty()
+        }
     }
 
     var folderPickerOpen by remember { mutableStateOf(false) }
@@ -165,14 +168,20 @@ internal fun GroupSettingsScreen(
             DdSectionLabel(stringResource(R.string.group_name))
             DdTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    dirty = true
+                },
                 placeholder = stringResource(R.string.group_name_placeholder),
             )
 
             DdSectionLabel(stringResource(R.string.group_brief))
             DdTextArea(
                 value = brief,
-                onValueChange = { brief = it },
+                onValueChange = {
+                    brief = it
+                    dirty = true
+                },
                 placeholder = stringResource(R.string.group_brief_placeholder),
                 minHeight = 96.dp,
                 maxHeight = 180.dp,
@@ -220,6 +229,7 @@ internal fun GroupSettingsScreen(
                                 onClick = {
                                     wdDeviceId = ""
                                     wdPath = ""
+                                    dirty = true
                                 },
                                 contentDescription = stringResource(R.string.files_clear_folder),
                                 iconSize = 16.dp,
@@ -273,6 +283,7 @@ internal fun GroupSettingsScreen(
                             )
                         }.onSuccess {
                             busy = false
+                            dirty = false
                             onBack()
                         }.onFailure { err ->
                             busy = false
@@ -389,10 +400,12 @@ internal fun GroupSettingsScreen(
             onSelect = { devId, path ->
                 wdDeviceId = devId
                 wdPath = path
+                dirty = true
             },
             onClear = {
                 wdDeviceId = ""
                 wdPath = ""
+                dirty = true
             },
         )
     }

@@ -47,4 +47,13 @@
     <string name="group_stage_searching">正在搜索…</string>
     <string name="group_stage_responding">正在回复…</string>
     <string name="group_aborted_on_restart">应用重启，回复已中断</string>
+    <string name="group_stop_one">停止此回复</string>
+    <string name="group_queue_promote">插队</string>
+    <string name="group_queue_edit_back">撤回编辑</string>
+    <string name="group_queue_cancel">撤回</string>
+    <string name="group_queue_tray_title">排队中（%1$d）</string>
+    <string name="group_target_all">将发送给全部 %1$d 位成员</string>
+    <string name="group_unsupported_attachment">暂不支持发送文件「%1$s」（群聊支持图片与 256KB 以内文本文件）</string>
+    <string name="group_image_placeholder">[图片]</string>
+    <string name="group_quote">引用</string>
 </resources>

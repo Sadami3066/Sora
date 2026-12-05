@@ -47,4 +47,13 @@
     <string name="group_stage_searching">Searching…</string>
     <string name="group_stage_responding">Replying…</string>
     <string name="group_aborted_on_restart">Interrupted by restart</string>
+    <string name="group_stop_one">Stop this reply</string>
+    <string name="group_queue_promote">Run next</string>
+    <string name="group_queue_edit_back">Edit</string>
+    <string name="group_queue_cancel">Cancel</string>
+    <string name="group_queue_tray_title">Queued (%1$d)</string>
+    <string name="group_target_all">Sending to all %1$d members</string>
+    <string name="group_unsupported_attachment">Unsupported file \"%1$s\" (groups support images and UTF-8 text files up to 256 KB)</string>
+    <string name="group_image_placeholder">[Image]</string>
+    <string name="group_quote">Quote</string>
 </resources>

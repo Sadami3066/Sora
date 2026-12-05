@@ -78,6 +78,7 @@ import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.rememberAvatarBitmap
 import io.github.sadami3066.sora.ui.common.shareChooser
 import io.github.sadami3066.sora.ui.groups.GroupChatScreen
+import io.github.sadami3066.sora.ui.groups.PendingGroupShare
 import io.github.sadami3066.sora.ui.navigation.AnimatedScreenHost
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppRouteContent
@@ -207,6 +208,14 @@ internal fun AppShell(
     val groups by remember(groupCoordinator) {
         groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
     }.collectAsStateWithLifecycle()
+    var groupsReady by remember(groupCoordinator) { mutableStateOf(groupCoordinator == null) }
+    var pendingGroupShare by remember { mutableStateOf<PendingGroupShare?>(null) }
+    LaunchedEffect(groupCoordinator) {
+        if (groupCoordinator != null) {
+            runCatching { groupCoordinator.listGroups() }
+            groupsReady = true
+        }
+    }
     LaunchedEffect(remoteBots) { chatViewModel.refreshWorkspaces() }
     val updateUi by graph.updateManager.ui.collectAsStateWithLifecycle()
     val appLanguage = remember(context) { LanguagePreferences(context).read() }
@@ -701,6 +710,12 @@ internal fun AppShell(
         }
     }
 
+    LaunchedEffect(groupsReady, groups, activeGroupId) {
+        if (groupsReady && activeGroupId != null && groups.none { it.id == activeGroupId }) {
+            selectBot(AgentRuntimeHost.HOME_ID)
+        }
+    }
+
     fun openBotFromGroup(botId: String, groupId: String) {
         drawerOpen = false
         chatViewModel.closeArchive()
@@ -791,8 +806,28 @@ internal fun AppShell(
                 onPluginImportConsumed()
             },
             onShareStaged = { payload ->
+                val targetGroupId = activeGroupIdFromTarget(optimisticChatTarget ?: uiPreferences.activeChatTarget)
                 val toSuper = uiPreferences.isSoraActive
                 val staged = withContext(Dispatchers.IO) { graph.shareStaging.stage(payload.streams) }
+                if (targetGroupId != null) {
+                    val uris = staged.files.mapNotNull { graph.shareStaging.shareUri(it.file) }
+                    if (uris.isNotEmpty() || payload.text.isNotBlank()) {
+                        pendingGroupShare = PendingGroupShare(
+                            groupId = targetGroupId,
+                            uris = uris,
+                            text = payload.text,
+                        )
+                    }
+                    staged.failures.forEach { failure ->
+                        Toast.makeText(context, graph.shareStaging.messageFor(failure), Toast.LENGTH_SHORT).show()
+                    }
+                    if (payload.streams.isEmpty() && payload.text.isBlank()) {
+                        Toast.makeText(context, R.string.share_error_no_content, Toast.LENGTH_SHORT).show()
+                    }
+                    navigator.reset(AppDestination.Chat)
+                    onShareConsumed()
+                    return@ShellIntakeActions
+                }
                 staged.files.forEach { stagedFile ->
                     graph.shareStaging.shareUri(stagedFile.file)?.let { uri ->
                         if (toSuper) {
@@ -1645,6 +1680,35 @@ internal fun AppShell(
                         val localDevName = graph.relayLive.currentAccount()?.deviceName?.takeIf { it.isNotBlank() }
                             ?: android.os.Build.MODEL.orEmpty()
                         val currentGroup = groups.firstOrNull { it.id == mountedGroupId }
+                        val openGroupFile: (String) -> Unit = { raw ->
+                            scope.launch {
+                                val roots = buildList {
+                                    val wd = currentGroup?.workingDir
+                                    if (wd != null && (wd.deviceId == selfDevId || wd.deviceId == "local")) {
+                                        val dir = File(wd.path)
+                                        if (dir.isDirectory) add(dir)
+                                    }
+                                    add(File(context.filesDir, "group-artifacts/$mountedGroupId"))
+                                    add(attachmentRoot)
+                                }.distinctBy { it.absolutePath }
+                                var matchedRoot: File? = null
+                                var resolved: io.github.sadami3066.sora.data.AttachmentRef? = null
+                                for (root in roots) {
+                                    val candidate = graph.attachmentStore.resolve(raw, root)
+                                    if (candidate != null) {
+                                        matchedRoot = root
+                                        resolved = candidate
+                                        break
+                                    }
+                                }
+                                if (resolved == null || matchedRoot == null) {
+                                    Toast.makeText(context, attachmentMissingMessage, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    overlays.previewRoot = matchedRoot
+                                    overlays.previewAttachment = resolved
+                                }
+                            }
+                        }
                         GroupChatScreen(
                             group = currentGroup,
                             coordinator = groupCoordinator,
@@ -1654,6 +1718,11 @@ internal fun AppShell(
                             relayState = relayState,
                             remoteTransport = graph.remoteTransport,
                             remoteArtifactClient = graph.remoteArtifactClient,
+                            attachmentStore = graph.attachmentStore,
+                            remoteDevices = remoteDevices,
+                            voiceLanguage = appLanguage,
+                            pendingShare = pendingGroupShare,
+                            onPendingShareConsumed = { pendingGroupShare = null },
                             onOpenMemberBot = ::openBotFromGroup,
                             onOpenWorkingDir = { devId, path ->
                                 navigator.push(
@@ -1664,7 +1733,7 @@ internal fun AppShell(
                                 )
                             },
                             onOpenSettings = { gid -> navigator.push(AppDestination.GroupSettings(gid)) },
-                            onOpenFile = openWorkspaceFile,
+                            onOpenFile = openGroupFile,
                             onOpenDrawer = { drawerOpen = true },
                         )
                     } else {
