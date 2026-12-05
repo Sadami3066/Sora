@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconFolder } from "@tabler/icons-react";
+import { createPortal } from "react-dom";
+import { IconArrowForwardUp, IconFolder } from "@tabler/icons-react";
 import type {
   ComposerAttachment,
   GroupAttachmentMetaDto,
@@ -13,6 +14,7 @@ import type {
   ProjectGroupDto,
 } from "../../api/types";
 import { useI18n } from "../../i18n";
+import { formatRelativeTimestamp } from "../../lib/formatRelativeTime";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { replyStreamKey, useGroupStore } from "../../stores/groupStore";
@@ -142,12 +144,15 @@ function GroupReplyBlock({
   reply,
   bot,
   dark,
+  locale,
+  otherMembers,
   onOpenBot,
   onRetry,
   onStopReply,
   onPromoteQueued,
   onCancelQueued,
   onQuote,
+  onForward,
   onAnswerQuestion,
   onCancelQuestion,
 }: {
@@ -155,12 +160,15 @@ function GroupReplyBlock({
   reply: GroupReplyDto;
   bot?: HostBotDto;
   dark: boolean;
+  locale: "zh-CN" | "en";
+  otherMembers: GroupMentionOption[];
   onOpenBot: () => void;
   onRetry: () => void;
   onStopReply: () => void;
   onPromoteQueued: () => void;
   onCancelQueued: () => void;
   onQuote: (text: string) => void;
+  onForward: (target: GroupMentionOption | "all_others", text: string) => void;
   onAnswerQuestion: (
     requestId: string,
     answers: Array<{ questionId: string; selected: string[]; custom?: string | null; skipped?: boolean }>,
@@ -168,12 +176,59 @@ function GroupReplyBlock({
   onCancelQuestion: (requestId: string) => Promise<void>;
 }) {
   const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const [forwardMenuOpen, setForwardMenuOpen] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const forwardMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!forwardMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (forwardMenuRef.current && !forwardMenuRef.current.contains(event.target as Node)) {
+        setForwardMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setForwardMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [forwardMenuOpen]);
+
   const key = replyStreamKey(groupId, reply.messageId, reply.botRef, reply.attempt ?? 1);
   const streamingText = useGroupStore((s) => s.streamingTextByKey[key]);
   const displayText =
     streamingText !== undefined && streamingText.length > reply.text.length
       ? streamingText
       : reply.text;
+  const handleCopy = () => {
+    const trimmed = displayText.trim();
+    if (!trimmed) return;
+    void navigator.clipboard?.writeText(trimmed).then(
+      () => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1200);
+      },
+      () => undefined,
+    );
+  };
   const localizedError =
     reply.error === "Interrupted by restart" ? t("group.abortedOnRestart") : reply.error;
   const hasBubbleContent = Boolean(
@@ -228,6 +283,7 @@ function GroupReplyBlock({
     reply.status === "offline" || reply.status === "error" || reply.status === "aborted";
   const displayName = bot?.name ?? reply.botName;
   const deviceLabel = bot?.deviceName || "";
+  const replyTime = formatRelativeTimestamp(reply.updatedAt, locale);
 
   return (
     <div className="flex items-start gap-2.5">
@@ -311,17 +367,109 @@ function GroupReplyBlock({
             </button>
           )}
 
-          {displayText.trim().length > 0 && (
-            <button
-              type="button"
-              onClick={() => onQuote(displayText.slice(0, 400))}
-              aria-label={t("group.quote")}
-              title={t("group.quote")}
-              className="ml-1 inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+          {replyTime && (
+            <span
+              className="text-[10.5px] tabular-nums"
               style={{ color: "var(--pi-ink-tertiary)" }}
             >
-              <BrandIcon name="action/quote" size={11} />
-            </button>
+              · {replyTime}
+            </span>
+          )}
+
+          {displayText.trim().length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopy}
+                aria-label={copied ? t("chat.copied") : t("chat.copy")}
+                title={copied ? t("chat.copied") : t("chat.copy")}
+                className="ml-0.5 inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{ color: copied ? "var(--pi-accent)" : "var(--pi-ink-tertiary)" }}
+              >
+                <BrandIcon name={copied ? "status/confirm" : "action/copy"} size={11} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuote(displayText.slice(0, 400))}
+                aria-label={t("group.quote")}
+                title={t("group.quote")}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{ color: "var(--pi-ink-tertiary)" }}
+              >
+                <BrandIcon name="action/quote" size={11} />
+              </button>
+              {otherMembers.length > 0 && (
+                <div className="relative inline-flex" ref={forwardMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setForwardMenuOpen((open) => !open)}
+                    aria-label={t("group.forward")}
+                    title={t("group.forward")}
+                    aria-expanded={forwardMenuOpen}
+                    className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[11px] transition-colors hover:bg-[var(--pi-hover)]"
+                    style={{ color: "var(--pi-ink-tertiary)" }}
+                  >
+                    <IconArrowForwardUp size={12.5} stroke={1.8} />
+                  </button>
+                  {forwardMenuOpen && (
+                    <div
+                      className="absolute top-full left-0 z-30 mt-1 w-48 rounded-[10px] p-1 shadow-lg"
+                      style={{
+                        background: "var(--pi-surface)",
+                        border: "0.5px solid var(--pi-hairline)",
+                      }}
+                    >
+                      <div
+                        className="px-2 py-1 text-[10.5px] font-medium"
+                        style={{ color: "var(--pi-ink-tertiary)" }}
+                      >
+                        {t("group.forwardTo")}
+                      </div>
+                      <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                        {otherMembers.map((opt) => (
+                          <button
+                            key={opt.botRef}
+                            type="button"
+                            onClick={() => {
+                              setForwardMenuOpen(false);
+                              onForward(opt, displayText);
+                            }}
+                            className="flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1 text-left text-[12px] transition-colors hover:bg-[var(--pi-hover)]"
+                            style={{ color: "var(--pi-ink)" }}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{opt.botName}</span>
+                            {opt.deviceName && (
+                              <span
+                                className="max-w-[72px] shrink-0 truncate text-[10.5px]"
+                                style={{ color: "var(--pi-ink-tertiary)" }}
+                              >
+                                {opt.deviceName}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                        {otherMembers.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForwardMenuOpen(false);
+                              onForward("all_others", displayText);
+                            }}
+                            className="mt-0.5 flex w-full items-center rounded-[7px] px-2 py-1 text-left text-[12px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                            style={{
+                              color: "var(--pi-accent)",
+                              borderTop: "0.5px solid var(--pi-hairline)",
+                            }}
+                          >
+                            {t("group.forwardAllOthers")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -459,6 +607,7 @@ export function GroupWorkspace({
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
   const dark = useSettingsStore((s) => s.dark);
+  const locale = useSettingsStore((s) => s.locale);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
@@ -497,6 +646,7 @@ export function GroupWorkspace({
   const [membersPopoverOpen, setMembersPopoverOpen] = useState(false);
   const [queueTrayOpen, setQueueTrayOpen] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [uploadingAttachment, setUploadingAttachment] = useState<{
     name: string;
     loaded: number;
@@ -605,6 +755,21 @@ export function GroupWorkspace({
       void loadMessages(client, group.id);
     }
   }, [client, group.id, loadMessages]);
+
+  useEffect(() => {
+    setLightboxImage(null);
+  }, [group.id]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setLightboxImage(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [lightboxImage]);
 
   useEffect(() => {
     if (!membersPopoverOpen) return;
@@ -879,7 +1044,9 @@ export function GroupWorkspace({
                 </span>
               )}
               <span className="text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                {t("group.memberCount", { count: group.memberBotRefs.length })}
+                {group.memberBotRefs.length === 1
+                  ? t("group.memberCountOne")
+                  : t("group.memberCount", { count: group.memberBotRefs.length })}
               </span>
             </button>
 
@@ -1037,28 +1204,28 @@ export function GroupWorkspace({
                         color: "var(--pi-ink)",
                       }}
                     >
-                      {msg.isBroadcast && (
-                        <span
-                          className="mr-1.5 inline-block rounded px-1.5 py-0.2 text-[10.5px] font-medium"
-                          style={{
-                            background: "var(--pi-accent-soft)",
-                            color: "var(--pi-accent)",
-                          }}
-                        >
-                          {t("group.broadcastTag")}
-                        </span>
-                      )}
                       {msg.text && renderUserText(msg)}
                       {msg.images.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                          {msg.images.map((img, i) => (
-                            <img
-                              key={i}
-                              src={`data:${img.mimeType};base64,${img.data}`}
-                              alt={img.name ?? "image"}
-                              className="max-h-36 rounded-[8px] object-cover"
-                            />
-                          ))}
+                          {msg.images.map((img, i) => {
+                            const src = `data:${img.mimeType};base64,${img.data}`;
+                            const alt = img.name ?? t("group.imagePreview");
+                            return (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => setLightboxImage({ src, alt })}
+                                aria-label={t("group.imagePreview")}
+                                className="cursor-zoom-in overflow-hidden rounded-[8px] transition-opacity hover:opacity-90"
+                              >
+                                <img
+                                  src={src}
+                                  alt={alt}
+                                  className="max-h-36 rounded-[8px] object-cover"
+                                />
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                       {msg.attachments && msg.attachments.length > 0 && (
@@ -1141,12 +1308,23 @@ export function GroupWorkspace({
                         </div>
                       )}
                     </div>
+                    {msg.createdAt > 0 && (
+                      <span
+                        className="px-1 text-[10.5px] tabular-nums"
+                        style={{ color: "var(--pi-ink-tertiary)" }}
+                      >
+                        {formatRelativeTimestamp(msg.createdAt, locale)}
+                      </span>
+                    )}
                   </div>
 
                   {msg.replies.length > 0 && (
                     <div className="space-y-2">
                       {msg.replies.map((reply) => {
                         const hostBot = botByRef.get(reply.botRef);
+                        const otherMembers = mentionOptions.filter(
+                          (m) => m.botRef !== reply.botRef,
+                        );
                         return (
                           <GroupReplyBlock
                             key={reply.botRef}
@@ -1154,6 +1332,8 @@ export function GroupWorkspace({
                             reply={reply}
                             bot={hostBot}
                             dark={dark}
+                            locale={locale}
+                            otherMembers={otherMembers}
                             onOpenBot={() => hostBot && onOpenBot(hostBot.id)}
                             onRetry={() => {
                               if (!client) return;
@@ -1202,6 +1382,27 @@ export function GroupWorkspace({
                             onQuote={(quoteSnippet) => {
                               setQuotedText(composerKey, quoteSnippet);
                               textareaRef.current?.focus();
+                            }}
+                            onForward={(target, forwardedText) => {
+                              const snippet = forwardedText.trim().slice(0, 600);
+                              const senderLabel = hostBot?.name ?? reply.botName;
+                              const prefixHeader = t("group.forwardPrefix", { name: senderLabel });
+                              setQuotedText(composerKey, `[${prefixHeader}]\n${snippet}`);
+                              const targets =
+                                target === "all_others"
+                                  ? mentionOptions.filter((m) => m.botRef !== reply.botRef)
+                                  : [target];
+                              const handles = targets.map((m) => `@${m.mentionHandle}`).join(" ");
+                              setBoundMentionRefs(targets.map((m) => m.botRef));
+                              setComposerText(composerKey, handles ? `${handles} ` : "");
+                              requestAnimationFrame(() => {
+                                const el = textareaRef.current;
+                                if (el) {
+                                  el.focus();
+                                  const end = el.value.length;
+                                  el.setSelectionRange(end, end);
+                                }
+                              });
                             }}
                             onAnswerQuestion={async (reqId, answers) => {
                               if (!client) return;
@@ -1463,7 +1664,9 @@ export function GroupWorkspace({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11.5px]">
                 {parsedDraftTargets.isBroadcast ? (
                   <span style={{ color: "var(--pi-ink-tertiary)" }}>
-                    {t("group.targetAll", { count: group.memberBotRefs.length })}
+                    {group.memberBotRefs.length === 1
+                      ? t("group.targetAllOne")
+                      : t("group.targetAll", { count: group.memberBotRefs.length })}
                   </span>
                 ) : (
                   parsedDraftTargets.targetBotRefs.map((ref) => {
@@ -1516,6 +1719,36 @@ export function GroupWorkspace({
           <span className="text-[14px] font-medium">{t("chat.attach")}</span>
         </div>
       )}
+
+      {lightboxImage &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("group.imagePreview")}
+            onClick={() => setLightboxImage(null)}
+            className="pi-dialog-overlay fixed inset-0 z-[1000] flex items-center justify-center p-6"
+            style={{ background: "rgba(0, 0, 0, 0.84)" }}
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              aria-label={t("activity.toolImageClose")}
+              className="fixed top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full text-white transition-opacity hover:opacity-85"
+              style={{ background: "rgba(0, 0, 0, 0.52)" }}
+            >
+              <BrandIcon name="navigation/close" size={18} />
+            </button>
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.alt}
+              onClick={(e) => e.stopPropagation()}
+              className="pi-dialog-content max-h-[88vh] max-w-[92vw] rounded-[10px] object-contain shadow-2xl"
+            />
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

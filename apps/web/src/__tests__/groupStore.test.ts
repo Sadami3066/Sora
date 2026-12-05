@@ -154,4 +154,85 @@ describe("groupStore M1 guarantees", () => {
     store.applyGroupPreviewUpdated("grp_1", "Coder: Done", 3000);
     expect(useGroupStore.getState().groups[0]?.lastMessagePreview).toBe("Coder: Done");
   });
+
+  it("orders replies by targetBotRefs order regardless of arrival sequence or bot name", () => {
+    const store = useGroupStore.getState();
+    store.reset();
+    store.applyGroupsChanged([makeGroup()]);
+    store.applyMessageAdded(
+      makeMessage({
+        id: "m_order",
+        targetBotRefs: ["local:local:z_bot", "local:local:a_bot"],
+        replies: [],
+      }),
+    );
+    store.applyReplyUpdated(
+      makeReply({
+        messageId: "m_order",
+        botRef: "local:local:a_bot",
+        botName: "Alpha",
+        status: "done",
+        text: "first to finish",
+        updatedAt: 1100,
+      }),
+    );
+    store.applyReplyUpdated(
+      makeReply({
+        messageId: "m_order",
+        botRef: "local:local:z_bot",
+        botName: "Zulu",
+        status: "running",
+        text: "still going",
+        updatedAt: 1200,
+      }),
+    );
+    const refs = useGroupStore.getState().messagesByGroup.grp_1?.[0]?.replies.map((r) => r.botRef);
+    expect(refs).toEqual(["local:local:z_bot", "local:local:a_bot"]);
+  });
+
+  it("tracks busy, pendingQuestion, and unread state per group and clears unread when viewed", () => {
+    const store = useGroupStore.getState();
+    store.reset();
+    store.applyGroupsChanged([makeGroup({ id: "grp_1" }), makeGroup({ id: "grp_2" })]);
+    store.setViewingGroupId("grp_1");
+
+    store.applyMessageAdded(
+      makeMessage({
+        id: "m_busy",
+        groupId: "grp_2",
+        replies: [
+          makeReply({
+            groupId: "grp_2",
+            messageId: "m_busy",
+            status: "running",
+            updatedAt: 2000,
+          }),
+        ],
+      }),
+    );
+    expect(useGroupStore.getState().busyByGroup.grp_2).toBe(true);
+    expect(useGroupStore.getState().questionByGroup.grp_2).toBe(false);
+    expect(useGroupStore.getState().unreadByGroup.grp_2).toBe(true);
+
+    store.applyReplyUpdated(
+      makeReply({
+        groupId: "grp_2",
+        messageId: "m_busy",
+        status: "done",
+        text: "Finished",
+        updatedAt: 2500,
+        pendingQuestion: {
+          requestId: "req_1",
+          sessionId: "sess_1",
+          questions: [],
+        },
+      }),
+    );
+    expect(useGroupStore.getState().busyByGroup.grp_2).toBe(false);
+    expect(useGroupStore.getState().questionByGroup.grp_2).toBe(true);
+    expect(useGroupStore.getState().unreadByGroup.grp_2).toBe(true);
+
+    store.setViewingGroupId("grp_2");
+    expect(useGroupStore.getState().unreadByGroup.grp_2).toBeUndefined();
+  });
 });

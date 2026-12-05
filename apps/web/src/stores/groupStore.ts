@@ -22,14 +22,19 @@ export function attachmentProgressKey(
 interface GroupState {
   groups: ProjectGroupDto[];
   selectedGroupId: string | null;
+  viewingGroupId: string | null;
   messagesByGroup: Record<string, GroupMessageDto[]>;
   hasMoreByGroup: Record<string, boolean>;
   nextBeforeByGroup: Record<string, number | null>;
   loadingByGroup: Record<string, boolean>;
   streamingTextByKey: Record<string, string>;
   attachmentProgress: Record<string, GroupAttachmentProgressEvent>;
+  busyByGroup: Record<string, boolean>;
+  questionByGroup: Record<string, boolean>;
+  unreadByGroup: Record<string, boolean>;
 
   setSelectedGroupId: (groupId: string | null) => void;
+  setViewingGroupId: (groupId: string | null) => void;
   refreshGroups: (client: HostClient, forceRemote?: boolean) => Promise<ProjectGroupDto[]>;
   createGroup: (client: HostClient, req: CreateGroupRequest) => Promise<ProjectGroupDto>;
   updateGroup: (
@@ -172,6 +177,23 @@ function patchGroupPreview(
   });
 }
 
+export function orderGroupReplies(
+  replies: GroupReplyDto[],
+  targetBotRefs: string[],
+): GroupReplyDto[] {
+  if (replies.length <= 1) return replies;
+  const indexByRef = new Map<string, number>();
+  targetBotRefs.forEach((ref, idx) => {
+    if (!indexByRef.has(ref)) indexByRef.set(ref, idx);
+  });
+  return [...replies].sort((a, b) => {
+    const ia = indexByRef.get(a.botRef) ?? Number.MAX_SAFE_INTEGER;
+    const ib = indexByRef.get(b.botRef) ?? Number.MAX_SAFE_INTEGER;
+    if (ia !== ib) return ia - ib;
+    return a.botRef.localeCompare(b.botRef);
+  });
+}
+
 function mergeMessages(
   existing: GroupMessageDto[],
   incoming: GroupMessageDto[],
@@ -181,7 +203,10 @@ function mergeMessages(
   for (const m of incoming) {
     const prev = byId.get(m.id);
     if (!prev) {
-      byId.set(m.id, m);
+      byId.set(m.id, {
+        ...m,
+        replies: orderGroupReplies(m.replies, m.targetBotRefs),
+      });
     } else {
       const byRef = new Map<string, GroupReplyDto>();
       for (const r of prev.replies) byRef.set(r.botRef, r);
@@ -194,7 +219,7 @@ function mergeMessages(
       byId.set(m.id, {
         ...m,
         seq: m.seq > 0 ? m.seq : prev.seq,
-        replies: Array.from(byRef.values()),
+        replies: orderGroupReplies(Array.from(byRef.values()), m.targetBotRefs),
       });
     }
   }
@@ -207,17 +232,59 @@ function mergeMessages(
   );
 }
 
+function computeGroupActivity(messages: GroupMessageDto[]): { busy: boolean; hasQuestion: boolean } {
+  let busy = false;
+  let hasQuestion = false;
+  for (const m of messages) {
+    for (const r of m.replies) {
+      if (r.pendingQuestion) hasQuestion = true;
+      if (r.status === "pending" || r.status === "queued" || r.status === "running") {
+        busy = true;
+      }
+    }
+  }
+  return { busy, hasQuestion };
+}
+
+function pruneGroupFlagMap(
+  source: Record<string, boolean>,
+  activeIds: Set<string>,
+): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  for (const [gid, val] of Object.entries(source)) {
+    if (activeIds.has(gid) && val) next[gid] = true;
+  }
+  return next;
+}
+
 export const useGroupStore = create<GroupState>((set, get) => ({
   groups: [],
   selectedGroupId: null,
+  viewingGroupId: null,
   messagesByGroup: {},
   hasMoreByGroup: {},
   nextBeforeByGroup: {},
   loadingByGroup: {},
   streamingTextByKey: {},
   attachmentProgress: {},
+  busyByGroup: {},
+  questionByGroup: {},
+  unreadByGroup: {},
 
   setSelectedGroupId: (groupId) => set({ selectedGroupId: groupId }),
+
+  setViewingGroupId: (groupId) =>
+    set((s) => {
+      if (s.viewingGroupId === groupId && (!groupId || !s.unreadByGroup[groupId])) {
+        return s;
+      }
+      const nextUnread = { ...s.unreadByGroup };
+      if (groupId) delete nextUnread[groupId];
+      return {
+        viewingGroupId: groupId,
+        unreadByGroup: nextUnread,
+      };
+    }),
 
   refreshGroups: async (client, forceRemote = false) => {
     const groups = await client.listGroups(forceRemote);
@@ -264,14 +331,24 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       for (const [k, v] of Object.entries(s.streamingTextByKey)) {
         if (!k.startsWith(prefix)) nextStream[k] = v;
       }
+      const nextBusy = { ...s.busyByGroup };
+      delete nextBusy[groupId];
+      const nextQuestion = { ...s.questionByGroup };
+      delete nextQuestion[groupId];
+      const nextUnread = { ...s.unreadByGroup };
+      delete nextUnread[groupId];
       return {
         groups: s.groups.filter((g) => g.id !== groupId),
         selectedGroupId: s.selectedGroupId === groupId ? null : s.selectedGroupId,
+        viewingGroupId: s.viewingGroupId === groupId ? null : s.viewingGroupId,
         messagesByGroup: nextMsgs,
         hasMoreByGroup: nextHasMore,
         nextBeforeByGroup: nextBefore,
         loadingByGroup: nextLoading,
         streamingTextByKey: nextStream,
+        busyByGroup: nextBusy,
+        questionByGroup: nextQuestion,
+        unreadByGroup: nextUnread,
       };
     });
   },
@@ -305,10 +382,14 @@ export const useGroupStore = create<GroupState>((set, get) => ({
           oldestPageSeq !== undefined &&
           oldestExistingSeq < oldestPageSeq &&
           s.hasMoreByGroup[groupId] !== undefined;
+        const merged = mergeMessages(existing, page.messages);
+        const activity = computeGroupActivity(merged);
+        const nextUnread = { ...s.unreadByGroup };
+        if (s.viewingGroupId === groupId) delete nextUnread[groupId];
         return {
           messagesByGroup: {
             ...s.messagesByGroup,
-            [groupId]: mergeMessages(existing, page.messages),
+            [groupId]: merged,
           },
           hasMoreByGroup: {
             ...s.hasMoreByGroup,
@@ -321,6 +402,9 @@ export const useGroupStore = create<GroupState>((set, get) => ({
               : (page.nextBefore ?? null),
           },
           loadingByGroup: { ...s.loadingByGroup, [groupId]: false },
+          busyByGroup: { ...s.busyByGroup, [groupId]: activity.busy },
+          questionByGroup: { ...s.questionByGroup, [groupId]: activity.hasQuestion },
+          unreadByGroup: nextUnread,
         };
       });
     } catch {
@@ -414,17 +498,29 @@ export const useGroupStore = create<GroupState>((set, get) => ({
         groups,
         selectedGroupId:
           s.selectedGroupId && !activeIds.has(s.selectedGroupId) ? null : s.selectedGroupId,
+        viewingGroupId:
+          s.viewingGroupId && !activeIds.has(s.viewingGroupId) ? null : s.viewingGroupId,
         messagesByGroup: nextMsgs,
         hasMoreByGroup: nextHasMore,
         nextBeforeByGroup: nextBefore,
+        busyByGroup: pruneGroupFlagMap(s.busyByGroup, activeIds),
+        questionByGroup: pruneGroupFlagMap(s.questionByGroup, activeIds),
+        unreadByGroup: pruneGroupFlagMap(s.unreadByGroup, activeIds),
       };
     }),
 
   applyGroupPreviewUpdated: (groupId, lastMessagePreview, lastMessageAt) =>
     set((s) => {
       if (!lastMessagePreview || !lastMessageAt || lastMessageAt <= 0) return s;
+      const existing = s.groups.find((g) => g.id === groupId);
+      const isNewer = !existing?.lastMessageAt || lastMessageAt > existing.lastMessageAt;
+      const nextUnread =
+        isNewer && s.viewingGroupId !== groupId
+          ? { ...s.unreadByGroup, [groupId]: true }
+          : s.unreadByGroup;
       return {
         groups: patchGroupPreview(s.groups, groupId, lastMessagePreview, lastMessageAt),
+        unreadByGroup: nextUnread,
       };
     }),
 
@@ -437,14 +533,23 @@ export const useGroupStore = create<GroupState>((set, get) => ({
           : (message.attachments?.length ?? 0) > 0
             ? "[文件]"
             : "");
+      const merged = mergeMessages(s.messagesByGroup[message.groupId] ?? [], [message]);
+      const activity = computeGroupActivity(merged);
+      const nextUnread =
+        s.viewingGroupId !== message.groupId
+          ? { ...s.unreadByGroup, [message.groupId]: true }
+          : s.unreadByGroup;
       return {
         groups: snippet
           ? patchGroupPreview(s.groups, message.groupId, snippet, message.createdAt)
           : s.groups,
         messagesByGroup: {
           ...s.messagesByGroup,
-          [message.groupId]: mergeMessages(s.messagesByGroup[message.groupId] ?? [], [message]),
+          [message.groupId]: merged,
         },
+        busyByGroup: { ...s.busyByGroup, [message.groupId]: activity.busy },
+        questionByGroup: { ...s.questionByGroup, [message.groupId]: activity.hasQuestion },
+        unreadByGroup: nextUnread,
       };
     }),
 
@@ -470,22 +575,44 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       const nextGroups = reply.text.trim()
         ? patchGroupPreview(s.groups, reply.groupId, `${reply.botName}: ${reply.text}`, reply.updatedAt)
         : s.groups;
+      const nextList = list.map((m) =>
+        m.id !== reply.messageId
+          ? m
+          : {
+              ...m,
+              replies: orderGroupReplies(
+                m.replies.some((r) => r.botRef === reply.botRef)
+                  ? m.replies.map((r) => (r.botRef === reply.botRef ? reply : r))
+                  : [...m.replies, reply],
+                m.targetBotRefs,
+              ),
+            },
+      );
+      const activity = targetMsg
+        ? computeGroupActivity(nextList)
+        : {
+            busy:
+              reply.status === "pending" ||
+              reply.status === "queued" ||
+              reply.status === "running",
+            hasQuestion: Boolean(reply.pendingQuestion),
+          };
+      const markUnread =
+        s.viewingGroupId !== reply.groupId &&
+        (Boolean(reply.pendingQuestion) ||
+          (reply.status === "done" && reply.text.trim().length > 0));
       return {
         groups: nextGroups,
         streamingTextByKey: nextStream,
         messagesByGroup: {
           ...s.messagesByGroup,
-          [reply.groupId]: list.map((m) =>
-            m.id !== reply.messageId
-              ? m
-              : {
-                  ...m,
-                  replies: m.replies.some((r) => r.botRef === reply.botRef)
-                    ? m.replies.map((r) => (r.botRef === reply.botRef ? reply : r))
-                    : [...m.replies, reply],
-                },
-          ),
+          [reply.groupId]: nextList,
         },
+        busyByGroup: { ...s.busyByGroup, [reply.groupId]: activity.busy },
+        questionByGroup: { ...s.questionByGroup, [reply.groupId]: activity.hasQuestion },
+        unreadByGroup: markUnread
+          ? { ...s.unreadByGroup, [reply.groupId]: true }
+          : s.unreadByGroup,
       };
     }),
 
@@ -529,11 +656,15 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     set({
       groups: [],
       selectedGroupId: null,
+      viewingGroupId: null,
       messagesByGroup: {},
       hasMoreByGroup: {},
       nextBeforeByGroup: {},
       loadingByGroup: {},
       streamingTextByKey: {},
       attachmentProgress: {},
+      busyByGroup: {},
+      questionByGroup: {},
+      unreadByGroup: {},
     }),
 }));

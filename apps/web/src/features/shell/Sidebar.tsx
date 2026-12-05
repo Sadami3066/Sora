@@ -127,6 +127,9 @@ export function Sidebar({
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const groups = useGroupStore((s) => s.groups);
   const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
+  const busyByGroup = useGroupStore((s) => s.busyByGroup);
+  const questionByGroup = useGroupStore((s) => s.questionByGroup);
+  const unreadByGroup = useGroupStore((s) => s.unreadByGroup);
 
   const isElectron = Boolean(desktopEnv?.isElectron);
   const isMac = desktopEnv?.platform === "darwin";
@@ -796,6 +799,9 @@ export function Sidebar({
                         const selected =
                           (activeView === "group" || activeView === "group-settings") &&
                           selectedGroupId === group.id;
+                        const gBusy = Boolean(busyByGroup[group.id]);
+                        const gHasQuestion = Boolean(questionByGroup[group.id]);
+                        const gUnread = !selected && Boolean(unreadByGroup[group.id]);
                         const gPreview = group.lastMessagePreview?.trim() || "";
                         const gTime = formatRelativeTimestamp(group.lastMessageAt, locale);
                         return (
@@ -825,20 +831,46 @@ export function Sidebar({
                                   >
                                     {group.name}
                                   </span>
-                                  {gTime && (
-                                    <span
-                                      className="pi-row-time-hide shrink-0 whitespace-nowrap text-[11px] leading-none tabular-nums"
-                                      style={{ color: "var(--pi-ink-tertiary)" }}
-                                    >
-                                      {gTime}
-                                    </span>
+                                  {(gHasQuestion || gBusy || gUnread || gTime) && (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {gHasQuestion ? (
+                                        <span
+                                          className="h-2 w-2 rounded-full"
+                                          style={{ background: "var(--pi-warning)" }}
+                                          title={t("notify.questionBody")}
+                                        />
+                                      ) : gBusy ? (
+                                        <IconLoader2
+                                          size={12.5}
+                                          stroke={2}
+                                          className="animate-spin"
+                                          style={{ color: "var(--pi-accent)" }}
+                                        />
+                                      ) : gUnread ? (
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full"
+                                          style={{ background: "var(--pi-accent)" }}
+                                        />
+                                      ) : null}
+                                      {gTime && (
+                                        <span
+                                          className="pi-row-time-hide whitespace-nowrap text-[11px] leading-none tabular-nums"
+                                          style={{ color: "var(--pi-ink-tertiary)" }}
+                                        >
+                                          {gTime}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                                 <div
                                   className="mt-0.5 truncate text-[12px] leading-[1.3]"
                                   style={{ color: "var(--pi-ink-tertiary)" }}
                                 >
-                                  {gPreview || t("group.memberCount", { count: group.memberBotRefs.length })}
+                                  {gPreview ||
+                                    (group.memberBotRefs.length === 1
+                                      ? t("group.memberCountOne")
+                                      : t("group.memberCount", { count: group.memberBotRefs.length }))}
                                 </div>
                               </div>
                             </button>

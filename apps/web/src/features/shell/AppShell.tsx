@@ -99,6 +99,7 @@ export function AppShell() {
   const groups = useGroupStore((s) => s.groups);
   const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
   const setSelectedGroupId = useGroupStore((s) => s.setSelectedGroupId);
+  const setViewingGroupId = useGroupStore((s) => s.setViewingGroupId);
 
   const activeRunsBySession = useStreamStore((s) => s.activeBySession);
 
@@ -190,6 +191,10 @@ export function AppShell() {
     },
     [activeView],
   );
+
+  useEffect(() => {
+    setViewingGroupId(activeView === "group" && selectedGroup ? selectedGroup.id : null);
+  }, [activeView, selectedGroup, setViewingGroupId]);
 
   useEffect(() => {
     if (activeView === "bot-settings" && !settingsBot) {
