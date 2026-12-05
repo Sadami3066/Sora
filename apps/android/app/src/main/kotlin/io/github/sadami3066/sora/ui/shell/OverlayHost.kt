@@ -155,6 +155,9 @@ data class ShellDrawerState(
     val userSubtitle: String = "",
     val groups: List<ProjectGroup> = emptyList(),
     val activeGroupId: String? = null,
+    val busyGroupIds: Set<String> = emptySet(),
+    val questionGroupIds: Set<String> = emptySet(),
+    val unreadGroupIds: Set<String> = emptySet(),
     val selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
 )
 
@@ -576,6 +579,9 @@ private fun ShellDrawerHost(
                 userSubtitle = state.userSubtitle,
                 groups = state.groups,
                 activeGroupId = state.activeGroupId,
+                busyGroupIds = state.busyGroupIds,
+                questionGroupIds = state.questionGroupIds,
+                unreadGroupIds = state.unreadGroupIds,
                 selfDeviceId = state.selfDeviceId,
                 onSelectGroup = actions.onSelectGroup,
                 onCreateGroup = actions.onCreateGroup,

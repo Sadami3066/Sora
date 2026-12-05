@@ -228,6 +228,9 @@ fun SoraDrawer(
     userSubtitle: String = "",
     groups: List<ProjectGroup> = emptyList(),
     activeGroupId: String? = null,
+    busyGroupIds: Set<String> = emptySet(),
+    questionGroupIds: Set<String> = emptySet(),
+    unreadGroupIds: Set<String> = emptySet(),
     selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
     onSelectGroup: (String) -> Unit = {},
     onCreateGroup: () -> Unit = {},
@@ -324,6 +327,9 @@ fun SoraDrawer(
                         memberWorkspaces = entry.group.memberBotRefs.mapNotNull { workspaceByRef[it] },
                         first = entry.first,
                         active = entry.group.id == activeGroupId,
+                        busy = entry.group.id in busyGroupIds,
+                        hasQuestion = entry.group.id in questionGroupIds,
+                        unread = entry.group.id in unreadGroupIds,
                         onClick = { onSelectGroup(entry.group.id) },
                         onSettings = { onGroupSettings(entry.group.id) },
                         modifier = Modifier.animateItem(),
@@ -563,6 +569,9 @@ private fun DrawerGroupRow(
     memberWorkspaces: List<RuntimeWorkspace>,
     first: Boolean,
     active: Boolean,
+    busy: Boolean = false,
+    hasQuestion: Boolean = false,
+    unread: Boolean = false,
     onClick: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -575,7 +584,11 @@ private fun DrawerGroupRow(
         formatCompactRelativeTimestamp(group.lastMessageAt ?: group.updatedAt, yesterdayLabel)
     }
     val subtitleText = group.lastMessagePreview?.takeIf { it.isNotBlank() }
-        ?: stringResource(R.string.group_member_count, group.memberBotRefs.size)
+        ?: if (group.memberBotRefs.size == 1) {
+            stringResource(R.string.group_member_count_one)
+        } else {
+            stringResource(R.string.group_member_count, group.memberBotRefs.size)
+        }
 
     Box(modifier = modifier.fillMaxWidth().padding(top = if (first) DdSpacing.Xs else 2.dp)) {
         DdPressable(
@@ -616,6 +629,27 @@ private fun DrawerGroupRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        when {
+                            hasQuestion -> Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.warning),
+                            )
+
+                            busy -> DdSpinner(
+                                color = colors.accent,
+                                size = 12.dp,
+                                strokeWidth = 1.5.dp,
+                            )
+
+                            unread && !active -> Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent),
+                            )
+                        }
                         if (timestampText != null) {
                             Text(
                                 text = timestampText,

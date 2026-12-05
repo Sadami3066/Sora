@@ -60,6 +60,8 @@ import io.github.sadami3066.sora.remote.RemoteSessionRegistry
 import io.github.sadami3066.sora.remote.RemoteSlashCommand
 import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
+import io.github.sadami3066.sora.runtime.GroupReplyStatus
+import io.github.sadami3066.sora.runtime.GroupRuntimeEvent
 import io.github.sadami3066.sora.runtime.JobStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.SuperRuntime
@@ -337,6 +339,87 @@ internal fun AppShell(
         }
         localBusy + remoteBusyWorkspaceIds
     }
+    var busyGroupReplyKeys by remember(groupCoordinator) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var questionGroupReplyKeys by remember(groupCoordinator) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var unreadGroupIds by remember(groupCoordinator) { mutableStateOf<Set<String>>(emptySet()) }
+    val viewingGroupId = (navigator.current as? AppDestination.GroupChat)?.groupId
+        ?: if (navigator.current == AppDestination.Chat) activeGroupId else null
+    val currentViewingGroupId by rememberUpdatedState(viewingGroupId)
+    LaunchedEffect(viewingGroupId) {
+        if (viewingGroupId != null && viewingGroupId in unreadGroupIds) {
+            unreadGroupIds = unreadGroupIds - viewingGroupId
+        }
+    }
+    LaunchedEffect(groupCoordinator) {
+        val coord = groupCoordinator ?: return@LaunchedEffect
+        coord.events.collect { event ->
+            when (event) {
+                is GroupRuntimeEvent.MessageAdded -> {
+                    val activeKeys = event.message.replies.mapNotNullTo(mutableSetOf()) { r ->
+                        if (!r.status.isTerminal) "${event.message.id}|${r.botRef}" else null
+                    }
+                    val qKeys = event.message.replies.mapNotNullTo(mutableSetOf()) { r ->
+                        if (r.pendingQuestion != null) "${event.message.id}|${r.botRef}" else null
+                    }
+                    if (activeKeys.isNotEmpty()) {
+                        busyGroupReplyKeys = busyGroupReplyKeys +
+                            (event.groupId to ((busyGroupReplyKeys[event.groupId] ?: emptySet()) + activeKeys))
+                    }
+                    if (qKeys.isNotEmpty()) {
+                        questionGroupReplyKeys = questionGroupReplyKeys +
+                            (event.groupId to ((questionGroupReplyKeys[event.groupId] ?: emptySet()) + qKeys))
+                    }
+                    if (currentViewingGroupId != event.groupId) {
+                        unreadGroupIds = unreadGroupIds + event.groupId
+                    }
+                }
+
+                is GroupRuntimeEvent.ReplyUpdated -> {
+                    val key = "${event.messageId}|${event.reply.botRef}"
+                    val prevBusy = busyGroupReplyKeys[event.groupId] ?: emptySet()
+                    val nextBusy = if (!event.reply.status.isTerminal) prevBusy + key else prevBusy - key
+                    busyGroupReplyKeys = if (nextBusy.isEmpty()) {
+                        busyGroupReplyKeys - event.groupId
+                    } else {
+                        busyGroupReplyKeys + (event.groupId to nextBusy)
+                    }
+                    val prevQ = questionGroupReplyKeys[event.groupId] ?: emptySet()
+                    val nextQ = if (event.reply.pendingQuestion != null) prevQ + key else prevQ - key
+                    questionGroupReplyKeys = if (nextQ.isEmpty()) {
+                        questionGroupReplyKeys - event.groupId
+                    } else {
+                        questionGroupReplyKeys + (event.groupId to nextQ)
+                    }
+                    if (currentViewingGroupId != event.groupId &&
+                        (event.reply.pendingQuestion != null ||
+                            (event.reply.status == GroupReplyStatus.DONE && event.reply.text.isNotBlank()))
+                    ) {
+                        unreadGroupIds = unreadGroupIds + event.groupId
+                    }
+                }
+
+                is GroupRuntimeEvent.GroupPreviewUpdated -> {
+                    if (currentViewingGroupId != event.groupId &&
+                        !event.lastMessagePreview.isNullOrBlank() &&
+                        (event.lastMessageAt ?: 0L) > 0L
+                    ) {
+                        unreadGroupIds = unreadGroupIds + event.groupId
+                    }
+                }
+
+                is GroupRuntimeEvent.GroupsChanged -> {
+                    val activeIds = event.groups.mapTo(mutableSetOf()) { it.id }
+                    busyGroupReplyKeys = busyGroupReplyKeys.filterKeys { it in activeIds }
+                    questionGroupReplyKeys = questionGroupReplyKeys.filterKeys { it in activeIds }
+                    unreadGroupIds = unreadGroupIds.filterTo(mutableSetOf()) { it in activeIds }
+                }
+
+                else -> Unit
+            }
+        }
+    }
+    val busyGroupIds = remember(busyGroupReplyKeys) { busyGroupReplyKeys.keys }
+    val questionGroupIds = remember(questionGroupReplyKeys) { questionGroupReplyKeys.keys }
     var modelsOpen by remember { mutableStateOf(false) }
     var remoteControlJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var remoteControlSeq by remember { mutableStateOf(0L) }
@@ -1832,6 +1915,9 @@ internal fun AppShell(
                 userSubtitle = if (state.providerId in configuredProviders) state.modelLabel else "",
                 groups = groups,
                 activeGroupId = drawerActiveGroupId,
+                busyGroupIds = busyGroupIds,
+                questionGroupIds = questionGroupIds,
+                unreadGroupIds = unreadGroupIds,
                 selfDeviceId = selfDeviceIdDrawer,
             )
             val drawerActions = ShellDrawerActions(

@@ -134,12 +134,14 @@ import io.github.sadami3066.sora.ui.common.chat.ChatMarkdown
 import io.github.sadami3066.sora.ui.common.chat.ChatScrollFollowEffect
 import io.github.sadami3066.sora.ui.common.chat.PresentCard
 import io.github.sadami3066.sora.ui.common.chat.QuotedMessage
+import io.github.sadami3066.sora.ui.common.chat.copyToClipboard
 import io.github.sadami3066.sora.ui.common.chat.parsePresentedItems
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
 import io.github.sadami3066.sora.ui.common.chat.rememberChatScrollController
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImportFailure
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImporter
 import io.github.sadami3066.sora.ui.common.chat.state.MAX_ATTACHMENTS
+import io.github.sadami3066.sora.ui.formatCompactRelativeTimestamp
 import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
 import io.github.sadami3066.sora.ui.superagent.rememberSuperWindowInsets
 import io.github.sadami3066.sora.ui.superagent.shareResolvedAttachment
@@ -147,6 +149,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -302,11 +305,14 @@ internal fun GroupChatScreen(
                                 accepted = false
                                 msg
                             } else {
-                                val updatedReplies = msg.replies.map { r ->
-                                    if (r.botRef == event.reply.botRef) event.reply else r
-                                }.let { list ->
-                                    if (list.any { it.botRef == event.reply.botRef }) list else list + event.reply
-                                }
+                                val updatedReplies = orderGroupReplies(
+                                    msg.replies.map { r ->
+                                        if (r.botRef == event.reply.botRef) event.reply else r
+                                    }.let { list ->
+                                        if (list.any { it.botRef == event.reply.botRef }) list else list + event.reply
+                                    },
+                                    msg.targetBotRefs,
+                                )
                                 msg.copy(replies = updatedReplies)
                             }
                         }
@@ -359,6 +365,7 @@ internal fun GroupChatScreen(
     var queueTrayOpen by remember(group.id) { mutableStateOf(false) }
     var sending by remember(group.id) { mutableStateOf(false) }
     var membersSheetOpen by remember(group.id) { mutableStateOf(false) }
+    var forwardTarget by remember(group.id) { mutableStateOf<Pair<GroupReply, String>?>(null) }
     var overlayHeightPx by remember(group.id) { mutableIntStateOf(0) }
     var initialScrolled by remember(group.id) { mutableStateOf(false) }
 
@@ -620,7 +627,11 @@ internal fun GroupChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = stringResource(R.string.group_member_count, group.memberBotRefs.size),
+                            text = if (group.memberBotRefs.size == 1) {
+                                stringResource(R.string.group_member_count_one)
+                            } else {
+                                stringResource(R.string.group_member_count, group.memberBotRefs.size)
+                            },
                             style = DdType.micro,
                             color = colors.inkTertiary,
                             maxLines = 1,
@@ -890,6 +901,44 @@ internal fun GroupChatScreen(
                                 },
                                 onQuote = { snippet ->
                                     quotedMessage = QuotedMessage(msg.id.hashCode().toLong(), snippet)
+                                },
+                                availableMentionRefs = mentionOptionByRef.keys,
+                                onForwardReply = { sourceReply, forwardedText ->
+                                    keyboard?.hide()
+                                    forwardTarget = sourceReply to forwardedText
+                                },
+                                onPreviewImage = { img, index ->
+                                    scope.launch {
+                                        runCatching {
+                                            val (ref, file) = withContext(Dispatchers.IO) {
+                                                val bytes = Base64.decode(img.data, Base64.DEFAULT)
+                                                val ext = when {
+                                                    img.mimeType.contains("png", ignoreCase = true) -> "png"
+                                                    img.mimeType.contains("webp", ignoreCase = true) -> "webp"
+                                                    img.mimeType.contains("gif", ignoreCase = true) -> "gif"
+                                                    else -> "jpg"
+                                                }
+                                                val previewDir = File(groupAttachmentRoot, "preview").apply { mkdirs() }
+                                                val safeName = img.name?.takeIf { it.isNotBlank() } ?: "image_${index + 1}.$ext"
+                                                val fileName = "img_${msg.id}_${index}.$ext"
+                                                val outFile = File(previewDir, fileName)
+                                                if (!outFile.exists() || outFile.length() != bytes.size.toLong()) {
+                                                    outFile.writeBytes(bytes)
+                                                }
+                                                AttachmentRef(
+                                                    id = "img_${msg.id}_$index",
+                                                    name = safeName,
+                                                    mime = img.mimeType,
+                                                    size = bytes.size.toLong(),
+                                                    path = "preview/$fileName",
+                                                    kind = AttachmentKind.IMAGE,
+                                                ) to outFile
+                                            }
+                                            previewAttachment = ref to file
+                                        }.onFailure { err ->
+                                            actionError = err.message ?: context.getString(R.string.group_attachment_failed)
+                                        }
+                                    }
                                 },
                                 onAnswerQuestion = { botRef, requestId, answers ->
                                     scope.launch {
@@ -1187,7 +1236,11 @@ internal fun GroupChatScreen(
                             ) {
                                 if (parsedTargetRefs.isEmpty()) {
                                     Text(
-                                        text = stringResource(R.string.group_target_all, group.memberBotRefs.size),
+                                        text = if (group.memberBotRefs.size == 1) {
+                                            stringResource(R.string.group_target_all_one)
+                                        } else {
+                                            stringResource(R.string.group_target_all, group.memberBotRefs.size)
+                                        },
                                         style = DdType.micro,
                                         color = colors.inkTertiary,
                                         maxLines = 1,
@@ -1353,6 +1406,112 @@ internal fun GroupChatScreen(
             }
         }
     }
+
+    forwardTarget?.let { (sourceReply, forwardedText) ->
+        val otherMembers = remember(mentionOptions, sourceReply.botRef) {
+            mentionOptions.filter { it.ref != sourceReply.botRef }
+        }
+        val sourceBotName = workspaceByRef[sourceReply.botRef]?.name ?: sourceReply.botName
+        val applyForward: (List<GroupMentionOption>) -> Unit = { targets ->
+            val prefix = context.getString(R.string.group_forward_prefix, sourceBotName)
+            val snippet = forwardedText.trim().take(600)
+            quotedMessage = QuotedMessage(
+                sourceReply.messageId.hashCode().toLong(),
+                "[$prefix]\n$snippet",
+            )
+            val handles = targets.joinToString(" ") { "@${it.insertName}" }
+            inputText = if (handles.isNotBlank()) "$handles " else ""
+            cursorPos = inputText.length
+            forwardTarget = null
+        }
+        DdSheet(onDismiss = { forwardTarget = null }) {
+            DdSheetHeader(
+                title = stringResource(R.string.group_forward_to),
+                onClose = { forwardTarget = null },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = DdSpacing.Lg, vertical = DdSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (otherMembers.size >= 2) {
+                    DdPressable(
+                        onClick = { applyForward(otherMembers) },
+                        shape = DdShapes.Medium,
+                        background = colors.accentSoft,
+                        contentDescription = stringResource(R.string.group_forward_all_others),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            DdIcon(
+                                icon = DdIcons.Share,
+                                tint = colors.accent,
+                                size = 18.dp,
+                            )
+                            Text(
+                                text = stringResource(R.string.group_forward_all_others),
+                                style = DdType.label.copy(fontWeight = FontWeight.Medium),
+                                color = colors.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                otherMembers.forEach { opt ->
+                    val ws = opt.workspace
+                    val devLabel = resolveGroupDeviceLabel(
+                        bot = ws,
+                        fallbackDeviceId = ws.remote?.deviceId ?: selfDeviceId,
+                        localDeviceName = localDeviceName,
+                        remoteDeviceNames = remoteDeviceNames,
+                    )
+                    DdPressable(
+                        onClick = { applyForward(listOf(opt)) },
+                        shape = DdShapes.Medium,
+                        background = colors.wash.copy(alpha = 0.65f),
+                        contentDescription = opt.label,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            BotAvatar(workspace = ws, size = 34.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = ws.name,
+                                    style = DdType.label.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (devLabel.isNotBlank()) {
+                                    Text(
+                                        text = devLabel,
+                                        style = DdType.micro,
+                                        color = colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(DdSpacing.Lg))
+        }
+    }
 }
 
 @Composable
@@ -1377,10 +1536,17 @@ private fun GroupFeedMessageItem(
     onPromoteQueued: (botRef: String) -> Unit,
     onCancelQueued: (botRef: String) -> Unit,
     onQuote: (String) -> Unit,
+    availableMentionRefs: Set<String>,
+    onForwardReply: (GroupReply, String) -> Unit,
+    onPreviewImage: (GroupMessageImage, Int) -> Unit,
     onAnswerQuestion: (botRef: String, requestId: String, answers: List<QuestionAnswer>) -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
     val colors = soraColors()
+    val yesterdayLabel = stringResource(R.string.relative_yesterday)
+    val userTimeText = remember(message.createdAt, yesterdayLabel) {
+        formatCompactRelativeTimestamp(message.createdAt, yesterdayLabel)
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1393,60 +1559,58 @@ private fun GroupFeedMessageItem(
                 bottomStart = 18.dp,
             )
             Column(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(userBubbleShape)
-                    .background(colors.userBubble)
-                    .border(0.75.dp, colors.userBubbleBorder, userBubbleShape)
-                    .padding(horizontal = 13.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                if (message.isBroadcast) {
-                    Text(
-                        text = stringResource(R.string.group_broadcast_tag),
-                        style = DdType.micro,
-                        color = colors.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                } else if (message.targetBotRefs.isNotEmpty()) {
-                    val names = message.targetBotRefs.joinToString(" ") { ref ->
-                        "@${workspaceByRef[ref]?.name ?: ref.substringAfterLast(':', ref)}"
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .clip(userBubbleShape)
+                        .background(colors.userBubble)
+                        .border(0.75.dp, colors.userBubbleBorder, userBubbleShape)
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!message.isBroadcast && message.targetBotRefs.isNotEmpty()) {
+                        val names = message.targetBotRefs.joinToString(" ") { ref ->
+                            "@${workspaceByRef[ref]?.name ?: ref.substringAfterLast(':', ref)}"
+                        }
+                        Text(
+                            text = names,
+                            style = DdType.micro,
+                            color = colors.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
                     }
-                    Text(
-                        text = names,
-                        style = DdType.micro,
-                        color = colors.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                if (message.images.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        message.images.forEach { img ->
-                            val bmp by produceState<ImageBitmap?>(initialValue = null, img.data) {
-                                value = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val bytes = Base64.decode(img.data, Base64.DEFAULT)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                    }.getOrNull()
+                    if (message.images.isNotEmpty()) {
+                        val imagePreviewDesc = stringResource(R.string.group_image_preview)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            message.images.forEachIndexed { index, img ->
+                                val bmp by produceState<ImageBitmap?>(initialValue = null, img.data) {
+                                    value = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val bytes = Base64.decode(img.data, Base64.DEFAULT)
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                        }.getOrNull()
+                                    }
                                 }
-                            }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp!!,
-                                    contentDescription = img.name,
-                                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
-                                    contentScale = ContentScale.Crop,
-                                )
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp!!,
+                                        contentDescription = img.name ?: imagePreviewDesc,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onPreviewImage(img, index) },
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                }
                             }
                         }
                     }
-                }
                 if (message.attachments.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -1540,11 +1704,20 @@ private fun GroupFeedMessageItem(
                         }
                     }
                 }
-                if (message.text.isNotBlank()) {
+                    if (message.text.isNotBlank()) {
+                        Text(
+                            text = message.text,
+                            style = DdType.body,
+                            color = colors.ink,
+                        )
+                    }
+                }
+                if (userTimeText != null) {
                     Text(
-                        text = message.text,
-                        style = DdType.body,
-                        color = colors.ink,
+                        text = userTimeText,
+                        style = DdType.micro.copy(fontSize = 11.sp),
+                        color = colors.inkTertiary,
+                        modifier = Modifier.padding(end = 2.dp),
                     )
                 }
             }
@@ -1563,12 +1736,14 @@ private fun GroupFeedMessageItem(
                 remoteTransport = remoteTransport,
                 remoteArtifactClient = remoteArtifactClient,
                 attachmentRoot = attachmentRoot,
+                canForward = availableMentionRefs.any { it != reply.botRef },
                 onOpenBot = { onOpenBot(reply.botRef) },
                 onRetry = { onRetry(reply.botRef) },
                 onStopReply = { onStopReply(reply.botRef) },
                 onPromoteQueued = { onPromoteQueued(reply.botRef) },
                 onCancelQueued = { onCancelQueued(reply.botRef) },
                 onQuote = onQuote,
+                onForward = { forwardedText -> onForwardReply(reply, forwardedText) },
                 onAnswerQuestion = { requestId, answers -> onAnswerQuestion(reply.botRef, requestId, answers) },
                 onOpenFile = onOpenFile,
             )
@@ -1614,20 +1789,34 @@ private fun GroupReplyCard(
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
     attachmentRoot: File,
+    canForward: Boolean,
     onOpenBot: () -> Unit,
     onRetry: () -> Unit,
     onStopReply: () -> Unit,
     onPromoteQueued: () -> Unit,
     onCancelQueued: () -> Unit,
     onQuote: (String) -> Unit,
+    onForward: (String) -> Unit,
     onAnswerQuestion: (requestId: String, answers: List<QuestionAnswer>) -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
     val colors = soraColors()
+    val context = LocalContext.current
+    val yesterdayLabel = stringResource(R.string.relative_yesterday)
+    val replyTimeText = remember(reply.updatedAt, yesterdayLabel) {
+        formatCompactRelativeTimestamp(reply.updatedAt, yesterdayLabel)
+    }
     val displayText = if (streamText != null && streamText.length > reply.text.length) {
         streamText
     } else {
         reply.text
+    }
+    var copied by remember(reply.messageId, reply.botRef, displayText) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
     }
     val localizedError = if (reply.error == "Interrupted by restart") {
         stringResource(R.string.group_aborted_on_restart)
@@ -1757,6 +1946,15 @@ private fun GroupReplyCard(
                         },
                     )
                 }
+                if (replyTimeText != null) {
+                    Text(
+                        text = replyTimeText,
+                        style = DdType.micro.copy(fontSize = 11.sp),
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 if (canRetry) {
                     DdTextAction(
                         text = stringResource(R.string.group_retry),
@@ -1780,6 +1978,18 @@ private fun GroupReplyCard(
                 }
                 if (displayText.isNotBlank()) {
                     DdIconButton(
+                        icon = if (copied) DdIcons.Check else DdIcons.Copy,
+                        onClick = {
+                            if (copyToClipboard(context, displayText.trim())) {
+                                copied = true
+                            }
+                        },
+                        contentDescription = stringResource(R.string.chat_message_copy),
+                        size = 24.dp,
+                        iconSize = 13.dp,
+                        tint = if (copied) colors.accent else colors.inkTertiary,
+                    )
+                    DdIconButton(
                         icon = DdIcons.Quote,
                         onClick = { onQuote(displayText.take(400)) },
                         contentDescription = stringResource(R.string.group_quote),
@@ -1787,6 +1997,16 @@ private fun GroupReplyCard(
                         iconSize = 13.dp,
                         tint = colors.inkTertiary,
                     )
+                    if (canForward) {
+                        DdIconButton(
+                            icon = DdIcons.Share,
+                            onClick = { onForward(displayText) },
+                            contentDescription = stringResource(R.string.group_forward),
+                            size = 24.dp,
+                            iconSize = 13.dp,
+                            tint = colors.inkTertiary,
+                        )
+                    }
                 }
             }
 
@@ -1898,6 +2118,21 @@ private fun GroupReplyCard(
     }
 }
 
+private fun orderGroupReplies(
+    replies: List<GroupReply>,
+    targetBotRefs: List<String>,
+): List<GroupReply> {
+    if (replies.size <= 1) return replies
+    val indexByRef = HashMap<String, Int>(targetBotRefs.size)
+    targetBotRefs.forEachIndexed { idx, ref -> indexByRef.putIfAbsent(ref, idx) }
+    return replies.sortedWith(
+        compareBy<GroupReply>(
+            { indexByRef[it.botRef] ?: Int.MAX_VALUE },
+            { it.botRef },
+        ),
+    )
+}
+
 private fun mergeGroupMessages(
     existing: List<GroupMessage>,
     incoming: List<GroupMessage>,
@@ -1908,7 +2143,7 @@ private fun mergeGroupMessages(
     for (inc in incoming) {
         val prev = byId[inc.id]
         if (prev == null) {
-            byId[inc.id] = inc
+            byId[inc.id] = inc.copy(replies = orderGroupReplies(inc.replies, inc.targetBotRefs))
         } else {
             val byRef = LinkedHashMap<String, GroupReply>(prev.replies.size + inc.replies.size)
             prev.replies.forEach { byRef[it.botRef] = it }
@@ -1930,7 +2165,7 @@ private fun mergeGroupMessages(
             byId[inc.id] = inc.copy(
                 seq = if (inc.seq > 0L) inc.seq else prev.seq,
                 attachments = mergedAtts,
-                replies = byRef.values.toList(),
+                replies = orderGroupReplies(byRef.values.toList(), inc.targetBotRefs),
             )
         }
     }
