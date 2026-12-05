@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlertCircle,
-  IconArrowLeft,
-  IconHistory,
   IconLayoutSidebarRight,
   IconLoader2,
-  IconRefresh,
 } from "@tabler/icons-react";
 import {
   formatClockTime,
@@ -552,7 +549,7 @@ export function ChatWorkspace({
                   if (client) void loadBotArchives(client, activeBot.id);
                 }}
               >
-                <IconHistory size={15.5} stroke={1.65} />
+                <BrandIcon name="action/archive" size={15.5} />
               </IconButton>
             }
           >
@@ -628,7 +625,7 @@ export function ChatWorkspace({
             disabled={remoteOffline || !client}
             onClick={() => setConfirmReset(true)}
           >
-            <IconRefresh size={15} stroke={1.7} />
+            <BrandIcon name="action/retry" size={15} />
           </IconButton>
 
           {activeSessionId && (
@@ -711,7 +708,7 @@ export function ChatWorkspace({
               message={t("bot.archiveReadOnlyBanner")}
               action={
                 <Button variant="secondary" size="sm" onClick={closeArchive}>
-                  <IconArrowLeft size={13} stroke={1.8} />
+                  <BrandIcon name="navigation/back" size={13} />
                   <span>{t("bot.archiveBackToLive")}</span>
                 </Button>
               }
@@ -725,12 +722,6 @@ export function ChatWorkspace({
             dark={dark}
             canRetry={false}
             canRewind={false}
-            assistantAvatar={{
-              name: activeBot.name,
-              avatar: activeBot.avatar,
-              isHome: activeBot.isHome,
-              isRemote: activeBot.isRemote,
-            }}
             onQuote={handleQuote}
             onRetry={() => {}}
             onAnswerQuestion={handleAnswerQuestion}
@@ -792,12 +783,6 @@ export function ChatWorkspace({
             compactProcess={hostSettings?.processDetail === "compact"}
             dark={dark}
             canRetry={!remoteOffline}
-            assistantAvatar={{
-              name: activeBot.name,
-              avatar: activeBot.avatar,
-              isHome: activeBot.isHome,
-              isRemote: activeBot.isRemote,
-            }}
             canRewind={
               Boolean(activeSessionId) &&
               (!activeBot.isRemote ||

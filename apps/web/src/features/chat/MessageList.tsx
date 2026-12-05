@@ -16,7 +16,7 @@ import { MessageAnchorRail } from "./MessageAnchorRail";
 import { useChatScroll } from "./scrollPolicy";
 import { SelectionReplyBar } from "./SelectionReplyBar";
 import { StreamingTurnView } from "./StreamingTurnView";
-import { type AssistantAvatarMeta, TurnItem } from "./TurnItem";
+import { TurnItem } from "./TurnItem";
 
 export function MessageList({
   sessionId,
@@ -28,7 +28,6 @@ export function MessageList({
   dark,
   canRetry = true,
   canRewind = false,
-  assistantAvatar,
   hasMoreEarlier = false,
   earlierCount = 0,
   loadingEarlier = false,
@@ -56,7 +55,6 @@ export function MessageList({
   dark: boolean;
   canRetry?: boolean;
   canRewind?: boolean;
-  assistantAvatar?: AssistantAvatarMeta;
   hasMoreEarlier?: boolean;
   earlierCount?: number;
   loadingEarlier?: boolean;
@@ -251,7 +249,6 @@ export function MessageList({
                       dark={dark}
                       canRetry={canRetry}
                       canRewind={canRewind && !isStreaming}
-                      assistantAvatar={assistantAvatar}
                       onQuote={onQuote}
                       onRetry={onRetry}
                       onRewindTurn={onRewindTurn}
@@ -273,7 +270,6 @@ export function MessageList({
                     dark={dark}
                     canRetry={canRetry}
                     canRewind={canRewind && !isStreaming}
-                    assistantAvatar={assistantAvatar}
                     onQuote={onQuote}
                     onRetry={onRetry}
                     onRewindTurn={onRewindTurn}
@@ -288,7 +284,6 @@ export function MessageList({
             compactProcess={compactProcess}
             dark={dark}
             canRetry={canRetry}
-            assistantAvatar={assistantAvatar}
             onRetry={onRetry}
             onLayoutTick={scheduleStickToBottom}
           />

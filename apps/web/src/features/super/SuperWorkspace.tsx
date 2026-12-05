@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconExternalLink, IconLayoutSidebarRight, IconLoader2, IconPlayerStop } from "@tabler/icons-react";
+import { IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
 import { formatDispatchStatus } from "../../api/formatters";
 import {
   computeContextPercent,
@@ -634,7 +634,6 @@ export function SuperWorkspace({
             compactProcess={compactProcess}
             dark={dark}
             canRetry={false}
-            assistantAvatar={{ name: "Sora", isSora: true }}
             onQuote={handleQuote}
             onRetry={handleRetry}
             onAnswerQuestion={handleAnswerQuestion}
@@ -713,7 +712,7 @@ export function SuperWorkspace({
                             size="sm"
                             onClick={() => onOpenBot(targetBotId)}
                           >
-                            <IconExternalLink size={13} stroke={1.75} />
+                            <BrandIcon name="navigation/external_link" size={13} />
                             <span>{t("super.openBot")}</span>
                           </Button>
                         )}
@@ -723,7 +722,7 @@ export function SuperWorkspace({
                             size="sm"
                             onClick={() => void stopDispatchedBot(client, d.botRef)}
                           >
-                            <IconPlayerStop size={13} stroke={1.75} />
+                            <BrandIcon name="action/stop" size={13} />
                             <span>{t("chat.stop")}</span>
                           </Button>
                         )}

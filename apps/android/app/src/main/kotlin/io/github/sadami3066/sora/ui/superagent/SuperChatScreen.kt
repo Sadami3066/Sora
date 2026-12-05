@@ -459,8 +459,6 @@ internal fun SuperChatScreen(
                                         onSharePresentFile = ::shareFileRef,
                                         onOpenMiniapp = onOpenMiniapp,
                                         presentedCards = ui.presentedCards,
-                                        assistantName = "Sora",
-                                        assistantIsSora = true,
                                     )
                                 }
                             }

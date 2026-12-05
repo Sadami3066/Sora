@@ -68,8 +68,6 @@ import io.github.sadami3066.sora.runtime.MessageSummaryKind
 import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.TurnNotice
-import io.github.sadami3066.sora.ui.common.BotAvatar
-import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.chat.AttachmentCards
 import io.github.sadami3066.sora.ui.common.chat.PluginCustomMessageSlot
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
@@ -157,10 +155,6 @@ internal fun ChatTurn(
     onFork: ((Long) -> Unit)? = null,
     onResumeInterruptedRun: (() -> Unit)? = null,
     onDismissInterruptedRun: (() -> Unit)? = null,
-    assistantName: String? = null,
-    assistantAvatar: String? = null,
-    assistantIsHome: Boolean = false,
-    assistantIsSora: Boolean = false,
 ) {
     val notice = message.notice
     if (notice != null) {
@@ -239,10 +233,6 @@ internal fun ChatTurn(
             retryAttempt = retryAttempt,
             remotePresentContext = remotePresentContext,
             onFork = onFork,
-            assistantName = assistantName,
-            assistantAvatar = assistantAvatar,
-            assistantIsHome = assistantIsHome,
-            assistantIsSora = assistantIsSora,
         )
     }
 }
@@ -951,10 +941,6 @@ private fun AssistantTurn(
     retryAttempt: Int?,
     remotePresentContext: RemotePresentContext?,
     onFork: ((Long) -> Unit)? = null,
-    assistantName: String? = null,
-    assistantAvatar: String? = null,
-    assistantIsHome: Boolean = false,
-    assistantIsSora: Boolean = false,
 ) {
     val colors = soraColors()
     val startedStreaming = remember(message.id) { message.streaming }
@@ -969,31 +955,6 @@ private fun AssistantTurn(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
     ) {
-        if (!assistantName.isNullOrBlank()) {
-            Row(
-                modifier = Modifier.padding(bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (assistantIsSora) {
-                    PiBrandMark(size = 20.dp)
-                } else {
-                    BotAvatar(
-                        name = assistantName,
-                        avatar = assistantAvatar,
-                        isHome = assistantIsHome,
-                        size = 20.dp,
-                    )
-                }
-                Text(
-                    text = assistantName,
-                    style = DdType.label.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
         if (blocks.isEmpty()) {
             if (answer.isNotEmpty()) {
                 AnswerText(message = message, text = answer, onQuote = onQuote, onOpenFile = onOpenFile)

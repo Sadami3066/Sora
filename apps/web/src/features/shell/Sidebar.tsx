@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconLayoutGrid,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconLoader2,
-  IconPlugConnected,
-  IconRefresh,
 } from "@tabler/icons-react";
 import type { HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
@@ -266,90 +263,94 @@ export function Sidebar({
       <ContextMenu
         key={bot.id}
         trigger={
-          <div className="group relative flex items-center">
+          <div
+            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-colors ${
+              offline ? "opacity-55" : "hover:bg-[var(--pi-hover)]"
+            }`}
+            style={{
+              background: selected ? "var(--pi-wash)" : "transparent",
+              color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+            }}
+          >
             <button
               type="button"
               disabled={offline}
               onClick={() => onSelectBot(bot.id)}
-              className={`flex min-h-[54px] min-w-0 flex-1 items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-colors ${
-                offline ? "opacity-55" : "hover:bg-[var(--pi-hover)]"
-              }`}
-              style={{
-                background: selected ? "var(--pi-wash)" : "transparent",
-                color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-              }}
+              className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 text-left"
             >
-              <div className="shrink-0">
+              <div className="flex w-[36px] shrink-0 flex-col items-center gap-[3px]">
                 <BotAvatar
                   avatar={bot.avatar}
                   name={bot.name}
                   isHome={bot.isHome}
                   isRemote={bot.isRemote}
                   dark={dark}
-                  size={36}
+                  size={34}
                 />
+                <div className="flex items-center justify-center gap-[3px] leading-none">
+                  <span
+                    className="h-[5px] w-[5px] rounded-full"
+                    style={{ background: online ? "#22C55E" : "#EF4444" }}
+                  />
+                  <span
+                    className="inline-flex items-center justify-center"
+                    style={{
+                      color: "var(--pi-ink-tertiary)",
+                      opacity: online ? 0.9 : 0.65,
+                    }}
+                  >
+                    <DevicePlatformIcon
+                      platform={devicePlatform}
+                      capabilities={deviceCaps}
+                      size={10}
+                    />
+                  </span>
+                </div>
               </div>
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span
-                      className="truncate text-[13.5px] leading-[1.3]"
-                      style={{
-                        color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-                        fontWeight: selected ? 600 : 500,
-                      }}
-                    >
-                      {bot.name}
-                    </span>
-                    <span
-                      className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center"
-                      style={{ color: "var(--pi-ink-tertiary)" }}
-                    >
-                      <DevicePlatformIcon
-                        platform={devicePlatform}
-                        capabilities={deviceCaps}
-                        size={12.5}
-                      />
-                      <span
-                        className="absolute bottom-0 left-0 h-[6px] w-[6px] rounded-full"
-                        style={{
-                          background: online ? "#22C55E" : "#EF4444",
-                          boxShadow: "0 0 0 1.5px var(--pi-canvas)",
-                        }}
-                      />
-                    </span>
-                  </div>
+                  <span
+                    className="min-w-0 flex-1 truncate text-[13.5px] leading-[1.3]"
+                    style={{
+                      color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+                      fontWeight: selected ? 600 : 500,
+                    }}
+                  >
+                    {bot.name}
+                  </span>
 
-                  <div className="flex shrink-0 items-center gap-1.5 transition-opacity group-hover:opacity-0">
-                    {hasQuestion ? (
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ background: "var(--pi-warning)" }}
-                        title={t("notify.questionBody")}
-                      />
-                    ) : busy ? (
-                      <IconLoader2
-                        size={12.5}
-                        stroke={2}
-                        className="animate-spin"
-                        style={{ color: "var(--pi-accent)" }}
-                      />
-                    ) : unread ? (
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ background: "var(--pi-accent)" }}
-                      />
-                    ) : null}
-                    {timeText && (
-                      <span
-                        className="text-[11px] leading-none tabular-nums"
-                        style={{ color: "var(--pi-ink-tertiary)" }}
-                      >
-                        {timeText}
-                      </span>
-                    )}
-                  </div>
+                  {(hasQuestion || busy || unread || timeText) && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {hasQuestion ? (
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ background: "var(--pi-warning)" }}
+                          title={t("notify.questionBody")}
+                        />
+                      ) : busy ? (
+                        <IconLoader2
+                          size={12.5}
+                          stroke={2}
+                          className="animate-spin"
+                          style={{ color: "var(--pi-accent)" }}
+                        />
+                      ) : unread ? (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ background: "var(--pi-accent)" }}
+                        />
+                      ) : null}
+                      {timeText && (
+                        <span
+                          className="pi-row-time-hide whitespace-nowrap text-[11px] leading-none tabular-nums"
+                          style={{ color: "var(--pi-ink-tertiary)" }}
+                        >
+                          {timeText}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {preview && (
@@ -371,7 +372,7 @@ export function Sidebar({
                 e.stopPropagation();
                 onOpenBotSettings(bot);
               }}
-              className="pi-hover-reveal absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] transition-opacity hover:bg-[var(--pi-hover)]"
+              className="pi-row-action-slot h-6 w-6 shrink-0 items-center justify-center rounded-[6px] hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-ink-tertiary)" }}
             >
               <BrandIcon name="system/settings" size={13} />
@@ -385,7 +386,7 @@ export function Sidebar({
           onSelect={() => onOpenBotSettings(bot)}
         />
         <ContextMenuItem
-          icon={<IconRefresh size={14} stroke={1.8} />}
+          icon={<BrandIcon name="action/retry" size={14} />}
           label={t("bot.resetSession")}
           disabled={offline}
           onSelect={() => setResetTarget(bot)}
@@ -653,7 +654,7 @@ export function Sidebar({
                   className="flex h-[28px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
                   style={{ color: "var(--pi-ink-tertiary)" }}
                 >
-                  <IconLayoutGrid size={13.5} stroke={1.65} className="shrink-0" />
+                  <BrandIcon name="ai/mini_apps" size={13.5} />
                   <span className="min-w-0 flex-1 truncate text-left">
                     {t("nav.toolsGroup")}
                   </span>
@@ -754,7 +755,7 @@ export function Sidebar({
                               : "var(--pi-ink-secondary)",
                         }}
                       >
-                        <IconPlugConnected size={14.5} stroke={1.65} className="shrink-0" />
+                        <BrandIcon name="ai/connectors" size={14.5} />
                         <span className="truncate">{t("nav.mcp")}</span>
                       </button>
                     </div>
@@ -783,15 +784,12 @@ export function Sidebar({
                   </div>
 
                   {orderedGroups.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={onOpenCreateGroup}
-                      className="flex h-9 w-full items-center gap-2 rounded-[9px] px-2.5 text-left text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
+                    <div
+                      className="px-2.5 py-2 text-[12px]"
                       style={{ color: "var(--pi-ink-tertiary)" }}
                     >
-                      <BrandIcon name="action/add" size={13.5} />
-                      <span className="truncate">{t("group.create")}</span>
-                    </button>
+                      {t("group.emptyList")}
+                    </div>
                   ) : (
                     <div className="space-y-0.5">
                       {orderedGroups.map((group) => {
@@ -801,16 +799,21 @@ export function Sidebar({
                         const gPreview = group.lastMessagePreview?.trim() || "";
                         const gTime = formatRelativeTimestamp(group.lastMessageAt, locale);
                         return (
-                          <div key={group.id} className="group relative flex items-center">
+                          <div
+                            key={group.id}
+                            className="group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-colors hover:bg-[var(--pi-hover)]"
+                            style={{
+                              background: selected ? "var(--pi-wash)" : "transparent",
+                            }}
+                          >
                             <button
                               type="button"
                               onClick={() => onSelectGroup(group.id)}
-                              className="flex min-h-[54px] min-w-0 flex-1 items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--pi-hover)]"
-                              style={{
-                                background: selected ? "var(--pi-wash)" : "transparent",
-                              }}
+                              className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 text-left"
                             >
-                              <GroupAvatar group={group} bots={bots} dark={dark} size={36} />
+                              <div className="flex w-[36px] shrink-0 items-center justify-center">
+                                <GroupAvatar group={group} bots={bots} dark={dark} size={34} />
+                              </div>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
                                   <span
@@ -824,7 +827,7 @@ export function Sidebar({
                                   </span>
                                   {gTime && (
                                     <span
-                                      className="shrink-0 text-[11px] leading-none tabular-nums transition-opacity group-hover:opacity-0"
+                                      className="pi-row-time-hide shrink-0 whitespace-nowrap text-[11px] leading-none tabular-nums"
                                       style={{ color: "var(--pi-ink-tertiary)" }}
                                     >
                                       {gTime}
@@ -847,7 +850,7 @@ export function Sidebar({
                                 e.stopPropagation();
                                 onOpenGroupSettings(group);
                               }}
-                              className="pi-hover-reveal absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] transition-opacity hover:bg-[var(--pi-hover)]"
+                              className="pi-row-action-slot h-6 w-6 shrink-0 items-center justify-center rounded-[6px] hover:bg-[var(--pi-hover)]"
                               style={{ color: "var(--pi-ink-tertiary)" }}
                             >
                               <BrandIcon name="system/settings" size={13} />

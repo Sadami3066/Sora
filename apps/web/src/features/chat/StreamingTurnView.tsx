@@ -4,14 +4,13 @@ import { useI18n } from "../../i18n";
 import { useStreamStore } from "../../stores/streamStore";
 import { Button } from "../../ui";
 import { BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
-import { AssistantAvatarHeader, type AssistantAvatarMeta, renderTurnBlock } from "./TurnItem";
+import { renderTurnBlock } from "./TurnItem";
 
 export function StreamingTurnView({
   sessionId,
   compactProcess,
   dark,
   canRetry = true,
-  assistantAvatar,
   onRetry,
   onLayoutTick,
 }: {
@@ -19,7 +18,6 @@ export function StreamingTurnView({
   compactProcess: boolean;
   dark: boolean;
   canRetry?: boolean;
-  assistantAvatar?: AssistantAvatarMeta;
   onRetry: () => void;
   onLayoutTick: () => void;
 }) {
@@ -58,9 +56,6 @@ export function StreamingTurnView({
 
   return (
     <div className="py-2">
-      {assistantAvatar?.name && (
-        <AssistantAvatarHeader avatar={assistantAvatar} dark={dark} />
-      )}
       {liveRun.retrying && (
         <div
           className="mb-2 inline-flex items-center gap-1.5 text-[12px] font-medium"

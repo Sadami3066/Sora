@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="group_section_title">群组</string>
+    <string name="group_empty_list">暂无群组</string>
     <string name="group_create">新建群组</string>
     <string name="group_create_bot">新建 Bot</string>
     <string name="group_name">群组名称</string>
-    <string name="group_name_placeholder">例如：核心后端重构</string>
+    <string name="group_name_placeholder">输入群组名称</string>
     <string name="group_name_required">请输入群组名称</string>
     <string name="group_brief">项目说明</string>
-    <string name="group_brief_placeholder">目标、约定或上下文（可选）</string>
+    <string name="group_brief_placeholder">补充项目说明（可选）</string>
     <string name="group_working_dir">工作目录</string>
     <string name="group_working_dir_none">默认目录</string>
     <string name="group_working_dir_path_placeholder">目录绝对路径</string>

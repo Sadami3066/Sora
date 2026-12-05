@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconArrowUp, IconFolder, IconFolderPlus } from "@tabler/icons-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconFolderPlus } from "@tabler/icons-react";
 import type { HostDeviceFsRootDto, HostWorkspaceFileEntryDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { joinDevicePath, normalizeDevicePath, parentDevicePath, parseDeviceBreadcrumbs } from "../../lib/devicePath";
@@ -83,21 +83,28 @@ export function DeviceFolderPickerDialog({
   const [mkdirName, setMkdirName] = useState("");
   const [creatingDir, setCreatingDir] = useState(false);
 
-  const apiDeviceId = selectedDeviceVal === LOCAL_SENTINEL ? null : selectedDeviceVal;
+  const apiDeviceId = selectedDeviceVal === LOCAL_SENTINEL ? "local" : selectedDeviceVal;
+  const requestSeqRef = useRef(0);
+  const wasOpenRef = useRef(false);
 
   const loadDirectory = useCallback(
-    async (targetPath: string, deviceArg: string | null) => {
+    async (targetPath: string, deviceArg: string) => {
       if (!client) return;
+      const seq = ++requestSeqRef.current;
       setLoading(true);
       setError(null);
       try {
         const res = await client.listFs("", targetPath, deviceArg);
+        if (requestSeqRef.current !== seq) return;
         setCurrentPath(normalizeDevicePath(res.path || targetPath));
         setEntries(res.entries.filter((entry) => entry.isDirectory));
       } catch (err) {
+        if (requestSeqRef.current !== seq) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (requestSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     },
     [client],
@@ -106,37 +113,63 @@ export function DeviceFolderPickerDialog({
   const loadDeviceRootsAndInitialDir = useCallback(
     async (deviceVal: string, preferredPath?: string | null) => {
       if (!client) return;
-      const deviceArg = deviceVal === LOCAL_SENTINEL ? null : deviceVal;
+      const seq = ++requestSeqRef.current;
+      const deviceArg = deviceVal === LOCAL_SENTINEL ? "local" : deviceVal;
+      setRoots([]);
+      setCurrentPath("");
+      setEntries([]);
+      setResolvedDeviceId("");
       setLoading(true);
       setError(null);
       try {
         const rootResp = await client.getFsRoots(deviceArg);
-        setResolvedDeviceId(rootResp.deviceId || (deviceArg ?? localDeviceId) || "local");
-        setRoots(rootResp.roots);
-        const startPath = normalizeDevicePath(
-          (preferredPath && preferredPath.trim()) || rootResp.roots[0]?.path || "",
+        if (requestSeqRef.current !== seq) return;
+        setResolvedDeviceId(
+          rootResp.deviceId || (deviceVal === LOCAL_SENTINEL ? localDeviceId : deviceVal) || "local",
         );
+        setRoots(rootResp.roots);
+        const firstRootPath = normalizeDevicePath(rootResp.roots[0]?.path || "");
+        const trimmedPreferred = normalizeDevicePath((preferredPath && preferredPath.trim()) || "");
+        const startPath = trimmedPreferred || firstRootPath;
         if (startPath) {
-          const listResp = await client.listFs("", startPath, deviceArg);
-          setCurrentPath(normalizeDevicePath(listResp.path || startPath));
+          let listResp;
+          try {
+            listResp = await client.listFs("", startPath, deviceArg);
+          } catch (listErr) {
+            if (requestSeqRef.current !== seq) return;
+            if (trimmedPreferred && firstRootPath && trimmedPreferred !== firstRootPath) {
+              listResp = await client.listFs("", firstRootPath, deviceArg);
+            } else {
+              throw listErr;
+            }
+          }
+          if (requestSeqRef.current !== seq) return;
+          setCurrentPath(normalizeDevicePath(listResp.path || listResp.root || startPath));
           setEntries(listResp.entries.filter((entry) => entry.isDirectory));
-        } else {
-          setCurrentPath("");
-          setEntries([]);
         }
       } catch (err) {
+        if (requestSeqRef.current !== seq) return;
         setError(err instanceof Error ? err.message : String(err));
         setRoots([]);
+        setCurrentPath("");
         setEntries([]);
       } finally {
-        setLoading(false);
+        if (requestSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     },
     [client, localDeviceId],
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      requestSeqRef.current += 1;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setMkdirOpen(false);
     setMkdirName("");
     const initVal =
@@ -281,7 +314,7 @@ export function DeviceFolderPickerDialog({
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-35"
             style={{ color: "var(--pi-ink-secondary)" }}
           >
-            <IconArrowUp size={13.5} stroke={1.8} />
+            <BrandIcon name="navigation/arrow_up" size={13.5} />
           </button>
           <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
             {breadcrumbs.map((crumb, i) => {
@@ -357,7 +390,7 @@ export function DeviceFolderPickerDialog({
                     className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--pi-hover)]"
                     style={{ color: "var(--pi-ink)" }}
                   >
-                    <IconFolder size={15} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-accent)" }} />
+                    <BrandIcon name="file/folder_closed" size={15} style={{ color: "var(--pi-accent)" }} />
                     <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   </button>
                 );
@@ -396,10 +429,13 @@ export function DeviceFolderPickerDialog({
               type="button"
               variant="primary"
               size="sm"
-              disabled={!currentPath || loading}
+              disabled={!currentPath || loading || Boolean(error)}
               onClick={() => {
                 onSelect({
-                  deviceId: resolvedDeviceId || (apiDeviceId ?? localDeviceId) || "local",
+                  deviceId:
+                    resolvedDeviceId ||
+                    (selectedDeviceVal === LOCAL_SENTINEL ? localDeviceId : selectedDeviceVal) ||
+                    "local",
                   path: currentPath,
                 });
                 onOpenChange(false);

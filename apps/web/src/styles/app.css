@@ -244,9 +244,30 @@ select:focus-visible,
   opacity: 1;
 }
 
+.pi-row-action-slot {
+  display: none;
+}
+
+.group:hover .pi-row-action-slot,
+.group:focus-within .pi-row-action-slot,
+.pi-row-action-slot:focus-visible {
+  display: flex;
+}
+
+@media (hover: hover) {
+  .group:hover .pi-row-time-hide,
+  .group:focus-within .pi-row-time-hide {
+    display: none;
+  }
+}
+
 @media (hover: none) {
   .pi-hover-reveal {
     opacity: 1;
+  }
+
+  .pi-row-action-slot {
+    display: flex;
   }
 }
 

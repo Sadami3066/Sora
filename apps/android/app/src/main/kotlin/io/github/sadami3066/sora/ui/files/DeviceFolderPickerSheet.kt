@@ -208,17 +208,19 @@ internal fun DeviceFolderPickerSheet(
     var newFolderDraft by remember { mutableStateOf("") }
     var creatingFolder by remember { mutableStateOf(false) }
 
-    suspend fun loadDirForDevice(device: DeviceFsDeviceOption?, targetPath: String) {
-        if (device == null || targetPath.isBlank()) return
+    suspend fun loadDirForDevice(device: DeviceFsDeviceOption?, targetPath: String): Boolean {
+        if (device == null || targetPath.isBlank()) return false
         loading = true
         error = null
+        var ok = false
         if (device.isLocal) {
             val fs = localDeviceFileSystem ?: run {
                 loading = false
-                return
+                return false
             }
             val res = withContext(Dispatchers.IO) { runCatching { fs.list(targetPath) } }
             res.onSuccess { (resolvedPath, items) ->
+                ok = true
                 currentPath = DevicePathUtils.normalize(resolvedPath.ifBlank { targetPath })
                 folders = items
                     .filter { it.type == "directory" }
@@ -235,10 +237,11 @@ internal fun DeviceFolderPickerSheet(
         } else {
             val client = remoteFileClient ?: run {
                 loading = false
-                return
+                return false
             }
             when (val res = client.listDevice(device.id, targetPath)) {
                 is RemoteFileResult.Ok -> {
+                    ok = true
                     val base = DevicePathUtils.normalize(res.value.path.ifBlank { targetPath })
                     currentPath = base
                     folders = res.value.entries
@@ -255,10 +258,14 @@ internal fun DeviceFolderPickerSheet(
             }
         }
         loading = false
+        return ok
     }
 
     LaunchedEffect(selectedDeviceId) {
         val device = deviceOptions.firstOrNull { it.id == selectedDeviceId } ?: return@LaunchedEffect
+        roots = emptyList()
+        currentPath = ""
+        folders = emptyList()
         loading = true
         error = null
         val loadedRoots: List<DeviceFsRoot> = if (device.isLocal) {
@@ -280,10 +287,14 @@ internal fun DeviceFolderPickerSheet(
         roots = loadedRoots
         val sameInitialDevice = initialDeviceId?.trim() == device.id ||
             (device.isLocal && initialDeviceId.isNullOrBlank())
-        val preferred = if (sameInitialDevice) initialPath?.trim().orEmpty() else ""
-        val startPath = DevicePathUtils.normalize(preferred.ifEmpty { loadedRoots.firstOrNull()?.path.orEmpty() })
+        val preferred = if (sameInitialDevice) DevicePathUtils.normalize(initialPath?.trim().orEmpty()) else ""
+        val firstRootPath = DevicePathUtils.normalize(loadedRoots.firstOrNull()?.path.orEmpty())
+        val startPath = preferred.ifEmpty { firstRootPath }
         if (startPath.isNotEmpty()) {
-            loadDirForDevice(device, startPath)
+            val loaded = loadDirForDevice(device, startPath)
+            if (!loaded && preferred.isNotEmpty() && firstRootPath.isNotEmpty() && preferred != firstRootPath) {
+                loadDirForDevice(device, firstRootPath)
+            }
         } else {
             currentPath = ""
             folders = emptyList()
@@ -294,7 +305,7 @@ internal fun DeviceFolderPickerSheet(
     val crumbs = remember(currentPath) { DevicePathUtils.breadcrumbs(currentPath) }
     val parentPath = remember(currentPath) { DevicePathUtils.parentOf(currentPath) }
 
-    DdSheet(onDismiss = onDismiss, fullBleed = true) {
+    DdSheet(onDismiss = onDismiss) {
         DdSheetHeader(title = title, onClose = onDismiss)
 
         Column(
@@ -481,7 +492,7 @@ internal fun DeviceFolderPickerSheet(
                 Spacer(Modifier.weight(1f))
                 DdPrimaryButton(
                     text = stringResource(R.string.files_choose_current_folder),
-                    enabled = currentPath.isNotBlank() && !loading && activeDevice != null,
+                    enabled = currentPath.isNotBlank() && !loading && activeDevice != null && error == null,
                     onClick = {
                         val dev = activeDevice ?: return@DdPrimaryButton
                         onSelect(dev.id, currentPath)

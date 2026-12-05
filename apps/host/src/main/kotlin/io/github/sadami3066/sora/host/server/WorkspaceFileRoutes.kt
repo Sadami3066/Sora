@@ -1377,10 +1377,18 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         return if (entryAbsPath.startsWith(prefix)) entryAbsPath.removePrefix(prefix) else entryAbsPath
     }
 
-    fun isDeviceMode(deviceId: String?, root: String?): Boolean {
+    fun isAbsoluteDevicePathLike(path: String?): Boolean {
+        val clean = path?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.startsWith("/") || (clean.length >= 3 && clean[0].isLetter() && clean[1] == ':' && (clean[2] == '/' || clean[2] == '\\'))
+    }
+
+    fun isDeviceMode(deviceId: String?, root: String?, path: String? = null): Boolean {
         val hasRemoteDevice = !deviceId.isNullOrBlank() && !controller.isLocalDeviceTarget(deviceId)
         val hasExplicitLocalDevice = !deviceId.isNullOrBlank() && controller.isLocalDeviceTarget(deviceId)
-        return hasRemoteDevice || (hasExplicitLocalDevice && root.isNullOrBlank())
+        return hasRemoteDevice ||
+            (hasExplicitLocalDevice && root.isNullOrBlank()) ||
+            (deviceId.isNullOrBlank() && root.isNullOrBlank() && isAbsoluteDevicePathLike(path))
     }
 
     fun parseRootOrNull(rawRoot: String?): Pair<File?, Pair<HttpStatusCode, String>?> {
@@ -1430,7 +1438,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         val deviceId = call.request.queryParameters["deviceId"]?.trim()
         val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
         val reqPath = call.request.queryParameters["path"].orEmpty()
-        if (isDeviceMode(deviceId, rawRoot)) {
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
             val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
                 runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
             } ?: ""
@@ -1530,7 +1538,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         val deviceId = call.request.queryParameters["deviceId"]?.trim()
         val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
         val reqPath = call.request.queryParameters["path"].orEmpty()
-        if (isDeviceMode(deviceId, rawRoot)) {
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
             val targetPath = try {
                 resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -1648,7 +1656,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         val reqPath = call.request.queryParameters["path"].orEmpty()
         val download = call.request.queryParameters["download"] == "1" ||
             call.request.queryParameters["download"].equals("true", ignoreCase = true)
-        if (isDeviceMode(deviceId, rawRoot)) {
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
             val targetPath = try {
                 resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -1743,7 +1751,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
             return@post
         }
-        if (isDeviceMode(req.deviceId, req.root)) {
+        if (isDeviceMode(req.deviceId, req.root, req.path)) {
             val targetPath = try {
                 resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -1839,7 +1847,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
 
     post("/v1/fs/mkdir") {
         val req = call.receive<FsMkdirRequest>()
-        if (isDeviceMode(req.deviceId, req.root)) {
+        if (isDeviceMode(req.deviceId, req.root, req.path)) {
             val targetPath = try {
                 resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -1900,7 +1908,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
 
     post("/v1/fs/rename") {
         val req = call.receive<FsRenameRequest>()
-        if (isDeviceMode(req.deviceId, req.root)) {
+        if (isDeviceMode(req.deviceId, req.root, req.from)) {
             val fromPath = try {
                 resolveDevicePathOrNull(req.root, req.from, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -1988,7 +1996,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         val rawReqPath = call.request.queryParameters["path"].orEmpty()
         val recursive = call.request.queryParameters["recursive"] == "true" ||
             call.request.queryParameters["recursive"] == "1"
-        if (isDeviceMode(deviceId, rawRoot)) {
+        if (isDeviceMode(deviceId, rawRoot, rawReqPath)) {
             val targetPath = try {
                 resolveDevicePathOrNull(rawRoot, rawReqPath, allowEmptyBoth = false)
             } catch (e: IllegalArgumentException) {
@@ -2067,7 +2075,7 @@ internal fun Route.installIndependentFsRoutes(controller: SoraController) {
         val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
         val query = call.request.queryParameters["q"].orEmpty().trim()
         val basePath = call.request.queryParameters["path"].orEmpty().trim()
-        if (isDeviceMode(deviceId, rawRoot)) {
+        if (isDeviceMode(deviceId, rawRoot, basePath)) {
             val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
                 runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
             } ?: ""

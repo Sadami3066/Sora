@@ -1177,6 +1177,13 @@ class LocalControlServerApiTest {
             assertEquals(200, resp.code)
             assertTrue(resp.body.string().contains("device-mode-sub"))
         }
+        http.newCall(authReq(port, "/api/v1/fs/list?path=$encodedDevDir").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("device-mode-sub"))
+        }
+        http.newCall(authReq(port, "/api/v1/fs/list").get().build()).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
 
         // 6. standalone terminal create & list
         val termId = http.newCall(

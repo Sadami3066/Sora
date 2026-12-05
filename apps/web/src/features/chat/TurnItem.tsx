@@ -1,13 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import {
-  IconAlertCircle,
-  IconArrowBackUp,
-  IconClock,
-  IconSparkles,
-  IconTargetArrow,
-  IconTerminal2,
-  IconWorld,
-} from "@tabler/icons-react";
+import { IconAlertCircle } from "@tabler/icons-react";
 import {
   formatAttachmentSize,
   formatExactTimestamp,
@@ -16,49 +8,7 @@ import {
 import type { ChatTurn, CustomCardItem, TurnBlock } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { Button, ContextMenu, ContextMenuItem, Tooltip } from "../../ui";
-import { BotAvatar, BrandIcon, PiBrandMark } from "../shared/BrandAssets";
-
-export interface AssistantAvatarMeta {
-  name: string;
-  avatar?: string | null;
-  isHome?: boolean;
-  isRemote?: boolean;
-  isSora?: boolean;
-}
-
-export function AssistantAvatarHeader({
-  avatar,
-  dark,
-}: {
-  avatar: AssistantAvatarMeta;
-  dark: boolean;
-}) {
-  return (
-    <div
-      data-ui-id="ChatTurn > AssistantAvatar"
-      className="mb-1.5 flex items-center gap-2 select-none"
-    >
-      {avatar.isSora ? (
-        <PiBrandMark size={20} dark={dark} />
-      ) : (
-        <BotAvatar
-          avatar={avatar.avatar}
-          name={avatar.name}
-          isHome={avatar.isHome}
-          isRemote={avatar.isRemote}
-          dark={dark}
-          size={20}
-        />
-      )}
-      <span
-        className="truncate text-[12.5px] font-medium"
-        style={{ color: "var(--pi-ink-secondary)" }}
-      >
-        {avatar.name}
-      </span>
-    </div>
-  );
-}
+import { BrandIcon } from "../shared/BrandAssets";
 import { ActivityDisclosure, CollapsibleContent } from "./ActivityDisclosure";
 import { AnsweredAskCard } from "./AskQuestionCard";
 import { MarkdownView } from "./MarkdownView";
@@ -90,7 +40,7 @@ function SummaryCard({ summary }: { summary: NonNullable<ChatTurn["summary"]> })
             {isBranch ? (
               <BrandIcon name="system/git_branch" size={14} className="shrink-0" />
             ) : (
-              <IconSparkles size={14} stroke={1.7} className="shrink-0" />
+              <BrandIcon name="ai/agent" size={14} className="shrink-0" />
             )}
             <span className="truncate">{label}</span>
             {summary.tokensBefore && summary.tokensBefore > 0 && (
@@ -197,7 +147,6 @@ export const TurnItem = memo(function TurnItem({
   dark,
   canRetry = true,
   canRewind = false,
-  assistantAvatar,
   onQuote,
   onRetry,
   onRewindTurn,
@@ -210,7 +159,6 @@ export const TurnItem = memo(function TurnItem({
   dark: boolean;
   canRetry?: boolean;
   canRewind?: boolean;
-  assistantAvatar?: AssistantAvatarMeta;
   onQuote: (text: string) => void;
   onRetry: () => void;
   onRewindTurn?: (turnIndex: number, rawText: string) => void;
@@ -271,7 +219,7 @@ export const TurnItem = memo(function TurnItem({
           className="my-2 flex items-center gap-2.5 rounded-[10px] px-3.5 py-2 text-[12.5px]"
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
-          <IconTargetArrow size={14.5} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-accent)" }} />
+          <BrandIcon name="ai/goal" size={14.5} style={{ color: "var(--pi-accent)" }} />
           <span className="shrink-0 font-medium" style={{ color: "var(--pi-ink)" }}>
             {t("chat.goalRoundTitle")}
             {goalRound.round ? ` · ${goalRound.round}` : ""}
@@ -293,7 +241,7 @@ export const TurnItem = memo(function TurnItem({
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
           <div className="flex items-center gap-2">
-            <IconClock size={14} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-accent)" }} />
+            <BrandIcon name="system/timer" size={14} style={{ color: "var(--pi-accent)" }} />
             <span className="font-medium" style={{ color: "var(--pi-ink)" }}>
               {t("chat.timerTriggeredTitle")}
             </span>
@@ -327,9 +275,9 @@ export const TurnItem = memo(function TurnItem({
           className="my-2 flex items-center gap-2.5 rounded-[10px] px-3.5 py-2 text-[12.5px]"
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
-          <IconTerminal2
+          <BrandIcon
+            name="system/terminal"
             size={14}
-            stroke={1.7}
             className="shrink-0"
             style={{ color: isFailed ? "var(--pi-danger)" : "var(--pi-ink-tertiary)" }}
           />
@@ -412,7 +360,7 @@ export const TurnItem = memo(function TurnItem({
               >
                 <div className="flex items-center justify-between gap-2 text-[12px]">
                   <div className="flex min-w-0 items-center gap-1.5" style={{ color: "var(--pi-ink-secondary)" }}>
-                    <IconWorld size={13.5} stroke={1.7} className="shrink-0 opacity-75" />
+                    <BrandIcon name="system/language" size={13.5} className="opacity-75" />
                     <span className="truncate font-medium" title={browserComments.url}>
                       {browserComments.title || browserComments.url}
                     </span>
@@ -552,7 +500,7 @@ export const TurnItem = memo(function TurnItem({
                     title={t("chat.rewindFromHere")}
                     className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--pi-hover)]"
                   >
-                    <IconArrowBackUp size={13.5} stroke={1.75} />
+                    <BrandIcon name="action/rewind" size={13.5} />
                   </button>
                 )}
               </div>
@@ -578,7 +526,7 @@ export const TurnItem = memo(function TurnItem({
         />
         {canRewind && onRewindTurn && userTurnIndex !== undefined && (
           <ContextMenuItem
-            icon={<IconArrowBackUp size={14} stroke={1.75} />}
+            icon={<BrandIcon name="action/rewind" size={14} />}
             label={t("chat.rewindFromHere")}
             onSelect={() => onRewindTurn(userTurnIndex, turn.rawText)}
           />
@@ -587,17 +535,10 @@ export const TurnItem = memo(function TurnItem({
     );
   }
 
-  const showAssistantHeader =
-    Boolean(assistantAvatar?.name) &&
-    (turn.blocks.length > 0 || Boolean(turn.error) || Boolean(turn.rawText));
-
   return (
     <ContextMenu
       trigger={
         <div data-ui-id="ChatTurn > Assistant" className="group py-2">
-          {showAssistantHeader && assistantAvatar && (
-            <AssistantAvatarHeader avatar={assistantAvatar} dark={dark} />
-          )}
       {(turn.notices.length > 0 || turn.reminder) && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {turn.notices.map((n, i) => (

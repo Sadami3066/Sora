@@ -724,9 +724,6 @@ fun ChatScreen(
                                             ?.let { { msgId -> rewindConfirmMessageId = msgId } },
                                         onResumeInterruptedRun = actions.onResumeInterruptedRun?.takeIf { localHistoryActionsAllowed },
                                         onDismissInterruptedRun = actions.onDismissInterruptedRun?.takeIf { localHistoryActionsAllowed },
-                                        assistantName = activeBot?.name,
-                                        assistantAvatar = activeBot?.avatar,
-                                        assistantIsHome = activeBot?.isHome == true,
                                     )
                                 }
                             }

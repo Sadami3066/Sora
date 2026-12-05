@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="group_section_title">Groups</string>
+    <string name="group_empty_list">No groups</string>
     <string name="group_create">New Group</string>
     <string name="group_create_bot">New Bot</string>
     <string name="group_name">Group Name</string>
-    <string name="group_name_placeholder">e.g. Backend refactor</string>
+    <string name="group_name_placeholder">Group name</string>
     <string name="group_name_required">Enter a group name</string>
     <string name="group_brief">Project Notes</string>
-    <string name="group_brief_placeholder">Goals, conventions, or context (optional)</string>
+    <string name="group_brief_placeholder">Optional project notes</string>
     <string name="group_working_dir">Working directory</string>
     <string name="group_working_dir_none">Default folder</string>
     <string name="group_working_dir_path_placeholder">Absolute directory path</string>

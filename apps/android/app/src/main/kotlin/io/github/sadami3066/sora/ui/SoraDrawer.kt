@@ -316,7 +316,6 @@ fun SoraDrawer(
                     )
 
                     DrawerEntry.EmptyGroupAction -> DrawerEmptyGroupRow(
-                        onClick = onCreateGroup,
                         modifier = Modifier.animateItem(),
                     )
 
@@ -539,41 +538,22 @@ private fun DrawerGroupsHeader(
 
 @Composable
 private fun DrawerEmptyGroupRow(
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
-    DdPressable(
-        onClick = onClick,
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = DdSpacing.Xs)
-            .testTag("drawer_group_empty_create"),
-        shape = DdShapes.Medium,
-        background = colors.wash.copy(alpha = 0.6f),
-        contentDescription = stringResource(R.string.group_create),
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("drawer_group_empty_label"),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 42.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            DdIcon(
-                icon = DdIcons.Plus,
-                tint = colors.inkSecondary,
-                size = 15.dp,
-            )
-            Text(
-                text = stringResource(R.string.group_create),
-                style = DdType.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = stringResource(R.string.group_empty_list),
+            style = DdType.bodySmall,
+            color = colors.inkTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -607,11 +587,16 @@ private fun DrawerGroupRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 54.dp)
+                    .heightIn(min = 52.dp)
                     .padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GroupAvatar(members = memberWorkspaces, size = 40.dp)
+                Box(
+                    modifier = Modifier.width(38.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GroupAvatar(members = memberWorkspaces, size = 36.dp)
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(
@@ -654,7 +639,7 @@ private fun DrawerGroupRow(
                     icon = DdIcons.More,
                     onClick = { menuOpen = true },
                     contentDescription = stringResource(R.string.group_settings),
-                    size = 40.dp,
+                    size = 36.dp,
                     iconSize = 17.dp,
                     tint = colors.inkTertiary,
                 )
@@ -793,11 +778,9 @@ private fun DrawerWorkspaceRow(
                 )
                 .graphicsLayer { alpha = if (meta.offline) DdAlpha.Disabled else 1f }
                 .testTag("workspace_${workspace.id}")
-                .padding(start = 10.dp, end = DdSpacing.None, top = 7.dp, bottom = 7.dp),
+                .padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BotAvatar(workspace = workspace, size = 40.dp)
-            Spacer(Modifier.width(10.dp))
             val remote = workspace.remote
             val deviceOnline = remote == null || (relayOnline && remote.online)
             val platformIcon = if (remote != null) {
@@ -805,6 +788,30 @@ private fun DrawerWorkspaceRow(
             } else {
                 DdIcons.Mobile
             }
+            Column(
+                modifier = Modifier.width(38.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                BotAvatar(workspace = workspace, size = 36.dp)
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFFEF4444)),
+                    )
+                    DdIcon(
+                        icon = platformIcon,
+                        tint = if (deviceOnline) colors.inkTertiary else colors.inkTertiary.copy(alpha = 0.65f),
+                        size = 10.dp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
             val yesterdayLabel = stringResource(R.string.relative_yesterday)
             val timestampText = remember(workspace.lastMessageAt, yesterdayLabel) {
                 formatCompactRelativeTimestamp(workspace.lastMessageAt, yesterdayLabel)
@@ -816,44 +823,22 @@ private fun DrawerWorkspaceRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
+                    Text(
+                        text = workspace.name,
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = workspace.name,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = DdType.label.copy(
-                                fontSize = 15.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = when {
-                                meta.offline -> colors.inkTertiary
-                                active -> colors.accent
-                                else -> colors.ink
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Box(Modifier.size(16.dp)) {
-                            DdIcon(
-                                icon = platformIcon,
-                                tint = if (deviceOnline) colors.inkTertiary else colors.inkTertiary.copy(alpha = 0.65f),
-                                size = 13.dp,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomStart)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFFEF4444))
-                                    .border(1.dp, colors.paper, CircleShape),
-                            )
-                        }
-                    }
+                        style = DdType.label.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = when {
+                            meta.offline -> colors.inkTertiary
+                            active -> colors.accent
+                            else -> colors.ink
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (timestampText != null) {
                         Text(
                             text = timestampText,
@@ -864,54 +849,65 @@ private fun DrawerWorkspaceRow(
                         )
                     }
                 }
-                if (previewText != null) {
-                    Text(
-                        text = previewText,
-                        modifier = Modifier.padding(top = 2.dp),
-                        style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (hasTimer || hasJob || busy || pinned) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(start = 6.dp),
-                ) {
-                    if (hasTimer) {
-                        DdIcon(
-                            icon = DdIcons.Clock,
-                            tint = colors.inkTertiary,
-                            size = 12.dp,
-                            contentDescription = timerMark,
-                            modifier = Modifier.testTag("bot_timer_${workspace.id}"),
-                        )
-                    }
-                    if (hasJob) {
-                        DdIcon(
-                            icon = DdIcons.Terminal,
-                            tint = colors.inkTertiary,
-                            size = 12.dp,
-                            contentDescription = jobMark,
-                            modifier = Modifier.testTag("bot_job_${workspace.id}"),
-                        )
-                    }
-                    if (busy) {
-                        DdSpinner(
-                            modifier = Modifier.testTag("bot_busy_${workspace.id}"),
-                            color = colors.accent,
-                            size = 12.dp,
-                            strokeWidth = 1.5.dp,
-                        )
-                    } else if (pinned) {
-                        DdIcon(
-                            icon = DdIcons.Pin,
-                            tint = colors.inkTertiary,
-                            size = 12.dp,
-                        )
+                if (previewText != null || hasTimer || hasJob || busy || pinned) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (previewText != null) {
+                            Text(
+                                text = previewText,
+                                modifier = Modifier.weight(1f),
+                                style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (hasTimer || hasJob || busy || pinned) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (hasTimer) {
+                                    DdIcon(
+                                        icon = DdIcons.Clock,
+                                        tint = colors.inkTertiary,
+                                        size = 12.dp,
+                                        contentDescription = timerMark,
+                                        modifier = Modifier.testTag("bot_timer_${workspace.id}"),
+                                    )
+                                }
+                                if (hasJob) {
+                                    DdIcon(
+                                        icon = DdIcons.Terminal,
+                                        tint = colors.inkTertiary,
+                                        size = 12.dp,
+                                        contentDescription = jobMark,
+                                        modifier = Modifier.testTag("bot_job_${workspace.id}"),
+                                    )
+                                }
+                                if (busy) {
+                                    DdSpinner(
+                                        modifier = Modifier.testTag("bot_busy_${workspace.id}"),
+                                        color = colors.accent,
+                                        size = 12.dp,
+                                        strokeWidth = 1.5.dp,
+                                    )
+                                } else if (pinned) {
+                                    DdIcon(
+                                        icon = DdIcons.Pin,
+                                        tint = colors.inkTertiary,
+                                        size = 12.dp,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -920,8 +916,8 @@ private fun DrawerWorkspaceRow(
                 onClick = { menuOpen = true },
                 contentDescription = stringResource(R.string.drawer_workspace_more),
                 modifier = Modifier.testTag("workspace_more_${workspace.id}"),
-                size = 44.dp,
-                iconSize = 18.dp,
+                size = 36.dp,
+                iconSize = 17.dp,
                 tint = colors.inkTertiary,
             )
         }
