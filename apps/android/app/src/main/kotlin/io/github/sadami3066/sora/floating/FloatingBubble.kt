@@ -1,10 +1,8 @@
 package io.github.sadami3066.sora.floating
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -14,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -36,7 +34,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.design.DdType
-import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.soraColors
 
 internal enum class FloatingBubbleRing {
@@ -67,20 +64,14 @@ internal fun FloatingBubble(
         contentAlignment = Alignment.Center,
     ) {
         FloatingLongPressRing(ring)
-        val motionEnabled = LocalDdMotionEnabled.current
-        Crossfade(
-            targetState = mood,
-            modifier = Modifier.size(FloatingBubbleSize),
-            animationSpec = if (motionEnabled) tween(160) else snap(),
-            label = "floating-bubble-mood",
-        ) { currentMood ->
-            Image(
-                painter = painterResource(currentMood.drawable()),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
-            )
-        }
+        Image(
+            painter = painterResource(mood.drawable()),
+            contentDescription = null,
+            modifier = Modifier
+                .size(FloatingBubbleSize)
+                .floatingLift(RoundedCornerShape(16.dp), colors),
+            contentScale = ContentScale.Fit,
+        )
         if (pending > 0) {
             Box(
                 Modifier
@@ -150,12 +141,4 @@ private fun FloatingLongPressRing(ring: FloatingBubbleRing) {
 }
 
 @DrawableRes
-internal fun FloatingBubbleMood.drawable(): Int = when (this) {
-    FloatingBubbleMood.IDLE -> R.drawable.v2_wave
-    FloatingBubbleMood.THINKING -> R.drawable.v2_thinking
-    FloatingBubbleMood.WORKING -> R.drawable.v2_working
-    FloatingBubbleMood.SLEEPY -> R.drawable.v2_waiting
-    FloatingBubbleMood.WAITING -> R.drawable.v2_confused
-    FloatingBubbleMood.DONE -> R.drawable.v2_done
-    FloatingBubbleMood.ALERT -> R.drawable.v2_alert
-}
+internal fun FloatingBubbleMood.drawable(): Int = R.drawable.floating_bubble_icon

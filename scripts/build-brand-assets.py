@@ -28,6 +28,7 @@ ANDROID_MIPMAP_ANYDPI = ANDROID_RES_DIR / "mipmap-anydpi-v26"
 
 DARK_BG = np.array([38.0, 40.0, 43.0])    # #26282B
 LIGHT_BG = np.array([238.0, 241.0, 246.0])  # #EEF1F6
+WHITE_BG = np.array([255.0, 255.0, 255.0])  # #FFFFFF
 
 PRESETS = [
     ("01-star", "star.png", "星辰", "Star", "star", "LauncherStar"),
@@ -94,8 +95,11 @@ def remove_gemini_watermark(rgb: np.ndarray, filename: str) -> np.ndarray:
     return out
 
 
-def extract_foreground_and_variants(rgb_full: np.ndarray, preset_id: str) -> tuple[np.ndarray, np.ndarray]:
-    """Return (dark_512, light_512) uint8 RGB arrays with decontaminated foreground edges."""
+def extract_foreground_and_variants(
+    rgb_full: np.ndarray,
+    preset_id: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return (dark_512, light_512, white_512, arr_512, alpha_512) arrays."""
     # Use BILINEAR for mask computation to prevent LANCZOS dark ringing along sharp edges.
     img_512 = Image.fromarray(rgb_full, mode="RGB").resize((512, 512), Image.Resampling.BILINEAR)
     arr = np.array(img_512, dtype=np.float32)
@@ -251,11 +255,12 @@ def extract_foreground_and_variants(rgb_full: np.ndarray, preset_id: str) -> tup
                 alpha[y, x] = t_clamped
                 fg_color[y, x] = local_fg
 
-    # Re-composite cleanly onto DARK_BG and LIGHT_BG
+    # Re-composite cleanly onto DARK_BG, LIGHT_BG, and WHITE_BG
     a3 = alpha[:, :, None]
     dark_out = np.clip(np.round(a3 * fg_color + (1.0 - a3) * DARK_BG[None, None, :]), 0, 255).astype(np.uint8)
     light_out = np.clip(np.round(a3 * fg_color + (1.0 - a3) * LIGHT_BG[None, None, :]), 0, 255).astype(np.uint8)
-    return dark_out, light_out
+    white_out = np.clip(np.round(a3 * fg_color + (1.0 - a3) * WHITE_BG[None, None, :]), 0, 255).astype(np.uint8)
+    return dark_out, light_out, white_out, arr, alpha
 
 
 def encode_bot_png(arr_512: np.ndarray, size: int = 192) -> bytes:
@@ -272,7 +277,12 @@ def encode_bot_png(arr_512: np.ndarray, size: int = 192) -> bytes:
     return buf2.getvalue()
 
 
-def make_squircle_rgba(arr_512: np.ndarray, size: int, radius_ratio: float = 0.26) -> Image.Image:
+def make_squircle_rgba(
+    arr_512: np.ndarray,
+    size: int,
+    radius_ratio: float = 0.26,
+    border_rgba: tuple[int, int, int, int] | None = None,
+) -> Image.Image:
     ss = size * 4
     mask = Image.new("L", (ss, ss), 0)
     draw = ImageDraw.Draw(mask)
@@ -281,16 +291,102 @@ def make_squircle_rgba(arr_512: np.ndarray, size: int, radius_ratio: float = 0.2
     mask_small = mask.resize((size, size), Image.Resampling.LANCZOS)
 
     rgb = Image.fromarray(arr_512, mode="RGB").resize((size, size), Image.Resampling.LANCZOS).convert("RGBA")
+    if border_rgba is not None:
+        overlay = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(overlay)
+        stroke_w = max(2, int(round(ss * 0.005)))
+        odraw.rounded_rectangle(
+            (stroke_w // 2, stroke_w // 2, ss - 1 - stroke_w // 2, ss - 1 - stroke_w // 2),
+            radius=max(1, radius - stroke_w // 2),
+            outline=border_rgba,
+            width=stroke_w,
+        )
+        overlay_small = overlay.resize((size, size), Image.Resampling.LANCZOS)
+        rgb = Image.alpha_composite(rgb, overlay_small)
     rgb.putalpha(mask_small)
     return rgb
 
 
 def make_android_adaptive_foreground(arr_512: np.ndarray) -> Image.Image:
     # 432x432 canvas (108dp @4x). Safe zone is inner 66dp (264px); full mask aperture ~72dp (288px).
-    # Place 300x300 artwork slightly above center? Actually center (66,66) fills the 75% center with crisp padding.
-    canvas = Image.new("RGBA", (432, 432), (38, 40, 43, 255))
-    inner = Image.fromarray(arr_512, mode="RGB").resize((300, 300), Image.Resampling.LANCZOS).convert("RGBA")
-    canvas.paste(inner, (66, 66))
+    canvas = Image.new("RGBA", (432, 432), (255, 255, 255, 255))
+    inner = Image.fromarray(arr_512, mode="RGB").resize((320, 320), Image.Resampling.LANCZOS).convert("RGBA")
+    canvas.paste(inner, (56, 56))
+    return canvas
+
+
+def build_star_silhouette_alpha(arr_512: np.ndarray, alpha_512: np.ndarray) -> np.ndarray:
+    """Create a 512x512 alpha silhouette mask of 01-star with anti-aliased eye cutouts."""
+    h, w = alpha_512.shape
+    luma = 0.299 * arr_512[:, :, 0] + 0.587 * arr_512[:, :, 1] + 0.114 * arr_512[:, :, 2]
+
+    # Locate dark facial eye components inside central face region
+    dark_mask = (luma < 90.0) & (alpha_512 > 0.5)
+    vis = np.zeros((h, w), dtype=bool)
+    eye_seeds = np.zeros((h, w), dtype=bool)
+    for sy in range(int(0.40 * h), int(0.86 * h)):
+        for sx in range(int(0.20 * w), int(0.75 * w)):
+            if dark_mask[sy, sx] and not vis[sy, sx]:
+                comp: list[tuple[int, int]] = []
+                q: deque[tuple[int, int]] = deque([(sy, sx)])
+                vis[sy, sx] = True
+                while q:
+                    py, px = q.popleft()
+                    comp.append((py, px))
+                    for ny, nx in ((py - 1, px), (py + 1, px), (py, px - 1), (py, px + 1)):
+                        if 0 <= ny < h and 0 <= nx < w and dark_mask[ny, nx] and not vis[ny, nx]:
+                            vis[ny, nx] = True
+                            q.append((ny, nx))
+                if len(comp) >= 400:
+                    for py, px in comp:
+                        eye_seeds[py, px] = True
+
+    # Dilate 3px around eye core to capture anti-aliased eye fringe cleanly
+    eye_region = eye_seeds.copy()
+    for _ in range(3):
+        nxt = eye_region.copy()
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            shifted = np.roll(np.roll(eye_region, dy, axis=0), dx, axis=1)
+            if dy > 0:
+                shifted[:dy, :] = False
+            elif dy < 0:
+                shifted[dy:, :] = False
+            if dx > 0:
+                shifted[:, :dx] = False
+            elif dx < 0:
+                shifted[:, dx:] = False
+            nxt |= shifted
+        eye_region = nxt
+
+    sil_alpha = alpha_512.copy()
+    eye_opacity = np.clip((luma - 78.0) / (165.0 - 78.0), 0.0, 1.0)
+    sil_alpha = np.where(eye_region, sil_alpha * eye_opacity, sil_alpha)
+    return sil_alpha
+
+
+def make_silhouette_icon(
+    sil_alpha_512: np.ndarray,
+    canvas_size: int,
+    box_size: int,
+    color_rgb: tuple[int, int, int],
+) -> Image.Image:
+    ys, xs = np.where(sil_alpha_512 > 0.05)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    cropped = (sil_alpha_512[y0:y1, x0:x1] * 255.0).clip(0, 255).astype(np.uint8)
+    alpha_im = Image.fromarray(cropped, mode="L")
+    cw, ch = alpha_im.size
+    scale = box_size / max(cw, ch)
+    nw = max(1, int(round(cw * scale)))
+    nh = max(1, int(round(ch * scale)))
+    alpha_resized = alpha_im.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+    fg = Image.new("RGBA", (nw, nh), (*color_rgb, 255))
+    fg.putalpha(alpha_resized)
+    ox = (canvas_size - nw) // 2
+    oy = (canvas_size - nh) // 2
+    canvas.paste(fg, (ox, oy))
     return canvas
 
 
@@ -316,6 +412,9 @@ def main() -> None:
 
     star_dark_512: np.ndarray | None = None
     star_light_512: np.ndarray | None = None
+    star_white_512: np.ndarray | None = None
+    star_arr_512: np.ndarray | None = None
+    star_alpha_512: np.ndarray | None = None
 
     for preset_id, src_name, label_zh, label_en, slug, _alias in PRESETS:
         src_path = SRC_DIR / src_name
@@ -324,13 +423,16 @@ def main() -> None:
 
         src_rgb = np.array(Image.open(src_path).convert("RGB"))
         cleaned = remove_gemini_watermark(src_rgb, src_name)
-        dark_512, light_512 = extract_foreground_and_variants(cleaned, preset_id)
+        dark_512, light_512, white_512, arr_512, alpha_512 = extract_foreground_and_variants(cleaned, preset_id)
 
         if preset_id == "01-star":
             star_dark_512 = dark_512
             star_light_512 = light_512
+            star_white_512 = white_512
+            star_arr_512 = arr_512
+            star_alpha_512 = alpha_512
 
-        # 1. Dual-theme 192x192 bot avatars (Web + Android)
+        # 1. Dual-theme 192x192 bot avatars (Web + Android — preserve DARK_BG / LIGHT_BG hashes)
         for variant, arr_v in (("astra", dark_512), ("aether", light_512)):
             png_bytes = encode_bot_png(arr_v, size=192)
             b64_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
@@ -342,18 +444,18 @@ def main() -> None:
             for out_dir in (WEB_BOTS_DIR, ANDROID_BOTS_DIR):
                 (out_dir / f"{preset_id}-{variant}.png").write_bytes(png_bytes)
 
-        # 2. Web switchable favicon (64x64 squircle)
-        fav = make_squircle_rgba(dark_512, 64)
+        # 2. Web switchable favicon (64x64 white-bg squircle)
+        fav = make_squircle_rgba(white_512, 64, border_rgba=(0, 0, 0, 16))
         fav.save(WEB_BRAND_DIR / f"sora_icon_{preset_id}.png", format="PNG", optimize=True)
 
-        # 3. Desktop switchable window (256x256 squircle) & tray (32x32 squircle) icons
-        win_icon = make_squircle_rgba(dark_512, 256)
+        # 3. Desktop switchable window (256x256 white-bg squircle) & tray (32x32 white-bg squircle) icons
+        win_icon = make_squircle_rgba(white_512, 256, border_rgba=(0, 0, 0, 16))
         win_icon.save(DESKTOP_PRESETS_DIR / f"{preset_id}.png", format="PNG", optimize=True)
-        tray_icon = make_squircle_rgba(dark_512, 32)
+        tray_icon = make_squircle_rgba(white_512, 32, border_rgba=(0, 0, 0, 16))
         tray_icon.save(DESKTOP_PRESETS_DIR / f"{preset_id}-tray.png", format="PNG", optimize=True)
 
-        # 4. Android switchable launcher icon foreground + adaptive xml
-        fg = make_android_adaptive_foreground(dark_512)
+        # 4. Android switchable launcher icon foreground (white background) + adaptive xml
+        fg = make_android_adaptive_foreground(white_512)
         fg.save(
             ANDROID_DRAWABLE_NODPI / f"ic_launcher_fg_{slug}.webp",
             format="WEBP",
@@ -371,10 +473,16 @@ def main() -> None:
         )
         (ANDROID_MIPMAP_ANYDPI / f"ic_launcher_{slug}.xml").write_text(xml_content, encoding="utf-8")
 
-    assert star_dark_512 is not None and star_light_512 is not None
+    assert (
+        star_dark_512 is not None
+        and star_light_512 is not None
+        and star_white_512 is not None
+        and star_arr_512 is not None
+        and star_alpha_512 is not None
+    )
 
-    # 5. Desktop default app icons (from 01-star)
-    icon_512 = make_squircle_rgba(star_dark_512, 512)
+    # 5. Desktop default app icons (from 01-star, white background)
+    icon_512 = make_squircle_rgba(star_white_512, 512, border_rgba=(0, 0, 0, 16))
     icon_512.save(DESKTOP_ICONS_DIR / "icon.png", format="PNG", optimize=True)
     icon_512.save(DESKTOP_ICONS_DIR / "icon.icns", format="ICNS")
     icon_512.save(
@@ -382,7 +490,9 @@ def main() -> None:
         format="ICO",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
-    make_squircle_rgba(star_dark_512, 32).save(DESKTOP_ICONS_DIR / "tray.png", format="PNG", optimize=True)
+    make_squircle_rgba(star_white_512, 32, border_rgba=(0, 0, 0, 16)).save(
+        DESKTOP_ICONS_DIR / "tray.png", format="PNG", optimize=True
+    )
 
     desktop_png_sizes = {
         "32x32.png": 32,
@@ -400,14 +510,45 @@ def main() -> None:
         "Square310x310Logo.png": 310,
     }
     for fname, px in desktop_png_sizes.items():
-        make_squircle_rgba(star_dark_512, px).save(DESKTOP_ICONS_DIR / fname, format="PNG", optimize=True)
+        make_squircle_rgba(star_white_512, px, border_rgba=(0, 0, 0, 16)).save(
+            DESKTOP_ICONS_DIR / fname, format="PNG", optimize=True
+        )
 
-    # 6. Android default launcher foreground + PiBrandMark fallback drawables
-    make_android_adaptive_foreground(star_dark_512).save(
+    # 6. Android default launcher foreground, notification, monochrome, floating bubble, & PiBrandMark drawables
+    make_android_adaptive_foreground(star_white_512).save(
         ANDROID_DRAWABLE_NODPI / "ic_launcher_foreground.png",
         format="PNG",
         optimize=True,
     )
+    sil_alpha_512 = build_star_silhouette_alpha(star_arr_512, star_alpha_512)
+    make_silhouette_icon(sil_alpha_512, canvas_size=96, box_size=74, color_rgb=(255, 255, 255)).save(
+        ANDROID_DRAWABLE_NODPI / "ic_notification.png",
+        format="PNG",
+        optimize=True,
+    )
+    make_silhouette_icon(sil_alpha_512, canvas_size=432, box_size=248, color_rgb=(0, 0, 0)).save(
+        ANDROID_DRAWABLE_NODPI / "ic_launcher_monochrome.png",
+        format="PNG",
+        optimize=True,
+    )
+
+    ANDROID_DRAWABLE_NIGHT_NODPI = ANDROID_RES_DIR / "drawable-night-nodpi"
+    ANDROID_DRAWABLE_NIGHT_NODPI.mkdir(parents=True, exist_ok=True)
+    make_squircle_rgba(star_white_512, 256, border_rgba=(0, 0, 0, 20)).save(
+        ANDROID_DRAWABLE_NODPI / "floating_bubble_icon.webp",
+        format="WEBP",
+        lossless=False,
+        quality=92,
+        method=6,
+    )
+    make_squircle_rgba(star_dark_512, 256, border_rgba=(255, 255, 255, 24)).save(
+        ANDROID_DRAWABLE_NIGHT_NODPI / "floating_bubble_icon.webp",
+        format="WEBP",
+        lossless=False,
+        quality=92,
+        method=6,
+    )
+
     make_squircle_rgba(star_dark_512, 256).save(
         ANDROID_DRAWABLE_NODPI / "pi_brand_bot_dark.webp",
         format="WEBP",
