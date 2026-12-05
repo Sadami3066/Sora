@@ -142,15 +142,34 @@ class GroupRoutesApiTest {
         val entries = json.parseToJsonElement(filesResp.body!!.string()).jsonObject["entries"]!!.jsonArray
         assertTrue(entries.any { it.jsonObject["name"]!!.jsonPrimitive.content == "README.md" })
 
-        // Verify Send & List messages in Group
+        // Verify Send & List messages in Group (including explicit queue mode)
         val sendResp = http.newCall(
             authReq(port, "/api/v1/groups/$group1Id/messages").post(
-                jsonBody("""{"text":"Hello group","targetBotRefs":["$bot1Ref"]}"""),
+                jsonBody("""{"text":"Hello group","targetBotRefs":["$bot1Ref"],"mode":"queue"}"""),
             ).build(),
         ).execute()
         assertEquals(201, sendResp.code)
         val sentMsg = json.parseToJsonElement(sendResp.body!!.string()).jsonObject
+        val sentMsgId = sentMsg["id"]!!.jsonPrimitive.content
         assertFalse(sentMsg["isBroadcast"]!!.jsonPrimitive.content.toBoolean())
+
+        val stopResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/stop").post(
+                jsonBody("""{"botRef":"$bot1Ref","messageId":"$sentMsgId","cancelQueued":false}"""),
+            ).build(),
+        ).execute()
+        assertEquals(200, stopResp.code)
+
+        // Stop + queue cancel on pending slot returns 200, then promote on aborted returns 400
+        val encodedBot1Ref = URLEncoder.encode(bot1Ref, Charsets.UTF_8)
+        val cancelResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/queue/$sentMsgId/$encodedBot1Ref").delete().build(),
+        ).execute()
+        assertEquals(200, cancelResp.code)
+        val promoteResp = http.newCall(
+            authReq(port, "/api/v1/groups/$group1Id/queue/$sentMsgId/$encodedBot1Ref/promote").post(jsonBody("{}")).build(),
+        ).execute()
+        assertEquals(400, promoteResp.code)
 
         val feedResp = http.newCall(authReq(port, "/api/v1/groups/$group1Id/messages").get().build()).execute()
         assertEquals(200, feedResp.code)

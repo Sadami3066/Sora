@@ -551,5 +551,29 @@ describe('relay groups-v1', () => {
       queued: false,
       runId: 'run-1',
     })
+
+    // Also verify group.stop and group.queue.promote non-streaming RPC round-trips
+    for (const [idx, spec] of [
+      { id: 'route_grp_stop', method: 'group.stop' as const, params: { groupId: 'grp_test_route', botId: 'coder' }, result: { ok: true } },
+      { id: 'route_grp_promote', method: 'group.queue.promote' as const, params: { groupId: 'grp_test_route', groupMessageId: 'gmsg_route_1', botId: 'coder', attempt: 1 }, result: { promoted: true } },
+    ].entries()) {
+      phoneConn.ws.send(
+        encodeFrame({
+          type: 'route',
+          id: spec.id,
+          to: pc.deviceId,
+          method: spec.method,
+          params: spec.params,
+        }),
+      )
+      await waitFor(() =>
+        pcConn.frames.some((f) => f.type === 'route' && f.id === spec.id && f.method === spec.method),
+      )
+      pcConn.ws.send(encodeFrame({ type: 'route_ok', id: spec.id, result: spec.result }))
+      await waitFor(() => phoneConn.frames.some((f) => f.type === 'route_ok' && f.id === spec.id))
+      const ack = phoneConn.frames.find((f) => f.type === 'route_ok' && f.id === spec.id)
+      expect(ack && ack.type === 'route_ok' ? ack.result : null).toEqual(spec.result)
+      expect(idx).toBeGreaterThanOrEqual(0)
+    }
   })
 })

@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.data.BundledSkillNames
 import io.github.sadami3066.sora.data.WorkspaceToolPolicyStore
 import io.github.sadami3066.sora.remote.RemoteStreamClosed
 import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupReply
@@ -85,7 +86,10 @@ class RelayLive(
     resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     resolveGroupWorkingDir: suspend (String) -> String? = { null },
     onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
-    onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int) -> GroupPromptRemoteResult)? = null,
+    onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int, mode: GroupDispatchMode) -> GroupPromptRemoteResult)? = null,
+    onGroupRemoteStop: (suspend (groupId: String, botId: String?, messageId: String?, cancelQueued: Boolean) -> Unit)? = null,
+    onGroupRemoteQueueCancel: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
+    onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     deviceFileHandler: DeviceFileSystemHandler? = null,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
@@ -113,6 +117,9 @@ class RelayLive(
         resolveGroupWorkingDir = resolveGroupWorkingDir,
         onGroupTurnDispatched = onGroupTurnDispatched,
         onGroupRemotePrompt = onGroupRemotePrompt,
+        onGroupRemoteStop = onGroupRemoteStop,
+        onGroupRemoteQueueCancel = onGroupRemoteQueueCancel,
+        onGroupRemoteQueuePromote = onGroupRemoteQueuePromote,
         allowRemote = { _allowRemote.value },
         deviceFileHandler = deviceFileHandler,
     )

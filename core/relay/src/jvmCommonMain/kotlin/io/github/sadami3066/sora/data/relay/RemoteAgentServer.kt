@@ -11,6 +11,7 @@ import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.AssistantStep
 import io.github.sadami3066.sora.runtime.BotDispatchTurnResult
 import io.github.sadami3066.sora.runtime.CompactionOutcome
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.MessageStatus
@@ -117,7 +118,10 @@ class RemoteAgentServer(
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
     private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
     private val onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
-    private val onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int) -> GroupPromptRemoteResult)? = null,
+    private val onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int, mode: GroupDispatchMode) -> GroupPromptRemoteResult)? = null,
+    private val onGroupRemoteStop: (suspend (groupId: String, botId: String?, messageId: String?, cancelQueued: Boolean) -> Unit)? = null,
+    private val onGroupRemoteQueueCancel: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
+    private val onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     private val allowRemote: () -> Boolean = { true },
     private val deviceFileHandler: DeviceFileSystemHandler? = null,
 ) {
@@ -214,6 +218,9 @@ class RemoteAgentServer(
             when (frame.method) {
                 "bot.prompt" -> prompt(frame)
                 "group.prompt" -> groupPrompt(frame)
+                "group.stop" -> groupStop(frame)
+                "group.queue.cancel" -> groupQueueCancel(frame)
+                "group.queue.promote" -> groupQueuePromote(frame)
                 "bot.dispatch" -> dispatch(frame)
                 "bot.steer" -> steer(frame)
                 "bot.follow_up" -> followUp(frame)
@@ -453,8 +460,9 @@ class RemoteAgentServer(
             return
         }
         val attempt = (frame.params["attempt"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val mode = GroupDispatchMode.fromWire(frame.params.string("mode"))
         val result = if (onGroupRemotePrompt != null) {
-            onGroupRemotePrompt.invoke(botId, groupId, groupMessageId, rawText, images, attempt)
+            onGroupRemotePrompt.invoke(botId, groupId, groupMessageId, rawText, images, attempt, mode)
         } else {
             val accepted = host.dispatchToBot(
                 botId = botId,
@@ -462,6 +470,7 @@ class RemoteAgentServer(
                 text = rawText,
                 images = images,
                 source = TurnSource.GROUP,
+                frontOfQueue = mode == GroupDispatchMode.STEER,
             )
             GroupPromptRemoteResult(
                 sessionId = accepted.sessionId,
@@ -476,6 +485,61 @@ class RemoteAgentServer(
         }
         recordIdempotent(frame, response, sessionId = result.sessionId)
         respondOk(frame.id, response)
+    }
+
+    private suspend fun groupStop(frame: RelayServerFrame.Route) {
+        if (!allowRemote()) {
+            reject(frame, "permission_denied", "Remote access is disabled on this device")
+            return
+        }
+        val groupId = frame.params.string("groupId").trim()
+        if (groupId.isEmpty()) {
+            reject(frame, "bad_request", "groupId is required")
+            return
+        }
+        val botId = frame.params.string("botId").trim().takeIf { it.isNotEmpty() }
+        val messageId = frame.params.string("messageId").trim().takeIf { it.isNotEmpty() }
+        val cancelQueued = frame.params["cancelQueued"]?.jsonPrimitive?.booleanOrNull == true
+        if (onGroupRemoteStop != null) {
+            onGroupRemoteStop.invoke(groupId, botId, messageId, cancelQueued)
+        } else if (botId != null) {
+            host.stopBot(botId, cancelQueuedDispatches = cancelQueued)
+        }
+        respondOk(frame.id, buildJsonObject { put("ok", true) })
+    }
+
+    private suspend fun groupQueueCancel(frame: RelayServerFrame.Route) {
+        if (!allowRemote()) {
+            reject(frame, "permission_denied", "Remote access is disabled on this device")
+            return
+        }
+        val botId = requireAvailableBotId(frame) ?: return
+        val groupId = frame.params.string("groupId").trim()
+        val groupMessageId = frame.params.string("groupMessageId").trim()
+        if (groupId.isEmpty() || groupMessageId.isEmpty()) {
+            reject(frame, "bad_request", "groupId and groupMessageId are required")
+            return
+        }
+        val attempt = (frame.params["attempt"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val cancelled = onGroupRemoteQueueCancel?.invoke(groupId, groupMessageId, botId, attempt) ?: false
+        respondOk(frame.id, buildJsonObject { put("cancelled", cancelled) })
+    }
+
+    private suspend fun groupQueuePromote(frame: RelayServerFrame.Route) {
+        if (!allowRemote()) {
+            reject(frame, "permission_denied", "Remote access is disabled on this device")
+            return
+        }
+        val botId = requireAvailableBotId(frame) ?: return
+        val groupId = frame.params.string("groupId").trim()
+        val groupMessageId = frame.params.string("groupMessageId").trim()
+        if (groupId.isEmpty() || groupMessageId.isEmpty()) {
+            reject(frame, "bad_request", "groupId and groupMessageId are required")
+            return
+        }
+        val attempt = (frame.params["attempt"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val promoted = onGroupRemoteQueuePromote?.invoke(groupId, groupMessageId, botId, attempt) ?: false
+        respondOk(frame.id, buildJsonObject { put("promoted", promoted) })
     }
 
     private suspend fun dispatch(frame: RelayServerFrame.Route) {

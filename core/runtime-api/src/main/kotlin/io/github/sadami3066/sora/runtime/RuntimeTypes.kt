@@ -479,9 +479,12 @@ interface SessionCommands {
         text: String,
         images: List<ImagePart> = emptyList(),
         source: TurnSource = TurnSource.SORA_DISPATCH,
+        frontOfQueue: Boolean = false,
     ): DispatchAccepted
 
     fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean = false
+
+    fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean = false
 
     suspend fun closeSession(sessionId: String)
 

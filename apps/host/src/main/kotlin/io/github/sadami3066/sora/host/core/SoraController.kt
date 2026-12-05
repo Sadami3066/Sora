@@ -960,8 +960,17 @@ class SoraController(
             onGroupTurnDispatched = { sid, botId, gid, msgId, queued ->
                 groupCoordinator.onGroupTurnDispatched(sid, botId, gid, msgId, queued)
             },
-            onGroupRemotePrompt = { botId, gid, msgId, text, images, attempt ->
-                groupCoordinator.handleIncomingRemoteGroupTurn(botId, gid, msgId, text, images, attempt)
+            onGroupRemotePrompt = { botId, gid, msgId, text, images, attempt, mode ->
+                groupCoordinator.handleIncomingRemoteGroupTurn(botId, gid, msgId, text, images, attempt, mode)
+            },
+            onGroupRemoteStop = { gid, botId, msgId, cancelQueued ->
+                groupCoordinator.handleIncomingRemoteGroupStop(gid, botId, msgId, cancelQueued)
+            },
+            onGroupRemoteQueueCancel = { gid, msgId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueueCancel(gid, msgId, botId, attempt)
+            },
+            onGroupRemoteQueuePromote = { gid, msgId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueuePromote(gid, msgId, botId, attempt)
             },
             deviceFileHandler = deviceFileSystemHandler,
         ).also { live ->

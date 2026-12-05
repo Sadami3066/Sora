@@ -144,12 +144,15 @@ class FakeAgentRuntime : AgentRuntime {
 
     override suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int) = Unit
 
+    val promotedDispatches = mutableListOf<Pair<String, String>>()
+
     override suspend fun dispatchToBot(
         botId: String,
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
         source: TurnSource,
+        frontOfQueue: Boolean,
     ): DispatchAccepted {
         dispatches += DispatchRecord(botId, dispatchId, text, images)
         dispatchHandler?.let { return it(botId, dispatchId, text, images) }
@@ -161,6 +164,11 @@ class FakeAgentRuntime : AgentRuntime {
             runId = "run-$dispatchId",
             queued = opened.sessionId in busySessionIds.value,
         )
+    }
+
+    override fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean {
+        promotedDispatches += botId to dispatchId
+        return true
     }
 
     override fun botSessionId(botId: String): String? = botToSession[botId]

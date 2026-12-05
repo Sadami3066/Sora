@@ -45,6 +45,9 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
 export const ROUTE_METHODS = [
   'bot.prompt',
   'group.prompt',
+  'group.stop',
+  'group.queue.cancel',
+  'group.queue.promote',
   'bot.dispatch',
   'bot.steer',
   'bot.follow_up',
@@ -1361,7 +1364,37 @@ function validateRouteParams(
           throw new RouteValidationError(routeId, 'attempt must be a positive integer')
         }
       }
+      if (params.mode !== undefined && params.mode !== null) {
+        if (params.mode !== 'queue' && params.mode !== 'steer') {
+          throw new RouteValidationError(routeId, 'mode must be queue or steer')
+        }
+      }
       return requireRouteBoundedTextOrImages(params, 'text', 64_000, routeId)
+    }
+    case 'group.stop': {
+      requireRouteIdentifier(params, 'groupId', routeId)
+      if (params.botId !== undefined && params.botId !== null) {
+        requireRouteBotId(params, routeId)
+      }
+      if (params.messageId !== undefined && params.messageId !== null) {
+        requireRouteIdentifier(params, 'messageId', routeId)
+      }
+      if (params.cancelQueued !== undefined && typeof params.cancelQueued !== 'boolean') {
+        throw new RouteValidationError(routeId, 'cancelQueued must be a boolean')
+      }
+      return params
+    }
+    case 'group.queue.cancel':
+    case 'group.queue.promote': {
+      requireRouteIdentifier(params, 'groupId', routeId)
+      requireRouteIdentifier(params, 'groupMessageId', routeId)
+      requireRouteBotId(params, routeId)
+      if (params.attempt !== undefined && params.attempt !== null) {
+        if (typeof params.attempt !== 'number' || !Number.isInteger(params.attempt) || params.attempt < 1) {
+          throw new RouteValidationError(routeId, 'attempt must be a positive integer')
+        }
+      }
+      return params
     }
     case 'bot.follow_up': {
       if (params.groupId !== undefined && params.groupId !== null) {

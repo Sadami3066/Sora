@@ -11,6 +11,7 @@ import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.BotDispatchTurnResult
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupMessageImage
@@ -483,23 +484,23 @@ class GroupCoordinator(
                 gateway.listGroupMessagesRemote(groupId, limit = limit, beforeSeq = beforeSeq)
             }.getOrNull()
             if (remotePage != null) {
-                groupStore.mergeRemoteMessages(groupId, remotePage.messages)
+                val mergedRemote = groupStore.mergeRemoteMessages(groupId, remotePage.messages)
                 val mergedMessages = if (beforeSeq == null) {
                     val localPage = groupStore.listMessages(
                         groupId = groupId,
-                        limit = maxOf(limit, remotePage.messages.size),
+                        limit = maxOf(limit, mergedRemote.size),
                         beforeSeq = null,
                     )
-                    val remoteIds = remotePage.messages.mapTo(HashSet()) { it.id }
+                    val remoteIds = mergedRemote.mapTo(HashSet()) { it.id }
                     val pendingMessageIds = outboxStore.list()
                         .filter { it.kind == GroupOutboxOpKind.CREATE_MESSAGE && it.groupId == groupId }
                         .mapNotNullTo(HashSet()) { it.messageId }
                     val localUnsent = localPage.messages.filter {
                         it.id !in remoteIds && (it.seq == 0L || it.id in pendingMessageIds)
                     }
-                    remotePage.messages + localUnsent
+                    mergedRemote + localUnsent
                 } else {
-                    remotePage.messages
+                    mergedRemote
                 }
                 return GroupFeedPage(
                     messages = mergedMessages,
@@ -516,6 +517,7 @@ class GroupCoordinator(
         text: String,
         images: List<GroupMessageImage> = emptyList(),
         targetBotRefs: List<String> = emptyList(),
+        mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
     ): GroupMessage {
         val group = groupStore.getGroup(groupId)
             ?: throw NoSuchElementException("Group not found: $groupId")
@@ -647,6 +649,7 @@ class GroupCoordinator(
                     message = persisted,
                     reply = reply,
                     target = target,
+                    mode = mode,
                 )
             }
         }
@@ -761,6 +764,304 @@ class GroupCoordinator(
         }
     }
 
+    suspend fun stopGroup(
+        groupId: String,
+        botRef: String? = null,
+        messageId: String? = null,
+        cancelQueued: Boolean = false,
+    ) {
+        val group = groupStore.getGroup(groupId)
+            ?: throw NoSuchElementException("Group not found: $groupId")
+        val selfDevId = selfDeviceIdProvider()
+        val knownByRef = botsProvider().associateBy { canonicalizeRef(it.botRef) }
+        val canonicalTarget = botRef?.trim()?.takeIf { it.isNotEmpty() }?.let(::canonicalizeRef)
+        if (canonicalTarget != null) {
+            val target = knownByRef[canonicalTarget]
+            val parsed = SuperRuntime.parseAnyBotRef(canonicalTarget, selfDevId)
+            val deviceId = target?.deviceId ?: parsed?.first.orEmpty()
+            val targetBotId = target?.botId ?: parsed?.second ?: canonicalTarget
+            val isLocalTarget = target?.isLocal == true || deviceId == selfDevId
+            if (isLocalTarget) {
+                handleIncomingRemoteGroupStop(
+                    groupId = group.id,
+                    botId = targetBotId,
+                    messageId = messageId,
+                    cancelQueued = cancelQueued,
+                )
+                return
+            }
+            val transport = remoteTransport ?: error("Remote transport is unavailable")
+            val params = buildJsonObject {
+                put("groupId", group.id)
+                put("botId", targetBotId)
+                messageId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("messageId", it) }
+                put("cancelQueued", cancelQueued)
+            }
+            when (val outcome = transport.callWithOutcome(deviceId, "group.stop", params)) {
+                is RemoteCallOutcome.Ok -> Unit
+                is RemoteCallOutcome.Failed -> throw IllegalStateException(outcome.error.message)
+            }
+            return
+        }
+
+        handleIncomingRemoteGroupStop(
+            groupId = group.id,
+            botId = null,
+            messageId = messageId,
+            cancelQueued = cancelQueued,
+        )
+
+        val feedMessages = groupStore.listMessages(group.id, limit = 100).messages
+            .let { list -> if (messageId != null) list.filter { it.id == messageId } else list }
+        val remoteDevicesToStop = linkedSetOf<String>()
+        for (msg in feedMessages) {
+            for (r in msg.replies) {
+                if (!r.status.isTerminal && r.deviceId.isNotBlank() && r.deviceId != selfDevId) {
+                    remoteDevicesToStop += r.deviceId
+                }
+            }
+        }
+        if (remoteDevicesToStop.isEmpty()) {
+            for (ref in group.memberBotRefs) {
+                val dev = knownByRef[ref]?.deviceId ?: SuperRuntime.parseAnyBotRef(ref, selfDevId)?.first.orEmpty()
+                if (dev.isNotBlank() && dev != selfDevId) remoteDevicesToStop += dev
+            }
+        }
+        val transport = remoteTransport ?: return
+        var firstError: String? = null
+        for (deviceId in remoteDevicesToStop) {
+            val params = buildJsonObject {
+                put("groupId", group.id)
+                messageId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("messageId", it) }
+                put("cancelQueued", cancelQueued)
+            }
+            when (val outcome = transport.callWithOutcome(deviceId, "group.stop", params)) {
+                is RemoteCallOutcome.Ok -> Unit
+                is RemoteCallOutcome.Failed -> if (firstError == null) firstError = outcome.error.message
+            }
+        }
+        if (firstError != null && remoteDevicesToStop.size == 1) {
+            throw IllegalStateException(firstError)
+        }
+    }
+
+    suspend fun cancelQueuedReply(groupId: String, messageId: String, botRef: String): GroupReply {
+        val canonicalRef = canonicalizeRef(botRef)
+        groupStore.getGroup(groupId) ?: throw NoSuchElementException("Group not found: $groupId")
+        val msg = groupStore.getMessage(groupId, messageId)
+            ?: throw NoSuchElementException("Group message not found: $messageId")
+        val existing = msg.replies.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+            ?: throw NoSuchElementException("Reply slot not found for $canonicalRef")
+        require(existing.status == GroupReplyStatus.QUEUED || existing.status == GroupReplyStatus.PENDING) {
+            "Reply is not queued (${existing.status.wireValue()})"
+        }
+        val selfDevId = selfDeviceIdProvider()
+        val target = botsProvider().firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val parsed = SuperRuntime.parseAnyBotRef(canonicalRef, selfDevId)
+        val deviceId = target?.deviceId ?: existing.deviceId.ifBlank { parsed?.first.orEmpty() }
+        val botId = target?.botId ?: parsed?.second ?: canonicalRef
+        val isLocalTarget = target?.isLocal == true || deviceId == selfDevId
+        if (isLocalTarget) {
+            handleIncomingRemoteGroupQueueCancel(groupId, messageId, botId, existing.attempt)
+            return groupStore.getMessage(groupId, messageId)
+                ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+                ?: existing.copy(status = GroupReplyStatus.ABORTED, stage = null)
+        }
+        val transport = remoteTransport ?: error("Remote transport is unavailable")
+        val params = buildJsonObject {
+            put("groupId", groupId)
+            put("groupMessageId", messageId)
+            put("botId", botId)
+            put("attempt", existing.attempt)
+        }
+        when (val outcome = transport.callWithOutcome(deviceId, "group.queue.cancel", params)) {
+            is RemoteCallOutcome.Ok -> {
+                val aborted = existing.copy(
+                    status = GroupReplyStatus.ABORTED,
+                    stage = null,
+                    error = null,
+                    revision = maxOf(1L, existing.revision + 1L),
+                    updatedAt = maxOf(clock(), existing.updatedAt + 1L),
+                )
+                return persistAndEmitReply(aborted, syncRelayImmediate = false) ?: aborted
+            }
+            is RemoteCallOutcome.Failed -> throw IllegalStateException(outcome.error.message)
+        }
+    }
+
+    suspend fun promoteQueuedReply(groupId: String, messageId: String, botRef: String): GroupReply {
+        val canonicalRef = canonicalizeRef(botRef)
+        groupStore.getGroup(groupId) ?: throw NoSuchElementException("Group not found: $groupId")
+        val msg = groupStore.getMessage(groupId, messageId)
+            ?: throw NoSuchElementException("Group message not found: $messageId")
+        val existing = msg.replies.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+            ?: throw NoSuchElementException("Reply slot not found for $canonicalRef")
+        require(existing.status == GroupReplyStatus.QUEUED || existing.status == GroupReplyStatus.PENDING) {
+            "Reply is not queued (${existing.status.wireValue()})"
+        }
+        val selfDevId = selfDeviceIdProvider()
+        val target = botsProvider().firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val parsed = SuperRuntime.parseAnyBotRef(canonicalRef, selfDevId)
+        val deviceId = target?.deviceId ?: existing.deviceId.ifBlank { parsed?.first.orEmpty() }
+        val botId = target?.botId ?: parsed?.second ?: canonicalRef
+        val isLocalTarget = target?.isLocal == true || deviceId == selfDevId
+        if (isLocalTarget) {
+            handleIncomingRemoteGroupQueuePromote(groupId, messageId, botId, existing.attempt)
+            return groupStore.getMessage(groupId, messageId)
+                ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+                ?: existing
+        }
+        val transport = remoteTransport ?: error("Remote transport is unavailable")
+        val params = buildJsonObject {
+            put("groupId", groupId)
+            put("groupMessageId", messageId)
+            put("botId", botId)
+            put("attempt", existing.attempt)
+        }
+        when (val outcome = transport.callWithOutcome(deviceId, "group.queue.promote", params)) {
+            is RemoteCallOutcome.Ok -> {
+                return groupStore.getMessage(groupId, messageId)
+                    ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+                    ?: existing
+            }
+            is RemoteCallOutcome.Failed -> throw IllegalStateException(outcome.error.message)
+        }
+    }
+
+    suspend fun handleIncomingRemoteGroupStop(
+        groupId: String,
+        botId: String?,
+        messageId: String?,
+        cancelQueued: Boolean,
+    ) {
+        val activeBotsToStop = linkedSetOf<String>()
+        val pendingToCancel = mutableListOf<Pair<String, String>>()
+        val pendingMeta = mutableListOf<GroupReply>()
+        trackerMutex.withLock {
+            for (slot in activeByRunId.values) {
+                if (
+                    slot.groupId == groupId &&
+                    (botId == null || slot.botId == botId) &&
+                    (messageId == null || slot.messageId == messageId)
+                ) {
+                    activeBotsToStop += slot.botId
+                }
+            }
+            if (cancelQueued) {
+                val it = pendingByDispatchId.entries.iterator()
+                while (it.hasNext()) {
+                    val slot = it.next().value
+                    if (
+                        slot.groupId == groupId &&
+                        (botId == null || slot.botId == botId) &&
+                        (messageId == null || slot.messageId == messageId)
+                    ) {
+                        pendingToCancel += slot.botId to slot.dispatchId
+                        slot.stage = null
+                        pendingMeta += slot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.ABORTED)
+                        it.remove()
+                    }
+                }
+            }
+        }
+        for (targetBotId in activeBotsToStop) {
+            runCatching { runtimeHost.stopBot(targetBotId, cancelQueuedDispatches = false) }
+        }
+        for ((targetBotId, dispatchId) in pendingToCancel) {
+            runCatching { runtimeHost.cancelQueuedDispatch(targetBotId, dispatchId) }
+        }
+        for (reply in pendingMeta) {
+            persistAndEmitReply(reply, syncRelayImmediate = true)
+        }
+        val selfDevId = selfDeviceIdProvider()
+        val localMessages = groupStore.listMessages(groupId, limit = 100).messages
+            .let { list -> if (messageId != null) list.filter { it.id == messageId } else list }
+        val localTargetRef = botId?.let { SuperRuntime.canonicalBotRef(selfDevId, it) }
+        for (msg in localMessages) {
+            for (reply in msg.replies) {
+                val matchesBot = localTargetRef == null || canonicalizeRef(reply.botRef) == localTargetRef
+                if (!matchesBot || reply.deviceId != selfDevId || reply.status.isTerminal) continue
+                val shouldAbortStored = when (reply.status) {
+                    GroupReplyStatus.RUNNING -> true
+                    GroupReplyStatus.PENDING, GroupReplyStatus.QUEUED -> cancelQueued
+                    else -> false
+                }
+                if (shouldAbortStored) {
+                    val replyBotId = SuperRuntime.parseAnyBotRef(reply.botRef, selfDevId)?.second
+                    if (replyBotId != null && replyBotId !in activeBotsToStop) {
+                        val dispatchId = dispatchIdFor(groupId, msg.id, reply.botRef, reply.attempt)
+                        if (reply.status == GroupReplyStatus.QUEUED) {
+                            runCatching { runtimeHost.cancelQueuedDispatch(replyBotId, dispatchId) }
+                        } else if (reply.status == GroupReplyStatus.RUNNING) {
+                            runCatching { runtimeHost.stopBot(replyBotId, cancelQueuedDispatches = false) }
+                        }
+                    }
+                    val aborted = reply.copy(
+                        status = GroupReplyStatus.ABORTED,
+                        stage = null,
+                        error = null,
+                        revision = maxOf(1L, reply.revision + 1L),
+                        updatedAt = maxOf(clock(), reply.updatedAt + 1L),
+                    )
+                    persistAndEmitReply(aborted, syncRelayImmediate = true)
+                }
+            }
+        }
+    }
+
+    suspend fun handleIncomingRemoteGroupQueueCancel(
+        groupId: String,
+        groupMessageId: String,
+        botId: String,
+        attempt: Int,
+    ): Boolean {
+        val selfDevId = selfDeviceIdProvider()
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDevId, botId)
+        val storedReply = groupStore.getMessage(groupId, groupMessageId)
+            ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val cleanAttempt = attempt.coerceAtLeast(storedReply?.attempt ?: 1)
+        val dispatchId = dispatchIdFor(groupId, groupMessageId, canonicalRef, cleanAttempt)
+        val removedSlot = trackerMutex.withLock {
+            pendingByDispatchId.remove(dispatchId)
+        }
+        val cancelledRuntime = runtimeHost.cancelQueuedDispatch(botId, dispatchId)
+        val aborted = when {
+            removedSlot != null -> {
+                removedSlot.stage = null
+                removedSlot.nextSnapshot(clock(), statusOverride = GroupReplyStatus.ABORTED)
+            }
+            storedReply != null && !storedReply.status.isTerminal && storedReply.attempt == cleanAttempt -> {
+                storedReply.copy(
+                    status = GroupReplyStatus.ABORTED,
+                    stage = null,
+                    error = null,
+                    revision = maxOf(1L, storedReply.revision + 1L),
+                    updatedAt = maxOf(clock(), storedReply.updatedAt + 1L),
+                )
+            }
+            else -> null
+        }
+        if (aborted != null) {
+            persistAndEmitReply(aborted, syncRelayImmediate = true)
+        }
+        return removedSlot != null || cancelledRuntime || aborted != null
+    }
+
+    suspend fun handleIncomingRemoteGroupQueuePromote(
+        groupId: String,
+        groupMessageId: String,
+        botId: String,
+        attempt: Int,
+    ): Boolean {
+        val selfDevId = selfDeviceIdProvider()
+        val canonicalRef = SuperRuntime.canonicalBotRef(selfDevId, botId)
+        val storedReply = groupStore.getMessage(groupId, groupMessageId)
+            ?.replies?.firstOrNull { canonicalizeRef(it.botRef) == canonicalRef }
+        val cleanAttempt = attempt.coerceAtLeast(storedReply?.attempt ?: 1)
+        val dispatchId = dispatchIdFor(groupId, groupMessageId, canonicalRef, cleanAttempt)
+        return runtimeHost.promoteQueuedDispatch(botId, dispatchId)
+    }
+
     /**
      * Handles an incoming `group.prompt` RPC from a remote device on this owner device.
      * Routes directly into `RuntimeRuns.dispatchToBot(..., source = TurnSource.GROUP)` for
@@ -773,6 +1074,7 @@ class GroupCoordinator(
         text: String,
         images: List<ImagePart>,
         attempt: Int = 1,
+        mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
     ): GroupPromptRemoteResult {
         val selfDevId = selfDeviceIdProvider()
         val canonicalRef = SuperRuntime.canonicalBotRef(selfDevId, botId)
@@ -805,6 +1107,7 @@ class GroupCoordinator(
                 text = text,
                 images = images,
                 source = TurnSource.GROUP,
+                frontOfQueue = mode == GroupDispatchMode.STEER,
             )
             val acceptedRunId = accepted.runId
             val snapshot: GroupReply? = trackerMutex.withLock {
@@ -983,11 +1286,12 @@ class GroupCoordinator(
         message: GroupMessage,
         reply: GroupReply,
         target: GroupBotTarget,
+        mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
     ) {
         if (target.isLocal || target.deviceId == selfDeviceIdProvider()) {
-            dispatchLocalTarget(message, reply, target)
+            dispatchLocalTarget(message, reply, target, mode)
         } else {
-            dispatchRemoteTarget(group, message, reply, target)
+            dispatchRemoteTarget(group, message, reply, target, mode)
         }
     }
 
@@ -995,6 +1299,7 @@ class GroupCoordinator(
         message: GroupMessage,
         reply: GroupReply,
         target: GroupBotTarget,
+        mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
     ) {
         val dispatchId = dispatchIdFor(message.groupId, message.id, reply.botRef, reply.attempt)
         val slot = TrackedGroupTurn(
@@ -1021,6 +1326,7 @@ class GroupCoordinator(
                 text = message.text,
                 images = imageParts,
                 source = TurnSource.GROUP,
+                frontOfQueue = mode == GroupDispatchMode.STEER,
             )
             val acceptedRunId = accepted.runId
             val snapshot: GroupReply? = trackerMutex.withLock {
@@ -1062,6 +1368,7 @@ class GroupCoordinator(
         message: GroupMessage,
         reply: GroupReply,
         target: GroupBotTarget,
+        mode: GroupDispatchMode = GroupDispatchMode.QUEUE,
     ) {
         val transport = remoteTransport
         if (transport == null) {
@@ -1080,6 +1387,7 @@ class GroupCoordinator(
             put("groupId", group.id)
             put("groupMessageId", message.id)
             put("attempt", reply.attempt)
+            put("mode", mode.wireValue())
             if (message.images.isNotEmpty()) {
                 put(
                     "images",

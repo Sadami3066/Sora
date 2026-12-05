@@ -1671,6 +1671,14 @@ data class SendGroupMessageRequest(
     val text: String = "",
     val images: List<GroupMessageImageDto> = emptyList(),
     val targetBotRefs: List<String> = emptyList(),
+    val mode: String? = null,
+)
+
+@Serializable
+data class StopGroupRequest(
+    val botRef: String? = null,
+    val messageId: String? = null,
+    val cancelQueued: Boolean = false,
 )
 
 @Serializable

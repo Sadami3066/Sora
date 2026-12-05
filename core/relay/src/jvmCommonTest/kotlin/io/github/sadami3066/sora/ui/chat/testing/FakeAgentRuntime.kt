@@ -214,15 +214,21 @@ class FakeAgentRuntime(
         rewinds += botId to beforeUserTurnIndex
     }
 
+    val dispatchedModes = mutableListOf<Boolean>()
+    val cancelledDispatches = mutableListOf<Pair<String, String>>()
+    val promotedDispatches = mutableListOf<Pair<String, String>>()
+
     override suspend fun dispatchToBot(
         botId: String,
         dispatchId: String,
         text: String,
         images: List<ImagePart>,
         source: TurnSource,
+        frontOfQueue: Boolean,
     ): DispatchAccepted {
         val opened = openBotSession(botId)
         dispatched += Triple(botId, dispatchId, text)
+        dispatchedModes += frontOfQueue
         sentImages += images
         val runId = "run-$dispatchId"
         if (!dispatchQueuedResponse) {
@@ -235,6 +241,16 @@ class FakeAgentRuntime(
             runId = if (dispatchQueuedResponse) null else runId,
             queued = dispatchQueuedResponse,
         )
+    }
+
+    override fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean {
+        cancelledDispatches += botId to dispatchId
+        return true
+    }
+
+    override fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean {
+        promotedDispatches += botId to dispatchId
+        return true
     }
 
     suspend fun emitDispatchStarted(started: BotDispatchStarted) {

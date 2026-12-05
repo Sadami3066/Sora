@@ -8,6 +8,7 @@ import io.github.sadami3066.sora.data.relay.RelayGroupMutationResult
 import io.github.sadami3066.sora.data.relay.RemoteCallError
 import io.github.sadami3066.sora.runtime.BotDispatchStarted
 import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupReply
@@ -487,6 +488,80 @@ class GroupCoordinatorTest {
 
             val invited = fixture.coordinator.inviteMembers(g2.id, listOf("bot:pc:api"))
             assertEquals(listOf("bot:pc:api"), invited.memberBotRefs)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun stopGroupCancelAndPromoteQueuedRepliesAndSteerModeWorkAcrossLocalAndRemote() = runTest {
+        val fixture = Fixture(this)
+        try {
+            val group = fixture.coordinator.createGroup(
+                name = "CtrlGroup",
+                memberBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
+            )
+            // Make local API and remote QA busy and queue a message
+            fixture.runtime.dispatchQueuedResponse = true
+            fixture.transport.result = { call ->
+                if (call.method == "group.prompt") {
+                    buildJsonObject {
+                        put("sessionId", "peer-session")
+                        put("queued", true)
+                    }
+                } else {
+                    buildJsonObject {}
+                }
+            }
+            val msgQueued = fixture.coordinator.sendMessage(
+                groupId = group.id,
+                text = "Queued task",
+                targetBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
+                mode = GroupDispatchMode.QUEUE,
+            )
+            settle()
+
+            assertTrue(fixture.runtime.dispatchedModes.contains(false))
+            assertEquals("group.prompt", fixture.transport.calls.last().method)
+            assertEquals("queue", fixture.transport.calls.last().params["mode"]?.jsonPrimitive?.content)
+
+            // Promote queued local & remote replies
+            val promotedLocal = fixture.coordinator.promoteQueuedReply(group.id, msgQueued.id, "bot:pc:api")
+            assertEquals("bot:pc:api", promotedLocal.botRef)
+            assertTrue(fixture.runtime.promotedDispatches.any { it.first == "api" })
+
+            fixture.coordinator.promoteQueuedReply(group.id, msgQueued.id, "bot:phone:qa")
+            assertEquals("group.queue.promote", fixture.transport.calls.last().method)
+
+            // Cancel queued local & remote replies -> transitions to ABORTED and supports retry
+            val cancelledLocal = fixture.coordinator.cancelQueuedReply(group.id, msgQueued.id, "bot:pc:api")
+            assertEquals(GroupReplyStatus.ABORTED, cancelledLocal.status)
+            assertTrue(fixture.runtime.cancelledDispatches.any { it.first == "api" })
+
+            val cancelledRemote = fixture.coordinator.cancelQueuedReply(group.id, msgQueued.id, "bot:phone:qa")
+            assertEquals(GroupReplyStatus.ABORTED, cancelledRemote.status)
+            assertEquals("group.queue.cancel", fixture.transport.calls.last().method)
+
+            // Send with STEER mode -> sets frontOfQueue = true locally and mode = "steer" remotely
+            val msgSteer = fixture.coordinator.sendMessage(
+                groupId = group.id,
+                text = "Steer now",
+                targetBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
+                mode = GroupDispatchMode.STEER,
+            )
+            settle()
+            assertTrue(fixture.runtime.dispatchedModes.last())
+            assertEquals("steer", fixture.transport.calls.last().params["mode"]?.jsonPrimitive?.content)
+
+            // Stop single remote bot & whole group
+            fixture.coordinator.stopGroup(group.id, botRef = "bot:phone:qa", messageId = msgSteer.id, cancelQueued = false)
+            assertEquals("group.stop", fixture.transport.calls.last().method)
+            assertEquals("qa", fixture.transport.calls.last().params["botId"]?.jsonPrimitive?.content)
+
+            fixture.coordinator.stopGroup(group.id, cancelQueued = true)
+            assertEquals("group.stop", fixture.transport.calls.last().method)
+            val afterStop = fixture.coordinator.listMessages(group.id).messages.last()
+            assertEquals(GroupReplyStatus.ABORTED, afterStop.replies.first { it.botRef == "bot:pc:api" }.status)
         } finally {
             fixture.close()
         }

@@ -199,7 +199,7 @@ class GroupStore(
         readMessagesLocked(groupId).firstOrNull { it.id == messageId }
     }
 
-    suspend fun mergeRemoteMessages(groupId: String, pageMessages: List<GroupMessage>) = mutex.withLock {
+    suspend fun mergeRemoteMessages(groupId: String, pageMessages: List<GroupMessage>): List<GroupMessage> = mutex.withLock {
         val existing = readMessagesLocked(groupId).associateBy { it.id }.toMutableMap()
         for (incoming in pageMessages) {
             val prev = existing[incoming.id]
@@ -207,6 +207,7 @@ class GroupStore(
         }
         val sorted = existing.values.sortedWith(MESSAGE_COMPARATOR)
         writeMessagesLocked(groupId, sorted, compactToCap = false)
+        pageMessages.map { existing[it.id] ?: it }
     }
 
     suspend fun appendOrMergeMessage(message: GroupMessage, assignLocalSeq: Boolean = true): GroupMessage = mutex.withLock {

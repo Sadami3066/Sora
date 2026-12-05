@@ -172,6 +172,7 @@ class FakeAgentRuntime : AgentRuntime {
         text: String,
         images: List<ImagePart>,
         source: io.github.sadami3066.sora.runtime.TurnSource,
+        frontOfQueue: Boolean,
     ): DispatchAccepted {
         val sessionId = AgentRuntime.botSessionId(botId)
         sent += text

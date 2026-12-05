@@ -1372,13 +1372,58 @@ describe('protocol validation', () => {
       id: 'rt-group-prompt',
       to: 'dev-pc',
       method: 'group.prompt',
-      params: { botId: 'coder', text: 'hi group', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2 },
+      params: {
+        botId: 'coder',
+        text: 'hi group',
+        groupId: 'grp_alpha',
+        groupMessageId: 'gmsg_1',
+        attempt: 2,
+        mode: 'steer',
+      },
     })
     expect(groupPromptRoute).toMatchObject({
       type: 'route',
       method: 'group.prompt',
-      params: { botId: 'coder', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2 },
+      params: { botId: 'coder', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2, mode: 'steer' },
     })
+
+    const groupStopRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-group-stop',
+      to: 'dev-pc',
+      method: 'group.stop',
+      params: { groupId: 'grp_alpha', botId: 'coder', messageId: 'gmsg_1', cancelQueued: true },
+    })
+    expect(groupStopRoute).toMatchObject({
+      type: 'route',
+      method: 'group.stop',
+      params: { groupId: 'grp_alpha', botId: 'coder', messageId: 'gmsg_1', cancelQueued: true },
+    })
+
+    for (const method of ['group.queue.cancel', 'group.queue.promote'] as const) {
+      const parsedQueue = parseClientFrame({
+        type: 'route',
+        id: `rt-${method}`,
+        to: 'dev-pc',
+        method,
+        params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1', botId: 'coder', attempt: 1 },
+      })
+      expect(parsedQueue).toMatchObject({
+        type: 'route',
+        method,
+        params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1', botId: 'coder', attempt: 1 },
+      })
+    }
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'rt-group-bad-mode',
+        to: 'dev-pc',
+        method: 'group.prompt',
+        params: { botId: 'coder', text: 'hi', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', mode: 'invalid' },
+      }),
+    ).toThrow(ProtocolError)
 
     const followUpRoute = parseClientFrame({
       type: 'route',

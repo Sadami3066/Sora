@@ -116,6 +116,7 @@ internal class RuntimeRuns(
         text: String,
         images: List<ImagePart>,
         source: TurnSource = TurnSource.SORA_DISPATCH,
+        frontOfQueue: Boolean = false,
     ): DispatchAccepted {
         val cleanText = text.trim()
         require(cleanText.isNotEmpty() || images.isNotEmpty()) { "Dispatch message must not be empty" }
@@ -132,8 +133,9 @@ internal class RuntimeRuns(
             )
         }
         synchronized(dispatchQueueLock) {
-            pendingDispatches.getOrPut(botId) { ArrayDeque() }
-                .addLast(PendingSoraDispatch(botId, dispatchId, cleanText, images, source))
+            val queue = pendingDispatches.getOrPut(botId) { ArrayDeque() }
+            val item = PendingSoraDispatch(botId, dispatchId, cleanText, images, source)
+            if (frontOfQueue) queue.addFirst(item) else queue.addLast(item)
         }
         val retryTurn = beginTurn(opened.sessionId, source, promptPreview = cleanText)
         if (retryTurn != null) {
@@ -162,6 +164,9 @@ internal class RuntimeRuns(
                 )
             }
             release(retryTurn.handle, retryTurn.start.runId)
+        }
+        if (frontOfQueue && activeDispatchBySession[opened.sessionId]?.dispatchId != dispatchId) {
+            stopBot(botId, cancelQueuedDispatches = false)
         }
         return DispatchAccepted(
             dispatchId = dispatchId,
@@ -569,6 +574,35 @@ internal class RuntimeRuns(
         return true
     }
 
+    fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean {
+        val found = synchronized(dispatchQueueLock) {
+            val queue = pendingDispatches[botId] ?: return@synchronized false
+            val idx = queue.indexOfFirst { it.dispatchId == dispatchId }
+            if (idx < 0) return@synchronized false
+            if (idx > 0) {
+                val item = queue.elementAt(idx)
+                queue.remove(item)
+                queue.addFirst(item)
+            }
+            true
+        }
+        val sessionId = botSessionId(botId)
+        if (!found) {
+            return sessionId != null && activeDispatchBySession[sessionId]?.dispatchId == dispatchId
+        }
+        if (sessionId != null && activeDispatchBySession[sessionId]?.dispatchId != dispatchId) {
+            if (commands.snapshot(sessionId)?.busy == true) {
+                stopBot(botId, cancelQueuedDispatches = false)
+            } else {
+                val next = synchronized(dispatchQueueLock) { pendingDispatches[botId]?.removeFirstOrNull() }
+                if (next != null) {
+                    launchNextQueuedDispatch(sessionId, next)
+                }
+            }
+        }
+        return true
+    }
+
     suspend fun postPluginMessage(
         sessionId: String,
         customType: String,
@@ -841,40 +875,44 @@ internal class RuntimeRuns(
             }
         }
         if (nextDispatch != null) {
-            backgroundScope.launch {
-                runCatching {
-                    val turn = beginTurn(sessionId, nextDispatch.source, promptPreview = nextDispatch.text)
-                    if (turn != null) {
-                        launchDispatchTurn(
-                            handle = turn.handle,
-                            runId = turn.start.runId,
-                            botId = nextDispatch.botId,
-                            dispatchId = nextDispatch.dispatchId,
-                            cleanText = nextDispatch.text,
-                            images = nextDispatch.images,
-                            source = nextDispatch.source,
-                        )
-                    } else {
-                        synchronized(dispatchQueueLock) {
-                            pendingDispatches.getOrPut(nextDispatch.botId) { ArrayDeque() }.addFirst(nextDispatch)
-                        }
-                    }
-                }.onFailure { err ->
-                    logWarn(TAG, "queued dispatch launch failed bot=${nextDispatch.botId}", err)
-                    dispatchResultsBuffer.tryEmit(
-                        BotDispatchTurnResult(
-                            dispatchId = nextDispatch.dispatchId,
-                            botId = nextDispatch.botId,
-                            sessionId = sessionId,
-                            runId = "",
-                            status = RunStatus.FAILED,
-                            summaryText = "",
-                            errorMessage = err.message ?: "Failed to launch queued dispatch",
-                            finishedAt = clock(),
-                            source = nextDispatch.source,
-                        ),
+            launchNextQueuedDispatch(sessionId, nextDispatch)
+        }
+    }
+
+    private fun launchNextQueuedDispatch(sessionId: String, nextDispatch: PendingSoraDispatch) {
+        backgroundScope.launch {
+            runCatching {
+                val turn = beginTurn(sessionId, nextDispatch.source, promptPreview = nextDispatch.text)
+                if (turn != null) {
+                    launchDispatchTurn(
+                        handle = turn.handle,
+                        runId = turn.start.runId,
+                        botId = nextDispatch.botId,
+                        dispatchId = nextDispatch.dispatchId,
+                        cleanText = nextDispatch.text,
+                        images = nextDispatch.images,
+                        source = nextDispatch.source,
                     )
+                } else {
+                    synchronized(dispatchQueueLock) {
+                        pendingDispatches.getOrPut(nextDispatch.botId) { ArrayDeque() }.addFirst(nextDispatch)
+                    }
                 }
+            }.onFailure { err ->
+                logWarn(TAG, "queued dispatch launch failed bot=${nextDispatch.botId}", err)
+                dispatchResultsBuffer.tryEmit(
+                    BotDispatchTurnResult(
+                        dispatchId = nextDispatch.dispatchId,
+                        botId = nextDispatch.botId,
+                        sessionId = sessionId,
+                        runId = "",
+                        status = RunStatus.FAILED,
+                        summaryText = "",
+                        errorMessage = err.message ?: "Failed to launch queued dispatch",
+                        finishedAt = clock(),
+                        source = nextDispatch.source,
+                    ),
+                )
             }
         }
     }

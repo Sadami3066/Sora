@@ -355,13 +355,38 @@ class AppGraph(context: Context) : AppDependencies {
                     queued = queued,
                 )
             },
-            onGroupRemotePrompt = { botId, groupId, groupMessageId, text, images, attempt ->
+            onGroupRemotePrompt = { botId, groupId, groupMessageId, text, images, attempt, mode ->
                 groupCoordinator.handleIncomingRemoteGroupTurn(
                     botId = botId,
                     groupId = groupId,
                     groupMessageId = groupMessageId,
                     text = text,
                     images = images,
+                    attempt = attempt,
+                    mode = mode,
+                )
+            },
+            onGroupRemoteStop = { groupId, botId, messageId, cancelQueued ->
+                groupCoordinator.handleIncomingRemoteGroupStop(
+                    groupId = groupId,
+                    botId = botId,
+                    messageId = messageId,
+                    cancelQueued = cancelQueued,
+                )
+            },
+            onGroupRemoteQueueCancel = { groupId, groupMessageId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueueCancel(
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    botId = botId,
+                    attempt = attempt,
+                )
+            },
+            onGroupRemoteQueuePromote = { groupId, groupMessageId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueuePromote(
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    botId = botId,
                     attempt = attempt,
                 )
             },

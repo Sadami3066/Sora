@@ -1,11 +1,11 @@
 package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupMessageImage
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.decodeURLPart
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -88,8 +88,7 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
     delete("/v1/groups/{id}/members/{botRef}") {
         handleGroupCall(call) {
             val id = call.parameters["id"].orEmpty()
-            val rawRef = call.parameters["botRef"].orEmpty()
-            val botRef = runCatching { rawRef.decodeURLPart() }.getOrDefault(rawRef)
+            val botRef = call.parameters["botRef"].orEmpty()
             val updated = controller.groupCoordinator.kickMember(id, botRef)
             call.respond(updated.toDto())
         }
@@ -115,8 +114,43 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
                 text = req.text,
                 images = images,
                 targetBotRefs = req.targetBotRefs,
+                mode = GroupDispatchMode.fromWire(req.mode),
             )
             call.respond(HttpStatusCode.Created, created.toDto())
+        }
+    }
+
+    post("/v1/groups/{id}/stop") {
+        handleGroupCall(call) {
+            val id = call.parameters["id"].orEmpty()
+            val req = runCatching { call.receive<StopGroupRequest?>() }.getOrNull() ?: StopGroupRequest()
+            controller.groupCoordinator.stopGroup(
+                groupId = id,
+                botRef = req.botRef,
+                messageId = req.messageId,
+                cancelQueued = req.cancelQueued,
+            )
+            call.respond(HealthResponse(ok = true))
+        }
+    }
+
+    delete("/v1/groups/{id}/queue/{messageId}/{botRef}") {
+        handleGroupCall(call) {
+            val id = call.parameters["id"].orEmpty()
+            val messageId = call.parameters["messageId"].orEmpty()
+            val botRef = call.parameters["botRef"].orEmpty()
+            val updated = controller.groupCoordinator.cancelQueuedReply(id, messageId, botRef)
+            call.respond(updated.toDto())
+        }
+    }
+
+    post("/v1/groups/{id}/queue/{messageId}/{botRef}/promote") {
+        handleGroupCall(call) {
+            val id = call.parameters["id"].orEmpty()
+            val messageId = call.parameters["messageId"].orEmpty()
+            val botRef = call.parameters["botRef"].orEmpty()
+            val updated = controller.groupCoordinator.promoteQueuedReply(id, messageId, botRef)
+            call.respond(updated.toDto())
         }
     }
 

@@ -453,10 +453,14 @@ class AgentRuntimeHost internal constructor(
         text: String,
         images: List<ImagePart>,
         source: TurnSource,
-    ): DispatchAccepted = runs.dispatchToBot(botId, dispatchId, text, images, source)
+        frontOfQueue: Boolean,
+    ): DispatchAccepted = runs.dispatchToBot(botId, dispatchId, text, images, source, frontOfQueue)
 
     override fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean =
         runs.cancelQueuedDispatch(botId, dispatchId)
+
+    override fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean =
+        runs.promoteQueuedDispatch(botId, dispatchId)
 
     override fun botSessionId(botId: String): String? = pool.botSessionId(botId)
 

@@ -44,6 +44,18 @@ enum class GroupReplyStatus {
     }
 }
 
+enum class GroupDispatchMode {
+    QUEUE,
+    STEER;
+
+    fun wireValue(): String = name.lowercase()
+
+    companion object {
+        fun fromWire(raw: String?): GroupDispatchMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: QUEUE
+    }
+}
+
 @Serializable
 data class GroupReplyQuestionOption(
     val label: String,
