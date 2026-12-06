@@ -390,7 +390,7 @@ data class MemorySettings(
             directoryBudgetChars != null
 
     companion object {
-        const val DEFAULT_HOT_IDLE_DEBOUNCE_SECONDS = 60
+        const val DEFAULT_HOT_IDLE_DEBOUNCE_SECONDS = 120
         const val DEFAULT_COLD_CONSOLIDATION_HOURS = 12
         const val DEFAULT_INJECTION_MAX_CHARS = 16_000
         const val INJECTION_MIN_CHARS = 4_000

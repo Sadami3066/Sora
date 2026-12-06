@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -14,14 +15,18 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.sadami3066.sora.design.DdIcon
+import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.ui.remoteDevicePlatformIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -69,37 +74,47 @@ internal fun BotAvatar(
         value = if (hasCustomImage) loadAvatarFile(avatar) else null
     }
 
+    val shape = squircleShape(size)
     if (presetId != null && loadedPreset != null) {
-        // Transparent Sora Bot silhouettes render unclipped and slightly larger so their organic shapes breathe cleanly.
-        val visualSize = size * 1.18f
+        val imageMod = modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (!colors.dark) {
+                    Modifier.border(0.5.dp, colors.hairline, shape)
+                } else {
+                    Modifier
+                },
+            )
         Image(
             bitmap = loadedPreset!!,
             contentDescription = name,
-            modifier = modifier.size(visualSize),
-            contentScale = ContentScale.Fit,
+            modifier = imageMod,
+            contentScale = ContentScale.Crop,
         )
     } else if (loadedCustom != null) {
         val custom = loadedCustom!!
         if (custom.transparent) {
-            val visualSize = size * 1.15f
             Image(
                 bitmap = custom.bitmap,
                 contentDescription = name,
-                modifier = modifier.size(visualSize),
-                contentScale = ContentScale.Fit,
+                modifier = modifier
+                    .size(size)
+                    .clip(shape),
+                contentScale = ContentScale.Crop,
             )
         } else {
             Box(
                 modifier = modifier
                     .size(size)
-                    .clip(CircleShape)
-                    .border(1.dp, colors.hairline, CircleShape),
+                    .clip(shape)
+                    .border(0.5.dp, colors.hairline, shape),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
                     bitmap = custom.bitmap,
                     contentDescription = name,
-                    modifier = Modifier.size(size).clip(CircleShape),
+                    modifier = Modifier.size(size).clip(shape),
                     contentScale = ContentScale.Crop,
                 )
             }
@@ -110,6 +125,63 @@ internal fun BotAvatar(
             modifier = modifier,
             contentDescription = name,
         )
+    }
+}
+
+@Composable
+internal fun BotAvatarWithDeviceBadge(
+    workspace: RuntimeWorkspace,
+    relayOnline: Boolean,
+    modifier: Modifier = Modifier,
+    avatarSize: Dp = 36.dp,
+    badgeRingColor: Color = soraColors().paper,
+    statusRingColor: Color = soraColors().surface,
+) {
+    val colors = soraColors()
+    val remote = workspace.remote
+    val deviceOnline = remote == null || (relayOnline && remote.online)
+    val platformIcon = if (remote != null) {
+        remoteDevicePlatformIcon(remote.devicePlatform)
+    } else {
+        DdIcons.Mobile
+    }
+    val containerSize = avatarSize + 3.dp
+    val badgeSize = (avatarSize * 0.40f).coerceIn(12.dp, 16.dp)
+    val dotSize = (badgeSize * 0.44f).coerceIn(5.5.dp, 7.dp)
+    Box(
+        modifier = modifier.size(containerSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        BotAvatar(workspace = workspace, size = avatarSize)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(badgeSize + 1.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(statusRingColor)
+                    .border(1.2.dp, badgeRingColor, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                DdIcon(
+                    icon = platformIcon,
+                    tint = if (deviceOnline) colors.inkSecondary else colors.inkTertiary.copy(alpha = 0.65f),
+                    size = (badgeSize * 0.62f).coerceIn(8.dp, 11.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                    .border(1.2.dp, statusRingColor, CircleShape),
+            )
+        }
     }
 }
 

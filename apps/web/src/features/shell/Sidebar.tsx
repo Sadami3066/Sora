@@ -1,40 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconLayoutGrid,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconLoader2,
-  IconPinnedOff,
-  IconPlugConnected,
-  IconTopologyStar3,
 } from "@tabler/icons-react";
-import { formatRelativeTime } from "../../api/mappers";
-import type { HostBotDto, HostWorkerDto, SessionSummary } from "../../api/types";
+import type { HostBotDto, ProjectGroupDto } from "../../api/types";
 import { useI18n } from "../../i18n";
-import type { ManagementSectionId } from "../management/ManagementWorkspace";
-import type { MainViewId } from "./AppShell";
-import { revealInFileManager, windowToggleMaximize } from "../../platform/bridge";
+import { windowToggleMaximize } from "../../platform/bridge";
+import { formatRelativeTimestamp } from "../../lib/formatRelativeTime";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSuperStore } from "../../stores/superStore";
-import { useWorkbenchStore } from "../../stores/workbenchStore";
 import {
   ConfirmDialog,
   ContextMenu,
   ContextMenuItem,
   ContextMenuSeparator,
-  DropdownItem,
-  DropdownMenu,
-  DropdownSeparator,
   IconButton,
-  Input,
   SplitHandle,
 } from "../../ui";
+import type { ManagementSectionId } from "../management/ManagementWorkspace";
+import { GroupAvatar } from "../groups/GroupAvatar";
 import { BotAvatar, BrandIcon, DevicePlatformIcon, PiBrandMark } from "../shared/BrandAssets";
-import { ModeSwitcher } from "./ModeSwitcher";
+import type { MainViewId } from "./AppShell";
 
 const SIDEBAR_WIDTH_KEY = "sora:sidebarWidth";
 const SIDEBAR_TOOLS_OPEN_KEY = "sora:sidebarToolsOpen";
@@ -42,29 +34,6 @@ const DEFAULT_SIDEBAR_WIDTH = 256;
 const MIN_SIDEBAR_WIDTH = 210;
 const MAX_SIDEBAR_WIDTH = 380;
 const COLLAPSED_SIDEBAR_WIDTH = 52;
-const VISIBLE_SESSIONS_LIMIT = 20;
-
-function isWorkerActiveStatus(status: string): boolean {
-  return (
-    status === "running" ||
-    status === "working" ||
-    status === "waiting_input" ||
-    status === "waiting_approval" ||
-    status === "waiting" ||
-    status === "queued" ||
-    status === "stalled"
-  );
-}
-
-function isWorkerWaiting(w: HostWorkerDto): boolean {
-  return (
-    w.status === "waiting_input" ||
-    w.status === "waiting_approval" ||
-    w.status === "waiting" ||
-    Boolean(w.pendingQuestion) ||
-    Boolean(w.pendingApproval)
-  );
-}
 
 function readStoredToolsOpen(): boolean {
   if (typeof window === "undefined") return false;
@@ -106,88 +75,165 @@ function saveStoredSidebarWidth(width: number): void {
   }
 }
 
-function downloadText(filename: string, content: string): void {
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1200);
-}
-
 export function Sidebar({
   open,
   hideHeader = false,
-  appMode,
   activeView,
   activeManagementSection,
-  onChangeAppMode,
-  onSelectChat,
-  onSelectSuperMain,
+  onSelectBot,
+  onSelectSuper,
   onOpenManagement,
   onToggleCollapse,
   onOpenSearch,
   onOpenCreateBot,
   onOpenBotSettings,
+  onSelectGroup,
+  onOpenCreateGroup,
+  onOpenGroupSettings,
 }: {
   open: boolean;
   hideHeader?: boolean;
-  appMode: "pi" | "super";
   activeView: MainViewId;
   activeManagementSection?: ManagementSectionId;
-  onChangeAppMode: (mode: "pi" | "super") => void;
-  onSelectChat: () => void;
-  onSelectSuperMain: () => void;
+  onSelectBot: (botId: string) => void;
+  onSelectSuper: () => void;
   onOpenManagement: (section: ManagementSectionId) => void;
   onToggleCollapse: () => void;
   onOpenSearch: () => void;
   onOpenCreateBot: (target?: { deviceId: string; deviceName: string }) => void;
   onOpenBotSettings: (bot: HostBotDto) => void;
+  onSelectGroup: (groupId: string) => void;
+  onOpenCreateGroup: () => void;
+  onOpenGroupSettings: (group: ProjectGroupDto) => void;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const dark = useSettingsStore((s) => s.dark);
   const locale = useSettingsStore((s) => s.locale);
-  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const bots = useBotStore((s) => s.bots);
+  const deleteBot = useBotStore((s) => s.deleteBot);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
+  const busyByBot = useSessionStore((s) => s.busyByBot);
+  const unreadByBot = useSessionStore((s) => s.unreadByBot);
+  const sessionIdByBot = useSessionStore((s) => s.sessionIdByBot);
+  const pendingQuestions = useSessionStore((s) => s.pendingQuestions);
+  const resetBotSession = useSessionStore((s) => s.resetBotSession);
 
   const superState = useSuperStore((s) => s.state);
-  const superTeam = useSuperStore((s) => s.team);
-  const selectedWorkerId = useSuperStore((s) => s.selectedWorkerId);
-  const setSelectedWorkerId = useSuperStore((s) => s.setSelectedWorkerId);
-  const deleteWorker = useSuperStore((s) => s.deleteWorker);
+  const superHost = useSuperStore((s) => s.hostInfo);
+  const inbox = useSuperStore((s) => s.inbox);
+  const unreadInboxCount = useSuperStore((s) => s.unreadInboxCount);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const hostSettings = useSettingsStore((s) => s.hostSettings);
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
+  const busyByGroup = useGroupStore((s) => s.busyByGroup);
+  const questionByGroup = useGroupStore((s) => s.questionByGroup);
+  const unreadByGroup = useGroupStore((s) => s.unreadByGroup);
 
-  const bots = useBotStore((s) => s.bots);
-  const collapsedBotIds = useBotStore((s) => s.collapsedBotIds);
-  const toggleBotCollapse = useBotStore((s) => s.toggleBotCollapse);
+  const isElectron = Boolean(desktopEnv?.isElectron);
+  const isMac = desktopEnv?.platform === "darwin";
+  const isFrameless = Boolean(isElectron && !isMac);
+  const isMacOverlay = Boolean(isElectron && isMac);
 
-  const summariesById = useSessionStore((s) => s.summariesById);
-  const sessionIdsByBot = useSessionStore((s) => s.sessionIdsByBot);
-  const pendingQuestions = useSessionStore((s) => s.pendingQuestions);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
-  const unreadSessionIds = useSessionStore((s) => s.unreadSessionIds);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
-  const selectSession = useSessionStore((s) => s.selectSession);
-  const startDraftSession = useSessionStore((s) => s.startDraftSession);
-  const forkSession = useSessionStore((s) => s.forkSession);
-  const renameSession = useSessionStore((s) => s.renameSession);
-  const togglePinSession = useSessionStore((s) => s.togglePinSession);
-  const toggleArchiveSession = useSessionStore((s) => s.toggleArchiveSession);
-  const toggleMemoryExclude = useSessionStore((s) => s.toggleMemoryExclude);
-  const scheduleDeleteSession = useSessionStore((s) => s.scheduleDeleteSession);
-
-  const [sidebarWidth, setSidebarWidth] = useState<number>(readStoredSidebarWidth);
-  const [toolsOpen, setToolsOpen] = useState<boolean>(readStoredToolsOpen);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
   const [resizing, setResizing] = useState(false);
-  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [workerDeleteTarget, setWorkerDeleteTarget] = useState<HostWorkerDto | null>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(() => readStoredToolsOpen());
+  const [resetTarget, setResetTarget] = useState<HostBotDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HostBotDto | null>(null);
+  const dragStartRef = useRef<{ x: number; w: number } | null>(null);
+
+  const deviceById = useMemo(
+    () => new Map(relayDevices.map((d) => [d.deviceId, d])),
+    [relayDevices],
+  );
+  const orderedBots = useMemo(() => {
+    const visible = bots.filter((b) => !b.groupId);
+    return visible.toSorted((a, b) => {
+      const aPinned = a.isHome ? 1 : 0;
+      const bPinned = b.isHome ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      const aOnline = a.isRemote ? Boolean(a.online) : true;
+      const bOnline = b.isRemote ? Boolean(b.online) : true;
+      if (aOnline !== bOnline) return Number(bOnline) - Number(aOnline);
+      const aTs = a.lastMessageAt ?? 0;
+      const bTs = b.lastMessageAt ?? 0;
+      if (aTs !== bTs) return bTs - aTs;
+      return a.name.localeCompare(b.name);
+    });
+  }, [bots]);
+  const orderedGroups = useMemo(
+    () =>
+      groups.toSorted(
+        (a, b) => (b.lastMessageAt ?? b.updatedAt ?? 0) - (a.lastMessageAt ?? a.updatedAt ?? 0),
+      ),
+    [groups],
+  );
+  const enabledTeamCount = useMemo(
+    () =>
+      bots.filter((b) => !b.groupId && b.enabledInSuper !== false).length +
+      groups.filter((g) => g.enabledInSuper !== false).length,
+    [bots, groups],
+  );
+
+  const questionSessionIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const q of pendingQuestions) set.add(q.sessionId);
+    return set;
+  }, [pendingQuestions]);
+
+  const dispatchedBotIds = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of superState?.activeDispatches ?? []) {
+      const matched = bots.find(
+        (b) =>
+          b.id === d.botId ||
+          (b.isRemote && b.deviceId === d.deviceId && b.remoteBotId === d.botId),
+      );
+      if (matched) map.set(matched.id, d.status);
+    }
+    return map;
+  }, [bots, superState?.activeDispatches]);
+
+  useEffect(() => {
+    if (!resizing) return;
+    const onMove = (e: MouseEvent) => {
+      if (!dragStartRef.current) return;
+      const next = Math.min(
+        MAX_SIDEBAR_WIDTH,
+        Math.max(MIN_SIDEBAR_WIDTH, dragStartRef.current.w + (e.clientX - dragStartRef.current.x)),
+      );
+      setSidebarWidth(next);
+    };
+    const onUp = (e: MouseEvent) => {
+      if (dragStartRef.current) {
+        const finalWidth = Math.min(
+          MAX_SIDEBAR_WIDTH,
+          Math.max(
+            MIN_SIDEBAR_WIDTH,
+            dragStartRef.current.w + (e.clientX - dragStartRef.current.x),
+          ),
+        );
+        saveStoredSidebarWidth(finalWidth);
+      }
+      dragStartRef.current = null;
+      setResizing(false);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [resizing]);
+
+  const startResize = (e: React.MouseEvent) => {
+    if (!open) return;
+    e.preventDefault();
+    dragStartRef.current = { x: e.clientX, w: sidebarWidth };
+    setResizing(true);
+  };
 
   const toggleToolsOpen = () => {
     setToolsOpen((prev) => {
@@ -197,525 +243,302 @@ export function Sidebar({
     });
   };
 
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-    };
-  }, []);
+  const activeDispatchCount = (superState?.activeDispatches ?? []).length;
+  const superQuestionCount =
+    (superState?.pendingQuestion ? 1 : 0) + (superState?.pendingBotQuestions?.length ?? 0);
+  const superBusy = Boolean(superState?.busy) || activeDispatchCount > 0;
+  const inboxTotal = unreadInboxCount || inbox.filter((i) => i.status === "unread").length;
 
-  const isElectron = Boolean(desktopEnv?.isElectron);
-  const isMacOverlay = Boolean(isElectron && desktopEnv?.platform === "darwin");
-  const isFrameless = Boolean(isElectron && desktopEnv?.platform !== "darwin");
-  const activeBotId = summariesById[activeSessionId]?.botId ?? draftBotId ?? bots[0]?.id;
-  const newChatTargetBotId = useMemo(() => {
-    const current = bots.find((b) => b.id === activeBotId);
-    if (current && (!current.isRemote || current.online)) return current.id;
-    return bots.find((b) => !b.isRemote || b.online)?.id ?? bots[0]?.id;
-  }, [activeBotId, bots]);
+  const renderBotRow = (bot: HostBotDto) => {
+    const selected = activeView === "chat" && bot.id === activeBotId;
+    const isRemote = Boolean(bot.isRemote);
+    const offline = Boolean(isRemote && !bot.online);
+    const online = !offline;
+    const sid = sessionIdByBot[bot.id];
+    const hasQuestion = Boolean(sid && questionSessionIds.has(sid));
+    const dispatchStatus = dispatchedBotIds.get(bot.id);
+    const busy = Boolean(busyByBot[bot.id] || bot.busy || dispatchStatus);
+    const unread = Boolean(unreadByBot[bot.id]) && !selected;
+    const peerDevice = bot.deviceId ? deviceById.get(bot.deviceId) : undefined;
+    const devicePlatform = isRemote ? peerDevice?.platform : desktopEnv?.platform;
+    const deviceCaps = bot.capabilities ?? peerDevice?.capabilities;
+    const deviceLabel = (
+      isRemote
+        ? bot.deviceName || peerDevice?.name || ""
+        : bot.deviceName || hostSettings?.deviceName || t("files.deviceLocal")
+    ).trim();
+    const preview = bot.lastMessagePreview?.trim() || "";
+    const timeText = formatRelativeTimestamp(bot.lastMessageAt, locale);
 
-  const botsById = useMemo(() => {
-    const map = new Map<string, HostBotDto>();
-    for (const b of bots) map.set(b.id, b);
-    return map;
-  }, [bots]);
+    return (
+      <ContextMenu
+        key={bot.id}
+        trigger={
+          <div
+            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-all ${
+              offline ? "opacity-55" : selected ? "" : "hover:bg-[var(--pi-hover)]"
+            }`}
+            style={{
+              background: selected ? "var(--pi-surface)" : "transparent",
+              boxShadow: selected ? "var(--pi-pill-shadow)" : undefined,
+              color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+            }}
+          >
+            <button
+              type="button"
+              disabled={offline}
+              onClick={() => onSelectBot(bot.id)}
+              className="flex min-h-[46px] min-w-0 flex-1 items-center gap-3 text-left"
+            >
+              <div className="relative h-[34px] w-[34px] shrink-0 flex items-center justify-center">
+                <BotAvatar
+                  avatar={bot.avatar}
+                  name={bot.name}
+                  isHome={bot.isHome}
+                  isRemote={bot.isRemote}
+                  dark={dark}
+                  size={33}
+                />
+                <span
+                  className="absolute -right-[2px] -bottom-[2px] flex h-[13.5px] w-[13.5px] items-center justify-center rounded-full"
+                  style={{
+                    background: "var(--pi-surface)",
+                    boxShadow: "0 0 0 1.4px var(--pi-chrome)",
+                    color: "var(--pi-ink-secondary)",
+                    opacity: online ? 1 : 0.72,
+                  }}
+                >
+                  <DevicePlatformIcon
+                    platform={devicePlatform}
+                    capabilities={deviceCaps}
+                    size={8}
+                  />
+                  <span
+                    className="absolute -right-[1.5px] -bottom-[1.5px] h-[5.5px] w-[5.5px] rounded-full"
+                    style={{
+                      background: online ? "#22C55E" : "#9CA3AF",
+                      boxShadow: "0 0 0 1.2px var(--pi-surface)",
+                    }}
+                  />
+                </span>
+              </div>
 
-  const teamByBotId = useMemo(() => {
-    const map = new Map<string, (typeof superTeam)[number]>();
-    for (const m of superTeam) map.set(m.botId, m);
-    return map;
-  }, [superTeam]);
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                    <span
+                      className="min-w-0 truncate text-[13.5px] leading-[1.3]"
+                      style={{
+                        color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+                        fontWeight: selected ? 600 : 500,
+                      }}
+                    >
+                      {bot.name}
+                    </span>
+                    {deviceLabel && (
+                      <span
+                        className="min-w-0 max-w-[60px] shrink truncate text-[10px] leading-[1.2] font-normal"
+                        style={{ color: "var(--pi-ink-tertiary)", opacity: 0.65 }}
+                        title={deviceLabel}
+                      >
+                        {deviceLabel}
+                      </span>
+                    )}
+                  </div>
 
-  const resolveWorkerMeta = (w: HostWorkerDto) => {
-    const matchedBot =
-      botsById.get(w.botId) ??
-      (w.deviceId ? botsById.get(`remote:${w.deviceId}:${w.botId}`) : undefined) ??
-      bots.find(
-        (b) => b.remoteBotId === w.botId && (!w.deviceId || b.deviceId === w.deviceId),
-      );
-    const matchedTeam =
-      teamByBotId.get(w.botId) ??
-      superTeam.find(
-        (m) =>
-          w.deviceId &&
-          m.deviceId === w.deviceId &&
-          (m.botId === w.botId || m.name === w.botName),
-      );
-    return {
-      matchedBot,
-      matchedTeam,
-      avatar: matchedBot?.avatar ?? matchedTeam?.avatar ?? null,
-    };
-  };
+                  {(hasQuestion || busy || unread || timeText) && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {hasQuestion ? (
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ background: "var(--pi-warning)" }}
+                          title={t("notify.questionBody")}
+                        />
+                      ) : busy ? (
+                        <IconLoader2
+                          size={12}
+                          stroke={2}
+                          className="animate-spin"
+                          style={{ color: "var(--pi-accent)" }}
+                        />
+                      ) : unread ? (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ background: "var(--pi-accent)" }}
+                        />
+                      ) : null}
+                      {timeText && (
+                        <span
+                          className="pi-row-time-hide whitespace-nowrap text-[10px] leading-none tabular-nums"
+                          style={{ color: "var(--pi-ink-tertiary)", opacity: 0.72 }}
+                        >
+                          {timeText}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
 
-  const enabledSuperTeamCount = useMemo(
-    () => superTeam.filter((m) => m.enabledInSuper).length,
-    [superTeam],
-  );
+                {preview && (
+                  <div
+                    className="mt-0.5 truncate text-[11.5px] leading-[1.3]"
+                    style={{ color: "var(--pi-ink-tertiary)", opacity: 0.85 }}
+                  >
+                    {preview}
+                  </div>
+                )}
+              </div>
+            </button>
 
-  const superWorkers = useMemo(() => {
-    const list = superState?.workers ?? [];
-    return list.toSorted((a, b) => {
-      const aAct = isWorkerActiveStatus(a.status) ? 0 : 1;
-      const bAct = isWorkerActiveStatus(b.status) ? 0 : 1;
-      if (aAct !== bAct) return aAct - bAct;
-      return b.updatedAt - a.updatedAt;
-    });
-  }, [superState?.workers]);
-
-  const pendingSessionIds = useMemo(() => {
-    const ids = new Set(pendingQuestions.map((q) => q.sessionId));
-    for (const a of pendingApprovals) {
-      ids.add(a.sessionId);
-    }
-    return ids;
-  }, [pendingApprovals, pendingQuestions]);
-
-  const localBots = useMemo(() => bots.filter((b) => !b.isRemote), [bots]);
-  const remoteBots = useMemo(() => bots.filter((b) => b.isRemote), [bots]);
-
-  const remoteGroups = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        deviceId: string;
-        deviceName: string;
-        platform: string;
-        capabilities: string[];
-        online: boolean;
-        bots: HostBotDto[];
-      }
-    >();
-    for (const dev of relayDevices) {
-      if (dev.isSelf) continue;
-      map.set(dev.deviceId, {
-        deviceId: dev.deviceId,
-        deviceName: dev.name,
-        platform: dev.platform || "",
-        capabilities: dev.capabilities ?? [],
-        online: dev.online,
-        bots: [],
-      });
-    }
-    for (const rb of remoteBots) {
-      const key = rb.deviceId || rb.deviceName || rb.id;
-      const existing = map.get(key) ?? {
-        deviceId: key,
-        deviceName: rb.deviceName || t("nav.remoteBots"),
-        platform: "",
-        capabilities: rb.capabilities ?? [],
-        online: Boolean(rb.online),
-        bots: [],
-      };
-      if (existing.capabilities.length === 0 && rb.capabilities?.length) {
-        existing.capabilities = rb.capabilities;
-      }
-      existing.online = existing.online || Boolean(rb.online);
-      existing.bots.push(rb);
-      map.set(key, existing);
-    }
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      return a.deviceName.localeCompare(b.deviceName);
-    });
-  }, [relayDevices, remoteBots, t]);
-
-  const sessionsForBot = (botId: string): SessionSummary[] => {
-    const ids = sessionIdsByBot[botId] ?? [];
-    return ids
-      .map((id) => summariesById[id])
-      .filter((s): s is SessionSummary => Boolean(s))
-      .sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return b.updatedAtMs - a.updatedAtMs;
-      });
-  };
-
-  const startResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = sidebarWidth;
-    let latestX = startX;
-    let moveRaf: number | null = null;
-    let cleaned = false;
-    setResizing(true);
-    useWorkbenchStore.getState().pushOverlay();
-
-    const onMove = (ev: MouseEvent) => {
-      latestX = ev.clientX;
-      if (moveRaf !== null) return;
-      moveRaf = requestAnimationFrame(() => {
-        moveRaf = null;
-        const candidate = startW + (latestX - startX);
-        const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(candidate)));
-        setSidebarWidth(clamped);
-      });
-    };
-
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      if (moveRaf !== null) {
-        cancelAnimationFrame(moveRaf);
-        moveRaf = null;
-      }
-      setResizing(false);
-      useWorkbenchStore.getState().popOverlay();
-      const finalW = Math.min(
-        MAX_SIDEBAR_WIDTH,
-        Math.max(MIN_SIDEBAR_WIDTH, Math.round(startW + (latestX - startX))),
-      );
-      setSidebarWidth(finalW);
-      saveStoredSidebarWidth(finalW);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", cleanup);
-      window.removeEventListener("blur", cleanup);
-      dragCleanupRef.current = null;
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", cleanup);
-    window.addEventListener("blur", cleanup);
+            <button
+              type="button"
+              aria-label={t("nav.botSettings")}
+              title={t("nav.botSettings")}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenBotSettings(bot);
+              }}
+              className="pi-row-action-slot h-6 w-6 shrink-0 items-center justify-center rounded-[6px] hover:bg-[var(--pi-hover)]"
+              style={{ color: "var(--pi-ink-tertiary)" }}
+            >
+              <BrandIcon name="system/settings" size={13} />
+            </button>
+          </div>
+        }
+      >
+        <ContextMenuItem
+          icon={<BrandIcon name="system/settings" size={14} />}
+          label={t("nav.botSettings")}
+          onSelect={() => onOpenBotSettings(bot)}
+        />
+        <ContextMenuItem
+          icon={<BrandIcon name="action/retry" size={14} />}
+          label={t("bot.resetSession")}
+          disabled={offline}
+          onSelect={() => setResetTarget(bot)}
+        />
+        {!bot.isHome && !bot.isRemote && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              icon={<BrandIcon name="action/delete" size={14} />}
+              label={t("bot.deleteBot")}
+              danger
+              onSelect={() => setDeleteTarget(bot)}
+            />
+          </>
+        )}
+      </ContextMenu>
+    );
   };
 
   const renderCompactRail = () => (
-    <div className="flex h-full w-[52px] shrink-0 flex-col items-center justify-between py-2">
+    <div
+      className="flex h-full flex-col items-center justify-between py-2.5"
+      style={{ width: COLLAPSED_SIDEBAR_WIDTH }}
+    >
       <div className="flex flex-col items-center gap-1.5">
         {!hideHeader && (
-          <>
-            {isMacOverlay && <div className="pi-drag-region h-[32px] w-full" />}
-            <IconButton
-              size="md"
-              label={t("nav.expandSidebar")}
-              onClick={onToggleCollapse}
-            >
-              <IconLayoutSidebarLeftExpand size={17} stroke={1.65} />
-            </IconButton>
-
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              title={t("app.name")}
-              className="my-0.5 flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-            >
-              <PiBrandMark size={20} dark={dark} />
-            </button>
-          </>
+          <IconButton size="md" label={t("nav.expandSidebar")} onClick={onToggleCollapse}>
+            <IconLayoutSidebarLeftExpand size={17} stroke={1.7} />
+          </IconButton>
         )}
 
-        {appMode === "super" ? (
-          <>
-            <button
-              type="button"
-              title={t("management.navSuper")}
-              onClick={() => onOpenManagement("super")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
+        <button
+          type="button"
+          title={t("super.title")}
+          onClick={onSelectSuper}
+          data-active={activeView === "super"}
+          className="pi-sora-entry relative flex h-8 w-8 items-center justify-center rounded-[9px]"
+        >
+          <PiBrandMark size={19} dark={true} />
+          {(superBusy || superQuestionCount > 0) && (
+            <span
+              className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
               style={{
-                background:
-                  activeView === "management" && activeManagementSection === "super"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "super"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
+                background: superQuestionCount > 0 ? "var(--pi-warning)" : "#FAFAFC",
               }}
-            >
-              <BrandIcon name="ai/agent" size={16} />
-            </button>
-            <button
-              type="button"
-              title={t("settings.navAutomations")}
-              onClick={() => onOpenManagement("automations")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "automations"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "automations"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="system/timer" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("settings.navMemory")}
-              onClick={() => onOpenManagement("memory")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "memory"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "memory"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="ai/memory" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("nav.skills")}
-              onClick={() => onOpenManagement("skills")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "skills"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "skills"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="ai/skills" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("nav.mcp")}
-              onClick={() => onOpenManagement("mcp")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "mcp"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "mcp"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <IconPlugConnected size={16} stroke={1.65} />
-            </button>
+            />
+          )}
+        </button>
 
-            {superWorkers.length > 0 && (
-              <>
-                <div className="my-0.5 h-[0.5px] w-6" style={{ background: "var(--pi-hairline)" }} />
-                <div className="flex max-h-[260px] flex-col items-center gap-1.5 overflow-y-auto py-0.5">
-                  {superWorkers.slice(0, 10).map((w) => {
-                    const { matchedBot, avatar } = resolveWorkerMeta(w);
-                    const waiting = isWorkerWaiting(w);
-                    const active = isWorkerActiveStatus(w.status);
-                    const selected = activeView === "super" && selectedWorkerId === w.workerId;
-                    return (
-                      <button
-                        key={w.workerId}
-                        type="button"
-                        title={`${w.title || w.botName} · ${w.botName}`}
-                        onClick={() => {
-                          onSelectSuperMain();
-                          setSelectedWorkerId(w.workerId);
-                        }}
-                        className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-                        style={{ background: selected ? "var(--pi-wash)" : "transparent" }}
-                      >
-                        <BotAvatar
-                          avatar={avatar}
-                          name={w.botName}
-                          isHome={matchedBot?.isHome}
-                          isRemote={w.isRemote}
-                          dark={dark}
-                          size={20}
-                        />
-                        {(active || w.status === "failed") && (
-                          <span
-                            className={`absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full ${
-                              active && !waiting ? "animate-pulse" : ""
-                            }`}
-                            style={{
-                              background:
-                                w.status === "failed"
-                                  ? "var(--pi-danger)"
-                                  : waiting
-                                    ? "var(--pi-warning)"
-                                    : "var(--pi-accent)",
-                            }}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </>
-        ) : (
-          <>
-            <IconButton
-              size="md"
-              label={t("nav.newChat")}
-              onClick={() => {
-                onSelectChat();
-                if (newChatTargetBotId) startDraftSession(newChatTargetBotId);
-              }}
-            >
-              <BrandIcon name="chat/new_chat" size={16} />
-            </IconButton>
+        <IconButton
+          size="md"
+          label={`${t("nav.search")} (${formatShortcut(["mod", "k"], desktopEnv?.platform)})`}
+          onClick={onOpenSearch}
+        >
+          <BrandIcon name="action/search" size={16} />
+        </IconButton>
 
-            <IconButton
-              size="md"
-              label={t("nav.searchPlaceholder")}
-              onClick={onOpenSearch}
-            >
-              <BrandIcon name="action/search" size={15} />
-            </IconButton>
+        <IconButton
+          size="md"
+          label={t("nav.createBot")}
+          onClick={() => onOpenCreateBot()}
+        >
+          <BrandIcon name="action/add" size={16} />
+        </IconButton>
 
-            <div className="my-0.5 h-[0.5px] w-6" style={{ background: "var(--pi-hairline)" }} />
+        <div className="my-0.5 h-[0.5px] w-6" style={{ background: "var(--pi-hairline)" }} />
 
-            <button
-              type="button"
-              title={t("nav.timers")}
-              onClick={() => onOpenManagement("automations")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "automations"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "automations"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="system/timer" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("settings.navMemory")}
-              onClick={() => onOpenManagement("memory")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "memory"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "memory"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="ai/memory" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("nav.skills")}
-              onClick={() => onOpenManagement("skills")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "skills"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "skills"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <BrandIcon name="ai/skills" size={15.5} />
-            </button>
-            <button
-              type="button"
-              title={t("nav.mcp")}
-              onClick={() => onOpenManagement("mcp")}
-              className="flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-              style={{
-                background:
-                  activeView === "management" && activeManagementSection === "mcp"
-                    ? "var(--pi-wash)"
-                    : "transparent",
-                color:
-                  activeView === "management" && activeManagementSection === "mcp"
-                    ? "var(--pi-ink)"
-                    : "var(--pi-ink-secondary)",
-              }}
-            >
-              <IconPlugConnected size={16} stroke={1.65} />
-            </button>
-
-            <div className="my-0.5 h-[0.5px] w-6" style={{ background: "var(--pi-hairline)" }} />
-
-            <div className="flex max-h-[260px] flex-col items-center gap-1.5 overflow-y-auto py-0.5">
-              {bots.slice(0, 10).map((bot) => {
-                const selected = activeView === "chat" && bot.id === activeBotId;
-                const offline = Boolean(bot.isRemote && !bot.online);
-                return (
-                  <ContextMenu
-                    key={bot.id}
-                    trigger={
-                      <button
-                        type="button"
-                        title={bot.name}
-                        onClick={() => {
-                          onSelectChat();
-                          const firstSess = sessionsForBot(bot.id)[0];
-                          if (firstSess && client) {
-                            void selectSession(client, firstSess.id, locale);
-                          } else if (!offline) {
-                            startDraftSession(bot.id);
-                          }
-                        }}
-                        className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
-                        style={{
-                          background: selected ? "var(--pi-wash)" : "transparent",
-                        }}
-                      >
-                        <BotAvatar
-                          avatar={bot.avatar}
-                          name={bot.name}
-                          isHome={bot.isHome}
-                          isRemote={bot.isRemote}
-                          dark={dark}
-                          size={20}
-                        />
-                        {bot.isRemote && (
-                          <span
-                            className="absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full"
-                            style={{
-                              background: bot.online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
-                            }}
-                          />
-                        )}
-                      </button>
-                    }
-                  >
-                    <ContextMenuItem
-                      icon={<BrandIcon name="chat/new_chat" size={14} />}
-                      label={t("nav.newChat")}
-                      disabled={offline}
-                      onSelect={() => {
-                        onSelectChat();
-                        startDraftSession(bot.id);
-                      }}
-                    />
-                    <ContextMenuItem
-                      icon={<BrandIcon name="system/settings" size={14} />}
-                      label={t("nav.botSettings")}
-                      onSelect={() => onOpenBotSettings(bot)}
-                    />
-                    {!bot.isRemote && isElectron && bot.cwd && (
-                      <ContextMenuItem
-                        icon={<BrandIcon name="file/folder_open" size={14} />}
-                        label={t("nav.revealFolder")}
-                        onSelect={() => void revealInFileManager(bot.cwd)}
-                      />
-                    )}
-                  </ContextMenu>
-                );
-              })}
-            </div>
-          </>
-        )}
+        <div className="flex max-h-[300px] flex-col items-center gap-1.5 overflow-y-auto py-0.5">
+          {groups.slice(0, 8).map((group) => {
+            const selected = activeView === "group" && group.id === selectedGroupId;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                title={group.name}
+                onClick={() => onSelectGroup(group.id)}
+                className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{ background: selected ? "var(--pi-wash)" : "transparent" }}
+              >
+                <GroupAvatar group={group} bots={bots} dark={dark} size={20} />
+              </button>
+            );
+          })}
+          {orderedBots.slice(0, 12).map((bot) => {
+            const selected = activeView === "chat" && bot.id === activeBotId;
+            const offline = Boolean(bot.isRemote && !bot.online);
+            const busy = Boolean(busyByBot[bot.id] || bot.busy || dispatchedBotIds.has(bot.id));
+            return (
+              <button
+                key={bot.id}
+                type="button"
+                disabled={offline}
+                title={bot.name}
+                onClick={() => onSelectBot(bot.id)}
+                className="relative flex h-8 w-8 items-center justify-center rounded-[9px] transition-colors hover:bg-[var(--pi-hover)]"
+                style={{
+                  background: selected ? "var(--pi-wash)" : "transparent",
+                  opacity: offline ? 0.55 : 1,
+                }}
+              >
+                <BotAvatar
+                  avatar={bot.avatar}
+                  name={bot.name}
+                  isHome={bot.isHome}
+                  isRemote={bot.isRemote}
+                  dark={dark}
+                  size={20}
+                />
+                {busy && (
+                  <span
+                    className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full"
+                    style={{ background: "var(--pi-accent)" }}
+                  />
+                )}
+                {bot.isRemote && (
+                  <span
+                    className="absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full"
+                    style={{
+                      background: bot.online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
+                    }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="flex flex-col items-center gap-1 pt-2">
@@ -730,491 +553,6 @@ export function Sidebar({
       </div>
     </div>
   );
-
-  const renderSessionRow = (session: SessionSummary, isRemoteBot: boolean) => {
-    const isCurrent = activeView === "chat" && session.id === activeSessionId;
-    const displayTitle = session.title || t("nav.untitledChat");
-    const relTime = formatRelativeTime(session.updatedAtMs, locale);
-    const hasPendingQuestion = pendingSessionIds.has(session.id);
-    const hasUnread = Boolean(unreadSessionIds[session.id]);
-
-    if (renamingId === session.id) {
-      return (
-        <div key={session.id} className="px-1 py-0.5">
-          <Input
-            autoFocus
-            value={renameDraft}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onBlur={() => {
-              const trimmed = renameDraft.trim();
-              if (client && trimmed && trimmed !== displayTitle) {
-                void renameSession(client, session.id, trimmed);
-              }
-              setRenamingId(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") {
-                const trimmed = renameDraft.trim();
-                if (client && trimmed && trimmed !== displayTitle) {
-                  void renameSession(client, session.id, trimmed);
-                }
-                setRenamingId(null);
-              } else if (e.key === "Escape") {
-                setRenamingId(null);
-              }
-            }}
-            className="h-7 text-[12.5px]"
-          />
-        </div>
-      );
-    }
-
-    const startRename = () => {
-      setRenamingId(session.id);
-      setRenameDraft(displayTitle);
-    };
-
-    const doExport = () => {
-      if (!client) return;
-      void client
-        .exportSessionJsonl(session.id)
-        .then((raw) => {
-          downloadText(`session-${session.id}.jsonl`, raw);
-        })
-        .catch((err) => {
-          const msg = err instanceof Error ? err.message : "Export failed";
-          useSessionStore.setState({ actionError: t("nav.exportFailed", { error: msg }) });
-        });
-    };
-
-    return (
-      <ContextMenu
-        key={session.id}
-        trigger={
-          <div
-            className="group/row flex h-[31px] items-center gap-1 rounded-[9px] px-2 transition-[background-color,border-color,box-shadow] duration-150 hover:bg-[var(--pi-hover)]"
-            style={{
-              background: isCurrent ? "var(--pi-canvas)" : "transparent",
-              border: isCurrent ? "1px solid var(--pi-canvas-border)" : "1px solid transparent",
-              boxShadow: isCurrent ? "0 1px 2px rgba(0, 0, 0, 0.04)" : "none",
-            }}
-            onDoubleClick={startRename}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                onSelectChat();
-                if (client) void selectSession(client, session.id, locale);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "F2") {
-                  e.preventDefault();
-                  startRename();
-                }
-              }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
-            >
-              {hasPendingQuestion ? (
-                <span
-                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ background: "var(--pi-warning)" }}
-                />
-              ) : session.busy ? (
-                <span
-                  className="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
-                  style={{ background: "var(--pi-accent)" }}
-                />
-              ) : hasUnread ? (
-                <span
-                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ background: "var(--pi-accent)" }}
-                />
-              ) : session.pinned ? (
-                <BrandIcon name="action/pin" size={11.5} className="shrink-0 opacity-60" />
-              ) : null}
-              <span
-                className="truncate text-[12.5px]"
-                style={{
-                  color: isCurrent ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-                  fontWeight: isCurrent || hasUnread ? 550 : 400,
-                }}
-              >
-                {displayTitle}
-              </span>
-            </button>
-
-            <div className="relative flex w-7 shrink-0 items-center justify-end">
-              {relTime && (
-                <span
-                  className="text-[11px] tabular-nums transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0"
-                  style={{ color: "var(--pi-ink-tertiary)" }}
-                >
-                  {relTime}
-                </span>
-              )}
-              <DropdownMenu
-                trigger={
-                  <button
-                    type="button"
-                    aria-label={displayTitle}
-                    className="pi-hover-reveal absolute right-0 flex h-5 w-5 items-center justify-center rounded-md hover:bg-[var(--pi-hover)]"
-                    style={{ color: "var(--pi-ink-tertiary)" }}
-                  >
-                    <BrandIcon name="navigation/more" size={13.5} />
-                  </button>
-                }
-              >
-                <DropdownItem
-                  icon={<BrandIcon name="action/pen" size={14} />}
-                  label={t("nav.rename")}
-                  onSelect={startRename}
-                />
-                <DropdownItem
-                  icon={session.pinned ? <IconPinnedOff size={14} /> : <BrandIcon name="action/pin" size={14} />}
-                  label={session.pinned ? t("nav.unpin") : t("nav.pin")}
-                  onSelect={() => {
-                    if (client) void togglePinSession(client, session.id, !session.pinned);
-                  }}
-                />
-                {!isRemoteBot && (
-                  <DropdownItem
-                    icon={<BrandIcon name="system/git_branch" size={14} />}
-                    label={t("nav.fork")}
-                    onSelect={() => {
-                      if (client) {
-                        onSelectChat();
-                        void forkSession(client, session.id, locale);
-                      }
-                    }}
-                  />
-                )}
-                <DropdownItem
-                  icon={<BrandIcon name="action/archive" size={14} />}
-                  label={t("nav.archive")}
-                  onSelect={() => {
-                    if (client) void toggleArchiveSession(client, session.id, true);
-                  }}
-                />
-                <DropdownItem
-                  label={session.memoryExcluded ? t("nav.memoryInclude") : t("nav.memoryExclude")}
-                  onSelect={() => {
-                    if (client) void toggleMemoryExclude(client, session.id, !session.memoryExcluded);
-                  }}
-                />
-                <DropdownItem
-                  icon={<BrandIcon name="action/download" size={14} />}
-                  label={t("nav.export")}
-                  onSelect={doExport}
-                />
-                <DropdownSeparator />
-                <DropdownItem
-                  danger
-                  icon={<BrandIcon name="action/delete" size={14} />}
-                  label={t("nav.delete")}
-                  onSelect={() => {
-                    if (client) scheduleDeleteSession(client, session.id);
-                  }}
-                />
-              </DropdownMenu>
-            </div>
-          </div>
-        }
-      >
-        <ContextMenuItem
-          icon={<BrandIcon name="action/pen" size={14} />}
-          label={t("nav.rename")}
-          shortcut="F2"
-          onSelect={startRename}
-        />
-        <ContextMenuItem
-          icon={session.pinned ? <IconPinnedOff size={14} /> : <BrandIcon name="action/pin" size={14} />}
-          label={session.pinned ? t("nav.unpin") : t("nav.pin")}
-          onSelect={() => {
-            if (client) void togglePinSession(client, session.id, !session.pinned);
-          }}
-        />
-        {!isRemoteBot && (
-          <ContextMenuItem
-            icon={<BrandIcon name="system/git_branch" size={14} />}
-            label={t("nav.fork")}
-            onSelect={() => {
-              if (client) {
-                onSelectChat();
-                void forkSession(client, session.id, locale);
-              }
-            }}
-          />
-        )}
-        <ContextMenuItem
-          icon={<BrandIcon name="action/archive" size={14} />}
-          label={t("nav.archive")}
-          onSelect={() => {
-            if (client) void toggleArchiveSession(client, session.id, true);
-          }}
-        />
-        <ContextMenuItem
-          label={session.memoryExcluded ? t("nav.memoryInclude") : t("nav.memoryExclude")}
-          onSelect={() => {
-            if (client) void toggleMemoryExclude(client, session.id, !session.memoryExcluded);
-          }}
-        />
-        <ContextMenuItem
-          icon={<BrandIcon name="action/download" size={14} />}
-          label={t("nav.export")}
-          onSelect={doExport}
-        />
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          danger
-          icon={<BrandIcon name="action/delete" size={14} />}
-          label={t("nav.delete")}
-          onSelect={() => {
-            if (client) scheduleDeleteSession(client, session.id);
-          }}
-        />
-      </ContextMenu>
-    );
-  };
-
-  const renderBotGroup = (bot: HostBotDto) => {
-    const collapsed = Boolean(collapsedBotIds[bot.id]);
-    const list = sessionsForBot(bot.id);
-    const offline = Boolean(bot.isRemote && !bot.online);
-    const expandedList = Boolean(expandedBots[bot.id]);
-    const visibleList = expandedList ? list : list.slice(0, VISIBLE_SESSIONS_LIMIT);
-    const hasMore = list.length > VISIBLE_SESSIONS_LIMIT;
-
-    return (
-      <div key={bot.id} className="space-y-0.5">
-        <ContextMenu
-          trigger={
-            <div className="group/bot flex h-[30px] items-center justify-between gap-1 rounded-[8px] px-1.5 hover:bg-[var(--pi-hover)]">
-              <button
-                type="button"
-                onClick={() => toggleBotCollapse(bot.id)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-              >
-                <BrandIcon
-                  name="navigation/chevron_down"
-                  size={12}
-                  className="shrink-0 transition-transform duration-150"
-                  style={{
-                    color: "var(--pi-ink-tertiary)",
-                    transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
-                  }}
-                />
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  isHome={bot.isHome}
-                  isRemote={bot.isRemote}
-                  dark={dark}
-                  size={18}
-                />
-                <span
-                  className="truncate text-[12.5px] font-medium"
-                  style={{ color: offline ? "var(--pi-ink-tertiary)" : "var(--pi-ink)" }}
-                >
-                  {bot.name}
-                </span>
-              </button>
-
-              <div className="pi-hover-reveal flex shrink-0 items-center gap-0.5">
-                <IconButton
-                  size="sm"
-                  label={t("nav.botSettings")}
-                  onClick={() => onOpenBotSettings(bot)}
-                >
-                  <BrandIcon name="navigation/more" size={13.5} />
-                </IconButton>
-                <IconButton
-                  size="sm"
-                  label={t("nav.newChat")}
-                  disabled={offline}
-                  onClick={() => {
-                    onSelectChat();
-                    startDraftSession(bot.id);
-                  }}
-                >
-                  <BrandIcon name="chat/new_chat" size={13.5} />
-                </IconButton>
-              </div>
-            </div>
-          }
-        >
-          <ContextMenuItem
-            icon={<BrandIcon name="chat/new_chat" size={14} />}
-            label={t("nav.newChat")}
-            disabled={offline}
-            onSelect={() => {
-              onSelectChat();
-              startDraftSession(bot.id);
-            }}
-          />
-          <ContextMenuItem
-            icon={<BrandIcon name="system/settings" size={14} />}
-            label={t("nav.botSettings")}
-            onSelect={() => onOpenBotSettings(bot)}
-          />
-          {!bot.isRemote && isElectron && bot.cwd && (
-            <ContextMenuItem
-              icon={<BrandIcon name="file/folder_open" size={14} />}
-              label={t("nav.revealFolder")}
-              onSelect={() => void revealInFileManager(bot.cwd)}
-            />
-          )}
-          {bot.cwd && (
-            <ContextMenuItem
-              icon={<BrandIcon name="action/copy" size={14} />}
-              label={t("nav.copyPath")}
-              onSelect={() => void navigator.clipboard?.writeText(bot.cwd)}
-            />
-          )}
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            label={collapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
-            onSelect={() => toggleBotCollapse(bot.id)}
-          />
-        </ContextMenu>
-
-        <div className="pi-collapse" data-open={collapsed ? "false" : "true"} aria-hidden={collapsed}>
-          <div className="pi-collapse-inner">
-            <div className="space-y-0.5 pl-3 pt-0.5">
-              {list.length === 0 ? (
-                offline ? (
-                  <div className="px-2 py-1 text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                    {t("nav.offline")}
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectChat();
-                      startDraftSession(bot.id);
-                    }}
-                    className="flex h-[28px] w-full items-center gap-1.5 rounded-[8px] px-2 text-left text-[12px] transition-colors hover:bg-[var(--pi-hover)] hover:text-[var(--pi-ink)]"
-                    style={{ color: "var(--pi-ink-tertiary)" }}
-                  >
-                    <BrandIcon name="action/add" size={12.5} className="shrink-0 opacity-75" />
-                    <span className="truncate">{t("nav.startNewChat")}</span>
-                  </button>
-                )
-              ) : (
-                <>
-                  {visibleList.map((s) => renderSessionRow(s, Boolean(bot.isRemote)))}
-                  {hasMore && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedBots((prev) => ({ ...prev, [bot.id]: !expandedList }))
-                      }
-                      className="w-full rounded-[7px] px-2 py-1 text-left text-[11.5px] transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{ color: "var(--pi-ink-tertiary)" }}
-                    >
-                      {expandedList
-                        ? t("nav.collapseSessions")
-                        : t("nav.showAllSessions", { count: list.length })}
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  const renderWorkerRow = (w: HostWorkerDto) => {
-    const active = isWorkerActiveStatus(w.status);
-    const waiting = isWorkerWaiting(w);
-    const selected = activeView === "super" && selectedWorkerId === w.workerId;
-    const relTime = formatRelativeTime(w.updatedAt, locale);
-
-    return (
-      <div
-        key={w.workerId}
-        className="group/worker flex h-[32px] items-center gap-2 rounded-[8px] px-2 transition-colors duration-150 hover:bg-[var(--pi-hover)]"
-        style={{
-          background: selected ? "var(--pi-canvas)" : "transparent",
-          boxShadow: selected ? "0 1px 2px rgba(15, 23, 42, 0.05)" : "none",
-        }}
-      >
-        <button
-          type="button"
-          title={`${w.title || w.botName} · ${w.botName}`}
-          onClick={() => {
-            onSelectSuperMain();
-            setSelectedWorkerId(w.workerId);
-          }}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
-        >
-          <span className="flex w-3.5 shrink-0 items-center justify-center">
-            {active ? (
-              waiting ? (
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ background: "var(--pi-warning)" }}
-                />
-              ) : (
-                <IconLoader2
-                  size={12.5}
-                  className="animate-spin"
-                  style={{ color: "var(--pi-accent)" }}
-                />
-              )
-            ) : (
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{
-                  background: w.status === "failed" ? "var(--pi-danger)" : "var(--pi-ink-tertiary)",
-                  opacity: w.status === "failed" ? 1 : 0.4,
-                }}
-              />
-            )}
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate text-[12.5px]"
-            style={{
-              color: selected ? "var(--pi-ink)" : active ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-              fontWeight: selected ? 550 : 450,
-            }}
-          >
-            {w.title || w.botName}
-          </span>
-        </button>
-
-        <div className="relative flex shrink-0 items-center justify-end">
-          <span
-            className={`max-w-[56px] truncate text-[11px] tabular-nums ${
-              !active ? "transition-opacity group-hover/worker:opacity-0" : ""
-            }`}
-            style={{
-              color: w.status === "failed" ? "var(--pi-danger)" : "var(--pi-ink-tertiary)",
-            }}
-          >
-            {active ? w.botName : relTime}
-          </span>
-          {!active && (
-            <button
-              type="button"
-              aria-label={t("super.drawerWorkerDelete")}
-              title={t("super.drawerWorkerDelete")}
-              onClick={(e) => {
-                e.stopPropagation();
-                setWorkerDeleteTarget(w);
-              }}
-              className="pi-hover-reveal absolute right-0 flex h-5 w-5 items-center justify-center rounded-md hover:bg-[var(--pi-hover)]"
-              style={{ color: "var(--pi-ink-tertiary)" }}
-            >
-              <BrandIcon name="action/delete" size={12.5} />
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  };
 
   return (
     <>
@@ -1243,7 +581,10 @@ export function Sidebar({
               >
                 <div className="pi-no-drag flex items-center gap-2">
                   {!isMacOverlay && <PiBrandMark size={19} dark={dark} />}
-                  <span className="text-[13.5px] font-semibold tracking-tight" style={{ color: "var(--pi-ink)" }}>
+                  <span
+                    className="text-[13.5px] font-semibold tracking-tight"
+                    style={{ color: "var(--pi-ink)" }}
+                  >
                     {t("app.name")}
                   </span>
                 </div>
@@ -1256,454 +597,366 @@ export function Sidebar({
               </div>
             )}
 
-            {!hideHeader && (
-              <div className="px-2.5 pb-2">
-                <ModeSwitcher
-                  activeView={appMode === "super" ? "super" : "chat"}
-                  onChange={(v) => onChangeAppMode(v === "super" ? "super" : "pi")}
-                  className="w-full max-w-none"
-                />
-              </div>
-            )}
-
-            {appMode === "super" ? (
-              <>
-                <div className={`space-y-0.5 px-2.5 pb-2 ${hideHeader ? "pt-1.5" : "pt-0.5"}`}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenManagement("super")}
-                    className="flex h-[32px] w-full items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+            <div className="shrink-0 space-y-1 px-2.5 pt-1 pb-2">
+              <button
+                type="button"
+                onClick={onSelectSuper}
+                data-active={activeView === "super"}
+                className="pi-sora-entry flex min-h-[46px] w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left"
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+                  <PiBrandMark size={24} dark={true} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block truncate text-[13px] leading-[1.3]"
                     style={{
-                      background:
-                        activeView === "management" && activeManagementSection === "super"
-                          ? "var(--pi-canvas)"
-                          : "transparent",
-                      border:
-                        activeView === "management" && activeManagementSection === "super"
-                          ? "1px solid var(--pi-canvas-border)"
-                          : "1px solid transparent",
-                      color:
-                        activeView === "management" && activeManagementSection === "super"
-                          ? "var(--pi-ink)"
-                          : "var(--pi-ink-secondary)",
+                      color: "#FAFAFC",
+                      fontWeight: activeView === "super" ? 650 : 560,
                     }}
                   >
-                    <IconTopologyStar3 size={15} stroke={1.65} />
-                    <span className="min-w-0 flex-1 truncate text-left">{t("management.navSuper")}</span>
+                    {t("super.title")}
+                  </span>
+                  <span
+                    className="block truncate text-[11px] leading-[1.25]"
+                    style={{ color: "rgba(250, 250, 252, 0.82)" }}
+                  >
+                    {t("super.teamSummary", { count: enabledTeamCount })}
+                  </span>
+                </span>
+                {superQuestionCount > 0 ? (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                    style={{
+                      background: "rgba(255, 255, 255, 0.22)",
+                      color: "#FAFAFC",
+                    }}
+                  >
+                    {superQuestionCount}
+                  </span>
+                ) : activeDispatchCount > 0 ? (
+                  <span
+                    className="flex items-center gap-1 text-[11px] tabular-nums"
+                    style={{ color: "#FAFAFC" }}
+                  >
+                    <IconLoader2 size={12} stroke={2} className="animate-spin" />
+                    <span>{activeDispatchCount}</span>
+                  </span>
+                ) : superHost?.status?.mode === "remote_offline" ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: "var(--pi-danger)" }}
+                  />
+                ) : superBusy ? (
+                  <IconLoader2
+                    size={12}
+                    stroke={2}
+                    className="animate-spin"
+                    style={{ color: "#FAFAFC" }}
+                  />
+                ) : null}
+              </button>
+
+              <div className="flex items-center gap-1 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{ color: "var(--pi-ink-tertiary)" }}
+                >
+                  <BrandIcon name="action/search" size={14} />
+                  <span className="truncate">{t("nav.search")}</span>
+                  <span className="ml-auto text-[10.5px] opacity-65">
+                    {formatShortcut(["mod", "k"], desktopEnv?.platform)}
+                  </span>
+                </button>
+              </div>
+
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  onClick={toggleToolsOpen}
+                  aria-expanded={toolsOpen}
+                  className="flex h-[28px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                  style={{ color: "var(--pi-ink-tertiary)" }}
+                >
+                  <BrandIcon name="ai/mini_apps" size={13.5} />
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    {t("nav.toolsGroup")}
+                  </span>
+                  {inboxTotal > 0 && (
                     <span
-                      className="text-[11px] tabular-nums"
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
+                      style={{
+                        background: "var(--pi-accent-soft)",
+                        color: "var(--pi-accent)",
+                      }}
+                    >
+                      {inboxTotal}
+                    </span>
+                  )}
+                  <BrandIcon
+                    name="navigation/chevron_down"
+                    size={12}
+                    className={`shrink-0 transition-transform duration-200 ${toolsOpen ? "rotate-0" : "-rotate-90"}`}
+                  />
+                </button>
+
+                <div className="pi-collapse" data-open={toolsOpen} aria-hidden={!toolsOpen}>
+                  <div className="pi-collapse-inner">
+                    <div className="mt-1 space-y-0.5 pl-2">
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("automations")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-surface)"
+                              : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
+                          color:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="system/timer" size={14} />
+                        <span className="min-w-0 flex-1 truncate text-left">{t("nav.timers")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("memory")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-surface)"
+                              : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
+                          color:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="ai/memory" size={14} />
+                        <span className="truncate">{t("settings.navMemory")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("skills")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-surface)"
+                              : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
+                          color:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="ai/skills" size={14} />
+                        <span className="truncate">{t("nav.skills")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        tabIndex={toolsOpen ? 0 : -1}
+                        onClick={() => onOpenManagement("mcp")}
+                        className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                        style={{
+                          background:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-surface)"
+                              : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
+                          color:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-ink)"
+                              : "var(--pi-ink-secondary)",
+                        }}
+                      >
+                        <BrandIcon name="ai/connectors" size={14.5} />
+                        <span className="truncate">{t("nav.mcp")}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pi-scroll-shadow min-h-0 flex-1 overflow-y-auto">
+              <div className="space-y-3 px-2.5 pt-2 pb-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-1.5">
+                    <span
+                      className="text-[11px] font-semibold tracking-wide"
                       style={{ color: "var(--pi-ink-tertiary)" }}
                     >
-                      {enabledSuperTeamCount}
+                      {t("group.sectionTitle")}
                     </span>
-                  </button>
-
-                  <div>
-                    <button
-                      type="button"
-                      aria-expanded={toolsOpen}
-                      onClick={toggleToolsOpen}
-                      className="flex h-[30px] w-full items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          !toolsOpen &&
-                          activeView === "management" &&
-                          (activeManagementSection === "automations" ||
-                            activeManagementSection === "memory" ||
-                            activeManagementSection === "skills" ||
-                            activeManagementSection === "mcp")
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          toolsOpen ||
-                          (activeView === "management" &&
-                            (activeManagementSection === "automations" ||
-                              activeManagementSection === "memory" ||
-                              activeManagementSection === "skills" ||
-                              activeManagementSection === "mcp"))
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
+                    <IconButton
+                      size="sm"
+                      label={t("group.create")}
+                      onClick={onOpenCreateGroup}
                     >
-                      <IconLayoutGrid size={14.5} stroke={1.65} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate text-left">{t("nav.tools")}</span>
-                      <BrandIcon
-                        name="navigation/chevron_down"
-                        size={12}
-                        className="shrink-0 transition-transform duration-150"
-                        style={{
-                          color: "var(--pi-ink-tertiary)",
-                          transform: toolsOpen ? "rotate(0deg)" : "rotate(-90deg)",
-                        }}
-                      />
-                    </button>
-
-                    <div className="pi-collapse" data-open={toolsOpen ? "true" : "false"} aria-hidden={!toolsOpen}>
-                      <div className="pi-collapse-inner">
-                        <div className="mt-0.5 space-y-0.5 pl-2">
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("automations")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "automations"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "automations"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="system/timer" size={14} />
-                            <span className="min-w-0 flex-1 truncate text-left">{t("settings.navAutomations")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("memory")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "memory"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "memory"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="ai/memory" size={14} />
-                            <span className="truncate">{t("settings.navMemory")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("skills")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "skills"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "skills"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="ai/skills" size={14} />
-                            <span className="truncate">{t("nav.skills")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("mcp")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "mcp"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "mcp"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <IconPlugConnected size={14.5} stroke={1.65} className="shrink-0" />
-                            <span className="truncate">{t("nav.mcp")}</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
+                      <BrandIcon name="action/add" size={13.5} />
+                    </IconButton>
                   </div>
-                </div>
 
-                <div className="pi-scroll-shadow min-h-0 flex-1">
-                  <div className="space-y-1.5 px-2.5 pt-3 pb-2">
-                    <div className="flex items-center justify-between px-2">
-                      <span
-                        className="text-[11px] font-medium"
-                        style={{ color: "var(--pi-ink-tertiary)" }}
-                      >
-                        {t("super.workersDrawerTitle")}
-                      </span>
-                      {superWorkers.length > 0 && (
-                        <span className="text-[11px] tabular-nums" style={{ color: "var(--pi-ink-tertiary)" }}>
-                          {superWorkers.length}
-                        </span>
-                      )}
-                    </div>
-
-                    {superWorkers.length === 0 ? (
-                      <div
-                        className="px-2 py-4 text-[12px] leading-[1.6]"
-                        style={{ color: "var(--pi-ink-tertiary)" }}
-                      >
-                        {t("super.drawerWorkersEmpty")}
-                      </div>
-                    ) : (
-                      <div className="space-y-0.5">{superWorkers.map(renderWorkerRow)}</div>
-                    )}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className={`space-y-1.5 px-2.5 pb-2 ${hideHeader ? "pt-1.5" : "pt-0.5"}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectChat();
-                      if (newChatTargetBotId) startDraftSession(newChatTargetBotId);
-                    }}
-                    className="flex h-[34px] w-full items-center gap-2 rounded-[10px] px-2.5 text-[13px] font-medium transition-[background-color,transform] duration-150 hover:bg-[var(--pi-hover)] motion-safe:active:scale-[0.985]"
-                    style={{
-                      background: "var(--pi-canvas)",
-                      border: "1px solid var(--pi-canvas-border)",
-                      boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
-                      color: "var(--pi-ink)",
-                    }}
-                  >
-                    <BrandIcon name="chat/new_chat" size={15} />
-                    <span className="flex-1 text-left">{t("nav.newChat")}</span>
-                    <kbd
-                      className="rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        background: "var(--pi-wash)",
-                        color: "var(--pi-ink-tertiary)",
-                        fontFamily: "var(--pi-font-mono)",
-                      }}
+                  {orderedGroups.length === 0 ? (
+                    <div
+                      className="px-2.5 py-2 text-[12px]"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
                     >
-                      {formatShortcut(["mod", "n"], desktopEnv?.platform)}
-                    </kbd>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onOpenSearch}
-                    className="flex h-8 w-full items-center gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors hover:bg-[var(--pi-hover)]"
-                    style={{ color: "var(--pi-ink-secondary)" }}
-                  >
-                    <BrandIcon name="action/search" size={14} />
-                    <span className="flex-1 truncate text-left">{t("nav.searchShort")}</span>
-                    <kbd
-                      className="rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        background: "var(--pi-wash)",
-                        color: "var(--pi-ink-tertiary)",
-                        fontFamily: "var(--pi-font-mono)",
-                      }}
-                    >
-                      {formatShortcut(["mod", "k"], desktopEnv?.platform)}
-                    </kbd>
-                  </button>
-
-                  <div>
-                    <button
-                      type="button"
-                      aria-expanded={toolsOpen}
-                      onClick={toggleToolsOpen}
-                      className="flex h-[30px] w-full items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                      style={{
-                        background:
-                          !toolsOpen &&
-                          activeView === "management" &&
-                          (activeManagementSection === "automations" ||
-                            activeManagementSection === "memory" ||
-                            activeManagementSection === "skills" ||
-                            activeManagementSection === "mcp")
-                            ? "var(--pi-wash)"
-                            : "transparent",
-                        color:
-                          toolsOpen ||
-                          (activeView === "management" &&
-                            (activeManagementSection === "automations" ||
-                              activeManagementSection === "memory" ||
-                              activeManagementSection === "skills" ||
-                              activeManagementSection === "mcp"))
-                            ? "var(--pi-ink)"
-                            : "var(--pi-ink-secondary)",
-                      }}
-                    >
-                      <IconLayoutGrid size={14.5} stroke={1.65} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate text-left">{t("nav.tools")}</span>
-                      <BrandIcon
-                        name="navigation/chevron_down"
-                        size={12}
-                        className="shrink-0 transition-transform duration-150"
-                        style={{
-                          color: "var(--pi-ink-tertiary)",
-                          transform: toolsOpen ? "rotate(0deg)" : "rotate(-90deg)",
-                        }}
-                      />
-                    </button>
-
-                    <div className="pi-collapse" data-open={toolsOpen ? "true" : "false"} aria-hidden={!toolsOpen}>
-                      <div className="pi-collapse-inner">
-                        <div className="mt-0.5 space-y-0.5 pl-2">
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("automations")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "automations"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "automations"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="system/timer" size={14} />
-                            <span className="min-w-0 flex-1 truncate text-left">{t("nav.timers")}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("memory")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "memory"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "memory"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="ai/memory" size={14} />
-                            <span className="truncate">{t("settings.navMemory")}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("skills")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "skills"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "skills"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <BrandIcon name="ai/skills" size={14} />
-                            <span className="truncate">{t("nav.skills")}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            tabIndex={toolsOpen ? 0 : -1}
-                            onClick={() => onOpenManagement("mcp")}
-                            className="flex h-[29px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
-                            style={{
-                              background:
-                                activeView === "management" && activeManagementSection === "mcp"
-                                  ? "var(--pi-wash)"
-                                  : "transparent",
-                              color:
-                                activeView === "management" && activeManagementSection === "mcp"
-                                  ? "var(--pi-ink)"
-                                  : "var(--pi-ink-secondary)",
-                            }}
-                          >
-                            <IconPlugConnected size={14.5} stroke={1.65} className="shrink-0" />
-                            <span className="truncate">{t("nav.mcp")}</span>
-                          </button>
-                        </div>
-                      </div>
+                      {t("group.emptyList")}
                     </div>
-                  </div>
-                </div>
-
-                <div className="pi-scroll-shadow min-h-0 flex-1">
-                  <div className="space-y-4 px-2.5 pt-3 pb-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between px-1.5">
-                        <span
-                          className="text-[11px] font-semibold tracking-wide"
-                          style={{ color: "var(--pi-ink-tertiary)" }}
-                        >
-                          {t("nav.localBots")}
-                        </span>
-                        <IconButton size="sm" label={t("nav.createBot")} onClick={() => onOpenCreateBot()}>
-                          <BrandIcon name="action/add" size={13.5} />
-                        </IconButton>
-                      </div>
-                      <div className="space-y-1">{localBots.map(renderBotGroup)}</div>
-                    </div>
-
-                    {remoteGroups.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="px-1.5">
-                          <span
-                            className="text-[11px] font-semibold tracking-wide"
-                            style={{ color: "var(--pi-ink-tertiary)" }}
+                  ) : (
+                    <div className="space-y-0.5">
+                      {orderedGroups.map((group) => {
+                        const selected =
+                          (activeView === "group" || activeView === "group-settings") &&
+                          selectedGroupId === group.id;
+                        const gBusy = Boolean(busyByGroup[group.id]);
+                        const gHasQuestion = Boolean(questionByGroup[group.id]);
+                        const gUnread = !selected && Boolean(unreadByGroup[group.id]);
+                        const gPreview = group.lastMessagePreview?.trim() || "";
+                        const gTime = formatRelativeTimestamp(group.lastMessageAt, locale);
+                        return (
+                          <div
+                            key={group.id}
+                            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-all ${
+                              selected ? "" : "hover:bg-[var(--pi-hover)]"
+                            }`}
+                            style={{
+                              background: selected ? "var(--pi-surface)" : "transparent",
+                              boxShadow: selected ? "var(--pi-pill-shadow)" : undefined,
+                            }}
                           >
-                            {t("nav.remoteBots")}
-                          </span>
-                        </div>
-                        <div className="space-y-2.5">
-                          {remoteGroups.map((group) => (
-                            <div key={group.deviceId} className="space-y-1">
-                              <div
-                                className="flex items-center justify-between gap-1.5 px-2 text-[11.5px] font-medium"
-                                style={{ color: "var(--pi-ink-tertiary)" }}
-                              >
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <DevicePlatformIcon
-                                    platform={group.platform}
-                                    capabilities={group.capabilities}
-                                    size={13.5}
-                                  />
-                                  <span
-                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{
-                                      background: group.online ? "var(--pi-success)" : "var(--pi-ink-tertiary)",
-                                    }}
-                                  />
-                                  <span className="truncate">{group.deviceName}</span>
-                                </div>
-                                {group.online && (
-                                  <IconButton
-                                    size="sm"
-                                    label={t("nav.createBot")}
-                                    onClick={() =>
-                                      onOpenCreateBot({
-                                        deviceId: group.deviceId,
-                                        deviceName: group.deviceName,
-                                      })
-                                    }
-                                  >
-                                    <BrandIcon name="action/add" size={12} />
-                                  </IconButton>
-                                )}
+                            <button
+                              type="button"
+                              onClick={() => onSelectGroup(group.id)}
+                              className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 text-left"
+                            >
+                              <div className="flex w-[36px] shrink-0 items-center justify-center">
+                                <GroupAvatar group={group} bots={bots} dark={dark} size={34} />
                               </div>
-                              {group.bots.map(renderBotGroup)}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className="min-w-0 flex-1 truncate text-[13.5px] leading-[1.3]"
+                                    style={{
+                                      color: "var(--pi-ink)",
+                                      fontWeight: selected ? 600 : 500,
+                                    }}
+                                  >
+                                    {group.name}
+                                  </span>
+                                  {(gHasQuestion || gBusy || gUnread || gTime) && (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {gHasQuestion ? (
+                                        <span
+                                          className="h-2 w-2 rounded-full"
+                                          style={{ background: "var(--pi-warning)" }}
+                                          title={t("notify.questionBody")}
+                                        />
+                                      ) : gBusy ? (
+                                        <IconLoader2
+                                          size={12.5}
+                                          stroke={2}
+                                          className="animate-spin"
+                                          style={{ color: "var(--pi-accent)" }}
+                                        />
+                                      ) : gUnread ? (
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full"
+                                          style={{ background: "var(--pi-accent)" }}
+                                        />
+                                      ) : null}
+                                      {gTime && (
+                                        <span
+                                          className="pi-row-time-hide whitespace-nowrap text-[10px] leading-none tabular-nums"
+                                          style={{ color: "var(--pi-ink-tertiary)", opacity: 0.72 }}
+                                        >
+                                          {gTime}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                                <div
+                                  className="mt-0.5 truncate text-[11.5px] leading-[1.3]"
+                                  style={{ color: "var(--pi-ink-tertiary)", opacity: 0.85 }}
+                                >
+                                  {gPreview ||
+                                    (group.memberBotRefs.length === 1
+                                      ? t("group.memberCountOne")
+                                      : t("group.memberCount", { count: group.memberBotRefs.length }))}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t("group.settings")}
+                              title={t("group.settings")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenGroupSettings(group);
+                              }}
+                              className="pi-row-action-slot h-6 w-6 shrink-0 items-center justify-center rounded-[6px] hover:bg-[var(--pi-hover)]"
+                              style={{ color: "var(--pi-ink-tertiary)" }}
+                            >
+                              <BrandIcon name="system/settings" size={13} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              </>
-            )}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-1.5">
+                    <span
+                      className="text-[11px] font-semibold tracking-wide"
+                      style={{ color: "var(--pi-ink-tertiary)" }}
+                    >
+                      {t("nav.localBots")}
+                    </span>
+                    <IconButton
+                      size="sm"
+                      label={t("nav.createBot")}
+                      onClick={() => onOpenCreateBot()}
+                    >
+                      <BrandIcon name="action/add" size={13.5} />
+                    </IconButton>
+                  </div>
+
+                  <div className="space-y-0.5">{orderedBots.map(renderBotRow)}</div>
+                </div>
+              </div>
+            </div>
 
             <div className="flex shrink-0 items-center px-2.5 py-2.5">
               <button
@@ -1711,7 +964,8 @@ export function Sidebar({
                 onClick={() => onOpenManagement("general")}
                 className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
                 style={{
-                  background: activeView === "management" ? "var(--pi-wash)" : "transparent",
+                  background: activeView === "management" ? "var(--pi-surface)" : "transparent",
+                  boxShadow: activeView === "management" ? "var(--pi-pill-shadow)" : undefined,
                   color: activeView === "management" ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
                 }}
               >
@@ -1736,21 +990,39 @@ export function Sidebar({
       )}
 
       <ConfirmDialog
-        open={Boolean(workerDeleteTarget)}
+        open={Boolean(resetTarget)}
         onOpenChange={(v) => {
-          if (!v) setWorkerDeleteTarget(null);
+          if (!v) setResetTarget(null);
         }}
-        title={t("super.drawerWorkerDelete")}
-        description={t("super.drawerWorkerDeleteConfirm", {
-          title: workerDeleteTarget?.title || workerDeleteTarget?.botName || "",
-        })}
-        confirmLabel={t("common.delete")}
+        title={t("bot.resetSessionTitle")}
+        description={t("bot.resetSessionDesc", { name: resetTarget?.name ?? "" })}
+        confirmLabel={t("bot.resetSessionConfirm")}
         cancelLabel={t("common.cancel")}
         onConfirm={() => {
-          if (!client || !workerDeleteTarget) return;
-          const id = workerDeleteTarget.workerId;
-          setWorkerDeleteTarget(null);
-          void deleteWorker(client, id).catch(() => void 0);
+          if (!client || !resetTarget) return;
+          const targetId = resetTarget.id;
+          setResetTarget(null);
+          void resetBotSession(client, targetId, locale);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(v) => {
+          if (!v) setDeleteTarget(null);
+        }}
+        title={t("bot.deleteBot")}
+        description={t("bot.deleteBotDesc")}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        danger
+        onConfirm={() => {
+          if (!client || !deleteTarget) return;
+          const targetId = deleteTarget.id;
+          setDeleteTarget(null);
+          void deleteBot(client, targetId).then(() => {
+            useSessionStore.getState().syncBots(useBotStore.getState().bots, locale, client);
+          });
         }}
       />
     </>

@@ -76,7 +76,6 @@ export type PreviewJumpCommand =
   | { kind: "rich_chat" }
   | { kind: "empty_hero" }
   | { kind: "super_main" }
-  | { kind: "super_worker"; workerId?: string }
   | { kind: "management"; section: ManagementSectionId };
 
 export interface DesignPreviewState {

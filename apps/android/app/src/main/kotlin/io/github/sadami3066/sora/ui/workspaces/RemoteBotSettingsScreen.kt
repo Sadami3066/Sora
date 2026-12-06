@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.ui.workspaces
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -46,22 +46,27 @@ import io.github.sadami3066.sora.design.DdListRow
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
+import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.RemoteBotCapabilitiesSnapshot
+import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteSyncEvent
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.common.AvatarCropDialog
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
+import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +91,16 @@ fun RemoteBotSettingsScreen(
     saveCapabilities: suspend (WorkspaceToolPolicy) -> Result<RemoteBotCapabilitiesSnapshot>,
     loadInstructions: suspend () -> Result<String>,
     saveInstructions: suspend (String) -> Result<String>,
+    onUpdateSuperEnabled: (suspend (Boolean) -> Result<Unit>)? = null,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
+    remoteDevices: List<RemoteDeviceSummary> = emptyList(),
+    remoteFileClient: RemoteFileClient? = null,
+    supportsDeviceFs: Boolean = false,
+    onUpdateRemoteCustomCwd: (suspend (cwd: String?) -> Result<Unit>)? = null,
+    onOpenArchives: (() -> Unit)? = null,
+    onArchiveAndReset: (suspend () -> Result<Unit>)? = null,
+    onDeleteBot: (suspend () -> Result<Unit>)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -107,13 +122,28 @@ fun RemoteBotSettingsScreen(
 
     var profileSaving by remember(workspace.id) { mutableStateOf(false) }
     var profileError by remember(workspace.id) { mutableStateOf<String?>(null) }
+    var superEnabledState by remember(workspace.id, workspace.enabledInSuper) {
+        mutableStateOf(workspace.enabledInSuper)
+    }
+    var customCwdState by remember(workspace.id, workspace.customCwd) {
+        mutableStateOf(workspace.customCwd?.takeIf { it.isNotBlank() })
+    }
+    var showFolderPicker by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var actionSubmitting by remember(workspace.id) { mutableStateOf(false) }
+    var actionError by remember(workspace.id) { mutableStateOf<String?>(null) }
 
     var showAvatarSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var cropSource by rememberSaveable(workspace.id) { mutableStateOf<String?>(null) }
-    var showRenameDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
-    var showIntroDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var nameDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.name) }
+    var introDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.intro.orEmpty()) }
+    var lastSavedName by remember(workspace.id) { mutableStateOf(workspace.name.trim()) }
+    var lastSavedIntro by remember(workspace.id) { mutableStateOf(workspace.intro.orEmpty().trim()) }
+    var savedHint by remember(workspace.id) { mutableStateOf(false) }
+    val nameErrorRes = workspaceNameError(nameDraft, existingNamesOnDevice, preset = workspace.name.trim())
     var showAgentsDoc by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showArchiveResetDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var capabilityKind by rememberSaveable(workspace.id) { mutableStateOf<WorkspaceCapabilityKind?>(null) }
 
     val loadFailedFallback = stringResource(R.string.remote_capabilities_load_failed)
@@ -189,6 +219,29 @@ fun RemoteBotSettingsScreen(
         }
     }
 
+    fun submitCustomCwdUpdate(nextCwd: String?) {
+        val handler = onUpdateRemoteCustomCwd ?: return
+        if (profileSaving) return
+        val previous = customCwdState
+        val normalized = nextCwd?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == previous) return
+        customCwdState = normalized
+        profileSaving = true
+        profileError = null
+        scope.launch {
+            handler(normalized).fold(
+                onSuccess = {
+                    profileSaving = false
+                },
+                onFailure = { error ->
+                    customCwdState = previous
+                    profileSaving = false
+                    profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                },
+            )
+        }
+    }
+
     fun submitProfileUpdate(
         name: String? = null,
         intro: String? = null,
@@ -203,6 +256,9 @@ fun RemoteBotSettingsScreen(
             onUpdateRemoteBot(name, intro, clearIntro, avatarDataUrl, clearAvatar).fold(
                 onSuccess = {
                     profileSaving = false
+                    if (name != null) lastSavedName = name
+                    if (clearIntro) lastSavedIntro = "" else if (intro != null) lastSavedIntro = intro
+                    savedHint = true
                 },
                 onFailure = { error ->
                     profileSaving = false
@@ -211,6 +267,38 @@ fun RemoteBotSettingsScreen(
             )
         }
     }
+
+    LaunchedEffect(supportsBotManage, nameDraft, introDraft, workspace.id) {
+        if (!supportsBotManage) return@LaunchedEffect
+        val cleanName = nameDraft.trim()
+        val cleanIntro = introDraft.trim()
+        val nextName = cleanName.takeIf { nameErrorRes == null && it != lastSavedName }
+        val clearIntro = cleanIntro.isEmpty() && lastSavedIntro.isNotEmpty()
+        val nextIntro = cleanIntro.takeIf { it.isNotEmpty() && it != lastSavedIntro }
+        if (nextName == null && nextIntro == null && !clearIntro) return@LaunchedEffect
+        delay(450)
+        if (!profileSaving) {
+            submitProfileUpdate(name = nextName, intro = nextIntro, clearIntro = clearIntro)
+        }
+    }
+
+    val flushAndBack: () -> Unit = {
+        if (supportsBotManage) {
+            val cleanName = nameDraft.trim()
+            val cleanIntro = introDraft.trim()
+            val nextName = cleanName.takeIf { nameErrorRes == null && it != lastSavedName }
+            val clearIntro = cleanIntro.isEmpty() && lastSavedIntro.isNotEmpty()
+            val nextIntro = cleanIntro.takeIf { it.isNotEmpty() && it != lastSavedIntro }
+            if (nextName != null || nextIntro != null || clearIntro) {
+                scope.launch(NonCancellable) {
+                    onUpdateRemoteBot(nextName, nextIntro, clearIntro, null, false)
+                }
+            }
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = flushAndBack)
 
     DdPageScaffold(
         topBar = {
@@ -221,7 +309,7 @@ fun RemoteBotSettingsScreen(
             ) {
                 DdIconButton(
                     icon = DdIcons.ArrowLeft,
-                    onClick = onBack,
+                    onClick = flushAndBack,
                     contentDescription = stringResource(R.string.workspace_settings_back),
                     tint = colors.ink,
                     iconSize = 21.dp,
@@ -230,6 +318,13 @@ fun RemoteBotSettingsScreen(
                     Box(Modifier.padding(end = 16.dp)) {
                         DdSpinner(size = 16.dp, strokeWidth = 1.6.dp)
                     }
+                } else if (savedHint) {
+                    Text(
+                        text = stringResource(R.string.settings_autosave_saved),
+                        style = DdType.micro,
+                        color = colors.inkTertiary,
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
                 }
             }
         },
@@ -287,26 +382,70 @@ fun RemoteBotSettingsScreen(
                         showChevron = true,
                         modifier = Modifier.testTag("remote_bot_settings_avatar"),
                     )
-                    DdRowDivider(leadingInset = 50.dp)
-                    DdListRow(
-                        icon = DdIcons.Pen,
-                        title = stringResource(R.string.workspace_name_placeholder),
-                        value = workspace.name,
-                        enabled = !profileSaving,
-                        onClick = { showRenameDialog = true },
-                        showChevron = true,
-                        modifier = Modifier.testTag("remote_bot_settings_name"),
+                    if (onUpdateRemoteCustomCwd != null) {
+                        DdRowDivider(leadingInset = 50.dp)
+                        if (supportsDeviceFs && remoteFileClient != null) {
+                            val boundCwd = customCwdState
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = boundCwd ?: stringResource(R.string.bot_cwd_default),
+                                enabled = !profileSaving,
+                                onClick = { showFolderPicker = true },
+                                showChevron = boundCwd == null,
+                                modifier = Modifier.testTag("remote_bot_settings_cwd"),
+                                trailing = if (boundCwd != null) {
+                                    {
+                                        DdIconButton(
+                                            icon = DdIcons.Close,
+                                            onClick = { submitCustomCwdUpdate(null) },
+                                            contentDescription = stringResource(R.string.bot_cwd_reset),
+                                            enabled = !profileSaving,
+                                            iconSize = 16.dp,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        } else {
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = customCwdState ?: stringResource(R.string.bot_cwd_remote_upgrade),
+                                enabled = false,
+                                onClick = null,
+                                modifier = Modifier.testTag("remote_bot_settings_cwd"),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                    DdSectionLabel(stringResource(R.string.workspace_name_placeholder))
+                    DdTextField(
+                        value = nameDraft,
+                        onValueChange = { if (it.length <= MAX_WORKSPACE_NAME_LENGTH) nameDraft = it },
+                        placeholder = stringResource(R.string.workspace_name_placeholder),
+                        testTag = "remote_bot_settings_name",
                     )
-                    DdRowDivider(leadingInset = 50.dp)
-                    DdListRow(
-                        icon = DdIcons.Info,
-                        title = stringResource(R.string.bot_intro),
-                        value = workspace.intro?.takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.bot_intro_placeholder),
-                        enabled = !profileSaving,
-                        onClick = { showIntroDialog = true },
-                        showChevron = true,
-                        modifier = Modifier.testTag("remote_bot_settings_intro"),
+                    if (nameErrorRes != null) {
+                        Text(
+                            text = stringResource(nameErrorRes),
+                            style = DdType.bodySmall,
+                            color = colors.danger,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                    DdSectionLabel(stringResource(R.string.bot_intro))
+                    DdTextField(
+                        value = introDraft,
+                        onValueChange = { if (it.length <= MAX_INTRO_LENGTH) introDraft = it },
+                        placeholder = stringResource(R.string.bot_intro_placeholder),
+                        testTag = "remote_bot_settings_intro",
                     )
                 }
                 if (profileError != null) {
@@ -546,6 +685,89 @@ fun RemoteBotSettingsScreen(
                     )
                 }
             }
+            if (supportsBotManage && onUpdateSuperEnabled != null) {
+                Spacer(Modifier.height(20.dp))
+                DdSectionLabel(stringResource(R.string.super_team_title))
+                Spacer(Modifier.height(8.dp))
+                DdGroupCard {
+                    DdListRow(
+                        icon = DdIcons.Sparkles,
+                        title = stringResource(R.string.bot_super_dispatch_enabled),
+                        enabled = !profileSaving,
+                        onClick = {
+                            val next = !superEnabledState
+                            superEnabledState = next
+                            scope.launch {
+                                onUpdateSuperEnabled(next).onFailure { error ->
+                                    superEnabledState = !next
+                                    profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("remote_bot_settings_super_enabled"),
+                        trailing = {
+                            DdSwitch(
+                                checked = superEnabledState,
+                                enabled = !profileSaving,
+                                onCheckedChange = { next ->
+                                    val prev = superEnabledState
+                                    superEnabledState = next
+                                    scope.launch {
+                                        onUpdateSuperEnabled(next).onFailure { error ->
+                                            superEnabledState = prev
+                                            profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+            if (onOpenArchives != null || (supportsBotManage && onArchiveAndReset != null)) {
+                Spacer(Modifier.height(20.dp))
+                DdSectionLabel(stringResource(R.string.drawer_archived_title))
+                Spacer(Modifier.height(8.dp))
+                DdGroupCard {
+                    var renderedRows = 0
+                    if (onOpenArchives != null) {
+                        DdListRow(
+                            icon = DdIcons.Archive,
+                            title = stringResource(R.string.bot_archives_view),
+                            onClick = onOpenArchives,
+                            showChevron = true,
+                            modifier = Modifier.testTag("remote_bot_settings_archives"),
+                        )
+                        renderedRows += 1
+                    }
+                    if (supportsBotManage && onArchiveAndReset != null) {
+                        if (renderedRows > 0) DdRowDivider(leadingInset = 50.dp)
+                        DdListRow(
+                            icon = DdIcons.Refresh,
+                            title = stringResource(R.string.super_chat_menu_archive),
+                            onClick = {
+                                actionError = null
+                                showArchiveResetDialog = true
+                            },
+                            modifier = Modifier.testTag("remote_bot_settings_archive_reset"),
+                        )
+                    }
+                }
+            }
+            if (supportsBotManage && remote.botId != "home" && onDeleteBot != null) {
+                Spacer(Modifier.height(20.dp))
+                DdGroupCard {
+                    DdListRow(
+                        icon = DdIcons.Trash,
+                        title = stringResource(R.string.workspace_delete_title),
+                        onClick = {
+                            actionError = null
+                            showDeleteDialog = true
+                        },
+                        modifier = Modifier.testTag("remote_bot_settings_delete"),
+                    )
+                }
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -639,35 +861,81 @@ fun RemoteBotSettingsScreen(
         )
     }
 
-    if (showRenameDialog) {
-        WorkspaceNameDialog(
-            initial = workspace.name,
-            existingNames = existingNamesOnDevice,
-            onConfirm = { nextName ->
-                showRenameDialog = false
-                val trimmed = nextName.trim()
-                if (trimmed.isNotEmpty() && trimmed != workspace.name.trim()) {
-                    submitProfileUpdate(name = trimmed)
-                }
+    if (showFolderPicker && onUpdateRemoteCustomCwd != null && remoteFileClient != null) {
+        DeviceFolderPickerSheet(
+            title = stringResource(R.string.bot_cwd_label),
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = remoteDevices,
+            localDeviceFileSystem = null,
+            remoteFileClient = remoteFileClient,
+            initialDeviceId = remote.deviceId,
+            initialPath = customCwdState,
+            allowUnset = customCwdState != null,
+            lockedDeviceId = remote.deviceId,
+            onDismiss = { showFolderPicker = false },
+            onSelect = { _, path ->
+                showFolderPicker = false
+                submitCustomCwdUpdate(path)
             },
-            onDismiss = { showRenameDialog = false },
+            onClear = {
+                showFolderPicker = false
+                submitCustomCwdUpdate(null)
+            },
         )
     }
 
-    if (showIntroDialog) {
-        BotIntroDialog(
-            initial = workspace.intro.orEmpty(),
-            onConfirm = { text ->
-                showIntroDialog = false
-                val trimmed = text.trim()
-                val initialTrimmed = workspace.intro.orEmpty().trim()
-                val clearIntro = trimmed.isEmpty() && initialTrimmed.isNotEmpty()
-                val nextIntro = trimmed.takeIf { it.isNotEmpty() && it != initialTrimmed }
-                if (nextIntro != null || clearIntro) {
-                    submitProfileUpdate(intro = nextIntro, clearIntro = clearIntro)
+    if (showArchiveResetDialog && onArchiveAndReset != null) {
+        ArchiveAndResetBotDialog(
+            botName = workspace.name,
+            submitting = actionSubmitting,
+            errorMessage = actionError,
+            onConfirm = {
+                if (actionSubmitting) return@ArchiveAndResetBotDialog
+                actionSubmitting = true
+                actionError = null
+                scope.launch {
+                    onArchiveAndReset().fold(
+                        onSuccess = {
+                            actionSubmitting = false
+                            showArchiveResetDialog = false
+                        },
+                        onFailure = { error ->
+                            actionSubmitting = false
+                            actionError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                        },
+                    )
                 }
             },
-            onDismiss = { showIntroDialog = false },
+            onDismiss = { if (!actionSubmitting) showArchiveResetDialog = false },
+        )
+    }
+
+    if (showDeleteDialog && onDeleteBot != null) {
+        DeleteWorkspaceDialog(
+            name = workspace.name,
+            isRemote = true,
+            submitting = actionSubmitting,
+            errorMessage = actionError,
+            onConfirm = {
+                if (actionSubmitting) return@DeleteWorkspaceDialog
+                actionSubmitting = true
+                actionError = null
+                scope.launch {
+                    onDeleteBot().fold(
+                        onSuccess = {
+                            actionSubmitting = false
+                            showDeleteDialog = false
+                            onBack()
+                        },
+                        onFailure = { error ->
+                            actionSubmitting = false
+                            actionError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                        },
+                    )
+                }
+            },
+            onDismiss = { if (!actionSubmitting) showDeleteDialog = false },
         )
     }
 }
@@ -706,71 +974,65 @@ private fun RemoteCapabilityToggleSheet(
         onApplyPolicy(updated)
     }
 
-    DdSheet(onDismiss = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.8f)
-                .testTag("remote_bot_capability_sheet"),
-        ) {
-            DdSheetHeader(
-                title = stringResource(
-                    when (kind) {
-                        WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_skills
-                        WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_plugins
-                        WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_mcp
-                    },
-                ),
-                onClose = onDismiss,
+    DdSubPageHost(
+        title = stringResource(
+            when (kind) {
+                WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_skills
+                WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_plugins
+                WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_mcp
+            },
+        ),
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("remote_bot_capability_sheet"),
+        backContentDescription = stringResource(R.string.workspace_settings_back),
+    ) {
+        if (saveError != null) {
+            Text(
+                text = saveError,
+                style = DdType.bodySmall,
+                color = colors.danger,
+                modifier = Modifier.padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
             )
-            if (saveError != null) {
-                Text(
-                    text = saveError,
-                    style = DdType.bodySmall,
-                    color = colors.danger,
-                    modifier = Modifier.padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Sm),
+        }
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                DdEmptyState(
+                    text = stringResource(
+                        when (kind) {
+                            WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_empty_skills
+                            WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_empty_plugins
+                            WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_empty_mcp
+                        },
+                    ),
+                    icon = when (kind) {
+                        WorkspaceCapabilityKind.Skills -> DdIcons.Sparkles
+                        WorkspaceCapabilityKind.Plugins -> DdIcons.Puzzle
+                        WorkspaceCapabilityKind.Mcp -> DdIcons.Plug
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (items.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    DdEmptyState(
-                        text = stringResource(
-                            when (kind) {
-                                WorkspaceCapabilityKind.Skills -> R.string.bot_capabilities_empty_skills
-                                WorkspaceCapabilityKind.Plugins -> R.string.bot_capabilities_empty_plugins
-                                WorkspaceCapabilityKind.Mcp -> R.string.bot_capabilities_empty_mcp
-                            },
-                        ),
-                        icon = when (kind) {
-                            WorkspaceCapabilityKind.Skills -> DdIcons.Sparkles
-                            WorkspaceCapabilityKind.Plugins -> DdIcons.Puzzle
-                            WorkspaceCapabilityKind.Mcp -> DdIcons.Plug
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(start = DdSpacing.Xxl, end = DdSpacing.Xxl, bottom = DdSpacing.Xxl),
+            ) {
+                itemsIndexed(items, key = { _, item -> item.first }) { index, (id, label) ->
+                    val checked = id in enabledIds
+                    DdListRow(
+                        title = label,
+                        enabled = !saving,
+                        onClick = { toggle(id) },
+                        trailing = {
+                            DdSwitch(
+                                checked = checked,
+                                enabled = !saving,
+                                onCheckedChange = { toggle(id) },
+                                modifier = Modifier.testTag("remote_bot_capability_$id"),
+                            )
                         },
-                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = DdSpacing.Xxl, end = DdSpacing.Xxl, bottom = DdSpacing.Xxl),
-                ) {
-                    itemsIndexed(items, key = { _, item -> item.first }) { index, (id, label) ->
-                        val checked = id in enabledIds
-                        DdListRow(
-                            title = label,
-                            enabled = !saving,
-                            onClick = { toggle(id) },
-                            trailing = {
-                                DdSwitch(
-                                    checked = checked,
-                                    enabled = !saving,
-                                    onCheckedChange = { toggle(id) },
-                                    modifier = Modifier.testTag("remote_bot_capability_$id"),
-                                )
-                            },
-                        )
-                        if (index < items.lastIndex) DdRowDivider()
-                    }
+                    if (index < items.lastIndex) DdRowDivider()
                 }
             }
         }

@@ -1,8 +1,6 @@
 package io.github.sadami3066.sora.runtime
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HandleBudgetTest {
@@ -78,30 +76,5 @@ class HandleBudgetTest {
             listOf("s-3", "s-2", "s-1"),
             HandleBudget.decideEvictions(entries, now = now, ttlMs = 4_000L),
         )
-    }
-
-    @Test
-    fun resolvesReconnectTargetFromCatalogSummaries() {
-        val sessions = listOf(
-            ConversationSummary(
-                id = "session-1",
-                title = "One",
-                updatedAt = 1L,
-                filePath = "/tmp/one.jsonl",
-                cwd = "/tmp/one",
-            ),
-            ConversationSummary(
-                id = "session-2",
-                title = "Two",
-                updatedAt = 2L,
-                filePath = "/tmp/two.jsonl",
-                cwd = "/tmp/two",
-            ),
-        )
-        val target = HandleBudget.reconnectTarget(sessions, "session-2")
-        assertNotNull(target)
-        assertEquals("/tmp/two.jsonl", target?.filePath)
-        assertEquals("/tmp/two", target?.cwd)
-        assertNull(HandleBudget.reconnectTarget(sessions, "missing"))
     }
 }

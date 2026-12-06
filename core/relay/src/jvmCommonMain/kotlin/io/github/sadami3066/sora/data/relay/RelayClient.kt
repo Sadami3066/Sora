@@ -1,5 +1,10 @@
 package io.github.sadami3066.sora.data.relay
 
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import java.io.IOException
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +17,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class RelayClient(
     private val platform: String = "android",
     private val appVersion: String = "",
-) : RelayEnroller, RelaySuperHostApi, RelayProfileApi {
+) : RelayEnroller, RelaySuperHostApi, RelayProfileApi, RelayGroupsApi {
     override suspend fun fetchCa(origin: String): String? = withContext(Dispatchers.IO) {
         val secure = origin.startsWith("https://")
         val capture = if (secure) CaptureTrustManager() else null
@@ -387,6 +392,153 @@ class RelayClient(
                     else -> throw RelayException(
                         RelayFailure.BadResponse,
                         RelayProtocol.parseErrorMessage(text) ?: "bad response",
+                    )
+                }
+            }
+        } catch (error: RelayException) {
+            throw error
+        } catch (error: SSLException) {
+            throw RelayException(RelayFailure.CertificateRejected, cause = error)
+        } catch (error: IOException) {
+            throw RelayException(RelayFailure.Unreachable, cause = error)
+        }
+    }
+
+    override suspend fun listGroups(account: RelayAccount, token: String): List<ProjectGroup> =
+        executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupsUrl(account.origin)).get()) { text ->
+            RelayProtocol.parseGroupListResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+
+    override suspend fun createGroup(
+        account: RelayAccount,
+        token: String,
+        id: String?,
+        name: String,
+        projectBrief: String,
+        workingDir: GroupWorkingDir?,
+        memberBotRefs: List<String>,
+        enabledInSuper: Boolean,
+    ): RelayGroupMutationResult {
+        val body = RelayProtocol.createGroupRequest(id, name, projectBrief, workingDir, memberBotRefs, enabledInSuper).toRequestBody(JSON)
+        return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupsUrl(account.origin)).post(body)) { text ->
+            RelayProtocol.parseGroupMutationResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+    }
+
+    override suspend fun updateGroup(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        name: String?,
+        projectBrief: String?,
+        workingDir: GroupWorkingDir?,
+        clearWorkingDir: Boolean,
+        enabledInSuper: Boolean?,
+    ): RelayGroupMutationResult {
+        val body = RelayProtocol.updateGroupRequest(name, projectBrief, workingDir, clearWorkingDir, enabledInSuper).toRequestBody(JSON)
+        return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupUrl(account.origin, groupId)).patch(body)) { text ->
+            RelayProtocol.parseGroupMutationResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+    }
+
+    override suspend fun deleteGroup(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+    ): List<ProjectGroup> =
+        executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupUrl(account.origin, groupId)).delete()) { text ->
+            RelayProtocol.parseGroupListResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+
+    override suspend fun inviteGroupMembers(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        botRefs: List<String>,
+    ): RelayGroupMutationResult {
+        val body = RelayProtocol.inviteGroupMembersRequest(botRefs).toRequestBody(JSON)
+        return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupMembersUrl(account.origin, groupId)).post(body)) { text ->
+            RelayProtocol.parseGroupMutationResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+    }
+
+    override suspend fun kickGroupMember(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        botRef: String,
+    ): RelayGroupMutationResult =
+        executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupMemberUrl(account.origin, groupId, botRef)).delete()) { text ->
+            RelayProtocol.parseGroupMutationResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+
+    override suspend fun listGroupMessages(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        limit: Int,
+        beforeSeq: Long?,
+    ): GroupFeedPage =
+        executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupMessagesUrl(account.origin, groupId, limit, beforeSeq)).get()) { text ->
+            RelayProtocol.parseGroupFeedPageResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+
+    override suspend fun createGroupMessage(
+        account: RelayAccount,
+        token: String,
+        groupId: String,
+        message: GroupMessage,
+    ): GroupMessage {
+        val body = RelayProtocol.createGroupMessageRequest(message).toRequestBody(JSON)
+        return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupMessagesUrl(account.origin, groupId)).post(body)) { text ->
+            RelayProtocol.parseGroupMessageResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+    }
+
+    override suspend fun upsertGroupReply(
+        account: RelayAccount,
+        token: String,
+        reply: GroupReply,
+    ): GroupReply {
+        val body = RelayProtocol.upsertGroupReplyRequest(reply).toRequestBody(JSON)
+        return executeAuthed(
+            account,
+            token,
+            Request.Builder().url(RelayProtocol.groupReplyUrl(account.origin, reply.groupId, reply.messageId, reply.botRef)).put(body),
+        ) { text ->
+            RelayProtocol.parseGroupReplyResponse(text)
+                ?: throw RelayException(RelayFailure.BadResponse)
+        }
+    }
+
+    private suspend fun <T> executeAuthed(
+        account: RelayAccount,
+        token: String,
+        builder: Request.Builder,
+        parse: (String) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
+        val client = RelayTls.client(pin = pin, remote = true)
+        val request = builder.header("authorization", "Bearer $token").build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val text = response.body.string()
+                when {
+                    response.isSuccessful -> parse(text)
+                    response.code == 401 || response.code == 403 ->
+                        throw RelayException(RelayFailure.Unauthorized, httpStatus = response.code)
+                    else -> throw RelayException(
+                        RelayFailure.BadResponse,
+                        RelayProtocol.parseErrorMessage(text) ?: "bad response (${response.code})",
+                        httpStatus = response.code,
                     )
                 }
             }

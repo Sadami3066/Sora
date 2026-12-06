@@ -54,13 +54,13 @@ sealed interface ThemeChoice {
         const val PACK_PREFIX: String = "pack:"
 
         val builtIn: List<ThemeChoice> = listOf(
-            Pi,
             Minimal,
+            Pi,
             Oceanic,
             TokyoNight,
         )
 
-        fun parse(raw: String?): ThemeChoice = fromKey(raw) ?: Pi
+        fun parse(raw: String?): ThemeChoice = fromKey(raw) ?: Minimal
 
         fun fromKey(raw: String?): ThemeChoice? {
             if (raw.isNullOrBlank()) return null

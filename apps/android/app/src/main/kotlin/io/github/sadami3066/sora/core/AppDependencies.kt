@@ -20,6 +20,7 @@ import io.github.sadami3066.sora.data.WebSearchSettingsStore
 import io.github.sadami3066.sora.data.relay.RelayController
 import io.github.sadami3066.sora.data.relay.RelayLive
 import io.github.sadami3066.sora.data.update.UpdateManager
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.market.MarketRepository
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
 import io.github.sadami3066.sora.host.AndroidHostAccessController
@@ -42,6 +43,7 @@ import io.github.sadami3066.sora.runtime.MiniappStore
 import io.github.sadami3066.sora.runtime.memory.MemoryAgentService
 import io.github.sadami3066.sora.runtime.memory.MemoryPreferencesStore
 import io.github.sadami3066.sora.runtime.memory.MemoryStore
+import io.github.sadami3066.sora.screen.MainScreenCaptureService
 import io.github.sadami3066.sora.service.ProcessRuntime
 import io.github.sadami3066.sora.shell.LinuxEnvironment
 import io.github.sadami3066.sora.shell.RootfsBootstrap
@@ -133,6 +135,10 @@ interface FeatureDependencies {
 
     val goalService: GoalService
 
+    val floatingWindowCaptureGate: FloatingWindowCaptureGate
+
+    val mainScreenCaptureService: MainScreenCaptureService
+
     val jobRegistry: JobRegistry
 
     val timerService: TimerService
@@ -157,11 +163,21 @@ interface FeatureDependencies {
 
     val remoteBotControlClient: io.github.sadami3066.sora.remote.RemoteBotControlClient
 
+    val remoteBotTimerClient: io.github.sadami3066.sora.remote.RemoteBotTimerClient
+
+    val federatedTimerGateway: io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
+
     val remoteFileClient: io.github.sadami3066.sora.remote.RemoteFileClient
 
     val remoteArtifactClient: io.github.sadami3066.sora.remote.RemoteArtifactClient
 
     val superRuntime: io.github.sadami3066.sora.runtime.SuperRuntime
+
+    val groupCoordinator: io.github.sadami3066.sora.remote.GroupCoordinator?
+        get() = null
+
+    val localDeviceFileSystem: io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler?
+        get() = null
 
     val superHostCandidates: kotlinx.coroutines.flow.StateFlow<List<io.github.sadami3066.sora.runtime.SuperHostCandidate>>
         get() = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
@@ -171,6 +187,10 @@ interface FeatureDependencies {
         abortIfBusy: Boolean = false,
     ): io.github.sadami3066.sora.runtime.SuperSwitchHostResult =
         io.github.sadami3066.sora.runtime.SuperSwitchHostResult.Failed("Not connected")
+
+    suspend fun syncRemoteBotHistoryIfNeeded(
+        bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
+    ): Boolean = false
 
     val updateManager: UpdateManager
 }

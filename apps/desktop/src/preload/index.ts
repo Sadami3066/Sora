@@ -26,6 +26,8 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.setLanguage, locale),
   setThemeAppearance: (dark: boolean, surfaceColor: string, inkColor: string) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.setThemeAppearance, dark, surfaceColor, inkColor),
+  setAppIcon: (presetId: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.setAppIcon, String(presetId ?? "")),
   windowMinimize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowMinimize),
   windowToggleMaximize: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowToggleMaximize),
   windowClose: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.windowClose),

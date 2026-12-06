@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconDownload, IconExternalLink, IconLoader2, IconSearch } from "@tabler/icons-react";
+import { IconLoader2 } from "@tabler/icons-react";
 import type {
   HostMarketCatalogResponse,
   HostMarketEntryDto,
@@ -164,9 +164,9 @@ export function MarketBrowser({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
-          <IconSearch
+          <BrandIcon
+            name="action/search"
             size={14}
-            stroke={1.7}
             className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
             style={{ color: "var(--pi-ink-tertiary)" }}
           />
@@ -298,7 +298,7 @@ export function MarketBrowser({
                             className="inline-flex items-center gap-0.5 underline hover:opacity-80"
                           >
                             <span>{t("market.sourceLink")}</span>
-                            <IconExternalLink size={11} />
+                            <BrandIcon name="navigation/external_link" size={11} />
                           </button>
                         )}
                       </div>
@@ -324,7 +324,7 @@ export function MarketBrowser({
                         {isInstalling ? (
                           <IconLoader2 size={13.5} className="animate-spin" />
                         ) : (
-                          <IconDownload size={13.5} />
+                          <BrandIcon name="action/download" size={13.5} />
                         )}
                         <span>{isInstalling ? t("market.installing") : t("market.update")}</span>
                       </Button>
@@ -338,7 +338,7 @@ export function MarketBrowser({
                         {isInstalling ? (
                           <IconLoader2 size={13.5} className="animate-spin" />
                         ) : (
-                          <IconDownload size={13.5} />
+                          <BrandIcon name="action/download" size={13.5} />
                         )}
                         <span>{isInstalling ? t("market.installing") : t("market.install")}</span>
                       </Button>
@@ -400,7 +400,7 @@ export function MarketBrowser({
                   style={{ color: "var(--pi-accent)" }}
                 >
                   <span>{t("market.apiKeyHelp")}</span>
-                  <IconExternalLink size={11} />
+                  <BrandIcon name="navigation/external_link" size={11} />
                 </button>
               )}
             </div>

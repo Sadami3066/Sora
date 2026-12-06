@@ -37,7 +37,7 @@ Sora 想把三种能力结合起来。**Personal Agent** 在你每天使用的�
 
 模型服务商可以自由切换。单台设备配置模型后即可使用，能否离线推理取决于所用模型。多台设备可以通过可选的自托管中继（Relay）配对，手机和电脑之间、手机与手机之间、电脑与电脑之间都可以相互分派任务。
 
-> **项目现状说明**：Sora 仍处于持续开发阶段。目前 Android 端与桌面端的本地 Agent 能力、多 Bot 独立配置与会话、可查看和编辑的个人记忆、桌面内置可接管浏览器、Android 虚拟屏与插件生态，以及初版的跨设备总控（Orch）均已可用；多角色项目协作（Team）以及面向主动服务的收件箱/工单机制仍在规划中，详见下方路线图。
+> **项目现状说明**：Sora 仍处于持续开发阶段。目前 Android 端与桌面端的本地 Agent 能力、多 Bot 独立配置与会话、可查看和编辑的个人记忆、桌面内置可接管浏览器、Android 虚拟屏与插件生态，以及初版的跨设备总控（Sora）均已可用；多角色项目协作（Team）以及面向主动服务的收件箱/工单机制仍在规划中，详见下方路线图。
 
 [Personal](#personal--sora-如何了解你) · [Super](#super--sora-如何统筹你的注意力) · [Agent](#agent--sora-如何为你解决问题) · [下载安装](#下载安装) · [开发](#写给开发者架构与工程实现)
 
@@ -53,11 +53,11 @@ Sora 将对话、工作区文件和记忆默认保存在本机，并从对话中
 
 ## Super · Sora 如何统筹你的注意力
 
-在 Orch 模式下，Sora 可以直接回答简单问题，也可以作为协调者（Router），把复杂工作交给按 Bot 配置运行的 Worker。任务执行期间，你可以继续补充要求，进展、结果和待确认事项会回到对话。
+在 Sora 模式下，Sora 可以直接回答简单问题，也可以作为协调者（Router），把复杂工作交给按 Bot 配置运行的 Worker。任务执行期间，你可以继续补充要求，进展、结果和待确认事项会回到对话。
 
-后续的 Inbox 计划接入邮件、即时消息、GitHub Issues 和群聊，把需要跟进的事项交给 Orch 处理。
+后续的 Inbox 计划接入邮件、即时消息、GitHub Issues 和群聊，把需要跟进的事项交给 Sora 处理。
 
-在单台设备上就可以用 Orch 分派工作。如果你有多台设备，自托管中继可以把运行 Sora 的手机、电脑和 Host 配对，让任务分派到合适的设备上执行。
+在单台设备上就可以用 Sora 分派工作。如果你有多台设备，自托管中继可以把运行 Sora 的手机、电脑和 Host 配对，让任务分派到合适的设备上执行。
 
 ### 已配对设备间的双向互联（通过可选自托管 Relay）
 
@@ -71,26 +71,26 @@ Sora 将对话、工作区文件和记忆默认保存在本机，并从对话中
 
 * **跨端文件与记忆同步**：支持远程浏览、读取和传输另一台设备工作区里的文件；已配对设备可以增量同步记忆。单机使用无需部署 Relay。
 
-### Bot、Orch 与计划中的 Team
+### Bot、Sora 与计划中的 Team
 
-Sora 借鉴 [DeepSeek Super-agent](https://github.com/deepseek-ai/dsh-superagent-prototype) 对协调和执行的分工。目前通过 Bot 和 Orch 提供两种工作方式，面向单个项目的 Team 是后续方向。
+Sora 借鉴 [DeepSeek Super-agent](https://github.com/deepseek-ai/dsh-superagent-prototype) 对协调和执行的分工。目前通过 Bot 和 Sora 总控提供两种工作方式，面向单个项目的 Team 是后续方向。
 
 * **Bot（专职角色，已可用）**
 
   一个 Bot 是一套独立的能力画像：包含专属的规则说明（`AGENTS.md`）、默认模型、基础工具开关、可用插件/Skills/MCP 白名单，以及记忆范围。你可以把写代码、查资料、日常办公或手机自动化拆给不同的 Bot，各自独立保存会话。
 
-* **Orch（统一总控，初版可用）**
+* **Sora（统一总控，初版可用）**
 
-  Orch 提供一个独立的协调对话。简单问题可以直接处理；需要分工的任务会按 Bot 配置派给本机或已配对且在线的设备，交由独立 Worker 执行。你可以在 Orch 对话里看进展、接收产物和待确认事项，也可以打开任务查看详情或补充要求。
+  Sora 提供一个独立的协调对话。简单问题可以直接处理；需要分工的任务会按 Bot 配置派给本机或已配对且在线的设备，交由独立 Worker 执行。你可以在 Sora 对话里看进展、接收产物和待确认事项，也可以打开任务查看详情或补充要求。
 
 * **Team（项目协作，规划中）**
 
   面向单个项目的多 Bot 协作模式。多个不同角色的 Bot 共享同一个项目目录与分工文档（`TEAM.md`），计划支持手动 `@` 指定成员，或由一个主控 Bot 拆解任务、协调成员和汇总结果。
 
 <div align="center">
-<img src="docs/media/screenshots/desktop-orch-dark.png" width="100%" alt="Sora 桌面端 Orch 多端协同" />
+<img src="docs/media/screenshots/desktop-orch-dark.png" width="100%" alt="Sora 桌面端多端协同" />
 <br />
-<sub>桌面端 Orch 界面示例，同一个对话里查看本机和已配对 Android 手机的任务。</sub>
+<sub>桌面端 Sora 界面示例，同一个对话里查看本机和已配对 Android 手机的任务。</sub>
 </div>
 
 ## Agent · Sora 如何为你解决问题
@@ -155,7 +155,7 @@ Sora 借鉴 [DeepSeek Super-agent](https://github.com/deepseek-ai/dsh-superagent
 
 - [ ] **Team 多角色协作模式**：基于共享项目目录与 `TEAM.md` 实现多 Bot 协作，支持手动 `@` 分工与主控 Bot 统筹。
 
-- [ ] **Inbox（收件箱）与 Ticket（工单）**：接入邮件、即时消息、GitHub Issue/PR、系统通知与定时触发源，经过滤、合批后转为工单驱动 Orch 异步处理。
+- [ ] **Inbox（收件箱）与 Ticket（工单）**：接入邮件、即时消息、GitHub Issue/PR、系统通知与定时触发源，经过滤、合批后转为工单驱动 Sora 异步处理。
 
 - [ ] **主动提醒机制**：将后台任务执行与消息提醒解耦，按优先级区分静默落盘、定时简报与即时提醒。
 
@@ -210,11 +210,11 @@ pnpm install
 
 ### 关键技术取舍
 
-* **共享 KMP 运行时**：Android（`apps/android`）与桌面端 JVM 宿主（`apps/host`）编译同一套 Kotlin Multiplatform 核心（`core/runtime`、`core/relay`、`core/runtime-api`）。两端共用会话、Memory v3、工具策略、任务与 Orch 调度等运行时逻辑。设备间的消息契约通过 `packages/protocol` 中的跨语言 JSON 测试向量对齐。
+* **共享 KMP 运行时**：Android（`apps/android`）与桌面端 JVM 宿主（`apps/host`）编译同一套 Kotlin Multiplatform 核心（`core/runtime`、`core/relay`、`core/runtime-api`）。两端共用会话、Memory v3、工具策略、任务与 Sora 调度等运行时逻辑。设备间的消息契约通过 `packages/protocol` 中的跨语言 JSON 测试向量对齐。
 
 * **JSONL + SQLite 本地权威**：会话以 JSONL 保存在本地（桌面端位于 `~/.sora`）；Memory v3 基于本地 SQLite（WAL + FTS5 + 实体关系图 + 可回滚审计日志），由 Fast Pass（HOT）和 Deep Dream（COLD）两档整理流程维护，开启 Relay 后以 LWW 与 `consolidation-lease` 租约做多端增量同步。
 
-* **无中心算力的单活 Orch（mesh-v2）**：Relay（`@sora/relay`，Node 24 + SQLite）负责配对、路由与共享状态。在同一组已配对设备内，一台设备托管 Orch。远程任务经 `RemoteWorkerGateway` 交给目标设备的 Worker，在独立会话中运行。切换宿主会移交协调会话和设置，任务执行位置仍由所属设备决定。
+* **无中心算力的单活 Sora（mesh-v2）**：Relay（`@sora/relay`，Node 24 + SQLite）负责配对、路由与共享状态。在同一组已配对设备内，一台设备托管 Sora。远程任务经 `RemoteWorkerGateway` 交给目标设备的 Worker，在独立会话中运行。切换宿主会移交协调会话和设置，任务执行位置仍由所属设备决定。
 
 * **签名插件与通信安全**：插件是以 Kotlin 编写的 `.ddp` 包，基于受 ABI 门禁约束的 `plugin-api` 编译，插件包使用 Ed25519 验签，市场索引使用 ECDSA 验签。中继配对支持 CA 证书指纹固定。
 
@@ -242,7 +242,7 @@ flowchart LR
 
     subgraph Core["共享 KMP 运行时"]
         RT["core/runtime · core/relay · core/runtime-api"]
-        DATA["JSONL 会话 · Memory v3 (SQLite/FTS5) · Orch/Worker"]
+        DATA["JSONL 会话 · Memory v3 (SQLite/FTS5) · Sora/Worker"]
         RT --- DATA
     end
 
@@ -263,11 +263,11 @@ flowchart LR
 | 路径 | 技术栈 | 职责 |
 | ----- | ----- | ----- |
 | [core/runtime-api/](core/runtime-api/) | Kotlin JVM | 纯契约层，隔离工具、审批、记忆与运行态接口 |
-| [core/runtime/](core/runtime/) | Kotlin Multiplatform | JSONL 会话引擎、Orch 编排、Memory v3、`goal`/`job`、定时器、Skills、MCP |
-| [core/relay/](core/relay/) | Kotlin Multiplatform | Relay 客户端、跨端 Bot/Worker 路由、Orch 角色机与快照切主 |
+| [core/runtime/](core/runtime/) | Kotlin Multiplatform | JSONL 会话引擎、Sora 编排、Memory v3、`goal`/`job`、定时器、Skills、MCP |
+| [core/relay/](core/relay/) | Kotlin Multiplatform | Relay 客户端、跨端 Bot/Worker 路由、Sora 角色机与快照切主 |
 | [apps/android/](apps/android/) | Kotlin · Compose | Android 客户端、星云浮层、Alpine/proot、无线 ADB、虚拟屏、`:design`、`:plugin-api` |
 | [apps/host/](apps/host/) | Kotlin · Ktor · Clikt | 桌面端 JVM 宿主守护、独立 `sora` CLI、本地 REST/SSE API 与浏览器桥接 |
-| [apps/web/](apps/web/) | React 19 · TypeScript · Vite | 桌面与浏览器工作台界面、内置浏览器面板、Orch 视图与管理中心 |
+| [apps/web/](apps/web/) | React 19 · TypeScript · Vite | 桌面与浏览器工作台界面、内置浏览器面板、Sora 视图与管理中心 |
 | [apps/desktop/](apps/desktop/) | Electron · TypeScript | 桌面端原生窗口壳、托盘、`sora://` 深链与内置浏览器宿主 |
 | [apps/relay/](apps/relay/) | Node 24 · TypeScript · SQLite | 自托管中继服务（`@sora/relay`），负责配对、路由转发、切主协调与记忆同步 |
 | [packages/protocol/](packages/protocol/) | TypeScript · JSON | 线协议结构定义与跨语言 JSON 测试向量（`@sora/protocol`） |
@@ -288,7 +288,7 @@ flowchart LR
 
 完整指南与插件 API 参考见 [Sora 中文文档](https://sadami3066.github.io/Sora/zh/)。
 
-* **用户指南**：[快速开始](https://sadami3066.github.io/Sora/zh/guide/getting-started) · [Android 指南](https://sadami3066.github.io/Sora/zh/guide/android) · [桌面端指南](https://sadami3066.github.io/Sora/zh/guide/desktop) · [Orch 多端协同](https://sadami3066.github.io/Sora/zh/guide/orchestration) · [Memory v3](https://sadami3066.github.io/Sora/zh/guide/memory) · [自部署中继](https://sadami3066.github.io/Sora/zh/guide/self-hosting-relay)
+* **用户指南**：[快速开始](https://sadami3066.github.io/Sora/zh/guide/getting-started) · [Android 指南](https://sadami3066.github.io/Sora/zh/guide/android) · [桌面端指南](https://sadami3066.github.io/Sora/zh/guide/desktop) · [Sora 多端协同](https://sadami3066.github.io/Sora/zh/guide/orchestration) · [Memory v3](https://sadami3066.github.io/Sora/zh/guide/memory) · [自部署中继](https://sadami3066.github.io/Sora/zh/guide/self-hosting-relay)
 
 * **插件开发**：[插件总览](https://sadami3066.github.io/Sora/zh/plugins/overview) · [快速上手](https://sadami3066.github.io/Sora/zh/plugins/quickstart) · [Runtime API](https://sadami3066.github.io/Sora/zh/plugins/runtime-api) · [UI 扩展](https://sadami3066.github.io/Sora/zh/plugins/ui-extensions) · [发布到市场](https://sadami3066.github.io/Sora/zh/plugins/publishing)
 

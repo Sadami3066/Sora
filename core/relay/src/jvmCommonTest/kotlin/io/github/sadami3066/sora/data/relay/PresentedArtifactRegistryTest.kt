@@ -57,4 +57,28 @@ class PresentedArtifactRegistryTest {
         val oversized = File(temp.root, "big.bin").apply { writeBytes(ByteArray(1025)) }
         assertNull(registry.register("bot-a", oversized, "application/octet-stream", "big.bin"))
     }
+
+    @Test
+    fun supportsCustomArtifactFileAccessorForVirtualOrRootFiles() {
+        val backing = mutableMapOf("/virtual/root/doc.bin" to "hello-root-artifact".encodeToByteArray())
+        val customAccessor = object : ArtifactFileAccessor {
+            override fun canonicalPath(file: File): String = file.path
+            override fun stat(file: File): ArtifactFileStat? {
+                val bytes = backing[file.path] ?: return null
+                return ArtifactFileStat(isRegularFile = true, size = bytes.size.toLong(), lastModified = 42L)
+            }
+            override fun readRange(file: File, offset: Long, length: Int): ByteArray? {
+                val bytes = backing[file.path] ?: return null
+                val start = offset.toInt().coerceIn(0, bytes.size)
+                val end = (start + length).coerceAtMost(bytes.size)
+                return bytes.copyOfRange(start, end)
+            }
+        }
+        val registry = PresentedArtifactRegistry(maxEntries = 8, maxFileBytes = 1024L, maxChunkBytes = 8, fileAccessor = customAccessor)
+        val reg = registry.register("bot-r", File("/virtual/root/doc.bin"), "application/octet-stream", "doc.bin")
+        assertNotNull(reg)
+        val chunk1 = registry.readChunk("bot-r", reg!!.artifactId, 0L, 5) as ArtifactChunkOutcome.Ok
+        assertEquals("hello", String(Base64.getDecoder().decode(chunk1.dataBase64)))
+        assertEquals(false, chunk1.eof)
+    }
 }

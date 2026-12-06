@@ -1,6 +1,5 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { IconMessage, IconPlugConnected, IconWorld } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
@@ -9,14 +8,14 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import type { ManagementSectionId } from "../management/ManagementWorkspace";
-import { BrandIcon } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
 
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenManagement: (section: ManagementSectionId) => void;
   onOpenCreateBot: () => void;
-  onSelectChatView: () => void;
+  onSelectBot: (botId: string) => void;
   onSelectSuperView: () => void;
 }
 
@@ -45,7 +44,7 @@ function CommandPaletteBody({
   onOpenChange,
   onOpenManagement,
   onOpenCreateBot,
-  onSelectChatView,
+  onSelectBot,
   onSelectSuperView,
 }: CommandPaletteProps) {
   const { t } = useI18n();
@@ -65,33 +64,17 @@ function CommandPaletteBody({
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const isElectron = Boolean(desktopEnv?.isElectron);
   const platform = desktopEnv?.platform;
+  const dark = useSettingsStore((s) => s.dark);
   const locale = useSettingsStore((s) => s.locale);
   const bots = useBotStore((s) => s.bots);
-  const summariesById = useSessionStore((s) => s.summariesById);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
-  const selectSession = useSessionStore((s) => s.selectSession);
-  const startDraftSession = useSessionStore((s) => s.startDraftSession);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
+  const resetBotSession = useSessionStore((s) => s.resetBotSession);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
-
-  const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
 
   const { groups, flatEntries } = useMemo(() => {
     const q = query.trim().toLowerCase();
 
     const quickActions: PaletteEntry[] = [
-      {
-        id: "act-new-chat",
-        label: t("nav.newChat"),
-        shortcut: formatShortcut(["mod", "n"], platform),
-        icon: <BrandIcon name="chat/new_chat" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
-        run: () => {
-          onOpenChange(false);
-          onSelectChatView();
-          const targetBot = summariesById[activeSessionId]?.botId ?? draftBotId ?? bots[0]?.id;
-          if (targetBot) startDraftSession(targetBot);
-        },
-      },
       {
         id: "act-super",
         label: t("super.title"),
@@ -105,12 +88,26 @@ function CommandPaletteBody({
       {
         id: "act-create-bot",
         label: t("nav.createBot"),
+        shortcut: formatShortcut(["mod", "n"], platform),
         icon: <BrandIcon name="action/add" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
         run: () => {
           onOpenChange(false);
           onOpenCreateBot();
         },
       },
+      ...(client && activeBotId
+        ? [
+            {
+              id: "act-reset-bot",
+              label: t("bot.resetSession"),
+              icon: <BrandIcon name="action/retry" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
+              run: () => {
+                onOpenChange(false);
+                void resetBotSession(client, activeBotId, locale);
+              },
+            },
+          ]
+        : []),
       {
         id: "act-devices",
         label: t("management.navDevices"),
@@ -169,7 +166,7 @@ function CommandPaletteBody({
       {
         id: "act-mcp",
         label: t("nav.mcp"),
-        icon: <IconPlugConnected size={15} stroke={1.7} />,
+        icon: <BrandIcon name="ai/connectors" size={15} />,
         run: () => {
           onOpenChange(false);
           onOpenManagement("mcp");
@@ -198,16 +195,6 @@ function CommandPaletteBody({
         },
       },
       {
-        id: "act-diff",
-        label: t("wb.diffTitle"),
-        shortcut: formatShortcut(["mod", "shift", "g"], platform),
-        icon: <BrandIcon name="system/git_branch" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
-        run: () => {
-          onOpenChange(false);
-          openPanel("diff");
-        },
-      },
-      {
         id: "act-terminal",
         label: t("wb.terminalTitle"),
         shortcut: formatShortcut(["mod", "j"], platform),
@@ -224,7 +211,7 @@ function CommandPaletteBody({
         id: "act-browser",
         label: t("wb.browserTitle"),
         shortcut: formatShortcut(["mod", "shift", "b"], platform),
-        icon: <IconWorld size={15} stroke={1.75} style={{ color: "var(--pi-ink-secondary)" }} />,
+        icon: <BrandIcon name="system/language" size={15} style={{ color: "var(--pi-ink-secondary)" }} />,
         run: () => {
           onOpenChange(false);
           openPanel("browser");
@@ -232,24 +219,34 @@ function CommandPaletteBody({
       });
     }
 
-    const sessions = Object.values(summariesById)
-      .filter((s) => !s.archived)
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-      .filter((s) => {
+    const botEntries = bots
+      .filter((b) => !b.isRemote || b.online)
+      .filter((b) => {
         if (!q) return true;
-        const botName = botNameById.get(s.botId) ?? "";
-        return s.title.toLowerCase().includes(q) || botName.toLowerCase().includes(q);
+        return (
+          b.name.toLowerCase().includes(q) ||
+          (b.intro ?? "").toLowerCase().includes(q) ||
+          (b.deviceName ?? "").toLowerCase().includes(q)
+        );
       })
-      .slice(0, q ? 10 : 5)
-      .map<PaletteEntry>((sess) => ({
-        id: `sess-${sess.id}`,
-        label: sess.title || t("nav.untitledChat"),
-        subtitle: botNameById.get(sess.botId) ?? "",
-        icon: <IconMessage size={15} stroke={1.65} style={{ color: "var(--pi-ink-tertiary)" }} />,
+      .slice(0, q ? 12 : 8)
+      .map<PaletteEntry>((bot) => ({
+        id: `bot-${bot.id}`,
+        label: bot.name,
+        subtitle: bot.isRemote ? bot.deviceName || "" : bot.intro || "",
+        icon: (
+          <BotAvatar
+            avatar={bot.avatar}
+            name={bot.name}
+            isHome={bot.isHome}
+            isRemote={bot.isRemote}
+            dark={dark}
+            size={18}
+          />
+        ),
         run: () => {
           onOpenChange(false);
-          onSelectChatView();
-          if (client) void selectSession(client, sess.id, locale);
+          onSelectBot(bot.id);
         },
       }));
 
@@ -261,7 +258,7 @@ function CommandPaletteBody({
       : workbenchActions;
 
     const rawGroups: PaletteGroup[] = [
-      { id: "recent", label: t("palette.recentChats"), items: sessions },
+      { id: "bots", label: t("nav.localBots"), items: botEntries },
       { id: "actions", label: t("palette.actions"), items: filteredActions },
       { id: "workbench", label: t("palette.workbench"), items: filteredWorkbench },
     ].filter((g) => g.items.length > 0);
@@ -269,24 +266,21 @@ function CommandPaletteBody({
     const flat = rawGroups.flatMap((g) => g.items);
     return { groups: rawGroups, flatEntries: flat };
   }, [
-    activeSessionId,
-    botNameById,
+    activeBotId,
     bots,
     client,
-    draftBotId,
+    dark,
     isElectron,
     locale,
     onOpenChange,
     onOpenCreateBot,
     onOpenManagement,
-    onSelectChatView,
+    onSelectBot,
     onSelectSuperView,
     openPanel,
     platform,
     query,
-    selectSession,
-    startDraftSession,
-    summariesById,
+    resetBotSession,
     t,
   ]);
 

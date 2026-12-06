@@ -59,6 +59,20 @@ object RemoteSessionRegistry {
         handles[sessionId]?.updateRemoteUsage(usage)
     }
 
+    fun updateRemoteModel(
+        sessionId: String,
+        providerId: String?,
+        modelId: String?,
+        thinkingLevel: ThinkingLevel?,
+        peerSessionId: String? = null,
+    ) {
+        handles[sessionId]?.updateRemoteModel(providerId, modelId, thinkingLevel, peerSessionId)
+    }
+
+    fun bindPeerSession(sessionId: String, peerSessionId: String) {
+        handles[sessionId]?.bindPeerSession(peerSessionId)
+    }
+
     fun peerSessionId(sessionId: String): String? = handles[sessionId]?.currentPeerSessionId()
 
     fun setPendingModel(
@@ -95,7 +109,7 @@ class RemoteSessionEngine(
         val cache = if (file.isNullOrBlank()) {
             RemoteSessionCache.create(cwd, agentDirectory)
         } else {
-            RemoteSessionCache.open(File(file))
+            RemoteSessionCache.openOrCreate(File(file), cwd)
         }
         RemoteMirrorRegistry.register(cache.sessionId)
         return RemoteSessionHandle(
@@ -109,16 +123,4 @@ class RemoteSessionEngine(
     }
 
     override suspend fun loadMcpServers(): Map<String, McpServerConfig> = emptyMap()
-
-    override fun titleFor(text: String): String {
-        val normalized = text.trim().replace(Regex("\\s+"), " ")
-        if (normalized.isEmpty()) return DEFAULT_TITLE
-        return if (normalized.length <= TITLE_LENGTH) normalized else normalized.take(TITLE_LENGTH) + ELLIPSIS
-    }
-
-    private companion object {
-        private const val TITLE_LENGTH = 28
-        private const val DEFAULT_TITLE = "New chat"
-        private const val ELLIPSIS = "…"
-    }
 }

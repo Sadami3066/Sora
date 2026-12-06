@@ -14,7 +14,6 @@ import io.github.sadami3066.sora.data.NormalizedImage
 import io.github.sadami3066.sora.data.encodeAttachmentBlock
 import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AssistantRole
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.ModelConfig
@@ -29,8 +28,6 @@ import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImportFailure
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImporter
 import io.github.sadami3066.sora.ui.common.chat.state.MAX_ATTACHMENTS
-import io.github.sadami3066.sora.ui.common.chat.state.SessionDraftStore
-import io.github.sadami3066.sora.ui.common.workspaceRowMeta
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -65,7 +62,6 @@ data class AssistantOverlayState(
     val conversationCwd: String = "",
     val workspaceId: String = "",
     val workspaces: List<RuntimeWorkspace> = emptyList(),
-    val allSessions: List<ConversationSummary> = emptyList(),
     val providers: List<ProviderSummary> = emptyList(),
     val modelConfigured: Boolean = false,
     val providerId: String = "",
@@ -98,6 +94,7 @@ class AssistantOverlayController(
     },
 ) {
     private val importer = AttachmentImporter(attachmentStore, scope, ioDispatcher)
+    private val pendingAttachmentLoaders = mutableListOf<suspend (File) -> AttachmentImport>()
     private val queuedPreparations = mutableMapOf<String, MutableSet<Job>>()
     private val mutableState = MutableStateFlow(AssistantOverlayState())
     val state: StateFlow<AssistantOverlayState> = mutableState.asStateFlow()
@@ -115,14 +112,17 @@ class AssistantOverlayController(
                 if (target != null && runCatching { store.open(target) }.isFailure) null else target
             }
             if (sessionId == null) {
+                synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.clear() }
                 mutableState.value = AssistantOverlayState(error = AssistantOverlayError.StartFailed)
                 startJob = null
                 return@launch
             }
             store.pin(sessionId)
+            val hasPendingAttachments = synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.isNotEmpty() }
             mutableState.value = AssistantOverlayState(
                 conversation = store.peek(sessionId) ?: ConversationState(),
                 sessionId = sessionId,
+                importingAttachment = hasPendingAttachments,
             )
             observeConversation(sessionId)
             loadMeta(sessionId)
@@ -148,10 +148,32 @@ class AssistantOverlayController(
     }
 
     fun attach(uri: Uri) {
+        attachWithLoader { root -> attachmentStore.import(uri, root) }
+    }
+
+    internal fun attachWithLoader(load: suspend (File) -> AttachmentImport) {
         val current = mutableState.value
-        val sessionId = current.sessionId ?: return
+        val sessionId = current.sessionId
+        if (sessionId == null) {
+            synchronized(pendingAttachmentLoaders) {
+                pendingAttachmentLoaders += load
+            }
+            mutableState.update { it.copy(importingAttachment = true, error = null) }
+            return
+        }
         val root = resolveAttachmentRoot(current.conversationCwd, homeDir)
-        importAttachment(sessionId, root) { attachmentStore.import(uri, root) }
+        importAttachment(sessionId, root) { load(root) }
+    }
+
+    private fun drainPendingAttachments(sessionId: String, root: File) {
+        val queued = synchronized(pendingAttachmentLoaders) {
+            if (pendingAttachmentLoaders.isEmpty()) emptyList()
+            else pendingAttachmentLoaders.toList().also { pendingAttachmentLoaders.clear() }
+        }
+        if (queued.isEmpty()) return
+        queued.forEach { load ->
+            importAttachment(sessionId, root) { load(root) }
+        }
     }
 
     fun removeAttachment(id: String) {
@@ -231,48 +253,19 @@ class AssistantOverlayController(
     }
 
     fun openSession(sessionId: String) {
-        scope.launch {
-            openMutex.withLock {
-                if (sessionId == mutableState.value.sessionId) return@withLock
-                val opened = runCatching {
-                    runtime.allSessions().firstOrNull { it.id == sessionId }
-                        ?.let { runtime.openSession(it.filePath, it.cwd) }
-                }.getOrNull()
-                val target = opened?.sessionId ?: sessionId
-                if (runCatching { store.open(target) }.isFailure) {
-                    setError(AssistantOverlayError.StartFailed)
-                    return@withLock
-                }
-                val previous = mutableState.value.sessionId
-                store.pin(target)
-                previous?.takeIf { it != target }?.let(store::unpin)
-                onSessionSelected(target)
-                observeConversation(target)
-                mutableState.update {
-                    it.copy(
-                        conversation = store.peek(target) ?: ConversationState(),
-                        sessionId = target,
-                        sessionTitle = "",
-                        attachments = emptyList(),
-                        importingAttachment = false,
-                        error = null,
-                    )
-                }
-                loadMeta(target)
-            }
-        }
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: sessionId
+        selectBot(botId)
     }
 
-    fun newSession(workspaceId: String) {
+    fun selectBot(botId: String) {
         scope.launch {
             openMutex.withLock {
-                val workspace = runCatching { runtime.workspaces() }.getOrNull()
-                    ?.firstOrNull { candidate -> candidate.id == workspaceId }
-                if (workspace != null && !workspaceRowMeta(workspace).canCreateSession) {
-                    setError(AssistantOverlayError.StartFailed)
-                    return@withLock
-                }
-                val opened = runCatching { runtime.newSession(workspaceId) }.getOrNull()
+                val targetBotId = botId.trim().ifEmpty { homeWorkspaceId }
+                val targetSessionId = runtime.botSessionId(targetBotId) ?: AgentRuntime.botSessionId(targetBotId)
+                if (targetSessionId == mutableState.value.sessionId) return@withLock
+                val opened = runCatching { runtime.openBotSession(targetBotId) }.getOrNull()
                 if (opened == null) {
                     setError(AssistantOverlayError.StartFailed)
                     return@withLock
@@ -291,6 +284,41 @@ class AssistantOverlayController(
                         conversation = store.peek(opened.sessionId) ?: ConversationState(),
                         sessionId = opened.sessionId,
                         sessionTitle = "",
+                        workspaceId = targetBotId,
+                        attachments = emptyList(),
+                        importingAttachment = false,
+                        error = null,
+                    )
+                }
+                loadMeta(opened.sessionId)
+            }
+        }
+    }
+
+    fun resetBot(botId: String) {
+        scope.launch {
+            openMutex.withLock {
+                val targetBotId = botId.trim().ifEmpty { homeWorkspaceId }
+                val opened = runCatching { runtime.archiveAndResetBot(targetBotId) }.getOrNull()
+                if (opened == null) {
+                    setError(AssistantOverlayError.StartFailed)
+                    return@withLock
+                }
+                if (runCatching { store.reopen(opened.sessionId) }.isFailure) {
+                    setError(AssistantOverlayError.StartFailed)
+                    return@withLock
+                }
+                val previous = mutableState.value.sessionId
+                store.pin(opened.sessionId)
+                previous?.takeIf { it != opened.sessionId }?.let(store::unpin)
+                onSessionSelected(opened.sessionId)
+                observeConversation(opened.sessionId)
+                mutableState.update {
+                    it.copy(
+                        conversation = store.peek(opened.sessionId) ?: ConversationState(),
+                        sessionId = opened.sessionId,
+                        sessionTitle = "",
+                        workspaceId = targetBotId,
                         attachments = emptyList(),
                         importingAttachment = false,
                         error = null,
@@ -304,8 +332,7 @@ class AssistantOverlayController(
     fun refreshLists() {
         scope.launch {
             val workspaces = runCatching { runtime.workspaces() }.getOrDefault(emptyList())
-            val allSessions = runCatching { runtime.allSessions() }.getOrDefault(emptyList())
-            mutableState.update { it.copy(workspaces = workspaces, allSessions = allSessions) }
+            mutableState.update { it.copy(workspaces = workspaces) }
         }
     }
 
@@ -367,6 +394,7 @@ class AssistantOverlayController(
         startJob = null
         stateJob?.cancel()
         stateJob = null
+        synchronized(pendingAttachmentLoaders) { pendingAttachmentLoaders.clear() }
         mutableState.value.sessionId?.let(store::unpin)
         mutableState.value = AssistantOverlayState()
     }
@@ -387,13 +415,13 @@ class AssistantOverlayController(
     private fun loadMeta(sessionId: String) {
         scope.launch {
             val workspaces = runCatching { runtime.workspaces() }.getOrDefault(emptyList())
-            val summaries = runCatching { runtime.allSessions() }.getOrDefault(emptyList())
-            val summary = summaries.firstOrNull { it.id == sessionId }
-            val workspaceId = summary
-                ?.let { owner -> workspaces.firstOrNull { it.cwd == owner.cwd }?.id }
-                ?: homeWorkspaceId
-            val title = runCatching { runtime.sessionTitle(sessionId) }.getOrNull().orEmpty()
-            val cwd = summary?.cwd.orEmpty()
+            val botId = runtime.botIdForSession(sessionId) ?: AgentRuntime.parseBotSessionId(sessionId)
+            val workspace = workspaces.firstOrNull { it.id == botId }
+                ?: workspaces.firstOrNull { it.id == homeWorkspaceId }
+                ?: workspaces.firstOrNull()
+            val workspaceId = workspace?.id ?: homeWorkspaceId
+            val title = workspace?.name.orEmpty()
+            val cwd = workspace?.cwd.orEmpty()
             val model = modelSnapshot(sessionId)
             val providerList = usableProviders()
             mutableState.update { current ->
@@ -405,7 +433,6 @@ class AssistantOverlayController(
                         conversationCwd = cwd,
                         workspaceId = workspaceId,
                         workspaces = workspaces,
-                        allSessions = summaries,
                         providers = providerList,
                         modelConfigured = model.configured,
                         providerId = model.providerId,
@@ -417,6 +444,7 @@ class AssistantOverlayController(
                     )
                 }
             }
+            drainPendingAttachments(sessionId, resolveAttachmentRoot(cwd, homeDir))
         }
     }
 
@@ -531,32 +559,28 @@ class AssistantOverlayController(
     }
 
     private suspend fun openInitialSession(): String? {
-        val summaries = runCatching { runtime.allSessions() }.getOrDefault(emptyList())
+        val workspaces = runCatching { runtime.workspaces() }.getOrDefault(emptyList())
         val activeRun = runtime.activeRuns.value.maxByOrNull { it.value.startedAt }?.key
-        val requested = initialSessionId()
-            ?.takeIf { id -> id.isNotBlank() && summaries.any { it.id == id } }
+        val requested = initialSessionId()?.takeIf { it.isNotBlank() }
         val preferred = initialSessionCandidates(
             requested = requested,
             activeRun = activeRun,
             activeSession = activeSessionId(),
         )
-        for (id in preferred) {
-            val summary = summaries.firstOrNull { it.id == id }
-            if (summary == null) {
-                onSessionSelected(id)
-                return id
+        for (candidate in preferred) {
+            val botId = runtime.botIdForSession(candidate)
+                ?: AgentRuntime.parseBotSessionId(candidate)
+                ?: candidate
+            val bot = workspaces.firstOrNull { it.id == botId }
+            if (bot != null) {
+                val opened = runCatching { runtime.openBotSession(bot.id) }.getOrNull() ?: continue
+                onSessionSelected(opened.sessionId)
+                return opened.sessionId
             }
-            val opened = runCatching { runtime.openSession(summary.filePath, summary.cwd) }.getOrNull()
-            onSessionSelected(opened?.sessionId ?: summary.id)
-            return opened?.sessionId ?: summary.id
         }
-        val latest = summaries.maxByOrNull { it.updatedAt }
-        if (latest != null) {
-            val opened = runCatching { runtime.openSession(latest.filePath, latest.cwd) }.getOrNull()
-            onSessionSelected(opened?.sessionId ?: latest.id)
-            return opened?.sessionId ?: latest.id
-        }
-        return runCatching { runtime.newSession(homeWorkspaceId).sessionId }.getOrNull()
+        val fallbackBot = workspaces.firstOrNull { it.id == homeWorkspaceId } ?: workspaces.firstOrNull()
+        val fallbackId = fallbackBot?.id ?: homeWorkspaceId
+        return runCatching { runtime.openBotSession(fallbackId).sessionId }.getOrNull()
             ?.also(onSessionSelected)
     }
 

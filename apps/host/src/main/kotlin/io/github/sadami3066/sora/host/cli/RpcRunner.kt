@@ -139,20 +139,26 @@ object RpcRunner {
                     json.parseToJsonElement(Json.encodeToString(io.github.sadami3066.sora.host.core.DoctorReport.serializer(), report))
                 }
                 "session.list" -> buildJsonArray {
-                    controller.sessionCatalog.listAllExisting().forEach { s ->
+                    controller.botRegistry.listAllBots().forEach { bot ->
+                        val sid = controller.runtimeHost.botSessionId(bot.id)
                         add(
                             buildJsonObject {
-                                put("id", s.id)
-                                put("title", s.title)
-                                put("cwd", s.cwd)
-                                put("updatedAt", s.updatedAt)
+                                put("botId", bot.id)
+                                put("botName", bot.name)
+                                put("id", sid ?: bot.id)
+                                put("cwd", bot.cwd)
                             },
                         )
                     }
                 }
                 "session.create" -> {
-                    val cwd = params.str("cwd")?.takeIf { it.isNotBlank() } ?: defaultCwd.absolutePath
-                    val opened = controller.runtimeHost.newSessionInDirectory(cwd)
+                    val botId = params.str("botId")?.trim()?.takeIf { it.isNotEmpty() }
+                    val opened = if (botId != null) {
+                        controller.runtimeHost.archiveAndResetBot(botId)
+                    } else {
+                        val cwd = params.str("cwd")?.takeIf { it.isNotBlank() }?.let(::File) ?: defaultCwd
+                        controller.runtimeHost.openAdhocDirectorySession(cwd)
+                    }
                     buildJsonObject {
                         put("sessionId", opened.sessionId)
                         put("cwd", opened.cwd)
@@ -160,11 +166,14 @@ object RpcRunner {
                     }
                 }
                 "session.resume" -> {
-                    val sid = params.str("sessionId") ?: throw IllegalArgumentException("sessionId required")
-                    val all = controller.sessionCatalog.listAllExisting()
-                    val match = all.firstOrNull { it.id == sid || it.id.startsWith(sid) }
-                        ?: throw IllegalArgumentException("Session not found: $sid")
-                    val opened = controller.runtimeHost.openSession(match.filePath, match.cwd.ifBlank { defaultCwd.absolutePath })
+                    val target = params.str("botId") ?: params.str("sessionId")
+                        ?: throw IllegalArgumentException("botId or sessionId required")
+                    val bot = controller.botRegistry.findBot(target)
+                        ?: controller.botRegistry.listAllBots().firstOrNull {
+                            controller.runtimeHost.botSessionId(it.id)?.startsWith(target) == true
+                        }
+                        ?: throw IllegalArgumentException("Bot or session not found: $target")
+                    val opened = controller.runtimeHost.openBotSession(bot.id)
                     buildJsonObject {
                         put("sessionId", opened.sessionId)
                         put("cwd", opened.cwd)

@@ -135,12 +135,11 @@ class LocalControlServerApiTest {
     fun workspaceFilesGuardBlocksTraversalGitAndEscapingSymlinks() = runBlocking {
         val port = server.start()
         val outsideSecret = File(tempDir, "outside.txt").apply { writeText("TOP_SECRET") }
-        val repoDir = File(tempDir, "proj").apply { mkdirs() }
+        val bot = controller.botRegistry.addBot(name = "Proj")
+        val repoDir = File(bot.cwd).apply { mkdirs() }
         File(repoDir, "README.md").writeText("# Hello Workspace\n")
         File(repoDir, ".git").apply { mkdirs(); File(this, "config").writeText("[core]\n") }
         Files.createSymbolicLink(File(repoDir, "escape-link.txt").toPath(), outsideSecret.toPath())
-
-        val bot = controller.botRegistry.addBot(repoDir, name = "Proj")
 
         // List root excludes .git and escaping symlink
         http.newCall(authReq(port, "/api/v1/bots/${bot.id}/files").get().build()).execute().use { resp ->
@@ -220,13 +219,11 @@ class LocalControlServerApiTest {
             assertTrue(body.contains("sk-t••••3210"))
         }
 
-        // Session lifecycle + Memory snapshot + Settings + Doctor
+        // Single-session Bot lifecycle + Memory snapshot + Settings + Doctor
         val sessionId = http.newCall(
-            authReq(port, "/api/v1/bots/home/sessions")
-                .post("".toRequestBody("application/json".toMediaType()))
-                .build(),
+            authReq(port, "/api/v1/bots/home/session").get().build(),
         ).execute().use { resp ->
-            assertEquals(201, resp.code)
+            assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject["sessionId"]!!.jsonPrimitive.content
         }
         http.newCall(authReq(port, "/api/v1/sessions/$sessionId").get().build()).execute().use { resp ->
@@ -350,48 +347,57 @@ class LocalControlServerApiTest {
             assertTrue(resp.body.string().contains("providers"))
         }
 
-        // Create session, persist a real message header+turn line, archive it, list archived, export jsonl
-        val createdSession = http.newCall(
-            authReq(port, "/api/v1/bots/home/sessions")
-                .post("{}".toRequestBody("application/json".toMediaType()))
-                .build(),
+        // Open home single session, persist a real turn, reset into archive, read archive, export jsonl
+        val initialSession = http.newCall(
+            authReq(port, "/api/v1/bots/home/session").get().build(),
         ).execute().use { resp ->
-            assertEquals(201, resp.code)
+            assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject
         }
-        val sessionId = createdSession["sessionId"]!!.jsonPrimitive.content
-        val sessionFilePath = createdSession["filePath"]!!.jsonPrimitive.content
-        val sessionFile = File(sessionFilePath)
+        val oldSessionId = initialSession["sessionId"]!!.jsonPrimitive.content
+        val sessionFile = controller.runtimeHost.botSessionFile("home")
         sessionFile.parentFile?.mkdirs()
         if (!sessionFile.exists() || sessionFile.length() == 0L) {
-            val cwd = createdSession["cwd"]!!.jsonPrimitive.content.replace("\\", "\\\\")
+            val cwd = initialSession["cwd"]!!.jsonPrimitive.content.replace("\\", "\\\\")
             sessionFile.writeText(
-                """{"type":"session","version":3,"id":"$sessionId","timestamp":"2026-11-26T00:00:00Z","cwd":"$cwd"}""" + "\n" +
-                    """{"type":"message","id":"m1","parentId":null,"timestamp":"2026-11-26T00:00:01Z","message":{"role":"user","content":"hello"}}""" + "\n",
+                """{"type":"session","version":3,"id":"$oldSessionId","timestamp":"2026-11-26T00:00:00Z","cwd":"$cwd"}""" + "\n",
                 Charsets.UTF_8,
             )
         }
+        val homeMgr = SessionManager.open(sessionFile.absolutePath.toPath(), FileSystem.SYSTEM)
+        homeMgr.appendMessage(UserMessage(PlainTextContent("hello archive"), 100L))
 
-        http.newCall(
-            authReq(port, "/api/v1/sessions/$sessionId")
-                .patch("""{"pinned":true,"archived":true}""".toRequestBody("application/json".toMediaType()))
+        // Export jsonl for active session while bound & persisted on disk
+        http.newCall(authReq(port, "/api/v1/sessions/$oldSessionId/export").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.header("Content-Disposition").orEmpty().contains(".jsonl"))
+        }
+
+        controller.runtimeHost.closeSession(oldSessionId)
+
+        val resetObj = http.newCall(
+            authReq(port, "/api/v1/bots/home/reset")
+                .post("{}".toRequestBody("application/json".toMediaType()))
                 .build(),
         ).execute().use { resp ->
             assertEquals(200, resp.code)
+            json.parseToJsonElement(resp.body.string()).jsonObject
         }
+        val sessionId = resetObj["newSessionId"]!!.jsonPrimitive.content
+        val archivedId = resetObj["archivedId"]!!.jsonPrimitive.content
+        assertFalse(sessionId == oldSessionId)
 
-        http.newCall(authReq(port, "/api/v1/sessions/archived").get().build()).execute().use { resp ->
+        http.newCall(authReq(port, "/api/v1/bots/home/archives").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
             val archived = json.parseToJsonElement(resp.body.string()).jsonArray
-            assertTrue("Archived session must appear in /v1/sessions/archived", archived.any {
-                it.jsonObject["id"]!!.jsonPrimitive.content == sessionId
+            assertTrue("Archived session must appear in /v1/bots/home/archives", archived.any {
+                it.jsonObject["archiveId"]!!.jsonPrimitive.content == archivedId
             })
         }
 
-        // Export jsonl
-        http.newCall(authReq(port, "/api/v1/sessions/$sessionId/export").get().build()).execute().use { resp ->
+        http.newCall(authReq(port, "/api/v1/bots/home/archives/$archivedId").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
-            assertTrue(resp.header("Content-Disposition").orEmpty().contains(".jsonl"))
+            assertTrue(resp.body.string().contains("hello archive"))
         }
 
         // Queue delete and invalid image MIME rejection
@@ -431,14 +437,15 @@ class LocalControlServerApiTest {
         }
         http.newCall(
             authReq(port, "/api/v1/super/settings")
-                .put("""{"maxConcurrentWorkers":4,"workerMaxSlotsPerBot":2,"workerCompactionOverrideEnabled":true,"workerCompactionTriggerPercent":72}""".toRequestBody("application/json".toMediaType()))
+                .put("""{"stallTimeoutMinutes":12,"questionTimeoutMinutes":4,"coalesceWindowMs":1200,"receiptMaxChars":1800}""".toRequestBody("application/json".toMediaType()))
                 .build(),
         ).execute().use { resp ->
             assertEquals(200, resp.code)
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
-            assertEquals("4", obj["maxConcurrentWorkers"]!!.jsonPrimitive.content)
-            assertEquals("2", obj["workerMaxSlotsPerBot"]!!.jsonPrimitive.content)
-            assertEquals("72", obj["workerCompactionTriggerPercent"]!!.jsonPrimitive.content)
+            assertEquals("12", obj["stallTimeoutMinutes"]!!.jsonPrimitive.content)
+            assertEquals("4", obj["questionTimeoutMinutes"]!!.jsonPrimitive.content)
+            assertEquals("1200", obj["coalesceWindowMs"]!!.jsonPrimitive.content)
+            assertEquals("1800", obj["receiptMaxChars"]!!.jsonPrimitive.content)
         }
     }
 
@@ -610,10 +617,10 @@ class LocalControlServerApiTest {
             assertEquals(400, resp.code)
         }
 
-        // Nonexistent explicit botId on timer must return 400 (not silently fall back to home)
+        // Nonexistent explicit targetBotId on timer must return 400 (not silently fall back to sora)
         http.newCall(
             authReq(port, "/api/v1/timers")
-                .post("""{"name":"Bad Target","prompt":"Hello","triggerType":"daily","time":"09:00","botId":"does-not-exist"}""".toRequestBody("application/json".toMediaType()))
+                .post("""{"name":"Bad Target","prompt":"Hello","triggerType":"daily","time":"09:00","targetBotId":"does-not-exist"}""".toRequestBody("application/json".toMediaType()))
                 .build(),
         ).execute().use { resp ->
             assertEquals(400, resp.code)
@@ -653,11 +660,10 @@ class LocalControlServerApiTest {
         val botsArr = botsResp.use { json.parseToJsonElement(it.body.string()).jsonArray }
         val botId = botsArr.first().jsonObject["id"]!!.jsonPrimitive.content
 
-        val createReq = authReq(port, "/api/v1/bots/$botId/sessions")
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
-        val sessionId = http.newCall(createReq).execute().use { resp ->
-            assertEquals(201, resp.code)
+        val sessionId = http.newCall(
+            authReq(port, "/api/v1/bots/$botId/session").get().build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject["sessionId"]!!.jsonPrimitive.content
         }
 
@@ -709,24 +715,12 @@ class LocalControlServerApiTest {
     }
 
     @Test
-    fun `newly created sessions stay hidden before first message and appear once populated`() = runBlocking {
+    fun `single-session bot isolates archives between home and secondary bots`() = runBlocking {
         val port = server.start()
 
-        val createHomeReq = authReq(port, "/api/v1/bots/home/sessions")
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
-        val homeCreated = http.newCall(createHomeReq).execute().use { resp ->
-            assertEquals(201, resp.code)
-            json.parseToJsonElement(resp.body.string()).jsonObject
-        }
-        val homeSessionId = homeCreated["sessionId"]!!.jsonPrimitive.content
-
-        http.newCall(authReq(port, "/api/v1/bots/home/sessions").get().build()).execute().use { resp ->
+        val homeSessionId = http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
-            val ids = json.parseToJsonElement(resp.body.string()).jsonArray.map {
-                it.jsonObject["id"]!!.jsonPrimitive.content
-            }
-            assertFalse("Empty home session $homeSessionId must stay hidden before first message", homeSessionId in ids)
+            json.parseToJsonElement(resp.body.string()).jsonObject["sessionId"]!!.jsonPrimitive.content
         }
 
         val createBotReq = authReq(port, "/api/v1/bots")
@@ -737,41 +731,41 @@ class LocalControlServerApiTest {
             json.parseToJsonElement(resp.body.string()).jsonObject["id"]!!.jsonPrimitive.content
         }
 
-        val createBot2SessReq = authReq(port, "/api/v1/bots/$bot2Id/sessions")
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
-        val bot2Created = http.newCall(createBot2SessReq).execute().use { resp ->
-            assertEquals(201, resp.code)
+        val bot2Opened = http.newCall(authReq(port, "/api/v1/bots/$bot2Id/session").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject
         }
-        val bot2SessionId = bot2Created["sessionId"]!!.jsonPrimitive.content
+        val bot2SessionId = bot2Opened["sessionId"]!!.jsonPrimitive.content
+        assertFalse(bot2SessionId == homeSessionId)
 
-        http.newCall(authReq(port, "/api/v1/bots/$bot2Id/sessions").get().build()).execute().use { resp ->
-            assertEquals(200, resp.code)
-            val ids = json.parseToJsonElement(resp.body.string()).jsonArray.map {
-                it.jsonObject["id"]!!.jsonPrimitive.content
-            }
-            assertFalse("Empty second bot session $bot2SessionId must stay hidden before first message", bot2SessionId in ids)
-        }
-
-        // Once the session has a persisted first user message, it appears in its owning bot's list.
-        val bot2Cwd = bot2Created["cwd"]!!.jsonPrimitive.content.replace("\\", "\\\\")
-        val bot2File = File(bot2Created["filePath"]!!.jsonPrimitive.content)
-        bot2File.parentFile?.mkdirs()
-        bot2File.writeText(
-            """{"type":"session","version":3,"id":"$bot2SessionId","timestamp":"2026-11-27T00:00:00Z","cwd":"$bot2Cwd"}""" + "\n",
-            Charsets.UTF_8,
-        )
+        val bot2File = controller.runtimeHost.botSessionFile(bot2Id)
         val mgr = SessionManager.open(bot2File.absolutePath.toPath(), FileSystem.SYSTEM)
         mgr.appendMessage(UserMessage(PlainTextContent("hello workbot"), 100L))
         controller.runtimeHost.closeSession(bot2SessionId)
 
-        http.newCall(authReq(port, "/api/v1/bots/$bot2Id/sessions").get().build()).execute().use { resp ->
+        val resetRes = http.newCall(
+            authReq(port, "/api/v1/bots/$bot2Id/reset")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            json.parseToJsonElement(resp.body.string()).jsonObject
+        }
+        val archiveId = resetRes["archivedId"]!!.jsonPrimitive.content
+
+        http.newCall(authReq(port, "/api/v1/bots/$bot2Id/archives").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
             val ids = json.parseToJsonElement(resp.body.string()).jsonArray.map {
-                it.jsonObject["id"]!!.jsonPrimitive.content
+                it.jsonObject["archiveId"]!!.jsonPrimitive.content
             }
-            assertTrue("Populated second bot session $bot2SessionId must appear in $ids", bot2SessionId in ids)
+            assertTrue(archiveId in ids)
+        }
+        http.newCall(authReq(port, "/api/v1/bots/home/archives").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val ids = json.parseToJsonElement(resp.body.string()).jsonArray.map {
+                it.jsonObject["archiveId"]!!.jsonPrimitive.content
+            }
+            assertFalse(archiveId in ids)
         }
     }
 
@@ -815,7 +809,7 @@ class LocalControlServerApiTest {
             assertEquals(404, resp.code)
         }
 
-        val createTermReq = authReq(port, "/api/v1/bots/home/terminals")
+        val createTermReq = authReq(port, "/api/v1/terminals")
             .post("""{"fresh":true}""".toRequestBody("application/json".toMediaType()))
             .build()
         val termId = http.newCall(createTermReq).execute().use { resp ->
@@ -858,30 +852,24 @@ class LocalControlServerApiTest {
             assertEquals(404, resp.code)
         }
 
-        // 2. Settings autoSessionTitle & sessionTitleModel persistence
-        http.newCall(
-            authReq(port, "/api/v1/settings")
-                .patch("""{"autoSessionTitle":false,"sessionTitleModel":"openai/gpt-4o-mini"}""".toRequestBody("application/json".toMediaType()))
-                .build(),
-        ).execute().use { resp ->
+        // 2. Settings omits removed autoSessionTitle / sessionTitleModel fields
+        http.newCall(authReq(port, "/api/v1/settings").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
-            assertEquals("false", obj["autoSessionTitle"]!!.jsonPrimitive.content)
-            assertEquals("openai/gpt-4o-mini", obj["sessionTitleModel"]!!.jsonPrimitive.content)
+            assertFalse("autoSessionTitle" in obj)
+            assertFalse("sessionTitleModel" in obj)
         }
 
         // 3. Session pagination (?limit=2&before=...) and userTurnOffset
-        val created = http.newCall(
-            authReq(port, "/api/v1/bots/home/sessions")
-                .post("{}".toRequestBody("application/json".toMediaType()))
-                .build(),
+        val opened = http.newCall(
+            authReq(port, "/api/v1/bots/home/session").get().build(),
         ).execute().use { resp ->
-            assertEquals(201, resp.code)
+            assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject
         }
-        val sid = created["sessionId"]!!.jsonPrimitive.content
-        val cwd = created["cwd"]!!.jsonPrimitive.content.replace("\\", "\\\\")
-        val sFile = File(created["filePath"]!!.jsonPrimitive.content)
+        val sid = opened["sessionId"]!!.jsonPrimitive.content
+        val cwd = opened["cwd"]!!.jsonPrimitive.content.replace("\\", "\\\\")
+        val sFile = controller.runtimeHost.botSessionFile("home")
         sFile.parentFile?.mkdirs()
         sFile.writeText(
             """{"type":"session","version":3,"id":"$sid","timestamp":"2026-11-27T00:00:00Z","cwd":"$cwd"}""" + "\n",
@@ -932,56 +920,30 @@ class LocalControlServerApiTest {
         assertEquals("0", page3["userTurnOffset"]!!.jsonPrimitive.content)
         assertEquals("u1", page3["messages"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
 
-        // 4. Direct files_and_chat rewind succeeds gracefully even when a turn has no file checkpoint
-        val rewindResp = http.newCall(
-            authReq(port, "/api/v1/sessions/$sid/rewind")
-                .post("""{"turnIndex":1,"mode":"files_and_chat"}""".toRequestBody("application/json".toMediaType()))
+        // 4. Bot-scoped rewind truncates chat transcript to beforeUserTurnIndex
+        http.newCall(
+            authReq(port, "/api/v1/bots/home/rewind")
+                .post("""{"beforeUserTurnIndex":1}""".toRequestBody("application/json".toMediaType()))
                 .build(),
         ).execute().use { resp ->
             assertEquals(200, resp.code)
-            json.parseToJsonElement(resp.body.string()).jsonObject
         }
-        assertEquals("true", rewindResp["ok"]!!.jsonPrimitive.content)
-        assertEquals("0", rewindResp["restoredFiles"]!!.jsonPrimitive.content)
 
-        val afterRewind = http.newCall(authReq(port, "/api/v1/sessions/$sid").get().build()).execute().use { resp ->
+        val afterRewind = http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
             json.parseToJsonElement(resp.body.string()).jsonObject
         }
         assertEquals(2, afterRewind["messages"]!!.jsonArray.size)
         assertEquals("u1", afterRewind["messages"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
 
-        // 5. Invalid turnIndex in files_and_chat mode must fail BEFORE restoring/overwriting workspace files,
-        //    and repeated rewind must pick the latest non-backup checkpoint for a turn.
-        val wsDir = File(created["cwd"]!!.jsonPrimitive.content).apply { mkdirs() }
-        val demoFile = File(wsDir, "rewind-guard.txt").apply { writeText("v0") }
-        val cpOld = controller.checkpointStore.capture(sid, wsDir, turnIndex = 0, label = "turn0-old", messageCount = 0)
-        assertTrue(cpOld != null)
-        demoFile.writeText("v1")
-        val cpNew = controller.checkpointStore.capture(sid, wsDir, turnIndex = 0, label = "turn0-new", messageCount = 0)
-        assertTrue(cpNew != null)
-        demoFile.writeText("v2-current")
-
-        // Out-of-bounds turnIndex (99) must return 400 and leave demoFile untouched ("v2-current")
+        // 5. Invalid beforeUserTurnIndex fails cleanly with 400
         http.newCall(
-            authReq(port, "/api/v1/sessions/$sid/rewind")
-                .post("""{"turnIndex":99,"mode":"files_and_chat"}""".toRequestBody("application/json".toMediaType()))
+            authReq(port, "/api/v1/bots/home/rewind")
+                .post("""{"beforeUserTurnIndex":-1}""".toRequestBody("application/json".toMediaType()))
                 .build(),
         ).execute().use { resp ->
             assertEquals(400, resp.code)
         }
-        assertEquals("v2-current", demoFile.readText())
-
-        // Rewind to turn 0 must pick "turn0-new" ("v1") rather than obsolete "turn0-old" ("v0")
-        http.newCall(
-            authReq(port, "/api/v1/sessions/$sid/rewind")
-                .post("""{"turnIndex":0,"mode":"files_and_chat"}""".toRequestBody("application/json".toMediaType()))
-                .build(),
-        ).execute().use { resp ->
-            assertEquals(200, resp.code)
-        }
-        assertEquals("v1", demoFile.readText())
-        assertTrue(controller.checkpointStore.list(sid).any { it.isBackup && it.turnIndex == -1 })
     }
 
     @Test
@@ -990,25 +952,27 @@ class LocalControlServerApiTest {
 
         val createPiReq = authReq(port, "/api/v1/timers")
             .post(
-                """{"name":"PI Daily","prompt":"Check notes","triggerType":"daily","time":"09:00","enabled":true,"botId":"home"}"""
+                """{"name":"PI Daily","prompt":"Check notes","triggerType":"daily","time":"09:00","enabled":true,"targetBotId":"home"}"""
                     .toRequestBody("application/json".toMediaType()),
             )
             .build()
         val piTimerId = http.newCall(createPiReq).execute().use { resp ->
             assertEquals(201, resp.code)
-            json.parseToJsonElement(resp.body.string()).jsonObject["id"]!!.jsonPrimitive.content
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("home", obj["targetBotId"]!!.jsonPrimitive.content)
+            obj["id"]!!.jsonPrimitive.content
         }
 
         val createSuperReq = authReq(port, "/api/v1/timers")
             .post(
-                """{"name":"Super Daily","prompt":"Coordinate team","triggerType":"daily","time":"10:00","enabled":true,"sessionId":"super:router"}"""
+                """{"name":"Super Daily","prompt":"Coordinate bots","triggerType":"daily","time":"10:00","enabled":true,"targetBotId":"sora"}"""
                     .toRequestBody("application/json".toMediaType()),
             )
             .build()
         val superTimerId = http.newCall(createSuperReq).execute().use { resp ->
             assertEquals(201, resp.code)
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
-            assertEquals("super:router", obj["sessionId"]!!.jsonPrimitive.content)
+            assertEquals("sora", obj["targetBotId"]!!.jsonPrimitive.content)
             obj["id"]!!.jsonPrimitive.content
         }
 
@@ -1032,14 +996,14 @@ class LocalControlServerApiTest {
 
         val updateReq = authReq(port, "/api/v1/timers/$piTimerId")
             .put(
-                """{"name":"PI Updated","prompt":"Check notes again","triggerType":"daily","time":"09:30","enabled":true,"sessionId":"super:router"}"""
+                """{"name":"PI Updated","prompt":"Check notes again","triggerType":"daily","time":"09:30","enabled":true,"targetBotId":"sora"}"""
                     .toRequestBody("application/json".toMediaType()),
             )
             .build()
         http.newCall(updateReq).execute().use { resp ->
             assertEquals(200, resp.code)
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
-            assertEquals("super:router", obj["sessionId"]!!.jsonPrimitive.content)
+            assertEquals("sora", obj["targetBotId"]!!.jsonPrimitive.content)
         }
     }
 
@@ -1095,6 +1059,249 @@ class LocalControlServerApiTest {
                 it.jsonObject["id"]!!.jsonPrimitive.content
             }
             assertFalse(created.id in ids)
+        }
+    }
+
+    @Test
+    fun removedObsoleteRoutesReturn404(): Unit = runBlocking {
+        val port = server.start()
+        val removedGets = listOf(
+            "/api/v1/bots/home/sessions",
+            "/api/v1/sessions/archived",
+            "/api/v1/approvals",
+            "/api/v1/super/workers/w-1",
+            "/api/v1/bots/home/worktrees",
+            "/api/v1/bots/home/terminals",
+        )
+        for (path in removedGets) {
+            http.newCall(authReq(port, path).get().build()).execute().use { resp ->
+                assertEquals("Expected 404 for removed GET $path", 404, resp.code)
+            }
+        }
+        http.newCall(
+            authReq(port, "/api/v1/bots/home/permission")
+                .put("""{"mode":"full_auto"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(404, resp.code)
+        }
+    }
+
+    @Test
+    fun independentWorkbenchFsAndTerminalRoutesWorkWithSafetyGuards(): Unit = runBlocking {
+        val port = server.start()
+        val workbenchRoot = File(tempDir, "workbench-proj").apply { mkdirs() }
+        val encodedRoot = java.net.URLEncoder.encode(workbenchRoot.absolutePath, "UTF-8")
+        val contentB64 = java.util.Base64.getEncoder().encodeToString("hello workbench\n".toByteArray())
+
+        // 1. mkdir + upload
+        http.newCall(
+            authReq(port, "/api/v1/fs/mkdir")
+                .post("""{"root":"${workbenchRoot.absolutePath.replace("\\", "\\\\")}","path":"src"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+        }
+        val mtimeMs = http.newCall(
+            authReq(port, "/api/v1/fs/upload")
+                .post(
+                    """{"root":"${workbenchRoot.absolutePath.replace("\\", "\\\\")}","path":"src/app.txt","dataBase64":"$contentB64","overwrite":true}"""
+                        .toRequestBody("application/json".toMediaType()),
+                )
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+            json.parseToJsonElement(resp.body.string()).jsonObject["mtimeMs"]!!.jsonPrimitive.content.toLong()
+        }
+
+        // 2. conflict on stale expectedMtimeMs
+        http.newCall(
+            authReq(port, "/api/v1/fs/upload")
+                .post(
+                    """{"root":"${workbenchRoot.absolutePath.replace("\\", "\\\\")}","path":"src/app.txt","dataBase64":"$contentB64","overwrite":true,"expectedMtimeMs":${mtimeMs - 5000}}"""
+                        .toRequestBody("application/json".toMediaType()),
+                )
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(409, resp.code)
+        }
+
+        // 3. list + read + search
+        http.newCall(authReq(port, "/api/v1/fs/list?root=$encodedRoot&path=src").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("app.txt"))
+        }
+        http.newCall(authReq(port, "/api/v1/fs/read?root=$encodedRoot&path=src/app.txt").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("hello workbench"))
+        }
+        http.newCall(authReq(port, "/api/v1/fs/search?root=$encodedRoot&q=app").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("src/app.txt"))
+        }
+
+        // 4. traversal blocked
+        http.newCall(authReq(port, "/api/v1/fs/read?root=$encodedRoot&path=../outside").get().build()).execute().use { resp ->
+            assertEquals(403, resp.code)
+        }
+
+        // 5. rename + delete
+        http.newCall(
+            authReq(port, "/api/v1/fs/rename")
+                .post("""{"root":"${workbenchRoot.absolutePath.replace("\\", "\\\\")}","from":"src/app.txt","to":"src/main.txt"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        http.newCall(authReq(port, "/api/v1/fs?root=$encodedRoot&path=src/main.txt").delete().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+
+        // 5b. cross-device filesystem roots & local device-mode list/mkdir
+        http.newCall(authReq(port, "/api/v1/fs/roots").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val rootsArr = obj["roots"]!!.jsonArray
+            assertTrue(rootsArr.isNotEmpty())
+        }
+        val devFolder = File(workbenchRoot, "device-mode-sub")
+        http.newCall(
+            authReq(port, "/api/v1/fs/mkdir")
+                .post("""{"deviceId":"local","path":"${devFolder.absolutePath.replace("\\", "\\\\")}"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+        }
+        val encodedDevDir = java.net.URLEncoder.encode(workbenchRoot.absolutePath, "UTF-8")
+        http.newCall(authReq(port, "/api/v1/fs/list?deviceId=local&path=$encodedDevDir").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("device-mode-sub"))
+        }
+        http.newCall(authReq(port, "/api/v1/fs/list?path=$encodedDevDir").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains("device-mode-sub"))
+        }
+        http.newCall(authReq(port, "/api/v1/fs/list").get().build()).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
+
+        // 6. standalone terminal create & list
+        val termId = http.newCall(
+            authReq(port, "/api/v1/terminals")
+                .post("""{"cwd":"${workbenchRoot.absolutePath.replace("\\", "\\\\")}"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+            json.parseToJsonElement(resp.body.string()).jsonObject["id"]!!.jsonPrimitive.content
+        }
+        http.newCall(authReq(port, "/api/v1/terminals?cwd=$encodedRoot").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body.string().contains(termId))
+        }
+    }
+
+    @Test
+    fun directSuperBotEndpointsAndSimplifiedSettingsWorkEndToEnd(): Unit = runBlocking {
+        val port = server.start()
+
+        // 1. super/state exposes activeDispatches & pendingBotQuestions instead of workers
+        http.newCall(authReq(port, "/api/v1/super/state").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertTrue("activeDispatches" in obj)
+            assertTrue("pendingBotQuestions" in obj)
+            assertFalse("workers" in obj)
+        }
+
+        // 2. super/settings uses the 4 simplified fields
+        http.newCall(
+            authReq(port, "/api/v1/super/settings")
+                .put("""{"stallTimeoutMinutes":15,"questionTimeoutMinutes":5,"coalesceWindowMs":800,"receiptMaxChars":2200}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("15", obj["stallTimeoutMinutes"]!!.jsonPrimitive.content)
+            assertEquals("5", obj["questionTimeoutMinutes"]!!.jsonPrimitive.content)
+            assertEquals("800", obj["coalesceWindowMs"]!!.jsonPrimitive.content)
+            assertEquals("2200", obj["receiptMaxChars"]!!.jsonPrimitive.content)
+        }
+
+        // 3. inspect and stop dispatched bot via canonical botRef
+        val selfId = controller.currentSelfDeviceId()
+        val botRef = "bot:$selfId:home"
+        http.newCall(authReq(port, "/api/v1/super/bots/$botRef/inspect?tail=10").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("home", obj["botId"]!!.jsonPrimitive.content)
+        }
+        http.newCall(
+            authReq(port, "/api/v1/super/bots/$botRef/stop")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+
+        // 4. Stale/unknown sessionId fails fast with 404 without hanging
+        http.newCall(
+            authReq(port, "/api/v1/sessions/stale-nonexistent-session/prompt")
+                .post("""{"text":"hello"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(404, resp.code)
+        }
+
+        // 5. Federated timers accept canonical refs and expose device metadata; offline target fails with 409
+        http.newCall(
+            authReq(port, "/api/v1/timers")
+                .post("""{"name":"Canonical","prompt":"Ping","triggerType":"daily","time":"11:00","enabled":true,"targetBotId":"$botRef"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(201, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("home", obj["targetBotId"]!!.jsonPrimitive.content)
+            assertEquals(botRef, obj["targetBotRef"]!!.jsonPrimitive.content)
+            assertEquals(selfId, obj["deviceId"]!!.jsonPrimitive.content)
+            assertEquals("false", obj["isRemote"]!!.jsonPrimitive.content)
+        }
+        http.newCall(
+            authReq(port, "/api/v1/timers")
+                .post("""{"name":"OfflinePeer","prompt":"Ping","triggerType":"daily","time":"11:00","enabled":true,"targetBotId":"bot:offline-peer:home"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(409, resp.code)
+        }
+    }
+
+    @Test
+    fun openSessionHasNullModelBeforeProviderKeyAndMigratesOpenDraftImmediately() = runBlocking {
+        val port = server.start()
+
+        http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val modelElem = obj["model"]
+            assertTrue(
+                "Unconfigured host must not expose fallback default model on open session",
+                modelElem == null || modelElem is kotlinx.serialization.json.JsonNull,
+            )
+        }
+
+        http.newCall(
+            authReq(port, "/api/v1/providers/opencode-go/key")
+                .put("""{"apiKey":"oc_sk_draft_migration_test_123"}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+
+        http.newCall(authReq(port, "/api/v1/bots/home/session").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val modelObj = obj["model"]?.jsonObject
+            assertTrue("Expected open draft session model to update after provider key save", modelObj != null)
+            assertEquals("opencode-go", modelObj!!["providerId"]!!.jsonPrimitive.content)
         }
     }
 }

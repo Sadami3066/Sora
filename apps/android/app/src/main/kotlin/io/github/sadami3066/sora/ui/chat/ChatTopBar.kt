@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdMenu
@@ -62,6 +63,8 @@ data class ChatTopBarActions(
     val onOpenFiles: () -> Unit = {},
     val onExportSession: () -> Unit = {},
     val onOpenBotSettings: (String) -> Unit = {},
+    val onOpenArchives: () -> Unit = {},
+    val onRequestArchiveAndReset: () -> Unit = {},
     val onToggleMemoryExcluded: () -> Unit = {},
 )
 
@@ -74,6 +77,8 @@ internal fun ChatTopBar(
     actions: ChatTopBarActions,
     modifier: Modifier = Modifier,
     activeBot: RuntimeWorkspace? = null,
+    localDeviceName: String = "",
+    onBack: (() -> Unit)? = null,
 ) {
     val colors = soraColors()
     var menuOpen by remember { mutableStateOf(false) }
@@ -89,15 +94,27 @@ internal fun ChatTopBar(
                 .fillMaxSize()
                 .padding(horizontal = TopBarEdge),
             leading = {
-                DdIconButton(
-                    icon = DdIcons.Menu,
-                    onClick = actions.onMenu,
-                    contentDescription = stringResource(R.string.assistant_menu),
-                    modifier = Modifier.testTag("assistant_menu"),
-                    size = TopBarIconButtonSize,
-                    iconSize = 20.dp,
-                    tint = colors.inkSecondary,
-                )
+                if (onBack != null) {
+                    DdIconButton(
+                        icon = DdIcons.ArrowLeft,
+                        onClick = onBack,
+                        contentDescription = stringResource(R.string.group_back),
+                        modifier = Modifier.testTag("assistant_back"),
+                        size = TopBarIconButtonSize,
+                        iconSize = 20.dp,
+                        tint = colors.inkSecondary,
+                    )
+                } else {
+                    DdIconButton(
+                        icon = DdIcons.Menu,
+                        onClick = actions.onMenu,
+                        contentDescription = stringResource(R.string.assistant_menu),
+                        modifier = Modifier.testTag("assistant_menu"),
+                        size = TopBarIconButtonSize,
+                        iconSize = 20.dp,
+                        tint = colors.inkSecondary,
+                    )
+                }
             },
             center = {
                 if (activeBot != null) {
@@ -110,13 +127,24 @@ internal fun ChatTopBar(
                         ) {
                             BotAvatar(workspace = activeBot, size = 24.dp)
                             if (remote == null) {
-                                Text(
-                                    text = activeBot.name,
-                                    style = DdType.label.copy(fontSize = 16.sp),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val localSubtitle = localDeviceName.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.workspace_device_local)
+                                Column {
+                                    Text(
+                                        text = activeBot.name,
+                                        style = DdType.label.copy(fontSize = 15.sp, lineHeight = 19.sp),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = localSubtitle,
+                                        style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                        color = colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             } else {
                                 Column {
                                     Text(
@@ -206,8 +234,40 @@ internal fun ChatTopBar(
                         DdMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
-                            menuWidth = 172.dp,
+                            menuWidth = 180.dp,
                         ) {
+                            if (activeBot != null && activeBot.remote?.online != false) {
+                                DdMenuItem(
+                                    text = stringResource(R.string.bot_settings),
+                                    icon = DdIcons.Settings,
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onOpenBotSettings(activeBot.id)
+                                    },
+                                    testTag = "chat_menu_bot_settings",
+                                )
+                            }
+                            DdMenuItem(
+                                text = stringResource(R.string.bot_archives_view),
+                                icon = DdIcons.Archive,
+                                onClick = {
+                                    menuOpen = false
+                                    actions.onOpenArchives()
+                                },
+                                testTag = "chat_menu_archives",
+                            )
+                            if (activeBot?.remote?.online != false) {
+                                DdMenuItem(
+                                    text = stringResource(R.string.super_chat_menu_archive),
+                                    icon = DdIcons.Refresh,
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onRequestArchiveAndReset()
+                                    },
+                                    testTag = "chat_menu_archive_reset",
+                                )
+                            }
+                            DdRowDivider()
                             if (activeBot?.remote == null || state.remoteFilesVisible) {
                                 DdMenuItem(
                                     text = stringResource(R.string.files_menu),

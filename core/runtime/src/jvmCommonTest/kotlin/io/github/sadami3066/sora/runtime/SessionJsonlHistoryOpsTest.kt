@@ -77,39 +77,30 @@ class SessionJsonlHistoryOpsTest {
     }
 
     @Test
-    fun sliceAndForkRewritesSessionIdAndCutsAtTurn() {
-        val source = File(tempDir, "orig.jsonl").apply {
-            writeText(sampleLines("orig-id").joinToString("\n") + "\n")
+    fun summarizeArchiveFileCountsMessagesAndStripsFromSoraPrefix() {
+        val file = File(tempDir, "archive-1.jsonl").apply {
+            writeText(
+                listOf(
+                    """{"type":"session","version":3,"id":"s-arch","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/ws"}""",
+                    """{"type":"message","id":"u-bot-upd","message":{"role":"user","content":"  [Bot update] done"}}""",
+                    """{"type":"message","id":"u-0","message":{"role":"user","content":"[From Sora]\nDeploy service"}}""",
+                    """{"type":"message","id":"a-0","message":{"role":"assistant","content":"Deployed."}}""",
+                ).joinToString("\n") + "\n",
+            )
         }
-        val target = File(tempDir, "fork-id.jsonl")
-        assertTrue(SessionJsonlHistoryOps.forkSessionFile(source, target, 0, "fork-id", "/tmp/ws"))
-        val forked = target.readLines().filter { it.isNotBlank() }
-        assertEquals(3, forked.size)
-        assertTrue(forked[0].contains("\"id\":\"fork-id\""))
-        assertTrue(forked[1].contains("first question"))
-        assertTrue(forked[2].contains("first answer"))
+        val digest = SessionJsonlHistoryOps.summarizeArchiveFile(file)
+        assertEquals(2, digest.messageCount)
+        assertEquals("Deploy service", digest.preview)
     }
 
     @Test
-    fun sliceSynthesizesHeaderWhenMissing() {
-        val lines = listOf(
-            """{"type":"message","message":{"role":"user","content":"hello"}}""",
-            """{"type":"message","message":{"role":"assistant","content":"hi"}}""",
-        )
-        val forked = SessionJsonlHistoryOps.sliceLinesForFork(lines, null, "new-id", "/tmp/demo")
-        assertEquals(3, forked.size)
-        assertTrue(forked[0].contains("\"type\":\"session\""))
-        assertTrue(forked[0].contains("\"id\":\"new-id\""))
-    }
-
-    @Test
-    fun skipsWorkerUpdatesOmittedEntriesAndEmptyTextWhileCountingImageOnlyUsers() {
+    fun skipsBotUpdatesOmittedEntriesAndEmptyTextWhileCountingImageOnlyUsers() {
         val lines = listOf(
             """{"type":"session","version":3,"id":"s-align","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/ws"}""",
             """{"type":"message","id":"u-omitted","message":{"role":"user","content":"deleted prompt"}}""",
             """{"type":"message","id":"u-0","message":{"role":"user","content":[{"type":"image","data":"YWJj","mimeType":"image/png"}]}}""",
             """{"type":"message","id":"a-0","message":{"role":"assistant","content":"saw image"}}""",
-            """{"type":"message","id":"u-worker","message":{"role":"user","content":"  [Worker update] done"}}""",
+            """{"type":"message","id":"u-bot","message":{"role":"user","content":"  [Bot update] done"}}""",
             """{"type":"message","id":"u-empty","message":{"role":"user","content":"   "}}""",
             """{"type":"message","id":"u-1","message":{"role":"user","content":"real second prompt"}}""",
             """{"type":"context_edit","id":"ce-1","targetId":"u-omitted","replacement":null}""",
@@ -126,5 +117,42 @@ class SessionJsonlHistoryOpsTest {
         assertTrue(remaining.any { it.contains("u-0") })
         assertTrue(remaining.any { it.contains("a-0") })
         assertFalse(remaining.any { it.contains("real second prompt") })
+    }
+
+    @Test
+    fun readLastMessagePreviewReadsTailInO1AndSkipsInternalEntries() {
+        val emptyFile = File(tempDir, "empty.jsonl").apply { writeText("") }
+        assertEquals(null, SessionJsonlHistoryOps.readLastMessagePreview(emptyFile))
+        assertEquals(null, SessionJsonlHistoryOps.readLastMessagePreview(File(tempDir, "missing.jsonl")))
+
+        val longFiller = "x".repeat(400)
+        val bigFile = File(tempDir, "large.jsonl").apply {
+            bufferedWriter().use { w ->
+                w.write("""{"type":"session","version":3,"id":"s-big","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/ws"}""")
+                w.newLine()
+                repeat(120) { i ->
+                    w.write("""{"type":"message","id":"m-$i","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"old $i $longFiller"}}""")
+                    w.newLine()
+                }
+                w.write("""{"type":"message","id":"u-last","timestamp":"2026-01-02T01:02:03Z","message":{"role":"user","content":"[From Sora]\nLatest   ${"very-long-word-".repeat(12)}"}}""")
+                w.newLine()
+                w.write("""{"type":"message","id":"a-think","timestamp":"2026-01-02T01:02:04Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"internal thought"}]}}""")
+                w.newLine()
+                w.write("""{"type":"message","id":"u-upd","timestamp":"2026-01-02T01:02:05Z","message":{"role":"user","content":"[Bot update] ok"}}""")
+                w.newLine()
+            }
+        }
+        val preview = SessionJsonlHistoryOps.readLastMessagePreview(bigFile)!!
+        assertTrue(preview.text.startsWith("Latest "))
+        assertTrue(preview.text.endsWith("…"))
+        assertTrue(preview.text.length <= SessionJsonlHistoryOps.MAX_PREVIEW_CHARS)
+        assertTrue(preview.timestamp > 0L)
+    }
+
+    @Test
+    fun stripsGroupDispatchPrefixWithOrWithoutGroupName() {
+        assertEquals("Build app", SessionJsonlHistoryOps.stripDispatchPrefix("[Group Message]\nBuild app"))
+        assertEquals("Build app", SessionJsonlHistoryOps.stripDispatchPrefix("[Group Message] (Core)\nBuild app"))
+        assertEquals("Direct hello", SessionJsonlHistoryOps.stripDispatchPrefix("Direct hello"))
     }
 }

@@ -7,16 +7,30 @@ import kotlinx.coroutines.sync.withLock
 
 internal class RuntimeWorkspaces(
     private val mutex: Mutex,
-    private val homeDir: File,
-    private val workspacesDir: File,
+    private val botsDir: File,
     private val directories: WorkspaceDirectory,
-    private val catalog: SessionDirectory,
     private val emitListChanged: suspend () -> Unit,
     private val emitRemoved: suspend (String) -> Unit,
-    private val stopTurn: suspend (String) -> List<String>,
-    private val detachForget: suspend (String) -> Unit,
+    private val stopBot: (String, Boolean) -> List<String>,
+    private val detachBot: suspend (String) -> String?,
     private val sessionCleaner: ((String) -> Unit)?,
 ) {
+    fun botRootDir(botId: String): File {
+        val clean = botId.trim().ifEmpty { AgentRuntimeHost.HOME_ID }
+        require(!clean.contains('/') && !clean.contains('\\') && clean != "." && clean != "..") {
+            "invalid bot id: $botId"
+        }
+        return File(botsDir, clean)
+    }
+
+    fun botWorkspaceDir(botId: String): File = File(botRootDir(botId), "workspace")
+
+    fun botSessionFile(botId: String): File = File(botRootDir(botId), "session.jsonl")
+
+    fun botArchiveDir(botId: String): File = File(botRootDir(botId), "archive")
+
+    fun botArtifactsDir(botId: String): File = File(botRootDir(botId), "artifacts")
+
     suspend fun list(): List<RuntimeWorkspace> = buildList {
         add(homeWorkspace())
         addAll(directories.read().filter { it.id != AgentRuntimeHost.HOME_ID })
@@ -24,27 +38,27 @@ internal class RuntimeWorkspaces(
 
     suspend fun create(
         name: String,
-        directory: String? = null,
         avatar: String? = null,
         intro: String? = null,
+        customCwd: String? = null,
     ): RuntimeWorkspace = mutex.withLock {
         val trimmed = name.trim()
-        require(trimmed.isNotEmpty()) { "workspace name must not be empty" }
+        require(trimmed.isNotEmpty()) { "bot name must not be empty" }
+        val normalizedCustomCwd = normalizeCustomCwd(customCwd)
         val id = UUID.randomUUID().toString().replace("-", "").take(12)
-        val target = directory?.trim()?.takeIf { it.isNotEmpty() }?.let(::File) ?: File(workspacesDir, id)
-        require(target.isAbsolute) { "workspace directory must be an absolute path" }
-        val cwd = canonicalOrAbsolute(target.absolutePath)
-        require(cwd != canonicalOrAbsolute(homeDir.absolutePath)) { "workspace directory must not be the home directory" }
-        require(directories.read().none { canonicalOrAbsolute(it.cwd) == cwd }) { "this directory is already used by another workspace" }
-        if (!target.isDirectory) target.mkdirs()
-        require(target.isDirectory) { "cannot create workspace directory" }
+        val sandbox = botWorkspaceDir(id)
+        if (!sandbox.isDirectory) sandbox.mkdirs()
+        require(sandbox.isDirectory) { "cannot create bot sandbox directory" }
         val workspace = RuntimeWorkspace(
             id = id,
             name = trimmed,
-            cwd = cwd,
+            cwd = canonicalOrAbsolute(sandbox.absolutePath),
             createdAt = System.currentTimeMillis(),
+            isHome = false,
             avatar = normalizeAvatar(avatar),
             intro = normalizeIntro(intro),
+            enabledInSuper = true,
+            customCwd = normalizedCustomCwd,
         )
         directories.add(workspace)
         emitListChanged()
@@ -105,73 +119,92 @@ internal class RuntimeWorkspaces(
             updated
         }
 
-    suspend fun defaultModelForCwd(cwd: String, fallback: ModelConfig): ModelConfig {
+    suspend fun updateSuperEnabled(id: String, enabled: Boolean): RuntimeWorkspace? =
+        mutex.withLock {
+            if (id == AgentRuntimeHost.HOME_ID || id.isBlank()) {
+                val current = directories.readHomeProfile()
+                directories.updateHomeProfile(current.copy(enabledInSuper = enabled))
+                val updated = homeWorkspace()
+                emitListChanged()
+                return@withLock updated
+            }
+            val workspace = directories.read().firstOrNull { it.id == id } ?: return@withLock null
+            val updated = workspace.copy(enabledInSuper = enabled)
+            directories.add(updated)
+            emitListChanged()
+            updated
+        }
+
+    suspend fun updateCustomCwd(id: String, customCwd: String?): RuntimeWorkspace? =
+        mutex.withLock {
+            val normalizedCustomCwd = normalizeCustomCwd(customCwd)
+            if (id == AgentRuntimeHost.HOME_ID || id.isBlank()) {
+                val current = directories.readHomeProfile()
+                directories.updateHomeProfile(current.copy(customCwd = normalizedCustomCwd))
+                val updated = homeWorkspace()
+                emitListChanged()
+                return@withLock updated
+            }
+            val workspace = directories.read().firstOrNull { it.id == id } ?: return@withLock null
+            val updated = workspace.copy(customCwd = normalizedCustomCwd)
+            directories.add(updated)
+            emitListChanged()
+            updated
+        }
+
+    suspend fun defaultModelForBot(botId: String?, cwd: String, fallback: ModelConfig): ModelConfig {
+        val cleanId = botId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId != null) {
+            if (cleanId == AgentRuntimeHost.HOME_ID) {
+                return directories.readHomeDefaultModel() ?: fallback
+            }
+            directories.read().firstOrNull { it.id == cleanId }?.defaultModel?.let { return it }
+        }
         val target = canonicalOrAbsolute(cwd)
-        if (target == canonicalOrAbsolute(homeDir.absolutePath)) {
+        if (target == canonicalOrAbsolute(botWorkspaceDir(AgentRuntimeHost.HOME_ID).absolutePath)) {
             return directories.readHomeDefaultModel() ?: fallback
         }
-        return directories.read().firstOrNull { canonicalOrAbsolute(it.cwd) == target }?.defaultModel ?: fallback
+        return directories.read().firstOrNull {
+            canonicalOrAbsolute(it.cwd) == target ||
+                it.customCwd?.let { cc -> canonicalOrAbsolute(cc) } == target
+        }?.defaultModel ?: fallback
     }
 
     suspend fun delete(id: String) {
         if (id == AgentRuntimeHost.HOME_ID) return
-        val workspace = directories.read().firstOrNull { it.id == id } ?: return
-        val sessions = catalog.list(workspace.cwd)
-        sessions.forEach { session ->
-            runCatching { stopTurn(session.id) }
-            detachForget(session.id)
-            sessionCleaner?.invoke(session.id)
+        directories.read().firstOrNull { it.id == id } ?: return
+        runCatching { stopBot(id, true) }
+        val detachedSessionId = detachBot(id)
+        if (detachedSessionId != null) {
+            sessionCleaner?.invoke(detachedSessionId)
+            emitRemoved(detachedSessionId)
         }
-        sessions.forEach { session ->
-            catalog.delete(session.filePath)
-            catalog.removeMeta(session.id)
-            emitRemoved(session.id)
-        }
-        if (ownsDirectory(workspace.cwd)) {
-            runCatching { File(workspace.cwd).deleteRecursively() }
+        val root = botRootDir(id)
+        if (ownsBotRoot(root)) {
+            runCatching { root.deleteRecursively() }
         }
         directories.remove(id)
         emitListChanged()
     }
 
-    suspend fun find(workspaceId: String): RuntimeWorkspace =
-        if (workspaceId == AgentRuntimeHost.HOME_ID || workspaceId.isBlank()) homeWorkspace()
-        else directories.read().firstOrNull { it.id == workspaceId } ?: homeWorkspace()
-
-    suspend fun visibleCwds(): List<String> = buildList {
-        val canonicalHome = canonicalOrAbsolute(homeDir.absolutePath)
-        add(canonicalHome)
-        if (homeDir.absolutePath != canonicalHome) {
-            add(homeDir.absolutePath)
+    suspend fun find(botId: String): RuntimeWorkspace =
+        if (botId == AgentRuntimeHost.HOME_ID || botId.isBlank()) {
+            homeWorkspace()
+        } else {
+            directories.read().firstOrNull { it.id == botId } ?: homeWorkspace()
         }
-        directories.read().forEach { ws ->
-            val canonicalWs = canonicalOrAbsolute(ws.cwd)
-            add(canonicalWs)
-            if (ws.cwd != canonicalWs) {
-                add(ws.cwd)
-            }
+
+    suspend fun findOrNull(botId: String): RuntimeWorkspace? =
+        if (botId == AgentRuntimeHost.HOME_ID) {
+            homeWorkspace()
+        } else {
+            directories.read().firstOrNull { it.id == botId }
         }
-    }.distinct()
 
-    suspend fun cwdsFor(workspaceId: String): List<String> {
-        val ws = find(workspaceId)
-        return buildList {
-            val canonical = canonicalOrAbsolute(ws.cwd)
-            add(canonical)
-            if (ws.cwd != canonical) add(ws.cwd)
-            if (ws.isHome && homeDir.absolutePath != canonical) {
-                add(homeDir.absolutePath)
-            }
-        }.distinct()
-    }
-
-    suspend fun sessionCount(workspaceId: String): Int =
-        catalog.listAll(cwdsFor(workspaceId)).size
-
-    private fun ownsDirectory(cwd: String): Boolean {
-        val root = runCatching { workspacesDir.canonicalPath }.getOrElse { workspacesDir.absolutePath }
-        val directory = runCatching { File(cwd).canonicalPath }.getOrElse { return false }
-        return directory.startsWith(root + File.separator)
+    private fun ownsBotRoot(dir: File): Boolean {
+        val root = runCatching { botsDir.canonicalPath }.getOrElse { botsDir.absolutePath }
+        val candidate = runCatching { dir.canonicalPath }.getOrElse { return false }
+        return candidate.startsWith(root + File.separator)
     }
 
     private fun normalizeAvatar(raw: String?): String? {
@@ -193,19 +226,35 @@ internal class RuntimeWorkspaces(
         return ModelConfig(providerId = provider, modelId = modelId, thinkingLevel = model!!.thinkingLevel)
     }
 
+    private fun normalizeCustomCwd(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        require('\u0000' !in trimmed) { "Working directory path contains null byte" }
+        val segments = trimmed.split('/', '\\')
+        require(segments.none { it == ".." }) { "Working directory path must not contain '..'" }
+        val file = File(trimmed)
+        require(file.isAbsolute) { "Working directory path must be absolute" }
+        require(file.isDirectory) { "Working directory does not exist: $trimmed" }
+        return canonicalOrAbsolute(file.absolutePath)
+    }
+
     private fun canonicalOrAbsolute(path: String): String =
         runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
 
     private suspend fun homeWorkspace(): RuntimeWorkspace {
         val profile = directories.readHomeProfile()
+        val sandbox = botWorkspaceDir(AgentRuntimeHost.HOME_ID)
+        if (!sandbox.isDirectory) sandbox.mkdirs()
         return RuntimeWorkspace(
             id = AgentRuntimeHost.HOME_ID,
             name = profile.name.trim().ifEmpty { AgentRuntimeHost.HOME_NAME },
-            cwd = canonicalOrAbsolute(homeDir.absolutePath),
+            cwd = canonicalOrAbsolute(sandbox.absolutePath),
             isHome = true,
             avatar = normalizeAvatar(profile.avatar),
             intro = normalizeIntro(profile.intro),
             defaultModel = directories.readHomeDefaultModel(),
+            enabledInSuper = profile.enabledInSuper,
+            customCwd = profile.customCwd?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

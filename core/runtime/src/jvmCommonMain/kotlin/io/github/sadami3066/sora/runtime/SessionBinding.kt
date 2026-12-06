@@ -9,6 +9,7 @@ data class BoundSession(
     val sessionId: String,
     val sessionFile: String?,
     val cwd: String,
+    val botId: String? = null,
 )
 
 class SessionBinding(
@@ -23,10 +24,12 @@ class SessionBinding(
 
     fun attach(session: AgentSession) {
         sessionRef = session
+        val currentBotId = bound?.botId
         bound = BoundSession(
             sessionId = session.sessionId,
             sessionFile = session.sessionFile?.toString(),
             cwd = session.cwd.toString(),
+            botId = currentBotId,
         )
     }
 

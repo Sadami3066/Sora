@@ -1,13 +1,6 @@
 import { useEffect, useState } from "react";
-import {
-  IconCrosshair,
-  IconMoon,
-  IconPalette,
-  IconPlayerPlay,
-  IconSun,
-  IconWifiOff,
-  IconX,
-} from "@tabler/icons-react";
+import { IconCrosshair, IconWifiOff } from "@tabler/icons-react";
+import { BrandIcon } from "../features/shared/BrandAssets";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -47,7 +40,9 @@ export default function DevDesignBar() {
   const requestJump = useDesignPreviewStore((s) => s.requestJump);
 
   const client = useConnectionStore((s) => s.client);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSessionId = useSessionStore((s) =>
+    s.activeBotId ? s.sessionIdByBot[s.activeBotId] ?? "" : "",
+  );
   const dark = useSettingsStore((s) => s.dark);
   const setAppearance = useSettingsStore((s) => s.setAppearance);
 
@@ -201,7 +196,7 @@ export default function DevDesignBar() {
               border: "1px solid var(--pi-hairline)",
             }}
           >
-            <IconPalette size={13.5} stroke={1.8} />
+            <BrandIcon name="system/theme" size={13.5} />
             <span>预览工具 · Alt+D</span>
           </button>
         ) : (
@@ -215,7 +210,7 @@ export default function DevDesignBar() {
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                <IconPalette size={14} stroke={1.8} />
+                <BrandIcon name="system/theme" size={14} />
                 <span>Orbit Preview</span>
                 <span className="text-[11px] font-normal" style={{ color: "var(--pi-ink-tertiary)" }}>
                   Alt+D
@@ -229,7 +224,7 @@ export default function DevDesignBar() {
                   className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--pi-hover)]"
                   style={{ color: "var(--pi-ink-secondary)" }}
                 >
-                  {dark ? <IconSun size={14} stroke={1.8} /> : <IconMoon size={14} stroke={1.8} />}
+                  {dark ? <BrandIcon name="system/today" size={14} /> : <BrandIcon name="system/appearance" size={14} />}
                 </button>
                 <button
                   type="button"
@@ -238,7 +233,7 @@ export default function DevDesignBar() {
                   className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--pi-hover)]"
                   style={{ color: "var(--pi-ink-tertiary)" }}
                 >
-                  <IconX size={14} stroke={1.8} />
+                  <BrandIcon name="navigation/close" size={14} />
                 </button>
               </div>
             </div>
@@ -289,7 +284,7 @@ export default function DevDesignBar() {
                   border: "1px solid var(--pi-canvas-border)",
                 }}
               >
-                <IconPlayerPlay size={12} stroke={1.8} />
+                <BrandIcon name="action/play" size={12} />
                 <span>模拟流式</span>
               </button>
 

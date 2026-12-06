@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -128,6 +129,9 @@ data class ChatComposerState(
     val manageProvidersVisible: Boolean = true,
     val modelsLoading: Boolean = false,
     val blockedReason: String? = null,
+    val placeholderOverride: String? = null,
+    val sendWhileRunningQueueDefault: Boolean = false,
+    val slashHighlightEnabled: Boolean = true,
 )
 
 data class ChatComposerActions(
@@ -147,6 +151,7 @@ data class ChatComposerActions(
     val onModelsOpenChange: (Boolean) -> Unit,
     val onOpenPluginPage: (String, String) -> Unit,
     val onSendFollowUp: (() -> Unit)? = null,
+    val onCursorChange: ((Int) -> Unit)? = null,
 )
 
 @Composable
@@ -155,10 +160,15 @@ internal fun ChatComposer(
     actions: ChatComposerActions,
     voiceLanguage: AppLanguage = AppLanguage.SYSTEM,
     modifier: Modifier = Modifier,
+    topSlot: (@Composable () -> Unit)? = null,
+    externalFocusRequester: FocusRequester? = null,
+    externalVoice: ComposerVoice? = null,
+    outerPadding: PaddingValues = PaddingValues(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
+    cardContainer: (@Composable (RoundedCornerShape, Boolean, Boolean, @Composable ColumnScope.() -> Unit) -> Unit)? = null,
 ) {
     val colors = soraColors()
     val keyboard = LocalSoftwareKeyboardController.current
-    val focusRequester = remember { FocusRequester() }
+    val focusRequester = externalFocusRequester ?: remember { FocusRequester() }
     val value = state.value
     val label = state.modelLabel.ifBlank {
         if (state.modelsLoading) {
@@ -169,6 +179,7 @@ internal fun ChatComposer(
     }
     val placeholder = when {
         !state.configured -> stringResource(R.string.assistant_configure_input)
+        !state.placeholderOverride.isNullOrBlank() -> state.placeholderOverride
         else -> stringResource(R.string.assistant_hint)
     }
     val canSend = state.inputEnabled && state.ready && state.configured &&
@@ -176,6 +187,7 @@ internal fun ChatComposer(
     val stops = state.sending && !canSend
     val sendDescription = when {
         stops -> stringResource(R.string.assistant_stop)
+        state.sending && state.sendWhileRunningQueueDefault -> stringResource(R.string.assistant_send_queue)
         state.sending -> stringResource(R.string.assistant_send_steer)
         else -> stringResource(R.string.assistant_send)
     }
@@ -183,7 +195,7 @@ internal fun ChatComposer(
     var pendingExpand by remember { mutableStateOf(false) }
     var committedVoice by remember { mutableStateOf("") }
 
-    val voice = rememberComposerVoice(
+    val internalVoice = rememberComposerVoice(
         language = voiceLanguage,
         onCommit = { text ->
             val next = if (value.isBlank()) text else value.trimEnd() + " " + text
@@ -198,6 +210,7 @@ internal fun ChatComposer(
             }
         },
     )
+    val voice = externalVoice ?: internalVoice
     val recording = voice.listening || voice.stopping
     val expanded = pendingExpand ||
         focused ||
@@ -261,7 +274,7 @@ internal fun ChatComposer(
     )
     val shape = RoundedCornerShape(cornerRadius)
 
-    Column(modifier.fillMaxWidth().padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs)) {
+    Column(modifier.fillMaxWidth().padding(outerPadding)) {
         val blockedReason = state.blockedReason
         if (blockedReason != null) {
             DdNoticeBar(
@@ -277,6 +290,7 @@ internal fun ChatComposer(
                     .fillMaxWidth()
                     .padding(horizontal = horizontalInset),
             ) {
+                topSlot?.invoke()
                 VoiceTranscriptPreview(
                     buffer = voice.buffer,
                     partial = voice.partial,
@@ -322,43 +336,82 @@ internal fun ChatComposer(
                         onSend = voice.send,
                     )
 
-                    ComposerSurface.Expanded -> ComposerCard(
-                        shape = shape,
-                        focused = focused,
-                        sending = state.sending,
-                    ) {
-                        ChatComposerExpandedContent(
-                            state = state,
-                            actions = actions,
-                            voice = voice,
-                            label = label,
-                            placeholder = placeholder,
-                            canSend = canSend,
-                            stops = stops,
-                            sendDescription = sendDescription,
-                            focusRequester = focusRequester,
-                            onStartVoice = startVoice,
-                            onInputFocusChanged = onInputFocusChanged,
-                        )
+                    ComposerSurface.Expanded -> if (cardContainer != null) {
+                        cardContainer(shape, focused, state.sending) {
+                            ChatComposerExpandedContent(
+                                state = state,
+                                actions = actions,
+                                voice = voice,
+                                label = label,
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                stops = stops,
+                                sendDescription = sendDescription,
+                                focusRequester = focusRequester,
+                                onStartVoice = startVoice,
+                                onInputFocusChanged = onInputFocusChanged,
+                            )
+                        }
+                    } else {
+                        ComposerCard(
+                            shape = shape,
+                            focused = focused,
+                            sending = state.sending,
+                        ) {
+                            ChatComposerExpandedContent(
+                                state = state,
+                                actions = actions,
+                                voice = voice,
+                                label = label,
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                stops = stops,
+                                sendDescription = sendDescription,
+                                focusRequester = focusRequester,
+                                onStartVoice = startVoice,
+                                onInputFocusChanged = onInputFocusChanged,
+                            )
+                        }
                     }
 
-                    ComposerSurface.Collapsed -> ComposerCard(shape, sending = state.sending) {
-                        ChatComposerCollapsedContent(
-                            placeholder = placeholder,
-                            canSend = canSend,
-                            inputEnabled = state.inputEnabled,
-                            sendDescription = sendDescription,
-                            onExpand = {
-                                if (state.configured || state.providers.isNotEmpty()) {
-                                    pendingExpand = true
-                                } else {
-                                    actions.onManageProviders()
-                                }
-                            },
-                            onPickAttachment = actions.onPickAttachment,
-                            onStartVoice = startVoice,
-                            onSend = actions.onSend,
-                        )
+                    ComposerSurface.Collapsed -> if (cardContainer != null) {
+                        cardContainer(shape, false, state.sending) {
+                            ChatComposerCollapsedContent(
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                inputEnabled = state.inputEnabled,
+                                sendDescription = sendDescription,
+                                onExpand = {
+                                    if (state.configured || state.providers.isNotEmpty()) {
+                                        pendingExpand = true
+                                    } else {
+                                        actions.onManageProviders()
+                                    }
+                                },
+                                onPickAttachment = actions.onPickAttachment,
+                                onStartVoice = startVoice,
+                                onSend = actions.onSend,
+                            )
+                        }
+                    } else {
+                        ComposerCard(shape, sending = state.sending) {
+                            ChatComposerCollapsedContent(
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                inputEnabled = state.inputEnabled,
+                                sendDescription = sendDescription,
+                                onExpand = {
+                                    if (state.configured || state.providers.isNotEmpty()) {
+                                        pendingExpand = true
+                                    } else {
+                                        actions.onManageProviders()
+                                    }
+                                },
+                                onPickAttachment = actions.onPickAttachment,
+                                onStartVoice = startVoice,
+                                onSend = actions.onSend,
+                            )
+                        }
                     }
                 }
                 }
@@ -654,7 +707,8 @@ private fun ChatComposerExpandedContent(
                     .onFocusChanged { onInputFocusChanged(it.isFocused) },
                 enabled = state.configured && state.inputEnabled,
                 maxLines = 8,
-                visualTransformation = SlashCommandColor(colors.accent),
+                visualTransformation = if (state.slashHighlightEnabled) SlashCommandColor(colors.accent) else VisualTransformation.None,
+                onCursorChange = actions.onCursorChange,
                 focusRequester = focusRequester,
                 testTag = "assistant_input",
             )
@@ -742,16 +796,21 @@ private fun ChatComposerExpandedContent(
             }
         }
         if (state.sending && canSend && actions.onSendFollowUp != null) {
+            val secondaryLabel = if (state.sendWhileRunningQueueDefault) {
+                stringResource(R.string.assistant_send_steer)
+            } else {
+                stringResource(R.string.assistant_send_queue)
+            }
             DdPressable(
                 onClick = actions.onSendFollowUp,
                 modifier = Modifier
                     .heightIn(min = 44.dp)
                     .testTag("assistant_send_queue"),
                 shape = DdShapes.Small,
-                contentDescription = stringResource(R.string.assistant_send_queue),
+                contentDescription = secondaryLabel,
             ) {
                 Text(
-                    text = stringResource(R.string.assistant_send_queue),
+                    text = secondaryLabel,
                     modifier = Modifier.padding(horizontal = DdSpacing.Sm),
                     style = DdType.chip,
                     color = colors.inkSecondary,

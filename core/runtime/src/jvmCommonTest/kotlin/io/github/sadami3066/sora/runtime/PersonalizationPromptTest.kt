@@ -1,6 +1,8 @@
 package io.github.sadami3066.sora.runtime
 
 import java.time.OffsetDateTime
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,7 +22,7 @@ class PersonalizationPromptTest {
 
     @Test
     fun alwaysEmitsEnvironmentBlockWithContext() {
-        val result = sections(Personalization(nickname = "Milous"))
+        val result = sections(Personalization(nickname = "Alex"))
         val environment = result.getValue("environment")
         assertTrue(environment.startsWith("<environment>"))
         assertTrue(environment.endsWith("</environment>"))
@@ -29,15 +31,16 @@ class PersonalizationPromptTest {
         assertFalse(environment.contains("Working directory:"))
         assertFalse(environment.contains("/skill-repo"))
         assertFalse(environment.contains("文件工具仍须显式提供绝对路径"))
-        assertTrue(environment.contains("Nickname: Milous."))
+        assertTrue(environment.contains("Nickname: Alex."))
         assertFalse(environment.contains("Interaction style"))
         assertFalse(result.containsKey("instruction"))
     }
 
     @Test
-    fun environmentMentionsBashContainer() {
+    fun environmentUsesNeutralHostFallbackWhenEnvLinesEmpty() {
         val environment = sections(Personalization()).getValue("environment")
-        assertTrue(environment.contains("Env: Alpine Linux via proot and Android."))
+        assertTrue(environment.contains("Env: Host environment."))
+        assertFalse(environment.contains("proot"))
     }
 
     @Test
@@ -125,6 +128,10 @@ class PersonalizationPromptTest {
 
     @Test
     fun blankNicknameFallsBackToSecondPerson() {
+        assertEquals("", Personalization().nickname)
+        val defaultEnv = sections(Personalization()).getValue("environment")
+        assertTrue(defaultEnv.contains("Address the user as \"you\"."))
+        assertFalse(defaultEnv.contains("Nickname:"))
         val environment = sections(Personalization(nickname = "   ")).getValue("environment")
         assertTrue(environment.contains("Address the user as \"you\"."))
         assertFalse(environment.contains("Nickname:"))
@@ -179,5 +186,46 @@ class PersonalizationPromptTest {
         assertFalse(result.containsKey("plugin_rules"))
         assertFalse(result.containsKey("rules"))
         assertFalse(result.containsKey("plugins"))
+    }
+
+    @Test
+    fun desktopPromptSectionsOmitPluginAndMiniappWordingWhenDisabled() {
+        assertFalse(SORA_DEFAULT_PREAMBLE.contains("Android phone"))
+        assertFalse(SORA_DEFAULT_PREAMBLE.contains("proot"))
+        val present = presentTool(miniappsEnabled = false) { null }
+        assertFalse(present.description.contains("miniapp"))
+
+        val deferred = listOf(
+            DeferredTool(
+                name = "mcp_github_list_issues",
+                description = "List GitHub issues",
+                parameters = buildJsonObject {},
+                source = "mcp:github",
+                execute = { _, _, _, _ -> error("unused") },
+            ),
+        )
+        val noPluginSection = buildDeferredToolsSection(deferred, pluginsEnabled = false)!!
+        assertTrue(noPluginSection.contains("MCP tools"))
+        assertFalse(noPluginSection.contains("plugin"))
+
+        val tools = deferredTools(
+            context = AppToolContext(
+                questionCenter = QuestionCenter(),
+                supportsPlugins = false,
+            ),
+            binding = SessionBinding(),
+        )
+        val searchDesc = tools.first { it.name == "tool_search" }.description
+        assertTrue(searchDesc.contains("MCP"))
+        assertFalse(searchDesc.contains("plugin"))
+
+        val desktopPaths = buildPathsSection(
+            skillsDir = "/home/user/.sora/skills",
+            appDataDir = "/home/user/.sora",
+            sharedStorage = false,
+            mounts = emptyList(),
+        )
+        assertTrue(desktopPaths.contains("App data: /home/user/.sora. Shell and file tools use these real paths."))
+        assertFalse(desktopPaths.contains("Shared storage:"))
     }
 }

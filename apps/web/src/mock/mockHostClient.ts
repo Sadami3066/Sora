@@ -1,16 +1,21 @@
 import { HostClient } from "../api/hostClient";
 import type {
   HostAgentDocDto,
+  HostArchivedSessionDetailDto,
+  HostArchivedSessionSummaryDto,
   HostBotDto,
+  HostBotInspectDto,
   HostBotModelsResponse,
   HostBotPolicyDto,
-  HostCheckpointDto,
   HostCompactResponse,
   HostCustomModelDto,
   HostCustomProviderDto,
+  HostDeviceFsRootsResponse,
   HostDoctorReportDto,
+  HostFsListResponse,
+  HostFsReadResponse,
   HostGitDiffResponse,
-  HostGitSummaryResponse,
+  HostGitStatusResponse,
   HostGoalDto,
   HostHealthDto,
   HostInboxItemDto,
@@ -21,13 +26,12 @@ import type {
   HostMemoryFullSnapshotResponse,
   HostMemoryPreferencesDto,
   HostPendingQuestionDto,
-  HostPendingToolApprovalDto,
   HostProviderDto,
   HostRelayDeviceDto,
   HostRelayStatusDto,
+  HostResetBotSessionResponse,
   HostSaveTimerRequest,
   HostSessionDetailDto,
-  HostSessionSummaryDto,
   HostSettingsDto,
   HostSkillContentResponse,
   HostSlashCommandDto,
@@ -42,13 +46,9 @@ import type {
   HostTimerDto,
   HostUpsertMcpRequest,
   HostWebSearchProviderDto,
-  HostWorkerDetailDto,
   HostWorkspaceFileListResponse,
   HostWorkspaceFileReadResponse,
-  HostWorktreeDto,
-  PermissionMode,
   QuestionAnswerInput,
-  ToolApprovalDecision,
 } from "../api/types";
 import { createMockDataBundle, MOCK_PHONE_DEVICE_ID, MOCK_SELF_DEVICE_ID, type MockDataBundle } from "./mockFixtures";
 
@@ -132,30 +132,33 @@ export class MockHostClient extends HostClient {
     this.emit({ type: "devices_changed" });
   }
 
-  triggerSampleStream(sessionId: string): void {
-    const detail = this.data.sessionDetails[sessionId];
+  private findSessionDetail(sessionOrBotId: string): HostSessionDetailDto | undefined {
+    return (
+      this.data.botSessions[sessionOrBotId] ??
+      Object.values(this.data.botSessions).find((d) => d.sessionId === sessionOrBotId)
+    );
+  }
+
+  triggerSampleStream(sessionOrBotId: string): void {
+    const detail = this.findSessionDetail(sessionOrBotId);
     if (!detail) return;
     this.simulateAssistantReply(
-      sessionId,
+      detail.sessionId,
       "这是一段实时流式排版预览。\n\n你可以观察三套风格在**流式输出中**的输入框反馈、行距节奏和代码块渲染：\n\n```ts\nexport const designCheck = {\n  pills: \"minimal\",\n  hierarchy: \"whitespace + weight\",\n  contrast: \">= 4.5:1\",\n};\n```\n\n切换右上角或 `Alt+D` 风格条，样式会立即热更新。",
     );
   }
 
   private simulateAssistantReply(sessionId: string, fullText: string): void {
-    const detail = this.data.sessionDetails[sessionId];
+    const detail = this.findSessionDetail(sessionId);
     if (!detail) return;
     this.clearStreamTimers(sessionId);
 
     const runId = `mock-run-${++this.nextId}`;
     const startedAt = Date.now();
     detail.busy = true;
-    const summary = Object.values(this.data.sessionsByBot)
-      .flat()
-      .find((s) => s.id === sessionId);
-    if (summary) summary.busy = true;
 
-    this.emit({ type: "run_started", sessionId, runId });
-    this.emit({ type: "activity_changed", sessionId, runId, activity: "正在整理回复…" });
+    this.emit({ type: "run_started", sessionId, botId: detail.botId ?? undefined, runId });
+    this.emit({ type: "activity_changed", sessionId, botId: detail.botId ?? undefined, runId, activity: "正在整理回复…" });
 
     const timers: ReturnType<typeof setTimeout>[] = [];
     const chunks = fullText.match(/.{1,18}/gs) ?? [fullText];
@@ -165,6 +168,7 @@ export class MockHostClient extends HostClient {
         this.emit({
           type: "reasoning_delta",
           sessionId,
+          botId: detail.botId ?? undefined,
           runId,
           text: "检查上下文与当前页面布局层次，组织简明回答。",
         });
@@ -174,7 +178,7 @@ export class MockHostClient extends HostClient {
     chunks.forEach((chunk, idx) => {
       timers.push(
         setTimeout(() => {
-          this.emit({ type: "text_delta", sessionId, runId, text: chunk });
+          this.emit({ type: "text_delta", sessionId, botId: detail.botId ?? undefined, runId, text: chunk });
         }, 280 + idx * 55),
       );
     });
@@ -183,10 +187,6 @@ export class MockHostClient extends HostClient {
     timers.push(
       setTimeout(() => {
         detail.busy = false;
-        if (summary) {
-          summary.busy = false;
-          summary.updatedAt = Date.now();
-        }
         detail.messages.push({
           id: ++this.nextId,
           role: "assistant",
@@ -205,7 +205,7 @@ export class MockHostClient extends HostClient {
             },
           ],
         });
-        this.emit({ type: "run_finished", sessionId, runId, status: "done" });
+        this.emit({ type: "run_finished", sessionId, botId: detail.botId ?? undefined, runId, status: "done" });
         this.streamTimers.delete(sessionId);
       }, finishDelay),
     );
@@ -259,30 +259,46 @@ export class MockHostClient extends HostClient {
   }
 
   override async createBot(body: {
-    dir?: string;
     name?: string;
     intro?: string;
     avatar?: string;
     targetDeviceId?: string;
+    customCwd?: string;
   }): Promise<HostBotDto> {
     const id = `mock-bot-${++this.nextId}`;
+    const customCwd = body.customCwd?.trim() || null;
     const created: HostBotDto = {
       id,
       name: body.name?.trim() || "新 Bot",
-      cwd: body.dir?.trim() || "/home/sora/workspace",
+      cwd: customCwd ?? `/home/sora/.sora/bots/${id}/workspace`,
+      customCwd,
       isHome: false,
       avatar: body.avatar || null,
       intro: body.intro?.trim() || "",
       defaultModel: "anthropic/claude-sonnet-4-5",
       defaultThinkingLevel: "MEDIUM",
-      permissionMode: "workspace_auto",
       isRemote: false,
       online: true,
       deviceId: MOCK_SELF_DEVICE_ID,
       deviceName: this.data.settings.deviceName,
     };
     this.data.bots.push(created);
-    this.data.sessionsByBot[id] = [];
+    this.data.botSessions[id] = {
+      sessionId: `mock-sess-${id}`,
+      botId: id,
+      title: created.name,
+      cwd: created.cwd,
+      busy: false,
+      model: {
+        providerId: this.data.settings.defaultProvider,
+        modelId: this.data.settings.defaultModel,
+        thinkingLevel: this.data.settings.defaultThinkingLevel,
+      },
+      usage: null,
+      messages: [],
+      queuedInputs: [],
+    };
+    this.data.botArchives[id] = [];
     return clone(created);
   }
 
@@ -296,6 +312,8 @@ export class MockHostClient extends HostClient {
       clearAvatar?: boolean;
       defaultModel?: string;
       defaultThinkingLevel?: string;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ): Promise<HostBotDto> {
     const bot = this.data.bots.find((b) => b.id === botId);
@@ -307,12 +325,20 @@ export class MockHostClient extends HostClient {
     else if (body.avatar !== undefined) bot.avatar = body.avatar;
     if (body.defaultModel !== undefined) bot.defaultModel = body.defaultModel;
     if (body.defaultThinkingLevel !== undefined) bot.defaultThinkingLevel = body.defaultThinkingLevel;
+    if (body.clearCustomCwd) {
+      bot.customCwd = null;
+      bot.cwd = `/home/sora/.sora/bots/${bot.id}/workspace`;
+    } else if (body.customCwd !== undefined && body.customCwd) {
+      bot.customCwd = body.customCwd;
+      bot.cwd = body.customCwd;
+    }
     return clone(bot);
   }
 
   override async deleteBot(botId: string): Promise<HostHealthDto> {
     this.data.bots = this.data.bots.filter((b) => b.id !== botId);
-    delete this.data.sessionsByBot[botId];
+    delete this.data.botSessions[botId];
+    delete this.data.botArchives[botId];
     return okHealth();
   }
 
@@ -338,6 +364,7 @@ export class MockHostClient extends HostClient {
       plugins: [],
       mcpServers: [],
       availableSkills: this.data.skills.map((s) => s.name),
+      availableSkillItems: this.data.skills.map((s) => ({ name: s.name, description: s.description })),
       availablePlugins: isPhone
         ? [
             { id: "notes", name: "Notes" },
@@ -390,12 +417,6 @@ export class MockHostClient extends HostClient {
     };
   }
 
-  override async setBotPermission(botId: string, mode: PermissionMode): Promise<HostHealthDto> {
-    const bot = this.data.bots.find((b) => b.id === botId);
-    if (bot) bot.permissionMode = mode;
-    return okHealth();
-  }
-
   override async getBotCommands(botId: string): Promise<HostSlashCommandDto[]> {
     return clone(this.data.commandsByBot[botId] ?? []);
   }
@@ -409,50 +430,96 @@ export class MockHostClient extends HostClient {
     };
   }
 
-  override async listSessions(botId: string): Promise<HostSessionSummaryDto[]> {
-    return clone(this.data.sessionsByBot[botId] ?? []);
-  }
-
-  override async listArchivedSessions(): Promise<HostSessionSummaryDto[]> {
-    return [];
-  }
-
-  override async createSession(botId: string): Promise<{ sessionId: string; cwd: string }> {
-    const bot = this.data.bots.find((b) => b.id === botId) ?? this.data.bots[0];
-    const sessionId = `mock-sess-${++this.nextId}`;
-    const cwd = bot?.cwd || "/home/sora";
-    const summary: HostSessionSummaryDto = {
-      id: sessionId,
-      title: "新对话",
-      updatedAt: Date.now(),
-      filePath: `/mock/${sessionId}.jsonl`,
-      cwd,
-      pinned: false,
-      archived: false,
-      memoryExcluded: false,
+  override async getBotSession(botId: string): Promise<HostSessionDetailDto> {
+    const existing = this.data.botSessions[botId];
+    if (existing) return clone(existing);
+    const bot = this.data.bots.find((b) => b.id === botId);
+    const created: HostSessionDetailDto = {
+      sessionId: `mock-sess-${botId}`,
+      botId,
+      title: bot?.name ?? "",
+      cwd: bot?.cwd ?? `/home/sora/.sora/bots/${botId}/workspace`,
       busy: false,
-    };
-    if (!this.data.sessionsByBot[botId]) this.data.sessionsByBot[botId] = [];
-    this.data.sessionsByBot[botId].unshift(summary);
-    this.data.sessionDetails[sessionId] = {
-      sessionId,
-      title: summary.title,
-      cwd,
-      busy: false,
-      model: {
-        providerId: this.data.settings.defaultProvider,
-        modelId: this.data.settings.defaultModel,
-        thinkingLevel: this.data.settings.defaultThinkingLevel,
-      },
       usage: null,
       messages: [],
       queuedInputs: [],
     };
-    return { sessionId, cwd };
+    this.data.botSessions[botId] = created;
+    return clone(created);
+  }
+
+  override async resetBotSession(botId: string): Promise<HostResetBotSessionResponse> {
+    const current = this.data.botSessions[botId];
+    let archivedId: string | null = null;
+    if (current && current.messages.length > 0) {
+      archivedId = `arch-${++this.nextId}`;
+      const list = this.data.botArchives[botId] ?? [];
+      list.unshift({
+        archiveId: archivedId,
+        botId,
+        archivedAt: Date.now(),
+        messageCount: current.messages.length,
+        preview: current.messages[0]?.text.slice(0, 60) ?? "",
+      });
+      this.data.botArchives[botId] = list;
+      this.data.archiveDetails[archivedId] = {
+        archiveId: archivedId,
+        botId,
+        messages: clone(current.messages),
+      };
+    }
+    const newSessionId = `mock-sess-${++this.nextId}`;
+    this.data.botSessions[botId] = {
+      sessionId: newSessionId,
+      botId,
+      title: current?.title ?? "",
+      cwd: current?.cwd ?? `/home/sora/.sora/bots/${botId}/workspace`,
+      busy: false,
+      model: current?.model,
+      usage: null,
+      messages: [],
+      queuedInputs: [],
+    };
+    this.emit({ type: "bot_session_reset", botId, sessionId: newSessionId });
+    return { botId, newSessionId, archivedId };
+  }
+
+  override async listBotArchives(botId: string): Promise<HostArchivedSessionSummaryDto[]> {
+    return clone(this.data.botArchives[botId] ?? []);
+  }
+
+  override async getBotArchive(
+    botId: string,
+    archiveId: string,
+  ): Promise<HostArchivedSessionDetailDto> {
+    return clone(
+      this.data.archiveDetails[archiveId] ?? {
+        archiveId,
+        botId,
+        messages: [],
+      },
+    );
+  }
+
+  override async rewindBot(botId: string, beforeUserTurnIndex: number): Promise<HostHealthDto> {
+    const detail = this.data.botSessions[botId];
+    if (detail) {
+      let seenUserTurns = 0;
+      const keep: typeof detail.messages = [];
+      for (const msg of detail.messages) {
+        if (msg.role === "user") {
+          if (seenUserTurns >= beforeUserTurnIndex) break;
+          seenUserTurns += 1;
+        }
+        keep.push(msg);
+      }
+      detail.messages = keep;
+    }
+    return okHealth();
   }
 
   override async getSession(sessionId: string): Promise<HostSessionDetailDto> {
-    const detail = this.data.sessionDetails[sessionId];
+    const detail = this.findSessionDetail(sessionId);
     if (!detail) {
       return {
         sessionId,
@@ -467,42 +534,15 @@ export class MockHostClient extends HostClient {
     return clone(detail);
   }
 
-  override async updateSession(
-    sessionId: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; memoryExcluded?: boolean },
-  ): Promise<HostHealthDto> {
-    for (const list of Object.values(this.data.sessionsByBot)) {
-      const target = list.find((s) => s.id === sessionId);
-      if (target) {
-        if (patch.title !== undefined) target.title = patch.title;
-        if (patch.pinned !== undefined) target.pinned = patch.pinned;
-        if (patch.archived !== undefined) target.archived = patch.archived;
-        if (patch.memoryExcluded !== undefined) target.memoryExcluded = patch.memoryExcluded;
-      }
-    }
-    if (this.data.sessionDetails[sessionId] && patch.title !== undefined) {
-      this.data.sessionDetails[sessionId].title = patch.title;
-    }
-    return okHealth();
-  }
-
-  override async deleteSession(sessionId: string): Promise<HostHealthDto> {
-    for (const [botId, list] of Object.entries(this.data.sessionsByBot)) {
-      this.data.sessionsByBot[botId] = list.filter((s) => s.id !== sessionId);
-    }
-    delete this.data.sessionDetails[sessionId];
-    return okHealth();
-  }
-
   override async exportSessionJsonl(sessionId: string): Promise<string> {
-    return JSON.stringify(this.data.sessionDetails[sessionId] ?? {}, null, 2);
+    return JSON.stringify(this.findSessionDetail(sessionId) ?? {}, null, 2);
   }
 
   override async sendPrompt(
     sessionId: string,
     body: { text: string },
   ): Promise<HostHealthDto> {
-    const detail = this.data.sessionDetails[sessionId];
+    const detail = this.findSessionDetail(sessionId);
     if (detail) {
       const trimmed = body.text.trim();
       detail.messages.push({
@@ -517,15 +557,8 @@ export class MockHostClient extends HostClient {
         retrying: false,
         steps: [],
       });
-      if (!detail.title || detail.title === "新对话") {
-        detail.title = trimmed.slice(0, 20);
-        for (const list of Object.values(this.data.sessionsByBot)) {
-          const s = list.find((item) => item.id === sessionId);
-          if (s) s.title = detail.title;
-        }
-      }
       this.simulateAssistantReply(
-        sessionId,
+        detail.sessionId,
         `已收到「${trimmed.slice(0, 32)}」。当前处于零后端实时预览模式，你可以一边测试对话流排版，一边用 \`Alt+D\` 在 **A 原生极简**、**B 阅读手账**、**C 硬核工具** 之间即时切换对比。`,
       );
     }
@@ -534,9 +567,9 @@ export class MockHostClient extends HostClient {
 
   override async abortSession(sessionId: string): Promise<HostHealthDto> {
     this.clearStreamTimers(sessionId);
-    const detail = this.data.sessionDetails[sessionId];
+    const detail = this.findSessionDetail(sessionId);
     if (detail) detail.busy = false;
-    this.emit({ type: "run_finished", sessionId, runId: "stopped", status: "stopped" });
+    this.emit({ type: "run_finished", sessionId, botId: detail?.botId ?? undefined, runId: "stopped", status: "stopped" });
     return okHealth();
   }
 
@@ -550,7 +583,7 @@ export class MockHostClient extends HostClient {
     modelId: string,
     thinkingLevel: string,
   ): Promise<HostHealthDto> {
-    const detail = this.data.sessionDetails[sessionId];
+    const detail = this.findSessionDetail(sessionId);
     if (detail) {
       detail.model = { providerId, modelId, thinkingLevel };
     }
@@ -559,32 +592,6 @@ export class MockHostClient extends HostClient {
 
   override async listQuestions(): Promise<HostPendingQuestionDto[]> {
     return [];
-  }
-
-  override async listApprovals(): Promise<HostPendingToolApprovalDto[]> {
-    const approvals: HostPendingToolApprovalDto[] = [];
-    for (const w of this.data.superState.workers) {
-      if (w.pendingApproval) approvals.push(clone(w.pendingApproval));
-    }
-    return approvals;
-  }
-
-  override async resolveApproval(
-    approvalId: string,
-    _decision: ToolApprovalDecision,
-  ): Promise<HostHealthDto> {
-    for (const w of this.data.superState.workers) {
-      if (w.pendingApproval?.id === approvalId) {
-        w.pendingApproval = null;
-        w.status = "done";
-        w.lastSummary = "已获得授权并完成传输。";
-        const detail = this.data.workerDetails[w.workerId];
-        if (detail) detail.worker = clone(w);
-      }
-    }
-    this.emit({ type: "approvals_changed" });
-    this.emit({ type: "super_state_changed" });
-    return okHealth();
   }
 
   override async getSettings(): Promise<HostSettingsDto> {
@@ -890,28 +897,54 @@ export class MockHostClient extends HostClient {
     return okHealth();
   }
 
-  override async getSuperWorker(workerId: string): Promise<HostWorkerDetailDto> {
-    const detail = this.data.workerDetails[workerId];
-    if (!detail) throw new Error("Worker not found");
-    return clone(detail);
-  }
-
-  override streamSuperWorker(
-    workerId: string,
-    handlers: { onSnapshot: (detail: HostWorkerDetailDto) => void },
-  ): () => void {
-    const detail = this.data.workerDetails[workerId];
-    const timer = setTimeout(() => {
-      if (detail) handlers.onSnapshot(clone(detail));
-    }, 10);
-    return () => clearTimeout(timer);
-  }
-
-  override async deleteSuperWorker(workerId: string): Promise<HostHealthDto> {
-    this.data.superState.workers = this.data.superState.workers.filter((w) => w.workerId !== workerId);
-    delete this.data.workerDetails[workerId];
+  override async stopSuperBot(botRef: string): Promise<HostHealthDto> {
+    this.data.superState.activeDispatches = this.data.superState.activeDispatches.filter(
+      (d) => d.botRef !== botRef && d.botId !== botRef,
+    );
     this.emit({ type: "super_state_changed" });
     return okHealth();
+  }
+
+  override async answerSuperBotQuestion(
+    _botRef: string,
+    requestId: string,
+  ): Promise<HostHealthDto> {
+    this.data.superState.pendingBotQuestions = this.data.superState.pendingBotQuestions.filter(
+      (q) => q.requestId !== requestId,
+    );
+    this.emit({ type: "super_state_changed" });
+    return okHealth();
+  }
+
+  override async dismissSuperBotQuestion(
+    _botRef: string,
+    requestId: string,
+  ): Promise<HostHealthDto> {
+    this.data.superState.pendingBotQuestions = this.data.superState.pendingBotQuestions.filter(
+      (q) => q.requestId !== requestId,
+    );
+    this.emit({ type: "super_state_changed" });
+    return okHealth();
+  }
+
+  override async inspectSuperBot(botRef: string): Promise<HostBotInspectDto> {
+    const bot = this.data.superTeam.find((m) => m.ref === botRef || m.botId === botRef);
+    const dispatch = this.data.superState.activeDispatches.find(
+      (d) => d.botRef === botRef || d.botId === botRef,
+    );
+    const detail = this.data.botSessions[bot?.botId ?? botRef];
+    return {
+      botRef,
+      botId: bot?.botId ?? botRef,
+      botName: bot?.name ?? botRef,
+      deviceId: bot?.deviceId ?? MOCK_SELF_DEVICE_ID,
+      busy: Boolean(bot?.busy || dispatch),
+      activeStepText: dispatch?.activeStepText ?? null,
+      messages: clone(detail?.messages ?? []),
+      pendingQuestion: dispatch?.pendingQuestion ?? null,
+      usage: detail?.usage ?? null,
+      activeDispatch: dispatch ? clone(dispatch) : null,
+    };
   }
 
   override async getMemorySnapshot(): Promise<HostMemoryFullSnapshotResponse> {
@@ -1021,33 +1054,43 @@ export class MockHostClient extends HostClient {
       days: body.days ?? [],
       cronExpression: body.cronExpression ?? null,
       enabled: body.enabled ?? true,
-      sessionId: body.sessionId ?? "mock-sess-design-review",
-      cwd: "/workspace/sora",
+      targetBotId: body.targetBotId ?? "home",
+      targetMemberBotRefs: body.targetMemberBotRefs ?? [],
       nextRunAt: Date.now() + 3_600_000,
+      deviceId: body.deviceId ?? null,
+      targetBotRef: body.targetBotId ?? "home",
     };
     this.data.timers.push(created);
     return clone(created);
   }
 
-  override async updateTimer(id: string, body: HostSaveTimerRequest): Promise<HostTimerDto> {
+  override async updateTimer(
+    id: string,
+    body: HostSaveTimerRequest,
+    _sourceDeviceId?: string | null,
+  ): Promise<HostTimerDto> {
     const target = this.data.timers.find((t) => t.id === id);
     if (!target) throw new Error("Timer not found");
     Object.assign(target, body);
     return clone(target);
   }
 
-  override async toggleTimer(id: string, enabled: boolean): Promise<HostTimerDto> {
+  override async toggleTimer(
+    id: string,
+    enabled: boolean,
+    _deviceId?: string | null,
+  ): Promise<HostTimerDto> {
     const target = this.data.timers.find((t) => t.id === id);
     if (!target) throw new Error("Timer not found");
     target.enabled = enabled;
     return clone(target);
   }
 
-  override async runTimerNow(): Promise<HostHealthDto> {
+  override async runTimerNow(_id?: string, _deviceId?: string | null): Promise<HostHealthDto> {
     return okHealth();
   }
 
-  override async deleteTimer(id: string): Promise<HostHealthDto> {
+  override async deleteTimer(id: string, _deviceId?: string | null): Promise<HostHealthDto> {
     this.data.timers = this.data.timers.filter((t) => t.id !== id);
     return okHealth();
   }
@@ -1089,47 +1132,65 @@ export class MockHostClient extends HostClient {
     };
   }
 
-  override async getGitSummary(): Promise<HostGitSummaryResponse> {
+  override async getFsRoots(deviceId?: string | null): Promise<HostDeviceFsRootsResponse> {
+    return {
+      deviceId: deviceId || "local",
+      roots: [
+        { id: "home", label: "Home", path: "/Users/sora", kind: "home" },
+        { id: "sora", label: "Sora", path: "/Users/sora/Sora", kind: "sora" },
+      ],
+    };
+  }
+
+  override async listFs(root: string, relPath = "", _deviceId?: string | null): Promise<HostFsListResponse> {
+    return {
+      root,
+      path: relPath,
+      entries: [
+        { name: "apps", path: "apps", isDirectory: true, sizeBytes: 0, modifiedAt: Date.now() - 300_000 },
+        { name: "packages", path: "packages", isDirectory: true, sizeBytes: 0, modifiedAt: Date.now() - 900_000 },
+        { name: "README.md", path: "README.md", isDirectory: false, sizeBytes: 2480, modifiedAt: Date.now() - 120_000 },
+      ],
+    };
+  }
+
+  override async readFs(root: string, relPath: string, _deviceId?: string | null): Promise<HostFsReadResponse> {
+    return {
+      root,
+      path: relPath,
+      content: `# ${relPath}\n\n零后端预览模式示例文件内容。\n`,
+      sizeBytes: 64,
+      truncated: false,
+      isBinary: false,
+      mtimeMs: Date.now(),
+    };
+  }
+
+  override async getFsGitStatus(): Promise<HostGitStatusResponse> {
     return {
       isGitRepo: true,
-      branch: "ui/redesign-preview",
-      totalAdditions: 142,
-      totalDeletions: 86,
+      branch: "refactor/single-session-direct-bot",
       files: [
         {
           path: "apps/web/src/styles/app.css",
-          indexStatus: "M",
+          indexStatus: " ",
           workTreeStatus: "M",
-          staged: false,
-          additions: 94,
-          deletions: 21,
         },
         {
           path: "apps/web/src/features/settings/RelaySettings.tsx",
-          indexStatus: "M",
+          indexStatus: " ",
           workTreeStatus: "M",
-          staged: false,
-          additions: 48,
-          deletions: 65,
         },
       ],
     };
   }
 
-  override async getGitDiff(): Promise<HostGitDiffResponse> {
+  override async getFsGitDiff(): Promise<HostGitDiffResponse> {
     return {
       path: "apps/web/src/styles/app.css",
       diff: "@@ -1,3 +1,4 @@\n+/* 3 visual style previews: native / editorial / workbench */\n :root {\n",
       truncated: false,
     };
-  }
-
-  override async listWorktrees(): Promise<HostWorktreeDto[]> {
-    return [];
-  }
-
-  override async listCheckpoints(): Promise<HostCheckpointDto[]> {
-    return [];
   }
 
   override async runDoctor(): Promise<HostDoctorReportDto> {
@@ -1138,5 +1199,254 @@ export class MockHostClient extends HostClient {
 
   override async listMarketEntries(): Promise<HostMarketCatalogResponse> {
     return { entries: [], source: "mock", fetchedAt: Date.now(), stale: false };
+  }
+
+  private mockGroups: import("../api/types").ProjectGroupDto[] = [];
+  private mockGroupMessages: Record<string, import("../api/types").GroupMessageDto[]> = {};
+
+  override async listGroups(): Promise<import("../api/types").ProjectGroupDto[]> {
+    return clone(this.mockGroups);
+  }
+
+  override async createGroup(
+    req: import("../api/types").CreateGroupRequest,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const now = Date.now();
+    const created: import("../api/types").ProjectGroupDto = {
+      id: `grp_mock_${now}`,
+      name: req.name.trim(),
+      projectBrief: req.projectBrief ?? "",
+      workingDir: req.workingDir ?? null,
+      memberBotRefs: req.memberBotRefs ?? [],
+      enabledInSuper: req.enabledInSuper ?? true,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.mockGroups = [...this.mockGroups, created];
+    return clone(created);
+  }
+
+  override async updateGroup(
+    groupId: string,
+    req: import("../api/types").UpdateGroupRequest,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const idx = this.mockGroups.findIndex((g) => g.id === groupId);
+    if (idx < 0) throw new Error(`Group not found: ${groupId}`);
+    const prev = this.mockGroups[idx];
+    const next: import("../api/types").ProjectGroupDto = {
+      ...prev,
+      name: req.name ?? prev.name,
+      projectBrief: req.projectBrief ?? prev.projectBrief,
+      workingDir: req.clearWorkingDir ? null : (req.workingDir ?? prev.workingDir ?? null),
+      enabledInSuper: req.enabledInSuper ?? prev.enabledInSuper ?? true,
+      version: prev.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async deleteGroup(groupId: string): Promise<HostHealthDto> {
+    this.mockGroups = this.mockGroups.filter((g) => g.id !== groupId);
+    delete this.mockGroupMessages[groupId];
+    return { ok: true, version: "mock" };
+  }
+
+  override async inviteGroupMembers(
+    groupId: string,
+    botRefs: string[],
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const cur = this.mockGroups.find((g) => g.id === groupId);
+    if (!cur) throw new Error(`Group not found: ${groupId}`);
+    const next: import("../api/types").ProjectGroupDto = {
+      ...cur,
+      memberBotRefs: Array.from(new Set([...cur.memberBotRefs, ...botRefs])),
+      version: cur.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async kickGroupMember(
+    groupId: string,
+    botRef: string,
+  ): Promise<import("../api/types").ProjectGroupDto> {
+    const cur = this.mockGroups.find((g) => g.id === groupId);
+    if (!cur) throw new Error(`Group not found: ${groupId}`);
+    const next: import("../api/types").ProjectGroupDto = {
+      ...cur,
+      memberBotRefs: cur.memberBotRefs.filter((r) => r !== botRef),
+      version: cur.version + 1,
+      updatedAt: Date.now(),
+    };
+    this.mockGroups = this.mockGroups.map((g) => (g.id === groupId ? next : g));
+    return clone(next);
+  }
+
+  override async listGroupMessages(
+    groupId: string,
+  ): Promise<import("../api/types").GroupFeedPageDto> {
+    return {
+      messages: clone(this.mockGroupMessages[groupId] ?? []),
+      hasMore: false,
+      nextBefore: null,
+    };
+  }
+
+  override async sendGroupMessage(
+    groupId: string,
+    req: import("../api/types").SendGroupMessageRequest,
+  ): Promise<import("../api/types").GroupMessageDto> {
+    const group = this.mockGroups.find((g) => g.id === groupId);
+    const refs = req.targetBotRefs?.length ? req.targetBotRefs : (group?.memberBotRefs ?? []);
+    const now = Date.now();
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const created: import("../api/types").GroupMessageDto = {
+      id: `gmsg_mock_${now}`,
+      groupId,
+      seq: list.length + 1,
+      senderDeviceId: "local",
+      text: req.text,
+      images: req.images ?? [],
+      attachments: req.attachments ?? [],
+      targetBotRefs: refs,
+      isBroadcast: !(req.targetBotRefs && req.targetBotRefs.length > 0),
+      createdAt: now,
+      replies: refs.map((botRef) => ({
+        messageId: `gmsg_mock_${now}`,
+        groupId,
+        botRef,
+        botName: botRef.split(":").pop() ?? botRef,
+        deviceId: "local",
+        status: "done",
+        text: `Mock reply to: ${req.text}`,
+        cards: [],
+        updatedAt: now,
+      })),
+    };
+    this.mockGroupMessages[groupId] = [...list, created];
+    return clone(created);
+  }
+
+  override async stageGroupAttachment(
+    groupId: string,
+    file: File,
+  ): Promise<import("../api/types").GroupAttachmentMetaDto> {
+    const id = `gatt_mock_${Date.now()}`;
+    return {
+      id,
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      size: file.size,
+      sha256: "0".repeat(64),
+      sourceDeviceId: "local",
+      sourcePath: `/tmp/mock-groups/${groupId}/${id}_${file.name}`,
+      kind: "file",
+      stagedDevices: { local: `/tmp/mock-groups/${groupId}/${id}_${file.name}` },
+    };
+  }
+
+  override groupAttachmentUrl(groupId: string, attachmentId: string, download = false): string {
+    return `/api/v1/groups/${encodeURIComponent(groupId)}/attachments/${encodeURIComponent(attachmentId)}${download ? "?download=1" : ""}`;
+  }
+
+  override async fetchGroupAttachment(): Promise<Blob> {
+    return new Blob([""], { type: "text/plain" });
+  }
+
+  override async fetchGroupArtifact(): Promise<Blob> {
+    return new Blob([""], { type: "text/plain" });
+  }
+
+  override async stopGroup(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
+  }
+
+  override async cancelGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const msg = list.find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    const next: import("../api/types").GroupReplyDto = {
+      ...(existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        text: "",
+        cards: [],
+      }),
+      status: "aborted",
+      stage: null,
+      updatedAt: Date.now(),
+    };
+    if (msg) {
+      msg.replies = msg.replies.map((r) => (r.botRef === botRef ? next : r));
+    }
+    return clone(next);
+  }
+
+  override async promoteGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const list = this.mockGroupMessages[groupId] ?? [];
+    const msg = list.find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    const next: import("../api/types").GroupReplyDto = {
+      ...(existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        text: "",
+        cards: [],
+      }),
+      status: "running",
+      stage: "thinking",
+      updatedAt: Date.now(),
+    };
+    if (msg) {
+      msg.replies = msg.replies.map((r) => (r.botRef === botRef ? next : r));
+    }
+    return clone(next);
+  }
+
+  override async retryGroupReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("../api/types").GroupReplyDto> {
+    const msg = (this.mockGroupMessages[groupId] ?? []).find((m) => m.id === messageId);
+    const existing = msg?.replies.find((r) => r.botRef === botRef);
+    return (
+      existing ?? {
+        messageId,
+        groupId,
+        botRef,
+        botName: botRef,
+        deviceId: "local",
+        status: "done",
+        text: "",
+        cards: [],
+        updatedAt: Date.now(),
+      }
+    );
+  }
+
+  override async answerGroupQuestion(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
+  }
+
+  override async cancelGroupQuestion(): Promise<HostHealthDto> {
+    return { ok: true, version: "mock" };
   }
 }

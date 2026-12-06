@@ -64,7 +64,7 @@ internal fun reduce(
     is UsageChanged -> state.copy(usage = event.usage)
     is RuntimeEvent.SessionListChanged -> state
     is RuntimeEvent.SessionRemoved -> state
-    is RuntimeEvent.SessionArchived -> state
+    is RuntimeEvent.BotSessionReset -> state
 }
 
 internal fun ConversationState.onNotice(

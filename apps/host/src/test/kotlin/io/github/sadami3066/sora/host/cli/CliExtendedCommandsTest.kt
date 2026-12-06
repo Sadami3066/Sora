@@ -62,10 +62,14 @@ class CliExtendedCommandsTest {
             assertEquals(0, c7)
             assertTrue(out7.contains("sendKey="))
 
-            // session list (empty)
-            val (c8, out8, _) = runCli(home, "session", "list")
+            // bot add / archives / reset
+            val (c8a, out8a, _) = runCli(home, "bot", "add", "CliBot", "--super-enabled", "false")
+            assertEquals(0, c8a)
+            assertTrue(out8a.contains("CliBot"))
+
+            val (c8, out8, _) = runCli(home, "bot", "archives", "home")
             assertEquals(0, c8)
-            assertTrue(out8.contains("No sessions"))
+            assertTrue(out8.contains("No archives"))
 
             // relay devices list (empty)
             val (c9, out9, _) = runCli(home, "relay", "devices", "list")

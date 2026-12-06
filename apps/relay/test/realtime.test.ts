@@ -583,7 +583,12 @@ describe('realtime hub', () => {
     expect(closeInfo).toEqual({ code: 1000, reason: 'replaced by new connection' })
 
     const presence = await nextOf(desktopClient, 'presence')
-    expect(presence).toMatchObject({ deviceId: phone.deviceId, online: true, bots: [{ id: 'pi', name: 'PI v2' }] })
+    expect(presence).toMatchObject({
+      deviceId: phone.deviceId,
+      online: true,
+      reconnected: true,
+      bots: [{ id: 'pi', name: 'PI v2' }],
+    })
     expect(harness.hub.isOnline(phone.deviceId)).toBe(true)
 
     await new Promise((resolve) => setTimeout(resolve, 60))
@@ -623,7 +628,7 @@ describe('realtime hub', () => {
     expect(healthyClient.socket.readyState).toBe(WebSocket.OPEN)
   })
 
-  it('propagates bot avatars via hello_ok and presence and routes bot.sessions and bot.history cleanly', async () => {
+  it('propagates bot avatars via hello_ok and presence and routes bot.archives, bot.archive_reset, and bot.history cleanly', async () => {
     const harness = await startRelay()
     const desktop = await enrollDevice(harness, 'Desktop', 'desktop')
     const phone = await enrollDevice(harness, 'Phone', 'android')
@@ -636,7 +641,8 @@ describe('realtime hub', () => {
     const desktopClient = await Client.open(harness.wsBase, desktop.token)
     desktopClient.send(hello(desktop.deviceId, [{ id: 'pi', name: 'Desktop PI' }]))
     const desktopHello = await nextOf(desktopClient, 'hello_ok')
-    expect(desktopHello.capabilities).toContain('bot-sessions')
+    expect(desktopHello.capabilities).toContain('remote-bot')
+    expect(desktopHello.capabilities).not.toContain('bot-sessions')
     expect(desktopHello.devices.find((d) => d.deviceId === phone.deviceId)?.bots).toEqual([
       { id: 'pi', name: 'Phone PI', avatar },
     ])
@@ -652,22 +658,41 @@ describe('realtime hub', () => {
 
     desktopClient.send({
       type: 'route',
-      id: 'req-sessions',
+      id: 'req-archives',
       to: phone.deviceId,
-      method: 'bot.sessions',
+      method: 'bot.archives',
       params: { botId: 'pi' },
     })
-    const inboundSessions = await nextOf(phoneClient, 'route')
-    expect(inboundSessions).toMatchObject({ id: 'req-sessions', method: 'bot.sessions', params: { botId: 'pi' } })
+    const inboundArchives = await nextOf(phoneClient, 'route')
+    expect(inboundArchives).toMatchObject({ id: 'req-archives', method: 'bot.archives', params: { botId: 'pi' } })
     phoneClient.send({
       type: 'route_ok',
-      id: 'req-sessions',
-      result: { sessions: [{ id: 's1', title: 'Morning sync', updatedAt: 1000 }] },
+      id: 'req-archives',
+      result: { archives: [{ id: 'arch-1', archivedAt: 1000, messageCount: 4 }] },
     })
-    const sessionsOk = await nextOf(desktopClient, 'route_ok')
-    expect(sessionsOk).toMatchObject({
-      id: 'req-sessions',
-      result: { sessions: [{ id: 's1', title: 'Morning sync', updatedAt: 1000 }] },
+    const archivesOk = await nextOf(desktopClient, 'route_ok')
+    expect(archivesOk).toMatchObject({
+      id: 'req-archives',
+      result: { archives: [{ id: 'arch-1', archivedAt: 1000, messageCount: 4 }] },
+    })
+
+    desktopClient.send({
+      type: 'route',
+      id: 'req-archive-reset',
+      to: phone.deviceId,
+      method: 'bot.archive_reset',
+      params: { botId: 'pi' },
+    })
+    const inboundReset = await nextOf(phoneClient, 'route')
+    expect(inboundReset).toMatchObject({ id: 'req-archive-reset', method: 'bot.archive_reset', params: { botId: 'pi' } })
+    phoneClient.send({
+      type: 'route_ok',
+      id: 'req-archive-reset',
+      result: { archivedId: 'arch-2', newSessionId: 's2' },
+    })
+    expect(await nextOf(desktopClient, 'route_ok')).toMatchObject({
+      id: 'req-archive-reset',
+      result: { archivedId: 'arch-2', newSessionId: 's2' },
     })
 
     desktopClient.send({
@@ -794,7 +819,7 @@ describe('realtime hub', () => {
     const desktopClient = await Client.open(harness.wsBase, desktop.token)
     desktopClient.send({
       ...hello(desktop.deviceId, [{ id: 'pi', name: 'Desktop PI' }]),
-      capabilities: ['remote-bot', 'bot-sessions', 'bot-manage', 'session-manage', 'workspace-files', 'sync-events'],
+      capabilities: ['remote-bot', 'bot-manage', 'workspace-files', 'sync-events'],
     })
     const helloOk = await nextOf(desktopClient, 'hello_ok')
     expect(helloOk.capabilities).toContain('sync-events')
@@ -900,7 +925,7 @@ describe('realtime hub', () => {
     })
   })
 
-  it('streams session.retry events after route_ok until agent_settled', async () => {
+  it('streams bot.retry events after route_ok until agent_settled', async () => {
     const harness = await startRelay()
     const caller = await enrollDevice(harness, 'Caller', 'android')
     const host = await enrollDevice(harness, 'Host', 'android')
@@ -918,11 +943,11 @@ describe('realtime hub', () => {
       type: 'route',
       id: 'req-retry-1',
       to: host.deviceId,
-      method: 'session.retry',
-      params: { botId: 'pi', sessionId: 's-1' },
+      method: 'bot.retry',
+      params: { botId: 'pi' },
     })
     const inbound = await nextOf(hostClient, 'route')
-    expect(inbound).toMatchObject({ id: 'req-retry-1', method: 'session.retry' })
+    expect(inbound).toMatchObject({ id: 'req-retry-1', method: 'bot.retry' })
 
     hostClient.send({ type: 'route_ok', id: 'req-retry-1', result: { sessionId: 's-1', retried: true } })
     expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'req-retry-1' })
@@ -1042,7 +1067,7 @@ describe('realtime hub', () => {
     expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'rpc-state-after-lru' })
   })
 
-  it('streams worker.start, preserves worker.resume across settled and sweeper with separate LRU, and broadcasts rich BotInfo', async () => {
+  it('streams bot.dispatch events, routes super.bot.stop, and broadcasts rich BotInfo', async () => {
     let clock = 300_000
     const harness = await startRelay({
       now: () => clock,
@@ -1054,16 +1079,19 @@ describe('realtime hub', () => {
     const callerClient = await Client.open(harness.wsBase, caller.token)
     callerClient.send({
       ...hello(caller.deviceId),
-      capabilities: ['remote-bot', 'super-worker'],
+      capabilities: ['remote-bot', 'super-host'],
     })
     const helloOk = await nextOf(callerClient, 'hello_ok')
-    expect(helloOk.capabilities).toContain('super-worker')
+    expect(helloOk.capabilities).toContain('super-host')
+    expect(helloOk.capabilities).not.toContain('super-worker')
 
     const richBots: BotInfo[] = [
       {
         id: 'home',
         name: 'PI',
         intro: 'Phone assistant',
+        enabledInSuper: true,
+        busy: false,
         capabilities: {
           skills: ['screen-ops'],
           plugins: ['mail'],
@@ -1078,7 +1106,7 @@ describe('realtime hub', () => {
     const hostClient = await Client.open(harness.wsBase, host.token)
     hostClient.send({
       ...hello(host.deviceId, richBots),
-      capabilities: ['remote-bot', 'super-worker'],
+      capabilities: ['remote-bot', 'super-host'],
     })
     await nextOf(hostClient, 'hello_ok')
     const presence = await nextOf(callerClient, 'presence')
@@ -1086,22 +1114,38 @@ describe('realtime hub', () => {
 
     callerClient.send({
       type: 'route',
-      id: 'wrk-start-1',
+      id: 'dsp-route-1',
       to: host.deviceId,
-      method: 'worker.start',
-      params: { botId: 'home', task: 'Run diagnostics' },
+      method: 'bot.dispatch',
+      params: { botId: 'home', dispatchId: 'dsp-1', text: 'Run diagnostics' },
     })
-    expect(await nextOf(hostClient, 'route')).toMatchObject({ id: 'wrk-start-1', method: 'worker.start' })
-    hostClient.send({ type: 'route_ok', id: 'wrk-start-1', result: { workerId: 'w1', status: 'RUNNING' } })
-    expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'wrk-start-1' })
+    expect(await nextOf(hostClient, 'route')).toMatchObject({ id: 'dsp-route-1', method: 'bot.dispatch' })
+    hostClient.send({ type: 'route_ok', id: 'dsp-route-1', result: { dispatchId: 'dsp-1', queued: false } })
+    expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'dsp-route-1' })
 
-    hostClient.send({ type: 'route_event', id: 'wrk-start-1', seq: 0, event: { type: 'agent_start' } })
-    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'wrk-start-1', seq: 0 })
-    hostClient.send({ type: 'route_event', id: 'wrk-start-1', seq: 1, event: { type: 'agent_settled' } })
-    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'wrk-start-1', seq: 1 })
+    hostClient.send({
+      type: 'route_event',
+      id: 'dsp-route-1',
+      seq: 0,
+      event: { type: 'dispatch_event', dispatchId: 'dsp-1', kind: 'started', payload: { sessionId: 's-1' } },
+    })
+    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'dsp-route-1', seq: 0 })
+    hostClient.send({ type: 'route_event', id: 'dsp-route-1', seq: 1, event: { type: 'agent_settled' } })
+    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'dsp-route-1', seq: 1 })
 
-    hostClient.send({ type: 'route_event', id: 'wrk-start-1', seq: 2, event: { type: 'agent_start' } })
-    expect(await nextOf(hostClient, 'route_error')).toMatchObject({ id: 'wrk-start-1', code: 'internal' })
+    hostClient.send({ type: 'route_event', id: 'dsp-route-1', seq: 2, event: { type: 'agent_start' } })
+    expect(await nextOf(hostClient, 'route_error')).toMatchObject({ id: 'dsp-route-1', code: 'internal' })
+
+    callerClient.send({
+      type: 'route',
+      id: 'sb-stop-1',
+      to: host.deviceId,
+      method: 'super.bot.stop',
+      params: { botRef: `${host.deviceId}:home` },
+    })
+    expect(await nextOf(hostClient, 'route')).toMatchObject({ id: 'sb-stop-1', method: 'super.bot.stop' })
+    hostClient.send({ type: 'route_ok', id: 'sb-stop-1', result: { stopped: true } })
+    expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'sb-stop-1', result: { stopped: true } })
 
     callerClient.send({
       type: 'route',
@@ -1114,34 +1158,11 @@ describe('realtime hub', () => {
     hostClient.send({ type: 'route_ok', id: 'bot-resume-keep', result: { sessionId: 's-keep', busy: false } })
     await nextOf(callerClient, 'route_ok')
 
-    for (let i = 1; i <= 13; i += 1) {
-      clock += 10
-      const id = `wr-${i}`
-      callerClient.send({
-        type: 'route',
-        id,
-        to: host.deviceId,
-        method: 'worker.resume',
-        params: { botId: 'home', workerId: `w-${i}` },
-      })
-      await nextOf(hostClient, 'route')
-      hostClient.send({ type: 'route_ok', id, result: { workerId: `w-${i}`, busy: true } })
-      await nextOf(callerClient, 'route_ok')
-    }
-
-    hostClient.send({ type: 'route_event', id: 'wr-1', seq: 1, event: { type: 'agent_start' } })
-    expect(await nextOf(hostClient, 'route_error')).toMatchObject({ id: 'wr-1', code: 'internal' })
-
-    hostClient.send({ type: 'route_event', id: 'bot-resume-keep', seq: 1, event: { type: 'agent_start' } })
-    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'bot-resume-keep', seq: 1 })
-
-    hostClient.send({ type: 'route_event', id: 'wr-13', seq: 1, event: { type: 'agent_settled' } })
-    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'wr-13', seq: 1 })
     clock += 3 * 60 * 60 * 1000
     await new Promise((resolve) => setTimeout(resolve, 40))
 
-    hostClient.send({ type: 'route_event', id: 'wr-13', seq: 2, event: { type: 'agent_start' } })
-    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'wr-13', seq: 2 })
+    hostClient.send({ type: 'route_event', id: 'bot-resume-keep', seq: 1, event: { type: 'agent_start' } })
+    expect(await nextOf(callerClient, 'route_event')).toMatchObject({ id: 'bot-resume-keep', seq: 1 })
   })
 
   it('rejects oversized route_ok with payload_too_large without dropping sockets and normalizes unknown route_error codes', async () => {

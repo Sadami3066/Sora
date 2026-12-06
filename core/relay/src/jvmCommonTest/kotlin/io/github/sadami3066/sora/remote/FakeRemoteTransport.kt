@@ -67,7 +67,7 @@ internal class FakeRemoteTransport(
     var beforeCallReturn: (suspend (FakeCall) -> Unit)? = null
 
     var result: (FakeCall) -> JsonObject? = { call ->
-        if (call.method == "bot.prompt") {
+        if (call.method == "bot.prompt" || call.method == "group.prompt") {
             buildJsonObject { put("sessionId", PEER_SESSION_ID) }
         } else {
             buildJsonObject {}
@@ -127,12 +127,10 @@ internal class FakeRemoteTransport(
         const val PEER_SESSION_ID = "peer-1"
         val DEFAULT_CAPABILITIES = listOf(
             "remote-bot",
-            "bot-sessions",
             "bot-manage",
-            "session-manage",
             "workspace-files",
+            "device-fs",
             "bot-controls",
-            "session-controls",
             "sync-events",
             "bot-capabilities",
             "present-artifacts",

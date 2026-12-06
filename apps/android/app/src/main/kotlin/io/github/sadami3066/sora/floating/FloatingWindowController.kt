@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -42,13 +43,18 @@ import io.github.sadami3066.sora.data.LocalizedContext
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.runtime.ConversationQueries
 import io.github.sadami3066.sora.runtime.PendingQuestion
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionCenter
 import io.github.sadami3066.sora.runtime.QuestionOption
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.service.AppVisibility
 import io.github.sadami3066.sora.theme.HostTheme
 import io.github.sadami3066.sora.theme.ThemeController
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 import io.github.sadami3066.sora.service.NotificationCenter
 import io.github.sadami3066.sora.vscreen.VirtualScreenController
 import io.github.sadami3066.sora.vscreen.VirtualScreenRuntime
@@ -81,6 +87,10 @@ class FloatingWindowController(
     private val virtualScreenProvider: () -> VirtualScreenController?,
     private val onOpenApp: () -> Unit,
     private val processDetail: () -> ProcessDetail = { ProcessDetail.DETAILED },
+    private val captureGate: FloatingWindowCaptureGate? = null,
+    private val groups: StateFlow<List<ProjectGroup>> = MutableStateFlow(emptyList()),
+    private val selfDeviceId: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val soraAvatarPresetId: StateFlow<String> = MutableStateFlow(BotAvatarPresets.DEFAULT_SORA_PRESET_ID),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -103,6 +113,7 @@ class FloatingWindowController(
     private val now = MutableStateFlow(System.currentTimeMillis())
     private val bubbleState = MutableStateFlow(FloatingBubbleState())
     private val surfaceUi = MutableStateFlow<FloatingSurfaceUi?>(null)
+    private val cachedWorkspaces = MutableStateFlow<List<RuntimeWorkspace>>(emptyList())
     private val virtualScreenState = MutableStateFlow<VirtualScreenState?>(null)
     private val renderTrigger = MutableStateFlow(0L)
     private val contentFrame = MutableStateFlow(
@@ -169,18 +180,52 @@ class FloatingWindowController(
             }
         }
         scope.launch { feed.state.collect { requestRender() } }
-        scope.launch { panelOpen.collect { requestRender() } }
+        scope.launch {
+            activeRuns.collect { refreshWorkspaces() }
+        }
+        scope.launch {
+            groups.collect { requestRender() }
+        }
+        scope.launch {
+            panelOpen.collect { open ->
+                if (open) refreshWorkspaces()
+                requestRender()
+            }
+        }
         scope.launch { previewOpen.collect { requestRender() } }
         scope.launch { previewExpanded.collect { requestRender() } }
         scope.launch { now.collect { requestRender() } }
         scope.launch { virtualScreenState.collect { requestRender() } }
         scope.launch { VirtualScreenRuntime.toolStarted.collect { onScreenToolStarted() } }
         scope.launch { renderTrigger.collect { render() } }
+        captureGate?.let { gate ->
+            scope.launch {
+                gate.hiddenForCapture.collect { hidden ->
+                    applyCaptureVisibility(hidden)
+                }
+            }
+        }
+    }
+
+    private fun applyCaptureVisibility(hidden: Boolean) {
+        val visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        bubbleView?.visibility = visibility
+        surfaceView?.visibility = visibility
+        dismissScrimView?.visibility = visibility
+    }
+
+    private fun refreshWorkspaces() {
+        feedScope.launch {
+            val loaded = runCatching { runtime.workspaces() }.getOrNull() ?: return@launch
+            cachedWorkspaces.value = loaded
+        }
     }
 
     fun stop() {
         if (!started) return
         started = false
+        AppVisibility.setFloatingBubbleEnabled(false)
+        AppVisibility.setFloatingSurfaceVisible(false)
         showJob?.cancel()
         showJob = null
         hideWindows()
@@ -283,10 +328,12 @@ class FloatingWindowController(
             else -> null
         }
         if (body == null && !preview) {
+            AppVisibility.setFloatingSurfaceVisible(false)
             removeDismissScrimWindow()
             removeSurfaceWindow()
             return
         }
+        AppVisibility.setFloatingSurfaceVisible(body != null)
         ensureDismissScrim(panel)
         showSurfaceWindow(
             body = body,
@@ -402,30 +449,33 @@ class FloatingWindowController(
         host.start()
         val compose = host.composeView(windowContext)
         compose.setContent {
+            val avatarPresetId by soraAvatarPresetId.collectAsState()
             HostTheme(controller = themeController) {
-                val surface by surfaceUi.collectAsState()
-                val content = surface
-                if (content != null) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(FloatingSurfaceWindowPadding),
-                        horizontalAlignment = if (content.alignEnd) Alignment.End else Alignment.Start,
-                    ) {
-                        val body = content.body
-                        val preview = content.preview
-                        if (content.anchoredBottom) {
-                            if (preview != null) {
-                                SurfacePreview(preview)
-                                if (body != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                CompositionLocalProvider(LocalSoraAvatarPresetId provides avatarPresetId) {
+                    val surface by surfaceUi.collectAsState()
+                    val content = surface
+                    if (content != null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(FloatingSurfaceWindowPadding),
+                            horizontalAlignment = if (content.alignEnd) Alignment.End else Alignment.Start,
+                        ) {
+                            val body = content.body
+                            val preview = content.preview
+                            if (content.anchoredBottom) {
+                                if (preview != null) {
+                                    SurfacePreview(preview)
+                                    if (body != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                                }
+                                if (body != null) FloatingScaledSurface { SurfaceBody(body) }
+                            } else {
+                                if (body != null) {
+                                    FloatingScaledSurface { SurfaceBody(body) }
+                                    if (preview != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                                }
+                                if (preview != null) SurfacePreview(preview)
                             }
-                            if (body != null) FloatingScaledSurface { SurfaceBody(body) }
-                        } else {
-                            if (body != null) {
-                                FloatingScaledSurface { SurfaceBody(body) }
-                                if (preview != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
-                            }
-                            if (preview != null) SurfacePreview(preview)
                         }
                     }
                 }
@@ -456,6 +506,9 @@ class FloatingWindowController(
         surfaceHost = host
         surfaceView = view
         surfaceParams = params
+        if (captureGate?.hiddenForCapture?.value == true) {
+            view.visibility = View.INVISIBLE
+        }
         host.resume()
     }
 
@@ -478,27 +531,34 @@ class FloatingWindowController(
                 onDismiss = { feed.dismissCard(body.card.key) },
             )
 
-            is FloatingSurfaceBody.Panel -> FloatingPanel(
-                runs = body.runs,
-                questions = body.questions,
-                completed = body.completed,
-                now = body.now,
-                maxHeight = with(density) { body.maxHeightPx.toDp() },
-                subscribedSessionId = body.subscribedSessionId,
-                onOpenRun = { run -> openSessionInApp(run.sessionId) },
-                onOpenQuestion = { pending -> openSession(pending.sessionId) },
-                onOpenCompleted = { completion ->
-                    feed.removeCompleted(completion.key)
-                    openSessionInApp(completion.sessionId)
-                },
-                onRemoveCompleted = { completion -> feed.removeCompleted(completion.key) },
-                onSubscribe = { sessionId -> feed.subscribe(sessionId) },
-                onOpenApp = {
-                    panelOpen.value = false
-                    onOpenApp()
-                },
-                onCollapse = { panelOpen.value = false },
-            )
+            is FloatingSurfaceBody.Panel -> {
+                val panelWorkspaces by cachedWorkspaces.collectAsState()
+                val panelGroups by groups.collectAsState()
+                FloatingPanel(
+                    runs = body.runs,
+                    questions = body.questions,
+                    completed = body.completed,
+                    now = body.now,
+                    maxHeight = with(density) { body.maxHeightPx.toDp() },
+                    subscribedSessionId = body.subscribedSessionId,
+                    workspaces = panelWorkspaces,
+                    groups = panelGroups,
+                    selfDeviceId = selfDeviceId(),
+                    onOpenRun = { run -> openSession(run.sessionId) },
+                    onOpenQuestion = { pending -> openSession(pending.sessionId) },
+                    onOpenCompleted = { completion ->
+                        feed.removeCompleted(completion.key)
+                        openSession(completion.sessionId)
+                    },
+                    onRemoveCompleted = { completion -> feed.removeCompleted(completion.key) },
+                    onSubscribe = { sessionId -> feed.subscribe(sessionId) },
+                    onOpenApp = {
+                        panelOpen.value = false
+                        onOpenApp()
+                    },
+                    onCollapse = { panelOpen.value = false },
+                )
+            }
         }
     }
 
@@ -529,6 +589,7 @@ class FloatingWindowController(
     }
 
     private fun removeSurfaceWindow() {
+        AppVisibility.setFloatingSurfaceVisible(false)
         surfaceUi.value = null
         val view = surfaceView ?: return
         runCatching { windowManager.removeView(view) }
@@ -567,6 +628,9 @@ class FloatingWindowController(
             gravity = Gravity.TOP or Gravity.LEFT
         }
         if (runCatching { windowManager.addView(scrim, params) }.isSuccess) {
+            if (captureGate?.hiddenForCapture?.value == true) {
+                scrim.visibility = View.INVISIBLE
+            }
             dismissScrimView = scrim
         }
     }
@@ -583,10 +647,13 @@ class FloatingWindowController(
         host.start()
         val compose = host.composeView(windowContext)
         compose.setContent {
+            val avatarPresetId by soraAvatarPresetId.collectAsState()
             HostTheme(controller = themeController) {
-                val state by bubbleState.collectAsState()
-                val bubbleRing by ring.collectAsState()
-                FloatingBubble(mood = state.mood, pending = state.pending, ring = bubbleRing)
+                CompositionLocalProvider(LocalSoraAvatarPresetId provides avatarPresetId) {
+                    val state by bubbleState.collectAsState()
+                    val bubbleRing by ring.collectAsState()
+                    FloatingBubble(mood = state.mood, pending = state.pending, ring = bubbleRing)
+                }
             }
         }
         val view = FloatingTouchInterceptor(windowContext).apply {
@@ -625,12 +692,17 @@ class FloatingWindowController(
         bubbleHost = host
         bubbleView = view
         bubbleParams = params
+        AppVisibility.setFloatingBubbleEnabled(true)
+        if (captureGate?.hiddenForCapture?.value == true) {
+            view.visibility = View.INVISIBLE
+        }
         host.resume()
         refreshContentFrame()
         return true
     }
 
     private fun removeBubbleWindow() {
+        AppVisibility.setFloatingBubbleEnabled(false)
         val view = bubbleView
         if (view != null) {
             cancelLongPress()
@@ -815,19 +887,7 @@ class FloatingWindowController(
 
     private fun openSession(sessionId: String) {
         panelOpen.value = false
-        if (sessionId.startsWith(NotificationCenter.WORKER_TARGET_PREFIX)) {
-            openSessionInApp(sessionId)
-            return
-        }
         if (!AssistantEntry.openOverlay(context, sessionId)) onOpenApp()
-    }
-
-    private fun openSessionInApp(sessionId: String) {
-        panelOpen.value = false
-        val intent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(NotificationCenter.EXTRA_SESSION_ID, sessionId)
-        if (runCatching { context.startActivity(intent) }.isFailure) onOpenApp()
     }
 
     private fun cardTitle(card: FloatingEventCard): String = when (card) {

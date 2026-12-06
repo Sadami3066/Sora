@@ -19,7 +19,7 @@ import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.AssistantStep
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.InputQueueKind
 import io.github.sadami3066.sora.runtime.InterruptedQuestion
 import io.github.sadami3066.sora.runtime.InterruptedRun
@@ -165,6 +165,12 @@ class ChatViewModelTest {
         source = TurnSource.USER,
     )
 
+    private fun bot(id: String, name: String = "Bot $id") = RuntimeWorkspace(
+        id = id,
+        name = name,
+        cwd = HOME_CWD,
+    )
+
     private fun interruptedQuestion(sessionId: String) = InterruptedQuestion(
         requestId = "req-$sessionId",
         sessionId = sessionId,
@@ -174,7 +180,7 @@ class ChatViewModelTest {
     )
 
     @Test
-    fun defaultTitleIsReplacedAfterLanguageSwitch() = runTest(dispatcher) {
+    fun botTitleRemainsWorkspaceNameAcrossLanguageSwitchAndSend() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
         val viewModel = viewModel(runtime)
         settle()
@@ -183,7 +189,8 @@ class ChatViewModelTest {
         viewModel.onInputChange("hello")
         viewModel.send()
 
-        assertEquals("hello", viewModel.state.value.conversationTitle)
+        assertEquals("Home", viewModel.state.value.conversationTitle)
+        assertEquals("hello", viewModel.state.value.messages.first().text)
     }
 
     @Test
@@ -314,66 +321,60 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun switchingBackShowsCachedMessagesBeforeSessionOpens() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
+    fun switchingBackShowsCachedMessagesBeforeBotOpens() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
-                "session-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
+                "bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
+                "bot:bot-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
             )
         }
         val viewModel = viewModel(runtime)
         settle()
         assertEquals("from a", viewModel.state.value.messages.single().text)
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         assertTrue(viewModel.state.value.switchingConversation)
         settle()
         assertEquals("from b", viewModel.state.value.messages.single().text)
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         assertFalse(viewModel.state.value.switchingConversation)
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
         assertEquals("from a", viewModel.state.value.messages.single().text)
         settle()
-        assertEquals("session-a", viewModel.state.value.conversationId)
-        assertEquals("a.jsonl", runtime.openCalls.last())
+        assertEquals("bot:home", viewModel.state.value.conversationId)
+        assertEquals(HOME_ID, runtime.openCalls.last())
     }
 
     @Test
     fun insertsInterruptedQuestionNoticeAfterOpeningSession() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val queries = mutableListOf<String>()
         val viewModel = viewModel(
             runtime,
             interruptedQuestions = { sessionId ->
                 queries += sessionId
-                if (sessionId == "session-a") listOf(interruptedQuestion(sessionId)) else emptyList()
+                if (sessionId == "bot:home") listOf(interruptedQuestion(sessionId)) else emptyList()
             },
         )
         settle()
 
-        assertEquals(listOf("session-a"), queries)
+        assertEquals(listOf("bot:home"), queries)
         val message = viewModel.state.value.messages.last()
         assertEquals(TurnNotice.InterruptedQuestions(1), message.notice)
         assertEquals(2, viewModel.state.value.messages.size)
     }
 
     @Test
-    fun keepsInterruptedQuestionNoticeAcrossConversationSwitches() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
+    fun keepsInterruptedQuestionNoticeAcrossBotSwitches() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
-                "session-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
+                "bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
+                "bot:bot-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
             )
         }
         val queries = mutableListOf<String>()
@@ -381,17 +382,17 @@ class ChatViewModelTest {
             runtime,
             interruptedQuestions = { sessionId ->
                 queries += sessionId
-                if (sessionId == "session-a") listOf(interruptedQuestion(sessionId)) else emptyList()
+                if (sessionId == "bot:home") listOf(interruptedQuestion(sessionId)) else emptyList()
             },
         )
         settle()
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
 
-        assertEquals(1, queries.count { it == "session-a" })
+        assertEquals(1, queries.count { it == "bot:home" })
         assertEquals(1, viewModel.state.value.messages.count { message ->
             message.notice is TurnNotice.InterruptedQuestions
         })
@@ -399,10 +400,8 @@ class ChatViewModelTest {
 
     @Test
     fun dismissesInterruptedQuestionsOnNextMessage() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val dismissed = mutableListOf<String>()
         val viewModel = viewModel(
@@ -416,7 +415,7 @@ class ChatViewModelTest {
         viewModel.send()
         settle()
 
-        assertEquals(listOf("session-a"), dismissed)
+        assertEquals(listOf("bot:home"), dismissed)
         assertEquals("continue please", runtime.sent.single())
         assertTrue(viewModel.state.value.messages.none { message ->
             message.notice is TurnNotice.InterruptedQuestions
@@ -425,36 +424,32 @@ class ChatViewModelTest {
 
     @Test
     fun insertsInterruptedRunNoticeAfterOpeningSession() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val queries = mutableListOf<String>()
         val viewModel = viewModel(
             runtime,
             interruptedRuns = { sessionId ->
                 queries += sessionId
-                if (sessionId == "session-a") listOf(interruptedRun(sessionId)) else emptyList()
+                if (sessionId == "bot:home") listOf(interruptedRun(sessionId)) else emptyList()
             },
         )
         settle()
 
-        assertEquals(listOf("session-a"), queries)
+        assertEquals(listOf("bot:home"), queries)
         val message = viewModel.state.value.messages.last()
         assertEquals(TurnNotice.InterruptedRun(1), message.notice)
         assertEquals(2, viewModel.state.value.messages.size)
     }
 
     @Test
-    fun keepsInterruptedRunNoticeAcrossConversationSwitches() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
+    fun keepsInterruptedRunNoticeAcrossBotSwitches() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
-                "session-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
+                "bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
+                "bot:bot-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
             )
         }
         val queries = mutableListOf<String>()
@@ -462,17 +457,17 @@ class ChatViewModelTest {
             runtime,
             interruptedRuns = { sessionId ->
                 queries += sessionId
-                if (sessionId == "session-a") listOf(interruptedRun(sessionId)) else emptyList()
+                if (sessionId == "bot:home") listOf(interruptedRun(sessionId)) else emptyList()
             },
         )
         settle()
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
 
-        assertEquals(1, queries.count { it == "session-a" })
+        assertEquals(1, queries.count { it == "bot:home" })
         assertEquals(1, viewModel.state.value.messages.count { message ->
             message.notice is TurnNotice.InterruptedRun
         })
@@ -480,10 +475,8 @@ class ChatViewModelTest {
 
     @Test
     fun dismissesInterruptedRunOnNextMessage() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val dismissed = mutableListOf<String>()
         val viewModel = viewModel(
@@ -497,7 +490,7 @@ class ChatViewModelTest {
         viewModel.send()
         settle()
 
-        assertEquals(listOf("session-a"), dismissed)
+        assertEquals(listOf("bot:home"), dismissed)
         assertEquals("continue please", runtime.sent.single())
         assertTrue(viewModel.state.value.messages.none { message ->
             message.notice is TurnNotice.InterruptedRun
@@ -506,10 +499,8 @@ class ChatViewModelTest {
 
     @Test
     fun removesBothInterruptedNoticesAfterSendingMessage() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val dismissedQuestions = mutableListOf<String>()
         val dismissedRuns = mutableListOf<String>()
@@ -528,22 +519,20 @@ class ChatViewModelTest {
         settle()
 
         assertTrue(viewModel.state.value.messages.none { message -> message.notice.isInterruptedNoticeForTest() })
-        assertEquals(listOf("session-a"), dismissedQuestions)
-        assertEquals(listOf("session-a"), dismissedRuns)
+        assertEquals(listOf("bot:home"), dismissedQuestions)
+        assertEquals(listOf("bot:home"), dismissedRuns)
     }
 
     @Test
     fun doesNotRestoreInterruptedRunNoticeAfterSwitchingBack() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
-                "session-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
+                "bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
+                "bot:bot-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
             )
         }
-        val interrupted = mutableListOf(interruptedRun("session-a"))
+        val interrupted = mutableListOf(interruptedRun("bot:home"))
         val viewModel = viewModel(
             runtime,
             interruptedRuns = { sessionId -> interrupted.filter { run -> run.sessionId == sessionId } },
@@ -559,9 +548,9 @@ class ChatViewModelTest {
             message.notice is TurnNotice.InterruptedRun
         })
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
 
         assertTrue(viewModel.state.value.messages.none { message ->
@@ -571,10 +560,8 @@ class ChatViewModelTest {
 
     @Test
     fun insertsInterruptedQuestionAndRunNoticesTogether() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session)
-            histories = mapOf("session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
+            histories = mapOf("bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "hello")))
         }
         val viewModel = viewModel(
             runtime,
@@ -591,13 +578,11 @@ class ChatViewModelTest {
 
     @Test
     fun backgroundRunKeepsStreamingAfterSwitchingAway() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to emptyList(),
-                "session-b" to listOf(AssistantMessage(1, AssistantRole.USER, "from b")),
+                "bot:home" to emptyList(),
+                "bot:bot-b" to listOf(AssistantMessage(1, AssistantRole.USER, "from b")),
             )
         }
         val viewModel = viewModel(runtime)
@@ -608,7 +593,7 @@ class ChatViewModelTest {
         runtime.emitFor(sessionId, RuntimeEvent.RunStarted(runtime.runId, 1000L))
         runtime.emitFor(sessionId, RuntimeEvent.TextDelta(runtime.runId, "partial"))
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
         assertEquals("from b", viewModel.state.value.messages.single().text)
 
@@ -620,7 +605,7 @@ class ChatViewModelTest {
             AssistantMessage(2, AssistantRole.ASSISTANT, "partial more"),
         ))
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
         val finished = viewModel.state.value
         assertEquals("partial more", finished.messages.last().text)
@@ -630,11 +615,9 @@ class ChatViewModelTest {
 
     @Test
     fun attachmentImportedAfterSwitchingSessionIsDiscarded() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
-            histories = mapOf("session-a" to emptyList(), "session-b" to emptyList())
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:home" to emptyList(), "bot:bot-b" to emptyList())
         }
         val store = FakeAttachmentStore()
         val viewModel = viewModel(runtime, attachmentStore = store)
@@ -657,20 +640,22 @@ class ChatViewModelTest {
 
         viewModel.launchAttachmentImport(sessionA, root) { ready.await() }
         advanceTimeBy(1L)
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
         ready.complete(AttachmentImport.Imported(ref))
         settle()
 
-        assertEquals("session-b", viewModel.state.value.conversationId)
+        assertEquals("bot:bot-b", viewModel.state.value.conversationId)
         assertTrue(viewModel.state.value.attachments.isEmpty())
         assertFalse(file.exists())
         root.deleteRecursively()
     }
 
     @Test
-    fun newSessionCanStartWhilePreviousSessionIsRunning() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
+    fun anotherBotCanStartWhileFirstBotIsRunning() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("bot-b", "B")
+        }
         val viewModel = viewModel(runtime)
         settle()
         viewModel.onInputChange("first")
@@ -679,9 +664,10 @@ class ChatViewModelTest {
         runtime.emitFor(firstSession, RuntimeEvent.RunStarted(runtime.runId, 1000L))
         assertTrue(viewModel.state.value.sending)
 
-        viewModel.newSession(HOME_ID)
+        viewModel.selectBot("bot-b")
         settle()
         val secondSession = viewModel.state.value.conversationId!!
+        assertEquals("bot:bot-b", secondSession)
         assertTrue(secondSession != firstSession)
         assertFalse(viewModel.state.value.sending)
 
@@ -692,7 +678,7 @@ class ChatViewModelTest {
             AssistantMessage(2, AssistantRole.ASSISTANT, "background"),
         ))
 
-        viewModel.openConversation(firstSession)
+        viewModel.openConversationById(firstSession)
         settle()
         assertEquals("background", viewModel.state.value.messages.last().text)
         assertEquals(MessageStatus.DONE, viewModel.state.value.messages.last().status)
@@ -741,36 +727,35 @@ class ChatViewModelTest {
 
     @Test
     fun blankCachedConversationAlwaysReloadsHistory() = runTest(dispatcher) {
-        val existing = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(existing)
-            histories = mapOf("session-a" to emptyList())
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:bot-b" to emptyList())
         }
         val viewModel = viewModel(runtime)
         settle()
-        viewModel.newSession(HOME_ID)
+        viewModel.selectBot("bot-b")
         settle()
-        val newSessionId = viewModel.state.value.conversationId!!
+        val botBSessionId = viewModel.state.value.conversationId!!
+        assertEquals("bot:bot-b", botBSessionId)
         assertTrue(viewModel.state.value.messages.isEmpty())
 
-        runtime.histories = runtime.histories + (newSessionId to listOf(
+        runtime.histories = runtime.histories + (botBSessionId to listOf(
             AssistantMessage(1, AssistantRole.USER, "reminder body"),
         ))
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
-        viewModel.openConversation(newSessionId)
+        viewModel.selectBot("bot-b")
         settle()
 
         assertEquals(1, viewModel.state.value.messages.size)
         assertEquals("reminder body", viewModel.state.value.messages.single().text)
-        assertTrue((runtime.historyCalls[newSessionId] ?: 0) >= 1)
+        assertTrue((runtime.historyCalls[botBSessionId] ?: 0) >= 1)
         assertTrue(viewModel.state.value.historyLoaded)
     }
 
     @Test
     fun turnInjectedCreatesPlaceholderAndStreams() = runTest(dispatcher) {
-        val session = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val runtime = FakeAgentRuntime().apply { sessions = listOf(session) }
+        val runtime = FakeAgentRuntime()
         val viewModel = viewModel(runtime)
         settle()
         val sessionId = viewModel.state.value.conversationId!!
@@ -927,37 +912,35 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun eachConversationKeepsItsOwnModel() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
+    fun eachBotKeepsItsOwnModel() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
-            histories = mapOf("session-a" to emptyList(), "session-b" to emptyList())
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:home" to emptyList(), "bot:bot-b" to emptyList())
             sessionModels = mutableMapOf(
-                "session-a" to SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF),
-                "session-b" to SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF),
+                "bot:home" to SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF),
+                "bot:bot-b" to SessionModelSnapshot("deepseek", "model", ThinkingLevel.OFF),
             )
         }
         val settings = FakeSettings()
         val viewModel = viewModel(runtime, settings = settings)
         settle()
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
         assertEquals("model", viewModel.state.value.modelId)
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
         assertEquals("model", viewModel.state.value.modelId)
 
         viewModel.setModel("model-2")
         settle()
         assertEquals("model-2", viewModel.state.value.modelId)
-        assertEquals("model-2", runtime.sessionModels["session-b"]?.modelId)
-        assertEquals("model", runtime.sessionModels["session-a"]?.modelId)
+        assertEquals("model-2", runtime.sessionModels["bot:bot-b"]?.modelId)
+        assertEquals("model", runtime.sessionModels["bot:home"]?.modelId)
         assertTrue(settings.saved.isEmpty())
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
         assertEquals("model", viewModel.state.value.modelId)
     }
 
@@ -1068,12 +1051,12 @@ class ChatViewModelTest {
         assertEquals(listOf(Triple(HOME_CWD, "miniapp", "build a todo app")), expander.calls)
         assertEquals(SKILL_PROMPT, runtime.sent.single())
         assertEquals(SKILL_PROMPT, viewModel.state.value.messages.first().text)
-        assertEquals("build a todo app", viewModel.state.value.conversationTitle)
+        assertEquals("Home", viewModel.state.value.conversationTitle)
         assertEquals("", viewModel.state.value.input)
     }
 
     @Test
-    fun miniappSkillWithoutArgsUsesSkillNameAsTitle() = runTest(dispatcher) {
+    fun miniappSkillWithoutArgsKeepsBotTitle() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime()
         val expander = FakeSkillExpander(SkillExpansion("miniapp", SKILL_PROMPT))
         val viewModel = viewModel(runtime, skillExpander = expander)
@@ -1085,7 +1068,7 @@ class ChatViewModelTest {
 
         assertEquals(Triple(HOME_CWD, "miniapp", ""), expander.calls.single())
         assertEquals(SKILL_PROMPT, runtime.sent.single())
-        assertEquals("miniapp", viewModel.state.value.conversationTitle)
+        assertEquals("Home", viewModel.state.value.conversationTitle)
     }
 
     @Test
@@ -1117,7 +1100,7 @@ class ChatViewModelTest {
 
         assertEquals(listOf(Triple(HOME_CWD, "miniapp", "")), expander.calls)
         assertEquals("$SKILL_PROMPT\n\n使用一下这个skill", runtime.sent.single())
-        assertEquals("使用一下这个skill", viewModel.state.value.conversationTitle)
+        assertEquals("Home", viewModel.state.value.conversationTitle)
     }
 
     @Test
@@ -1188,12 +1171,14 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun newSessionPrefillsInput() = runTest(dispatcher) {
-        val runtime = FakeAgentRuntime()
+    fun selectBotPrefillsInput() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("bot-b", "B")
+        }
         val viewModel = viewModel(runtime)
         settle()
 
-        viewModel.newSession(HOME_ID, initialInput = "/skill:miniapp build a todo app")
+        viewModel.selectBot("bot-b", initialInput = "/skill:miniapp build a todo app")
         settle()
 
         assertEquals("/skill:miniapp build a todo app", viewModel.state.value.input)
@@ -1332,33 +1317,23 @@ class ChatViewModelTest {
         assertEquals(MessageStatus.DONE, viewModel.state.value.messages.last().status)
     }
 
-    private fun multiSessionRuntime(count: Int): FakeAgentRuntime {
-        val summaries = (1..count).map { index ->
-            ConversationSummary(
-                id = "session-$index",
-                title = "S$index",
-                updatedAt = (count + 1 - index).toLong(),
-                filePath = "s$index.jsonl",
-                cwd = HOME_CWD,
-            )
-        }
+    private fun multiBotRuntime(count: Int): FakeAgentRuntime {
+        val extras = (2..count).map { index -> bot("bot-$index", "Bot $index") }
         return FakeAgentRuntime().apply {
-            sessions = summaries
-            histories = summaries.associate { summary ->
-                summary.id to listOf(AssistantMessage(1, AssistantRole.USER, summary.id))
+            extraProjects += extras
+            histories = (listOf(home) + extras).associate { ws ->
+                AgentRuntime.botSessionId(ws.id) to listOf(AssistantMessage(1, AssistantRole.USER, ws.id))
             }
         }
     }
 
     @Test
     fun restoresDraftQuoteAndAttachmentsWhenSwitchingBack() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
+            extraProjects += bot("bot-b", "B")
             histories = mapOf(
-                "session-a" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
-                "session-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
+                "bot:home" to listOf(AssistantMessage(1, AssistantRole.USER, "from a")),
+                "bot:bot-b" to listOf(AssistantMessage(2, AssistantRole.USER, "from b")),
             )
         }
         val attachment = AttachmentRef(
@@ -1372,11 +1347,11 @@ class ChatViewModelTest {
         val viewModel = viewModel(runtime)
         settle()
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
         viewModel.onInputChange("draft b")
         viewModel.quote(2L, "from b")
-        viewModel.launchAttachmentImport("session-b", java.io.File(HOME_CWD)) {
+        viewModel.launchAttachmentImport("bot:bot-b", java.io.File(HOME_CWD)) {
             AttachmentImport.Imported(attachment)
         }
         settle()
@@ -1384,13 +1359,13 @@ class ChatViewModelTest {
         assertEquals(quote, viewModel.state.value.quote)
         assertEquals(listOf(attachment), viewModel.state.value.attachments)
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         assertEquals("", viewModel.state.value.input)
         assertNull(viewModel.state.value.quote)
         assertTrue(viewModel.state.value.attachments.isEmpty())
         settle()
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         assertEquals("draft b", viewModel.state.value.input)
         assertEquals(quote, viewModel.state.value.quote)
         assertEquals(listOf(attachment), viewModel.state.value.attachments)
@@ -1399,15 +1374,13 @@ class ChatViewModelTest {
 
     @Test
     fun doesNotRestoreStaleQueuedInputsFromCachedSession() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
-            histories = mapOf("session-a" to emptyList(), "session-b" to emptyList())
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:home" to emptyList(), "bot:bot-b" to emptyList())
         }
         val viewModel = viewModel(runtime)
         settle()
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
         val sessionB = viewModel.state.value.conversationId!!
         runtime.emitFor(
@@ -1421,121 +1394,119 @@ class ChatViewModelTest {
         )
         assertEquals(queued, viewModel.state.value.queuedInputs)
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         assertEquals(emptyList<QueuedInput>(), viewModel.state.value.queuedInputs)
         settle()
     }
 
     @Test
-    fun keepsScrollAnchorPerSession() = runTest(dispatcher) {
-        val first = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val second = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
+    fun keepsScrollAnchorPerBotSession() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(first, second)
-            histories = mapOf("session-a" to emptyList(), "session-b" to emptyList())
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:home" to emptyList(), "bot:bot-b" to emptyList())
         }
         val viewModel = viewModel(runtime)
         settle()
 
-        viewModel.updateScrollAnchor("session-a", 6, 24)
-        viewModel.updateScrollAnchor("session-a", 7, 8, atBottom = true)
-        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("session-a"))
-        assertNull(viewModel.scrollAnchorFor("session-b"))
+        viewModel.updateScrollAnchor("bot:home", 6, 24)
+        viewModel.updateScrollAnchor("bot:home", 7, 8, atBottom = true)
+        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("bot:home"))
+        assertNull(viewModel.scrollAnchorFor("bot:bot-b"))
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         settle()
-        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("session-a"))
-        viewModel.updateScrollAnchor("session-b", 1, 0)
+        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("bot:home"))
+        viewModel.updateScrollAnchor("bot:bot-b", 1, 0)
 
-        viewModel.openConversation("session-a")
+        viewModel.selectBot(HOME_ID)
         settle()
-        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("session-a"))
-        assertEquals(ScrollAnchor(1, 0), viewModel.scrollAnchorFor("session-b"))
+        assertEquals(ScrollAnchor(7, 8, atBottom = true), viewModel.scrollAnchorFor("bot:home"))
+        assertEquals(ScrollAnchor(1, 0), viewModel.scrollAnchorFor("bot:bot-b"))
     }
 
     @Test
     fun evictsLeastRecentlyUsedSessionBeyondLimit() = runTest(dispatcher) {
-        val runtime = multiSessionRuntime(9)
+        val runtime = multiBotRuntime(9)
         val viewModel = viewModel(runtime)
         settle()
-        assertEquals("session-1", viewModel.state.value.conversationId)
-        viewModel.updateScrollAnchor("session-1", 4, 12)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
+        viewModel.updateScrollAnchor("bot:home", 4, 12)
 
         for (index in 2..8) {
-            viewModel.openConversation("session-$index")
+            viewModel.selectBot("bot-$index")
             settle()
         }
 
-        viewModel.openConversation("session-9")
+        viewModel.selectBot("bot-9")
         assertTrue(viewModel.state.value.switchingConversation)
         settle()
-        assertNull(viewModel.scrollAnchorFor("session-1"))
+        assertNull(viewModel.scrollAnchorFor("bot:home"))
 
-        viewModel.openConversation("session-8")
+        viewModel.selectBot("bot-8")
         assertFalse(viewModel.state.value.switchingConversation)
         settle()
 
-        viewModel.openConversation("session-1")
+        viewModel.selectBot(HOME_ID)
         assertTrue(viewModel.state.value.switchingConversation)
         settle()
     }
 
     @Test
     fun keepsBusySessionWhenEvicting() = runTest(dispatcher) {
-        val runtime = multiSessionRuntime(9)
+        val runtime = multiBotRuntime(9)
         val viewModel = viewModel(runtime)
         settle()
-        runtime.setBusy(setOf("session-1"))
+        runtime.setBusy(setOf("bot:home"))
         settle()
 
         for (index in 2..9) {
-            viewModel.openConversation("session-$index")
+            viewModel.selectBot("bot-$index")
             settle()
         }
 
-        viewModel.openConversation("session-1")
+        viewModel.selectBot(HOME_ID)
         assertFalse(viewModel.state.value.switchingConversation)
         settle()
 
-        viewModel.openConversation("session-2")
+        viewModel.selectBot("bot-2")
         assertTrue(viewModel.state.value.switchingConversation)
         settle()
     }
 
     @Test
     fun onTrimMemoryClearsIdleSessionsAndKeepsCurrentAndBusy() = runTest(dispatcher) {
-        val runtime = multiSessionRuntime(9)
+        val runtime = multiBotRuntime(9)
         val viewModel = viewModel(runtime)
         settle()
-        runtime.setBusy(setOf("session-1"))
+        runtime.setBusy(setOf("bot:home"))
         settle()
         for (index in 2..8) {
-            viewModel.openConversation("session-$index")
+            viewModel.selectBot("bot-$index")
             settle()
         }
-        viewModel.updateScrollAnchor("session-2", 3, 5)
-        viewModel.updateScrollAnchor("session-3", 4, 6)
+        viewModel.updateScrollAnchor("bot:bot-2", 3, 5)
+        viewModel.updateScrollAnchor("bot:bot-3", 4, 6)
 
         viewModel.onTrimMemory(5)
-        viewModel.openConversation("session-2")
+        viewModel.selectBot("bot-2")
         assertFalse(viewModel.state.value.switchingConversation)
         settle()
 
         viewModel.onTrimMemory(10)
-        assertEquals(ScrollAnchor(3, 5), viewModel.scrollAnchorFor("session-2"))
-        assertNull(viewModel.scrollAnchorFor("session-3"))
+        assertEquals(ScrollAnchor(3, 5), viewModel.scrollAnchorFor("bot:bot-2"))
+        assertNull(viewModel.scrollAnchorFor("bot:bot-3"))
 
-        viewModel.updateScrollAnchor("session-4", 8, 1)
+        viewModel.updateScrollAnchor("bot:bot-4", 8, 1)
         viewModel.onTrimMemory(20)
-        assertEquals(ScrollAnchor(8, 1), viewModel.scrollAnchorFor("session-4"))
+        assertEquals(ScrollAnchor(8, 1), viewModel.scrollAnchorFor("bot:bot-4"))
 
-        viewModel.openConversation("session-3")
+        viewModel.selectBot("bot-3")
         assertTrue(viewModel.state.value.switchingConversation)
         settle()
 
-        viewModel.openConversation("session-1")
+        viewModel.selectBot(HOME_ID)
         assertFalse(viewModel.state.value.switchingConversation)
         settle()
     }
@@ -1560,8 +1531,6 @@ class ChatViewModelTest {
 
     @Test
     fun openSessionKeepsDeltasArrivingBeforeHistoryLands() = runTest(dispatcher) {
-        val sessionA = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val sessionB = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val streaming = AssistantMessage(
             id = 0,
             role = AssistantRole.ASSISTANT,
@@ -1572,21 +1541,21 @@ class ChatViewModelTest {
             runId = "run-live",
         )
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(sessionA, sessionB)
-            histories = mapOf("session-b" to listOf(streaming))
+            extraProjects += bot("bot-b", "B")
+            histories = mapOf("bot:bot-b" to listOf(streaming))
         }
         val delayed = DelayedOpenRuntime(runtime)
         val viewModel = viewModel(delayed)
         settle()
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
 
         delayed.gate = CompletableDeferred()
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         runCurrent()
-        assertEquals("session-b", viewModel.state.value.conversationId)
+        assertEquals("bot:bot-b", viewModel.state.value.conversationId)
         assertTrue(viewModel.state.value.switchingConversation)
 
-        runtime.emitFor("session-b", RuntimeEvent.TextDelta("run-live", "late delta"))
+        runtime.emitFor("bot:bot-b", RuntimeEvent.TextDelta("run-live", "late delta"))
         runCurrent()
         assertTrue(viewModel.state.value.messages.isEmpty())
 
@@ -1604,29 +1573,27 @@ class ChatViewModelTest {
 
     @Test
     fun autoRetryCountdownSurvivesSwitchingAwayAndBack() = runTest(dispatcher) {
-        val sessionA = ConversationSummary("session-a", "A", 2L, "a.jsonl", HOME_CWD)
-        val sessionB = ConversationSummary("session-b", "B", 1L, "b.jsonl", HOME_CWD)
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(sessionA, sessionB)
+            extraProjects += bot("bot-b", "B")
         }
         val viewModel = viewModel(runtime, autoRetry = true)
         settle()
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
 
         viewModel.onInputChange("hello")
         viewModel.send()
-        runtime.emitFor("session-a", RuntimeEvent.RunStarted(runtime.runId, 1_000L))
-        runtime.emitFor("session-a", RuntimeEvent.RunFailed(runtime.runId, "Network unreachable"))
+        runtime.emitFor("bot:home", RuntimeEvent.RunStarted(runtime.runId, 1_000L))
+        runtime.emitFor("bot:home", RuntimeEvent.RunFailed(runtime.runId, "Network unreachable"))
         advanceTimeBy(1L)
         assertTrue(viewModel.state.value.sending)
         assertEquals(0, runtime.retried)
 
-        viewModel.openConversation("session-b")
+        viewModel.selectBot("bot-b")
         runCurrent()
-        assertEquals("session-b", viewModel.state.value.conversationId)
-        viewModel.openConversation("session-a")
+        assertEquals("bot:bot-b", viewModel.state.value.conversationId)
+        viewModel.selectBot(HOME_ID)
         runCurrent()
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
         assertEquals(0, runtime.retried)
 
         advanceTimeBy(2_500L)
@@ -1686,25 +1653,22 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun retryCurrentSessionRecoversAfterOpenSessionFailure() = runTest(dispatcher) {
-        val sessionA = ConversationSummary("session-a", "Session A", 10L, "a.jsonl", HOME_CWD)
-        val base = FakeAgentRuntime().apply {
-            sessions = listOf(sessionA)
-        }
+    fun retryCurrentSessionRecoversAfterOpenBotSessionFailure() = runTest(dispatcher) {
+        val base = FakeAgentRuntime()
         var failNextOpen = true
         val flakyRuntime = object : AgentRuntime by base {
-            override suspend fun openSession(filePath: String, cwd: String): OpenedSession {
+            override suspend fun openBotSession(botId: String): OpenedSession {
                 if (failNextOpen) {
                     failNextOpen = false
                     throw IllegalStateException("open boom")
                 }
-                return base.openSession(filePath, cwd)
+                return base.openBotSession(botId)
             }
         }
         val viewModel = viewModel(flakyRuntime)
         settle()
 
-        assertEquals("session-a", viewModel.state.value.conversationId)
+        assertEquals("bot:home", viewModel.state.value.conversationId)
         assertFalse(viewModel.state.value.historyLoaded)
         assertFalse(viewModel.state.value.switchingConversation)
         assertTrue(viewModel.state.value.error.orEmpty().contains("open boom"))
@@ -1783,101 +1747,61 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun rewindToUserMessageTruncatesJsonlAndRestoresPromptToComposer() = runTest(dispatcher) {
-        val dir = java.nio.file.Files.createTempDirectory("chat-vm-rewind").toFile()
-        try {
-            val sessionFile = java.io.File(dir, "s1.jsonl").apply {
-                writeText(
-                    listOf(
-                        """{"type":"session","version":3,"id":"s1","timestamp":"2026-01-01T00:00:00Z","cwd":"$HOME_CWD"}""",
-                        """{"type":"message","message":{"role":"user","content":"first prompt"}}""",
-                        """{"type":"message","message":{"role":"assistant","content":"first reply"}}""",
-                        """{"type":"message","message":{"role":"user","content":"second prompt"}}""",
-                        """{"type":"message","message":{"role":"assistant","content":"second reply"}}""",
-                    ).joinToString("\n") + "\n",
-                )
-            }
-            val runtime = FakeAgentRuntime().apply {
-                sessions = listOf(ConversationSummary("s1", "Demo", 100L, sessionFile.absolutePath, HOME_CWD))
-                histories = mapOf(
-                    "s1" to listOf(
-                        AssistantMessage(id = 1L, role = AssistantRole.USER, text = "first prompt", status = MessageStatus.DONE),
-                        AssistantMessage(id = 2L, role = AssistantRole.ASSISTANT, text = "first reply", status = MessageStatus.DONE),
-                        AssistantMessage(id = 3L, role = AssistantRole.USER, text = "second prompt", status = MessageStatus.DONE),
-                        AssistantMessage(id = 4L, role = AssistantRole.ASSISTANT, text = "second reply", status = MessageStatus.DONE),
-                    ),
-                )
-            }
-            val vm = viewModel(runtime)
-            settle()
-            assertEquals(4, vm.state.value.messages.size)
+    fun rewindToUserMessageCallsRuntimeAndRestoresPromptToComposer() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            histories = mapOf(
+                "bot:home" to listOf(
+                    AssistantMessage(id = 1L, role = AssistantRole.USER, text = "first prompt", status = MessageStatus.DONE),
+                    AssistantMessage(id = 2L, role = AssistantRole.ASSISTANT, text = "first reply", status = MessageStatus.DONE),
+                    AssistantMessage(id = 3L, role = AssistantRole.USER, text = "second prompt", status = MessageStatus.DONE),
+                    AssistantMessage(id = 4L, role = AssistantRole.ASSISTANT, text = "second reply", status = MessageStatus.DONE),
+                ),
+            )
+        }
+        val vm = viewModel(runtime)
+        settle()
+        assertEquals(4, vm.state.value.messages.size)
 
-            // Simulate runtime reloading truncated history on reopen
-            runtime.histories = mapOf(
-                "s1" to listOf(
+        // Simulate runtime returning truncated history after rewind
+        runtime.histories = mapOf(
+            "bot:home" to listOf(
+                AssistantMessage(id = 1L, role = AssistantRole.USER, text = "first prompt", status = MessageStatus.DONE),
+                AssistantMessage(id = 2L, role = AssistantRole.ASSISTANT, text = "first reply", status = MessageStatus.DONE),
+            ),
+        )
+        var result: Boolean? = null
+        vm.rewindToUserMessage(3L) { ok -> result = ok }
+        settle()
+
+        assertEquals(true, result)
+        assertEquals(listOf(HOME_ID to 1), runtime.rewindCalls)
+        assertEquals("second prompt", vm.state.value.input)
+        assertEquals(2, vm.state.value.messages.size)
+    }
+
+    @Test
+    fun archiveAndResetBotArchivesHistoryAndOpensFreshSession() = runTest(dispatcher) {
+        val runtime = FakeAgentRuntime().apply {
+            histories = mapOf(
+                "bot:home" to listOf(
                     AssistantMessage(id = 1L, role = AssistantRole.USER, text = "first prompt", status = MessageStatus.DONE),
                     AssistantMessage(id = 2L, role = AssistantRole.ASSISTANT, text = "first reply", status = MessageStatus.DONE),
                 ),
             )
-            var result: Boolean? = null
-            vm.rewindToUserMessage(3L) { ok -> result = ok }
-            settle()
-
-            assertEquals(true, result)
-            assertEquals("second prompt", vm.state.value.input)
-            assertEquals(2, vm.state.value.messages.size)
-            val remainingLines = sessionFile.readLines().filter { it.isNotBlank() }
-            assertEquals(3, remainingLines.size)
-            assertTrue(java.io.File(dir, "s1.jsonl.pre-rewind.bak").isFile)
-        } finally {
-            dir.deleteRecursively()
         }
-    }
+        val vm = viewModel(runtime)
+        settle()
+        assertEquals(2, vm.state.value.messages.size)
 
-    @Test
-    fun forkFromMessageCreatesSlicedSessionAndSwitchesToIt() = runTest(dispatcher) {
-        val dir = java.nio.file.Files.createTempDirectory("chat-vm-fork").toFile()
-        try {
-            val sessionFile = java.io.File(dir, "s1.jsonl").apply {
-                writeText(
-                    listOf(
-                        """{"type":"session","version":3,"id":"s1","timestamp":"2026-01-01T00:00:00Z","cwd":"$HOME_CWD"}""",
-                        """{"type":"message","message":{"role":"user","content":"first prompt"}}""",
-                        """{"type":"message","message":{"role":"assistant","content":"first reply"}}""",
-                        """{"type":"message","message":{"role":"user","content":"second prompt"}}""",
-                        """{"type":"message","message":{"role":"assistant","content":"second reply"}}""",
-                    ).joinToString("\n") + "\n",
-                )
-            }
-            val runtime = FakeAgentRuntime().apply {
-                sessions = listOf(ConversationSummary("s1", "Demo", 100L, sessionFile.absolutePath, HOME_CWD))
-                histories = mapOf(
-                    "s1" to listOf(
-                        AssistantMessage(id = 1L, role = AssistantRole.USER, text = "first prompt", status = MessageStatus.DONE),
-                        AssistantMessage(id = 2L, role = AssistantRole.ASSISTANT, text = "first reply", status = MessageStatus.DONE),
-                        AssistantMessage(id = 3L, role = AssistantRole.USER, text = "second prompt", status = MessageStatus.DONE),
-                        AssistantMessage(id = 4L, role = AssistantRole.ASSISTANT, text = "second reply", status = MessageStatus.DONE),
-                    ),
-                )
-            }
-            val vm = viewModel(runtime)
-            settle()
+        var resetDone = false
+        vm.archiveAndResetBot(HOME_ID) { resetDone = true }
+        settle()
 
-            var result: Boolean? = null
-            vm.forkFromMessage(2L, "Branch") { ok -> result = ok }
-            settle()
-
-            assertEquals(true, result)
-            val createdFiles = dir.listFiles()?.filter { it.name != "s1.jsonl" && it.name.endsWith(".jsonl") }.orEmpty()
-            assertEquals(1, createdFiles.size)
-            val forkedLines = createdFiles.single().readLines().filter { it.isNotBlank() }
-            assertEquals(3, forkedLines.size)
-            assertTrue(forkedLines[1].contains("first prompt"))
-            assertTrue(forkedLines[2].contains("first reply"))
-            assertTrue(vm.state.value.conversationId != "s1")
-        } finally {
-            dir.deleteRecursively()
-        }
+        assertTrue(resetDone)
+        assertEquals(listOf(HOME_ID), runtime.resetCalls)
+        assertEquals(1, runtime.archives[HOME_ID]?.size)
+        assertEquals(1, vm.state.value.archivedBotSessions.size)
+        assertTrue(vm.state.value.messages.isEmpty())
     }
 
     private companion object {

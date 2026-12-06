@@ -10,9 +10,12 @@ import io.github.sadami3066.sora.data.relay.RemoteCallOutcome
 import io.github.sadami3066.sora.data.relay.RemoteSuperServer
 import io.github.sadami3066.sora.data.relay.SuperWireCodec
 import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotInspectResult
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperCallerContext
@@ -28,12 +31,6 @@ import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
-import io.github.sadami3066.sora.runtime.WorkerCardRef
-import io.github.sadami3066.sora.runtime.WorkerInspectResult
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerSessionSnapshot
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.superagent.SuperOrchestrator
 import java.io.File
@@ -137,30 +134,24 @@ class UnifiedSuperRuntime(
         .flatMapLatest { remote -> if (remote) remoteClient.threadState else localOrchestrator.threadState }
         .stateIn(scope, SharingStarted.Eagerly, SuperThreadState())
 
-    override val workers: StateFlow<List<WorkerRunRecord>> = useRemoteFlow
-        .flatMapLatest { remote -> if (remote) remoteClient.workers else localOrchestrator.workers }
+    override val activeDispatches: StateFlow<List<BotDispatchRecord>> = useRemoteFlow
+        .flatMapLatest { remote -> if (remote) remoteClient.activeDispatches else localOrchestrator.activeDispatches }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     override val blueprints: StateFlow<List<BotBlueprint>> = useRemoteFlow
         .flatMapLatest { remote -> if (remote) remoteClient.blueprints else localOrchestrator.blueprints }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val pendingWorkerQuestions: StateFlow<List<PendingQuestion>> = useRemoteFlow
+    override val pendingBotQuestions: StateFlow<List<PendingQuestion>> = useRemoteFlow
         .flatMapLatest { remote ->
-            if (remote) remoteClient.pendingWorkerQuestions else localOrchestrator.pendingWorkerQuestions
+            if (remote) remoteClient.pendingBotQuestions else localOrchestrator.pendingBotQuestions
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> = useRemoteFlow
-        .flatMapLatest { remote ->
-            if (remote) remoteClient.pendingWorkerToolApprovals else localOrchestrator.pendingWorkerToolApprovals
-        }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    override val workerProgress: SharedFlow<WorkerProgressEvent> =
-        merge(localOrchestrator.workerProgress, remoteClient.workerProgress)
+    override val dispatchProgress: SharedFlow<BotDispatchProgressEvent> =
+        merge(localOrchestrator.dispatchProgress, remoteClient.dispatchProgress)
             .let { flow ->
-                val shared = kotlinx.coroutines.flow.MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = 256)
+                val shared = kotlinx.coroutines.flow.MutableSharedFlow<BotDispatchProgressEvent>(extraBufferCapacity = 256)
                 scope.launch { flow.collect { shared.tryEmit(it) } }
                 shared.asSharedFlow()
             }
@@ -282,78 +273,23 @@ class UnifiedSuperRuntime(
         delegate().cancelSuperQuestion(requestId)
     }
 
-    override suspend fun answerWorkerQuestion(workerId: String, requestId: String, answers: List<QuestionAnswer>) {
+    override suspend fun answerBotQuestion(botRef: String, requestId: String, answers: List<QuestionAnswer>) {
         ensureWritable()
-        delegate().answerWorkerQuestion(workerId, requestId, answers)
+        delegate().answerBotQuestion(botRef, requestId, answers)
     }
 
-    override suspend fun dismissWorkerQuestion(workerId: String, requestId: String) {
+    override suspend fun dismissBotQuestion(botRef: String, requestId: String) {
         ensureWritable()
-        delegate().dismissWorkerQuestion(workerId, requestId)
+        delegate().dismissBotQuestion(botRef, requestId)
     }
 
-    override suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
+    override suspend fun stopDispatchedBot(botRef: String) {
         ensureWritable()
-        return delegate().resolveWorkerToolApproval(workerId, approvalId, decision, note)
+        delegate().stopDispatchedBot(botRef)
     }
 
-    override suspend fun stopWorker(workerId: String) {
-        ensureWritable()
-        delegate().stopWorker(workerId)
-    }
-
-    override suspend fun deleteWorker(workerId: String) {
-        ensureWritable()
-        delegate().deleteWorker(workerId)
-    }
-
-    override suspend fun compactWorker(workerId: String) {
-        ensureWritable()
-        delegate().compactWorker(workerId)
-    }
-
-    override suspend fun inspectWorker(workerId: String, tail: Int): WorkerInspectResult? =
-        delegate().inspectWorker(workerId, tail)
-
-    override fun observeWorkerSession(workerId: String): StateFlow<WorkerSessionSnapshot> =
-        useRemoteFlow
-            .flatMapLatest { remote ->
-                if (remote) remoteClient.observeWorkerSession(workerId)
-                else localOrchestrator.observeWorkerSession(workerId)
-            }
-            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), WorkerSessionSnapshot(workerId = workerId))
-
-    override suspend fun loadWorkerSession(workerId: String) {
-        delegate().loadWorkerSession(workerId)
-    }
-
-    override suspend fun sendToWorker(workerId: String, text: String, images: List<ImagePart>) {
-        ensureWritable()
-        delegate().sendToWorker(workerId, text, images)
-    }
-
-    override suspend fun changeWorkerModel(
-        workerId: String,
-        providerId: String,
-        modelId: String,
-        thinkingLevel: ThinkingLevel,
-    ) {
-        ensureWritable()
-        delegate().changeWorkerModel(workerId, providerId, modelId, thinkingLevel)
-    }
-
-    override suspend fun changeWorkerThinking(workerId: String, thinkingLevel: ThinkingLevel) {
-        ensureWritable()
-        delegate().changeWorkerThinking(workerId, thinkingLevel)
-    }
-
-    override fun workerWorkspaceDir(workerId: String): File? =
-        delegate().workerWorkspaceDir(workerId)
+    override suspend fun inspectBot(botRef: String, tail: Int): BotInspectResult? =
+        delegate().inspectBot(botRef, tail)
 
     override suspend fun setBotEnabledInSuper(botRef: String, enabled: Boolean) {
         ensureWritable()
@@ -377,17 +313,13 @@ class UnifiedSuperRuntime(
     override suspend fun resolveArtifactFile(refOrPath: String): File? =
         delegate().resolveArtifactFile(refOrPath)
 
-    override fun cardById(cardId: String): WorkerCardRef? =
+    override fun cardById(cardId: String): DispatchedCardRef? =
         delegate().cardById(cardId)
 
     override fun dismissError() {
         localOrchestrator.dismissError()
         remoteClient.dismissError()
         _hostStatus.update { it.copy(error = null) }
-    }
-
-    override fun dismissWorkerError(workerId: String) {
-        delegate().dismissWorkerError(workerId)
     }
 
     override fun dismissHostNotice() {
@@ -809,7 +741,7 @@ class UnifiedSuperRuntime(
                     epoch = superHost.epoch,
                     hostOnline = liveState == RelayLiveState.Online,
                     lastSyncedAt = superHost.snapshotUpdatedAt ?: _hostStatus.value.lastSyncedAt,
-                    notice = "正在同步 Orch 状态快照…",
+                    notice = "正在同步 Sora 状态快照…",
                 )
                 return@withLock fallbackNotice
             }

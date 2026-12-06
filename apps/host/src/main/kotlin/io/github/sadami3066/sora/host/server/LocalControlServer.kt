@@ -293,9 +293,10 @@ class LocalControlServer(
                         }
 
                         installBotRoutes(controller)
+                        installGroupRoutes(controller)
                         installRemoteDeviceRoutes(controller)
                         installWorkspaceFileRoutes(controller)
-                        installWorktreeAndCheckpointRoutes(controller)
+                        installIndependentFsRoutes(controller)
                         installTerminalAndMiniappRoutes(controller, activeScope)
                         installSessionRoutes(controller, sseTickets)
                         installMemoryRoutes(controller)

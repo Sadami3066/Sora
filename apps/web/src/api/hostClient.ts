@@ -1,16 +1,21 @@
 import type {
   HostAgentDocDto,
+  HostArchivedSessionDetailDto,
+  HostArchivedSessionSummaryDto,
   HostBotDto,
+  HostBotInspectDto,
   HostBotModelsResponse,
   HostBotPolicyDto,
-  HostCheckpointDto,
   HostCompactResponse,
-  HostCreateWorktreeResponse,
   HostCustomModelDto,
   HostCustomProviderDto,
+  HostDeviceFsRootsResponse,
   HostDoctorReportDto,
+  HostFsListResponse,
+  HostFsReadResponse,
+  HostFsSearchResponse,
   HostGitDiffResponse,
-  HostGitSummaryResponse,
+  HostGitStatusResponse,
   HostGoalDto,
   HostHealthDto,
   HostInboxItemDto,
@@ -29,17 +34,14 @@ import type {
   HostMemoryRelationDto,
   HostMemorySyncStatusDto,
   HostOAuthStatusDto,
-  HostOpenEditorResponse,
   HostPendingQuestionDto,
-  HostPendingToolApprovalDto,
   HostProviderDto,
   HostQueuedInputDto,
   HostRelayDeviceDto,
   HostRelayStatusDto,
-  HostRestoreCheckpointResponse,
+  HostResetBotSessionResponse,
   HostSaveTimerRequest,
   HostSessionDetailDto,
-  HostSessionSummaryDto,
   HostSettingsDto,
   HostSkillContentResponse,
   HostSlashCommandDto,
@@ -54,16 +56,10 @@ import type {
   HostTimerDto,
   HostUpsertMcpRequest,
   HostWebSearchProviderDto,
-  HostWorkerDetailDto,
   HostWorkspaceFileListResponse,
   HostWorkspaceFileReadResponse,
   HostWorkspaceSearchResponse,
-  HostWorktreeDiffResponse,
-  HostWorktreeDto,
-  HostWorktreeOpResponse,
-  PermissionMode,
   QuestionAnswerInput,
-  ToolApprovalDecision,
 } from "./types";
 
 async function readErrorMessage(resp: Response): Promise<string> {
@@ -171,11 +167,14 @@ export class HostClient {
   }
 
   createBot(body: {
-    dir?: string;
     name?: string;
     intro?: string;
     avatar?: string;
     targetDeviceId?: string;
+    model?: string;
+    thinkingLevel?: string;
+    enabledInSuper?: boolean;
+    customCwd?: string;
   }): Promise<HostBotDto> {
     return this.request("/api/v1/bots", {
       method: "POST",
@@ -194,6 +193,9 @@ export class HostClient {
       defaultModel?: string;
       defaultThinkingLevel?: string;
       updateDefaultModel?: boolean;
+      enabledInSuper?: boolean;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ): Promise<HostBotDto> {
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}`, {
@@ -251,13 +253,6 @@ export class HostClient {
     });
   }
 
-  setBotPermission(botId: string, mode: PermissionMode): Promise<HostHealthDto> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/permission`, {
-      method: "PUT",
-      body: JSON.stringify({ mode }),
-    });
-  }
-
   getBotCommands(botId: string): Promise<HostSlashCommandDto[]> {
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/commands`);
   }
@@ -267,18 +262,40 @@ export class HostClient {
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/models${query}`);
   }
 
-  listSessions(botId: string): Promise<HostSessionSummaryDto[]> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/sessions`);
+  getBotSession(
+    botId: string,
+    opts?: { limit?: number; before?: number },
+  ): Promise<HostSessionDetailDto> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.before !== undefined) params.set("before", String(opts.before));
+    const suffix = params.toString();
+    return this.request(
+      `/api/v1/bots/${encodeURIComponent(botId)}/session${suffix ? `?${suffix}` : ""}`,
+    );
   }
 
-  listArchivedSessions(): Promise<HostSessionSummaryDto[]> {
-    return this.request("/api/v1/sessions/archived");
-  }
-
-  createSession(botId: string): Promise<{ sessionId: string; cwd: string }> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/sessions`, {
+  resetBotSession(botId: string): Promise<HostResetBotSessionResponse> {
+    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/reset`, {
       method: "POST",
       body: JSON.stringify({}),
+    });
+  }
+
+  listBotArchives(botId: string): Promise<HostArchivedSessionSummaryDto[]> {
+    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/archives`);
+  }
+
+  getBotArchive(botId: string, archiveId: string): Promise<HostArchivedSessionDetailDto> {
+    return this.request(
+      `/api/v1/bots/${encodeURIComponent(botId)}/archives/${encodeURIComponent(archiveId)}`,
+    );
+  }
+
+  rewindBot(botId: string, beforeUserTurnIndex: number): Promise<HostHealthDto> {
+    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/rewind`, {
+      method: "POST",
+      body: JSON.stringify({ beforeUserTurnIndex }),
     });
   }
 
@@ -291,28 +308,6 @@ export class HostClient {
     if (opts?.before !== undefined) params.set("before", String(opts.before));
     const suffix = params.toString();
     return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}${suffix ? `?${suffix}` : ""}`);
-  }
-
-  updateSession(
-    sessionId: string,
-    patch: {
-      title?: string;
-      pinned?: boolean;
-      archived?: boolean;
-      memoryExcluded?: boolean;
-    },
-  ): Promise<HostHealthDto> {
-    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-  }
-
-  deleteSession(sessionId: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
-      keepalive: true,
-    });
   }
 
   exportSessionJsonl(sessionId: string): Promise<string> {
@@ -447,10 +442,14 @@ export class HostClient {
     sessionId: string,
     filePath: string,
     download = false,
+    artifactId?: string,
   ): Promise<Blob> {
-    const query = `path=${encodeURIComponent(filePath)}${download ? "&download=1" : ""}`;
+    const params = new URLSearchParams();
+    if (filePath) params.set("path", filePath);
+    if (artifactId) params.set("artifactId", artifactId);
+    if (download) params.set("download", "1");
     const resp = await fetch(
-      `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/artifact?${query}`,
+      `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/artifact?${params.toString()}`,
       {
         headers: { Authorization: `Bearer ${this.token}` },
       },
@@ -475,25 +474,6 @@ export class HostClient {
   dismissQuestion(requestId: string): Promise<HostHealthDto> {
     return this.request(`/api/v1/questions/${encodeURIComponent(requestId)}/dismiss`, {
       method: "POST",
-    });
-  }
-
-  listApprovals(sessionId?: string, workerId?: string): Promise<HostPendingToolApprovalDto[]> {
-    const params = new URLSearchParams();
-    if (sessionId) params.set("sessionId", sessionId);
-    if (workerId) params.set("workerId", workerId);
-    const suffix = params.toString();
-    return this.request(`/api/v1/approvals${suffix ? `?${suffix}` : ""}`);
-  }
-
-  resolveApproval(
-    approvalId: string,
-    decision: ToolApprovalDecision,
-    note?: string,
-  ): Promise<HostHealthDto> {
-    return this.request(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
-      method: "POST",
-      body: JSON.stringify({ decision, note }),
     });
   }
 
@@ -670,15 +650,14 @@ export class HostClient {
       "queue_dropped",
       "user_input_admitted",
       "turn_injected",
+      "bot_session_reset",
       "session_removed",
-      "session_archived",
       "session_list_changed",
       "capabilities_changed",
       "session_updated",
       "usage_changed",
       "notice",
       "questions_changed",
-      "approvals_changed",
       "devices_changed",
       "super_host_changed",
       "super_state_changed",
@@ -700,13 +679,21 @@ export class HostClient {
       "super_session_updated",
       "super_usage_changed",
       "super_notice",
-      "worker_progress",
-      "worker_approval",
+      "dispatch_progress",
+      "dispatch_question",
       "goal_changed",
       "jobs_changed",
       "inbox_changed",
       "settings_changed",
       "bots_changed",
+      "groups_changed",
+      "group_preview_updated",
+      "group_message_added",
+      "group_reply_updated",
+      "group_reply_delta",
+      "group_attachment_progress",
+      "sync:model_changed",
+      "sync:capabilities_changed",
     ];
 
     const scheduleReconnect = () => {
@@ -850,181 +837,154 @@ export class HostClient {
     );
   }
 
-  getGitSummary(botId: string, worktreeId?: string | null): Promise<HostGitSummaryResponse> {
-    const q = worktreeId ? `?worktreeId=${encodeURIComponent(worktreeId)}` : "";
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/summary${q}`);
+  getBotGitStatus(botId: string): Promise<HostGitStatusResponse> {
+    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/status`);
   }
 
-  getGitDiff(
+  getBotGitDiff(
     botId: string,
-    options?: { path?: string | null; worktreeId?: string | null },
+    options?: { path?: string | null; staged?: boolean },
   ): Promise<HostGitDiffResponse> {
     const params = new URLSearchParams();
     if (options?.path) params.set("path", options.path);
-    if (options?.worktreeId) params.set("worktreeId", options.worktreeId);
+    if (options?.staged) params.set("staged", "true");
     const qs = params.toString();
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/diff${qs ? `?${qs}` : ""}`);
   }
 
-  stageGitPath(
-    botId: string,
-    body: { path?: string; all?: boolean; worktreeId?: string | null },
-  ): Promise<HostGitSummaryResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/stage`, {
-      method: "POST",
-      body: JSON.stringify(body),
+  getFsRoots(deviceId?: string | null): Promise<HostDeviceFsRootsResponse> {
+    const params = new URLSearchParams();
+    if (deviceId) params.set("deviceId", deviceId);
+    const qs = params.toString();
+    return this.request(`/api/v1/fs/roots${qs ? `?${qs}` : ""}`);
+  }
+
+  listFs(root: string, relPath = "", deviceId?: string | null): Promise<HostFsListResponse> {
+    const params = new URLSearchParams();
+    if (root) params.set("root", root);
+    if (relPath) params.set("path", relPath);
+    if (deviceId) params.set("deviceId", deviceId);
+    return this.request(`/api/v1/fs/list?${params.toString()}`);
+  }
+
+  readFs(root: string, relPath: string, deviceId?: string | null): Promise<HostFsReadResponse> {
+    const params = new URLSearchParams({ path: relPath });
+    if (root) params.set("root", root);
+    if (deviceId) params.set("deviceId", deviceId);
+    return this.request(`/api/v1/fs/read?${params.toString()}`);
+  }
+
+  async fetchFsRaw(
+    root: string,
+    relPath: string,
+    download = false,
+    deviceId?: string | null,
+  ): Promise<Blob> {
+    const params = new URLSearchParams({ path: relPath });
+    if (root) params.set("root", root);
+    if (download) params.set("download", "1");
+    if (deviceId) params.set("deviceId", deviceId);
+    const resp = await fetch(`${this.baseUrl}/api/v1/fs/raw?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${this.token}` },
     });
-  }
-
-  unstageGitPath(
-    botId: string,
-    body: { path?: string; all?: boolean; worktreeId?: string | null },
-  ): Promise<HostGitSummaryResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/unstage`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  revertGitPath(
-    botId: string,
-    body: { path: string; worktreeId?: string | null },
-  ): Promise<HostGitSummaryResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/revert`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  commitGit(
-    botId: string,
-    body: { message: string; stageAll?: boolean; worktreeId?: string | null },
-  ): Promise<HostWorktreeOpResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/git/commit`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  openInExternalEditor(
-    botId: string,
-    body?: { editor?: string; worktreeId?: string | null },
-  ): Promise<HostOpenEditorResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/open-editor`, {
-      method: "POST",
-      body: JSON.stringify(body ?? {}),
-    });
-  }
-
-  listWorktrees(botId: string): Promise<HostWorktreeDto[]> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/worktrees`);
-  }
-
-  createWorktree(
-    botId: string,
-    body?: { label?: string; createSession?: boolean },
-  ): Promise<HostCreateWorktreeResponse> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/worktrees`, {
-      method: "POST",
-      body: JSON.stringify(body ?? {}),
-    });
-  }
-
-  getWorktreeDiff(wtId: string): Promise<HostWorktreeDiffResponse> {
-    return this.request(`/api/v1/worktrees/${encodeURIComponent(wtId)}/diff`);
-  }
-
-  commitWorktree(wtId: string, message = ""): Promise<HostWorktreeOpResponse> {
-    return this.request(`/api/v1/worktrees/${encodeURIComponent(wtId)}/commit`, {
-      method: "POST",
-      body: JSON.stringify({ message }),
-    });
-  }
-
-  async applyWorktree(wtId: string): Promise<HostWorktreeOpResponse> {
-    const resp = await fetch(`${this.baseUrl}/api/v1/worktrees/${encodeURIComponent(wtId)}/apply`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({}),
-    });
-    if (resp.status === 409) {
-      const body = (await resp.json().catch(() => null)) as HostWorktreeOpResponse | null;
-      if (body && typeof body === "object") {
-        return {
-          ok: Boolean(body.ok),
-          message: body.message || "Merge conflicts",
-          conflicts: Array.isArray(body.conflicts) ? body.conflicts : [],
-        };
-      }
-    }
     if (!resp.ok) {
-      throw new HostApiError(resp.status, await readErrorMessage(resp));
+      throw new HostApiError(resp.status, `HTTP ${resp.status}`);
     }
-    return (await resp.json()) as HostWorktreeOpResponse;
+    return resp.blob();
   }
 
-  deleteWorktree(wtId: string, deleteBranch = true, force = false): Promise<HostHealthDto> {
-    const forcePart = force ? "&force=true" : "";
-    return this.request(
-      `/api/v1/worktrees/${encodeURIComponent(wtId)}?deleteBranch=${deleteBranch ? "true" : "false"}${forcePart}`,
-      { method: "DELETE" },
-    );
-  }
-
-  listCheckpoints(sessionId: string): Promise<HostCheckpointDto[]> {
-    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints`);
-  }
-
-  restoreCheckpoint(
-    sessionId: string,
-    cpId: string,
-    mode: "files_only" | "files_and_chat" = "files_only",
-  ): Promise<HostRestoreCheckpointResponse> {
-    return this.request(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints/${encodeURIComponent(cpId)}/restore`,
-      {
-        method: "POST",
-        body: JSON.stringify({ mode }),
-      },
-    );
-  }
-
-  rewindSession(
-    sessionId: string,
-    body: {
-      turnIndex: number;
-      mode: "chat_only" | "files_only" | "files_and_chat";
-      checkpointId?: string;
-    },
-  ): Promise<HostRestoreCheckpointResponse> {
-    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+  uploadFs(body: {
+    root?: string;
+    path: string;
+    dataBase64: string;
+    overwrite?: boolean;
+    expectedMtimeMs?: number;
+    deviceId?: string | null;
+  }): Promise<{ ok: boolean; mtimeMs?: number }> {
+    return this.request("/api/v1/fs/upload", {
       method: "POST",
       body: JSON.stringify(body),
     });
   }
 
-  forkSession(
-    sessionId: string,
-    body?: { upToUserTurn?: number; title?: string },
-  ): Promise<{ sessionId: string; filePath?: string | null; cwd: string }> {
-    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/fork`, {
+  mkdirFs(root: string, relPath: string, deviceId?: string | null): Promise<HostHealthDto> {
+    return this.request("/api/v1/fs/mkdir", {
       method: "POST",
-      body: JSON.stringify(body ?? {}),
+      body: JSON.stringify({
+        ...(root ? { root } : {}),
+        path: relPath,
+        ...(deviceId ? { deviceId } : {}),
+      }),
     });
   }
 
-  listTerminals(botId: string): Promise<HostTerminalInfoDto[]> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/terminals`);
+  renameFs(
+    root: string,
+    from: string,
+    to: string,
+    deviceId?: string | null,
+  ): Promise<HostHealthDto> {
+    return this.request("/api/v1/fs/rename", {
+      method: "POST",
+      body: JSON.stringify({
+        ...(root ? { root } : {}),
+        from,
+        to,
+        ...(deviceId ? { deviceId } : {}),
+      }),
+    });
   }
 
-  createTerminal(
-    botId: string,
-    body?: { worktreeId?: string | null; fresh?: boolean },
-  ): Promise<HostTerminalInfoDto> {
-    return this.request(`/api/v1/bots/${encodeURIComponent(botId)}/terminals`, {
+  deleteFs(
+    root: string,
+    relPath: string,
+    recursive = false,
+    deviceId?: string | null,
+  ): Promise<HostHealthDto> {
+    const params = new URLSearchParams({
+      path: relPath,
+      recursive: recursive ? "true" : "false",
+    });
+    if (root) params.set("root", root);
+    if (deviceId) params.set("deviceId", deviceId);
+    return this.request(`/api/v1/fs?${params.toString()}`, { method: "DELETE" });
+  }
+
+  searchFs(
+    root: string,
+    query: string,
+    basePath = "",
+    deviceId?: string | null,
+  ): Promise<HostFsSearchResponse> {
+    const params = new URLSearchParams({ q: query });
+    if (root) params.set("root", root);
+    if (basePath) params.set("path", basePath);
+    if (deviceId) params.set("deviceId", deviceId);
+    return this.request(`/api/v1/fs/search?${params.toString()}`);
+  }
+
+  getFsGitStatus(root: string): Promise<HostGitStatusResponse> {
+    const params = new URLSearchParams({ root });
+    return this.request(`/api/v1/fs/git/status?${params.toString()}`);
+  }
+
+  getFsGitDiff(
+    root: string,
+    options?: { path?: string | null; staged?: boolean },
+  ): Promise<HostGitDiffResponse> {
+    const params = new URLSearchParams({ root });
+    if (options?.path) params.set("path", options.path);
+    if (options?.staged) params.set("staged", "true");
+    return this.request(`/api/v1/fs/git/diff?${params.toString()}`);
+  }
+
+  listTerminals(cwd?: string): Promise<HostTerminalInfoDto[]> {
+    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+    return this.request(`/api/v1/terminals${query}`);
+  }
+
+  createTerminal(body?: { cwd?: string | null; fresh?: boolean }): Promise<HostTerminalInfoDto> {
+    return this.request("/api/v1/terminals", {
       method: "POST",
       body: JSON.stringify(body ?? {}),
     });
@@ -1280,137 +1240,20 @@ export class HostClient {
     });
   }
 
-  getSuperWorker(workerId: string): Promise<HostWorkerDetailDto> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}`);
-  }
-
-  streamSuperWorker(
-    workerId: string,
-    handlers: {
-      onSnapshot: (detail: HostWorkerDetailDto) => void;
-      onDeleted?: () => void;
-      onError?: (err: Error) => void;
-    },
-  ): () => void {
-    const controller = new AbortController();
-    let closed = false;
-
-    const run = async () => {
-      try {
-        const resp = await fetch(
-          `${this.baseUrl}/api/v1/super/workers/${encodeURIComponent(workerId)}/stream`,
-          {
-            headers: {
-              Authorization: `Bearer ${this.token}`,
-              Accept: "text/event-stream",
-            },
-            signal: controller.signal,
-          },
-        );
-        if (!resp.ok || !resp.body) {
-          throw new HostApiError(resp.status, `HTTP ${resp.status}`);
-        }
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let eventName = "message";
-        let dataLines: string[] = [];
-
-        const flushBlock = () => {
-          if (dataLines.length === 0) {
-            eventName = "message";
-            return;
-          }
-          const payload = dataLines.join("\n");
-          const currentEvent = eventName;
-          dataLines = [];
-          eventName = "message";
-          if (currentEvent === "worker_deleted") {
-            handlers.onDeleted?.();
-            return;
-          }
-          try {
-            const detail = JSON.parse(payload) as HostWorkerDetailDto;
-            handlers.onSnapshot(detail);
-          } catch {
-            void 0;
-          }
-        };
-
-        while (!closed) {
-          const { done, value } = await reader.read();
-          if (done) {
-            flushBlock();
-            break;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const rawLine of lines) {
-            const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-            if (line === "") {
-              flushBlock();
-            } else if (line.startsWith("event:")) {
-              eventName = line.slice(6).trim();
-            } else if (line.startsWith("data:")) {
-              dataLines.push(line.slice(5).trimStart());
-            }
-          }
-        }
-      } catch (err) {
-        if (!closed && !controller.signal.aborted) {
-          handlers.onError?.(err instanceof Error ? err : new Error(String(err)));
-        }
-      }
-    };
-
-    void run();
-
-    return () => {
-      closed = true;
-      controller.abort();
-    };
-  }
-
-  sendSuperWorkerPrompt(
-    workerId: string,
-    body: {
-      text: string;
-      images?: Array<{ data: string; mimeType: string; name?: string }>;
-    },
-  ): Promise<HostHealthDto> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}/prompt`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  setSuperWorkerModel(
-    workerId: string,
-    providerId: string,
-    modelId: string,
-    thinkingLevel: string,
-  ): Promise<HostHealthDto> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}/model`, {
-      method: "PUT",
-      body: JSON.stringify({ providerId, modelId, thinkingLevel }),
-    });
-  }
-
-  compactSuperWorker(workerId: string): Promise<HostCompactResponse> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}/compact`, {
+  stopSuperBot(botRef: string): Promise<HostHealthDto> {
+    return this.request(`/api/v1/super/bots/${encodeURIComponent(botRef)}/stop`, {
       method: "POST",
       body: JSON.stringify({}),
     });
   }
 
-  answerSuperWorkerQuestion(
-    workerId: string,
+  answerSuperBotQuestion(
+    botRef: string,
     requestId: string,
     answers: QuestionAnswerInput[],
   ): Promise<HostHealthDto> {
     return this.request(
-      `/api/v1/super/workers/${encodeURIComponent(workerId)}/question/${encodeURIComponent(requestId)}/answer`,
+      `/api/v1/super/bots/${encodeURIComponent(botRef)}/question/${encodeURIComponent(requestId)}/answer`,
       {
         method: "POST",
         body: JSON.stringify({ answers }),
@@ -1418,9 +1261,9 @@ export class HostClient {
     );
   }
 
-  dismissSuperWorkerQuestion(workerId: string, requestId: string): Promise<HostHealthDto> {
+  dismissSuperBotQuestion(botRef: string, requestId: string): Promise<HostHealthDto> {
     return this.request(
-      `/api/v1/super/workers/${encodeURIComponent(workerId)}/question/${encodeURIComponent(requestId)}/dismiss`,
+      `/api/v1/super/bots/${encodeURIComponent(botRef)}/question/${encodeURIComponent(requestId)}/dismiss`,
       {
         method: "POST",
         body: JSON.stringify({}),
@@ -1428,17 +1271,10 @@ export class HostClient {
     );
   }
 
-  stopSuperWorker(workerId: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}/stop`, {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-  }
-
-  deleteSuperWorker(workerId: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/super/workers/${encodeURIComponent(workerId)}`, {
-      method: "DELETE",
-    });
+  inspectSuperBot(botRef: string, tail = 40): Promise<HostBotInspectDto> {
+    return this.request(
+      `/api/v1/super/bots/${encodeURIComponent(botRef)}/inspect?tail=${encodeURIComponent(String(tail))}`,
+    );
   }
 
   getMemorySnapshot(params?: {
@@ -1786,7 +1622,7 @@ export class HostClient {
     });
   }
 
-  listTimers(scope?: "pi" | "super"): Promise<HostTimerDto[]> {
+  listTimers(scope?: "pi" | "super" | "all"): Promise<HostTimerDto[]> {
     const query = scope ? `?scope=${encodeURIComponent(scope)}` : "";
     return this.request(`/api/v1/timers${query}`);
   }
@@ -1798,29 +1634,41 @@ export class HostClient {
     });
   }
 
-  updateTimer(id: string, body: HostSaveTimerRequest): Promise<HostTimerDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}`, {
+  updateTimer(
+    id: string,
+    body: HostSaveTimerRequest,
+    sourceDeviceId?: string | null,
+  ): Promise<HostTimerDto> {
+    const query = sourceDeviceId ? `?deviceId=${encodeURIComponent(sourceDeviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}${query}`, {
       method: "PUT",
-      body: JSON.stringify(body),
+      body: JSON.stringify(sourceDeviceId ? { ...body, sourceDeviceId } : body),
     });
   }
 
-  toggleTimer(id: string, enabled: boolean): Promise<HostTimerDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/toggle`, {
+  toggleTimer(
+    id: string,
+    enabled: boolean,
+    deviceId?: string | null,
+  ): Promise<HostTimerDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/toggle${query}`, {
       method: "POST",
       body: JSON.stringify({ enabled }),
     });
   }
 
-  runTimerNow(id: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/run-now`, {
+  runTimerNow(id: string, deviceId?: string | null): Promise<HostHealthDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}/run-now${query}`, {
       method: "POST",
       body: JSON.stringify({}),
     });
   }
 
-  deleteTimer(id: string): Promise<HostHealthDto> {
-    return this.request(`/api/v1/timers/${encodeURIComponent(id)}`, {
+  deleteTimer(id: string, deviceId?: string | null): Promise<HostHealthDto> {
+    const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+    return this.request(`/api/v1/timers/${encodeURIComponent(id)}${query}`, {
       method: "DELETE",
     });
   }
@@ -1963,6 +1811,241 @@ export class HostClient {
         body: JSON.stringify({ entryId, apiKey }),
       },
       60_000,
+    );
+  }
+
+  listGroups(refresh = false): Promise<import("./types").ProjectGroupDto[]> {
+    return this.request(`/api/v1/groups${refresh ? "?refresh=1" : ""}`);
+  }
+
+  createGroup(req: import("./types").CreateGroupRequest): Promise<import("./types").ProjectGroupDto> {
+    return this.request("/api/v1/groups", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  updateGroup(
+    groupId: string,
+    req: import("./types").UpdateGroupRequest,
+  ): Promise<import("./types").ProjectGroupDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(req),
+    });
+  }
+
+  deleteGroup(groupId: string): Promise<HostHealthDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  inviteGroupMembers(groupId: string, botRefs: string[]): Promise<import("./types").ProjectGroupDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ botRefs }),
+    });
+  }
+
+  kickGroupMember(groupId: string, botRef: string): Promise<import("./types").ProjectGroupDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(botRef)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  listGroupMessages(
+    groupId: string,
+    limit = 40,
+    beforeSeq?: number,
+  ): Promise<import("./types").GroupFeedPageDto> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (beforeSeq !== undefined) params.set("before", String(beforeSeq));
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/messages?${params.toString()}`);
+  }
+
+  sendGroupMessage(
+    groupId: string,
+    req: import("./types").SendGroupMessageRequest,
+  ): Promise<import("./types").GroupMessageDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  stageGroupAttachment(
+    groupId: string,
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<import("./types").GroupAttachmentMetaDto> {
+    const query = `name=${encodeURIComponent(file.name)}&mimeType=${encodeURIComponent(file.type || "application/octet-stream")}`;
+    const url = `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/attachments/stream?${query}`;
+    if (typeof XMLHttpRequest !== "undefined") {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url, true);
+        xhr.timeout = 180_000;
+        xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        if (onProgress) {
+          xhr.upload.onprogress = (ev) => {
+            onProgress(ev.loaded, ev.lengthComputable ? ev.total : file.size);
+          };
+        }
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText) as import("./types").GroupAttachmentMetaDto);
+            } catch {
+              reject(new HostApiError(xhr.status, "Invalid attachment response"));
+            }
+          } else {
+            let msg = `HTTP ${xhr.status}`;
+            try {
+              const errJson = JSON.parse(xhr.responseText) as { error?: string };
+              if (errJson.error) msg = errJson.error;
+            } catch {
+              // ignore non-json error body
+            }
+            reject(new HostApiError(xhr.status, msg));
+          }
+        };
+        xhr.onerror = () => reject(new HostApiError(0, "Network error staging attachment"));
+        xhr.ontimeout = () => reject(new HostApiError(408, "Attachment upload timed out"));
+        xhr.send(file);
+      });
+    }
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/attachments/stream?${query}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+      180_000,
+    );
+  }
+
+  groupAttachmentUrl(groupId: string, attachmentId: string, download = false): string {
+    const suffix = download ? "?download=1" : "";
+    return `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/attachments/${encodeURIComponent(attachmentId)}${suffix}`;
+  }
+
+  async fetchGroupAttachment(
+    groupId: string,
+    attachmentId: string,
+    download = false,
+  ): Promise<Blob> {
+    const resp = await fetch(this.groupAttachmentUrl(groupId, attachmentId, download), {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!resp.ok) {
+      throw new HostApiError(resp.status, `HTTP ${resp.status}`);
+    }
+    return resp.blob();
+  }
+
+  async fetchGroupArtifact(
+    groupId: string,
+    botRef: string,
+    artifactId: string,
+    filePath?: string,
+    fileName?: string,
+    download = false,
+  ): Promise<Blob> {
+    const params = new URLSearchParams();
+    if (filePath) params.set("path", filePath);
+    if (fileName) params.set("name", fileName);
+    if (download) params.set("download", "1");
+    const safeId = artifactId || "_path";
+    const resp = await fetch(
+      `${this.baseUrl}/api/v1/groups/${encodeURIComponent(groupId)}/artifacts/${encodeURIComponent(botRef)}/${encodeURIComponent(safeId)}?${params.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${this.token}` },
+      },
+    );
+    if (!resp.ok) {
+      throw new HostApiError(resp.status, `HTTP ${resp.status}`);
+    }
+    return resp.blob();
+  }
+
+  stopGroup(
+    groupId: string,
+    req: import("./types").StopGroupRequest = {},
+  ): Promise<HostHealthDto> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/stop`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  }
+
+  cancelGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/queue/${encodeURIComponent(messageId)}/${encodeURIComponent(botRef)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  promoteGroupQueuedReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/queue/${encodeURIComponent(messageId)}/${encodeURIComponent(botRef)}/promote`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  }
+
+  retryGroupReply(
+    groupId: string,
+    messageId: string,
+    botRef: string,
+  ): Promise<import("./types").GroupReplyDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/retry`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef }),
+      },
+    );
+  }
+
+  answerGroupQuestion(
+    groupId: string,
+    messageId: string,
+    requestId: string,
+    botRef: string,
+    answers: Array<{ questionId: string; selected: string[]; custom?: string | null; skipped?: boolean }>,
+  ): Promise<HostHealthDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/questions/${encodeURIComponent(requestId)}/answer`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef, answers }),
+      },
+    );
+  }
+
+  cancelGroupQuestion(
+    groupId: string,
+    messageId: string,
+    requestId: string,
+    botRef: string,
+  ): Promise<HostHealthDto> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/questions/${encodeURIComponent(requestId)}/cancel`,
+      {
+        method: "POST",
+        body: JSON.stringify({ botRef }),
+      },
     );
   }
 }

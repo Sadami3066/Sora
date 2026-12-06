@@ -103,7 +103,7 @@ export function BotAvatarPicker({
         <div className="text-[12px]" style={{ color: "var(--pi-ink-tertiary)" }}>
           {t("bot.avatarPresets")}
         </div>
-        <div className="grid grid-cols-6 gap-2">
+        <div className="grid grid-cols-6 gap-2 sm:grid-cols-8">
           {BOT_AVATAR_PRESETS.map((preset) => {
             const selected = activePresetId === preset.id;
             const busy = loadingPreset === preset.id;
@@ -131,7 +131,8 @@ export function BotAvatarPicker({
                   width={40}
                   height={40}
                   draggable={false}
-                  className="h-[40px] w-[40px] object-contain"
+                  className="h-[40px] w-[40px] rounded-[26%] object-cover"
+                  style={{ border: dark ? undefined : "0.5px solid var(--pi-hairline)" }}
                 />
               </button>
             );

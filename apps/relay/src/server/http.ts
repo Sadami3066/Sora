@@ -6,13 +6,25 @@ import { PROTOCOL_VERSION, RELAY_CAPABILITIES } from '@sora/protocol'
 import type {
   ApiErrorBody,
   BotInfo,
+  CreateGroupMessageRequest,
+  CreateGroupRequest,
+  DeleteGroupResponse,
   DeviceInfo,
   DeviceListResponse,
   DevicePlatform,
   EnrollRequest,
   EnrollResponse,
   ErrorCode,
+  GroupFeedPageResponse,
+  GroupListResponse,
+  GroupMessageResponse,
+  GroupMessageWire,
+  GroupRecordWire,
+  GroupReplyResponse,
+  GroupReplyWire,
+  GroupResponse,
   HealthResponse,
+  InviteGroupMembersRequest,
   MemoryConsolidationLeaseReleaseResponse,
   MemoryConsolidationLeaseResponse,
   MemoryV3PullResponse,
@@ -26,13 +38,15 @@ import type {
   SuperHostInfo,
   SuperHostResponse,
   SuperSnapshotPushResponse,
+  UpdateGroupRequest,
   UpdateUserProfileRequest,
+  UpsertGroupReplyRequest,
   UserProfileDto,
   UserProfileResponse,
 } from '@sora/protocol'
 import type { RelayConfig } from './config.ts'
 import { newDeviceId, newPairCode, randomToken, sha256, verifySecret } from './auth.ts'
-import type { DeviceRecord, RelayStore } from './store.ts'
+import { GroupStoreError, type DeviceRecord, type RelayStore } from './store.ts'
 import { MemoryRequestError, type MemoryStore } from './memory.ts'
 
 export interface EnrollRateLimitOptions {
@@ -50,6 +64,9 @@ export interface RelayServerOptions {
   onMemoryChanged?: (version: number, sourceDeviceId?: string) => void
   onSuperHostChanged?: (superHost: SuperHostInfo | null, reason: SuperHostChangeReason) => void
   onProfileChanged?: (profile: UserProfileDto) => void
+  onGroupsChanged?: (groups: GroupRecordWire[]) => void
+  onGroupMessageChanged?: (groupId: string, message: GroupMessageWire, excludeDeviceId?: string) => void
+  onGroupReplyChanged?: (groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string) => void
   onDeviceRevoked?: (deviceId: string) => void
   onDeviceRenamed?: (deviceId: string, name: string) => void
   enrollRateLimit?: EnrollRateLimitOptions
@@ -67,6 +84,9 @@ export interface RelayServer {
 
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000
 const BODY_LIMIT = 64 * 1024
+const GROUP_META_BODY_LIMIT = 256 * 1024
+const GROUP_MESSAGE_BODY_LIMIT = 4 * 1024 * 1024
+const GROUP_REPLY_BODY_LIMIT = 2 * 1024 * 1024
 const MEMORY_BODY_LIMIT = 4 * 1024 * 1024
 const SUPER_SNAPSHOT_BODY_LIMIT = 8 * 1024 * 1024
 const ENROLL_BODY_TIMEOUT_MS = 15_000
@@ -533,11 +553,22 @@ async function handle(
       return
     }
 
+    if (url.pathname === '/v1/groups' || url.pathname.startsWith('/v1/groups/')) {
+      const handled = await handleGroupRoutes(options, now, request, response, url, method)
+      if (handled) return
+    }
+
     sendError(response, 404, 'not_found', `no route for ${method} ${url.pathname}`)
   } catch (error) {
     if (response.headersSent || response.writableEnded || response.destroyed) return
-    if (error instanceof HttpError) {
-      sendError(response, error.status, error.code, error.message, error.closeConnection)
+    if (error instanceof HttpError || error instanceof GroupStoreError) {
+      sendError(
+        response,
+        error.status,
+        error.code,
+        error.message,
+        error instanceof HttpError ? error.closeConnection : false,
+      )
       return
     }
     if (error instanceof MemoryRequestError) {
@@ -859,4 +890,226 @@ class FailureRateLimiter {
     else if (recent.length !== existing.length) this.failures.set(key, recent)
     return recent
   }
+}
+
+function decodeGroupSegment(raw: string, label: string, allowColon = false): string {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(raw).trim()
+  } catch {
+    throw new HttpError(400, 'bad_request', `malformed ${label}`)
+  }
+  if (!decoded || decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..') {
+    throw new HttpError(400, 'bad_request', `invalid ${label}`)
+  }
+  if (!allowColon && decoded.length > 128) {
+    throw new HttpError(400, 'bad_request', `invalid ${label}`)
+  }
+  return decoded
+}
+
+async function handleGroupRoutes(
+  options: RelayServerOptions,
+  now: () => number,
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  method: string,
+): Promise<boolean> {
+  const currentNow = now()
+  const device = authenticate(options, currentNow, request, response)
+  if (!device || response.writableEnded) return true
+
+  if (url.pathname === '/v1/groups' && method === 'GET') {
+    const body: GroupListResponse = { groups: options.store.listGroups() }
+    sendJson(response, 200, body)
+    return true
+  }
+
+  if (url.pathname === '/v1/groups' && method === 'POST') {
+    const payload = await readJson(request, GROUP_META_BODY_LIMIT)
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new HttpError(400, 'bad_request', 'body must be an object')
+    }
+    const req = payload as Partial<CreateGroupRequest>
+    if (typeof req.name !== 'string') {
+      throw new HttpError(400, 'bad_request', 'name is required')
+    }
+    const group = options.store.createGroup(
+      {
+        id: typeof req.id === 'string' ? req.id : undefined,
+        name: req.name,
+        projectBrief: typeof req.projectBrief === 'string' ? req.projectBrief : undefined,
+        workingDir: req.workingDir,
+        memberBotRefs: Array.isArray(req.memberBotRefs) ? req.memberBotRefs : undefined,
+        enabledInSuper: req.enabledInSuper,
+      },
+      currentNow,
+    )
+    const groups = options.store.listGroups()
+    options.onGroupsChanged?.(groups)
+    const body: GroupResponse = { group, groups }
+    sendJson(response, 201, body)
+    return true
+  }
+
+  if (!url.pathname.startsWith('/v1/groups/')) return false
+  const parts = url.pathname.slice('/v1/groups/'.length).split('/')
+
+  if (parts.length === 1) {
+    const groupId = decodeGroupSegment(parts[0]!, 'group id')
+    if (method === 'GET') {
+      const group = options.store.getGroup(groupId)
+      if (!group) throw new HttpError(404, 'not_found', `group not found: ${groupId}`)
+      const body: GroupResponse = { group }
+      sendJson(response, 200, body)
+      return true
+    }
+    if (method === 'PATCH') {
+      const payload = await readJson(request, GROUP_META_BODY_LIMIT)
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        throw new HttpError(400, 'bad_request', 'body must be an object')
+      }
+      const req = payload as UpdateGroupRequest
+      const group = options.store.updateGroup(groupId, req, currentNow)
+      const groups = options.store.listGroups()
+      options.onGroupsChanged?.(groups)
+      const body: GroupResponse = { group, groups }
+      sendJson(response, 200, body)
+      return true
+    }
+    if (method === 'DELETE') {
+      const deleted = options.store.deleteGroup(groupId, currentNow)
+      if (!deleted) throw new HttpError(404, 'not_found', `group not found: ${groupId}`)
+      const groups = options.store.listGroups()
+      options.onGroupsChanged?.(groups)
+      const body: DeleteGroupResponse = { deleted: groupId, groups }
+      sendJson(response, 200, body)
+      return true
+    }
+    return false
+  }
+
+  if (parts.length === 2 && parts[1] === 'members' && method === 'POST') {
+    const groupId = decodeGroupSegment(parts[0]!, 'group id')
+    const payload = await readJson(request, BODY_LIMIT)
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new HttpError(400, 'bad_request', 'body must be an object')
+    }
+    const req = payload as Partial<InviteGroupMembersRequest>
+    if (!Array.isArray(req.botRefs)) {
+      throw new HttpError(400, 'bad_request', 'botRefs array is required')
+    }
+    const group = options.store.inviteGroupMembers(groupId, req.botRefs, currentNow)
+    const groups = options.store.listGroups()
+    options.onGroupsChanged?.(groups)
+    const body: GroupResponse = { group, groups }
+    sendJson(response, 200, body)
+    return true
+  }
+
+  if (parts.length === 3 && parts[1] === 'members' && method === 'DELETE') {
+    const groupId = decodeGroupSegment(parts[0]!, 'group id')
+    const botRef = decodeGroupSegment(parts[2]!, 'botRef', true)
+    const group = options.store.kickGroupMember(groupId, botRef, currentNow)
+    const groups = options.store.listGroups()
+    options.onGroupsChanged?.(groups)
+    const body: GroupResponse = { group, groups }
+    sendJson(response, 200, body)
+    return true
+  }
+
+  if (parts.length === 2 && parts[1] === 'messages') {
+    const groupId = decodeGroupSegment(parts[0]!, 'group id')
+    if (method === 'GET') {
+      const limitRaw = url.searchParams.get('limit')
+      const beforeRaw = url.searchParams.get('before')
+      const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 40
+      const before = beforeRaw ? Number.parseInt(beforeRaw, 10) : null
+      if (limitRaw && (!Number.isFinite(limit) || limit < 1)) {
+        throw new HttpError(400, 'bad_request', 'invalid limit parameter')
+      }
+      if (beforeRaw && !Number.isFinite(before)) {
+        throw new HttpError(400, 'bad_request', 'invalid before parameter')
+      }
+      const page: GroupFeedPageResponse = options.store.listGroupMessages(groupId, limit, before)
+      sendJson(response, 200, page)
+      return true
+    }
+    if (method === 'POST') {
+      const payload = await readJson(request, GROUP_MESSAGE_BODY_LIMIT)
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        throw new HttpError(400, 'bad_request', 'body must be an object')
+      }
+      const req = payload as Partial<CreateGroupMessageRequest>
+      if (typeof req.text !== 'string') {
+        throw new HttpError(400, 'bad_request', 'text is required')
+      }
+      const result = options.store.createGroupMessage(
+        groupId,
+        {
+          id: typeof req.id === 'string' ? req.id : undefined,
+          senderDeviceId: device.id,
+          text: req.text,
+          images: Array.isArray(req.images) ? req.images : [],
+          attachments: Array.isArray(req.attachments) ? req.attachments : [],
+          targetBotRefs: Array.isArray(req.targetBotRefs) ? req.targetBotRefs : [],
+          isBroadcast: Boolean(req.isBroadcast),
+          initialReplies: Array.isArray(req.initialReplies) ? req.initialReplies : [],
+        },
+        currentNow,
+      )
+      if (result.created) {
+        options.onGroupMessageChanged?.(groupId, result.message, device.id)
+      }
+      const body: GroupMessageResponse = { message: result.message }
+      sendJson(response, 201, body)
+      return true
+    }
+    return false
+  }
+
+  if (parts.length === 5 && parts[1] === 'messages' && parts[3] === 'replies' && method === 'PUT') {
+    const groupId = decodeGroupSegment(parts[0]!, 'group id')
+    const messageId = decodeGroupSegment(parts[2]!, 'message id')
+    const botRef = decodeGroupSegment(parts[4]!, 'botRef', true)
+    const payload = await readJson(request, GROUP_REPLY_BODY_LIMIT)
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new HttpError(400, 'bad_request', 'body must be an object')
+    }
+    const req = payload as Partial<UpsertGroupReplyRequest>
+    if (typeof req.botName !== 'string' || typeof req.deviceId !== 'string' || typeof req.status !== 'string') {
+      throw new HttpError(400, 'bad_request', 'botName, deviceId, and status are required')
+    }
+    const result = options.store.upsertGroupReply(
+      groupId,
+      messageId,
+      botRef,
+      {
+        botName: req.botName,
+        botAvatar: req.botAvatar,
+        deviceId: req.deviceId,
+        sessionId: req.sessionId,
+        runId: req.runId,
+        status: req.status,
+        text: typeof req.text === 'string' ? req.text : '',
+        cards: Array.isArray(req.cards) ? req.cards : [],
+        pendingQuestion: req.pendingQuestion,
+        error: req.error,
+        updatedAt: req.updatedAt,
+        attempt: req.attempt,
+        revision: req.revision,
+        stage: req.stage,
+      },
+      currentNow,
+    )
+    if (result.changed) {
+      options.onGroupReplyChanged?.(groupId, messageId, result.reply, device.id)
+    }
+    const body: GroupReplyResponse = { reply: result.reply }
+    sendJson(response, 200, body)
+    return true
+  }
+
+  return false
 }

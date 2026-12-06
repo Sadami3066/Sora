@@ -20,21 +20,17 @@ import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.conversation.ConversationStore
 import io.github.sadami3066.sora.conversation.RunCompletion
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.ConversationQueries
 import io.github.sadami3066.sora.runtime.GoalService
 import io.github.sadami3066.sora.runtime.GoalTerminalEvent
 import io.github.sadami3066.sora.runtime.InterruptedQuestion
 import io.github.sadami3066.sora.runtime.InterruptedRun
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
-import io.github.sadami3066.sora.runtime.WorkerOutcome
-import io.github.sadami3066.sora.runtime.WorkerStatus
-import io.github.sadami3066.sora.runtime.isBusyForCommands
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +66,6 @@ class NotificationCenter(
     private val manager = NotificationManagerCompat.from(context)
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val postedQuestionSessions = ConcurrentHashMap.newKeySet<String>()
-    private val postedApprovalIds = ConcurrentHashMap.newKeySet<String>()
     private val postedResultSessions = ConcurrentHashMap.newKeySet<String>()
     private val groupedSummaries = ConcurrentHashMap<Int, String>()
     private var collector: Job? = null
@@ -78,10 +73,11 @@ class NotificationCenter(
     private var questionCollector: Job? = null
     private var goalTerminalCollector: Job? = null
     private var superThreadCollector: Job? = null
-    private var superWorkersCollector: Job? = null
+    private var superDispatchesCollector: Job? = null
     private var superQuestionsCollector: Job? = null
-    private var superApprovalsCollector: Job? = null
     private var superEventsCollector: Job? = null
+    private var visibilityCollector: Job? = null
+    private var floatingSurfaceCollector: Job? = null
     @Volatile
     private var foregroundStarted = false
     @Volatile
@@ -109,7 +105,7 @@ class NotificationCenter(
         goalTerminalEvents?.let { flow ->
             goalTerminalCollector = scope.launch {
                 flow.collect { evt ->
-                    if (AppVisibility.foreground) return@collect
+                    if (AppVisibility.shouldSuppressCompletionNotifications()) return@collect
                     val title = resolveNotificationTitle(evt.sessionId)
                     val summary = when {
                         evt.completed -> context.getString(R.string.chat_notice_goal_completed)
@@ -151,58 +147,28 @@ class NotificationCenter(
                         initialized = true
                     }
             }
-            superWorkersCollector = scope.launch {
-                var initialized = false
-                var previousStatuses = emptyMap<String, WorkerStatus>()
-                superRt.workers.collect { workers ->
-                    if (initialized) {
-                        workers.forEach { worker ->
-                            val prev = previousStatuses[worker.workerId]
-                            if (prev != null && prev.isBusyForCommands && !worker.status.isBusyForCommands) {
-                                val targetId = workerSessionTarget(worker.workerId)
-                                val title = formatSuperWorkerTitle(worker.botName, worker.title)
-                                when (worker.status) {
-                                    WorkerStatus.FAILED -> postResult(
-                                        sessionId = targetId,
-                                        title = title,
-                                        status = RunStatus.FAILED,
-                                        text = "",
-                                        error = worker.lastError,
-                                    )
-                                    WorkerStatus.IDLE -> if (worker.lastOutcome == WorkerOutcome.SUCCEEDED &&
-                                        !worker.lastTurnSilent &&
-                                        !LocalWorkerPool.isSilentNoUpdateReply(worker.lastSummary.orEmpty())
-                                    ) {
-                                        postResult(
-                                            sessionId = targetId,
-                                            title = title,
-                                            status = RunStatus.DONE,
-                                            text = worker.lastSummary.orEmpty(),
-                                            error = null,
-                                        )
-                                    }
-                                    else -> Unit
-                                }
-                            }
-                        }
-                    }
-                    previousStatuses = workers.associate { it.workerId to it.status }
-                    initialized = true
+            superDispatchesCollector = scope.launch {
+                superRt.activeDispatches.collect {
                     updateForeground()
                 }
             }
             superQuestionsCollector = scope.launch {
-                superRt.pendingWorkerQuestions.collect {
+                superRt.pendingBotQuestions.collect {
                     refreshAllQuestions()
-                }
-            }
-            superApprovalsCollector = scope.launch {
-                superRt.pendingWorkerToolApprovals.collect { approvals ->
-                    onPendingApprovals(approvals)
                 }
             }
             superEventsCollector = scope.launch {
                 superRt.superThreadEvents.collect(::onSuperThreadEvent)
+            }
+        }
+        visibilityCollector = scope.launch {
+            AppVisibility.foregroundFlow.collect { foreground ->
+                if (foreground) onAppForegrounded()
+            }
+        }
+        floatingSurfaceCollector = scope.launch {
+            AppVisibility.floatingSurfaceVisibleFlow.collect { visible ->
+                if (visible) onAppForegrounded()
             }
         }
     }
@@ -218,16 +184,17 @@ class NotificationCenter(
         goalTerminalCollector = null
         superThreadCollector?.cancel()
         superThreadCollector = null
-        superWorkersCollector?.cancel()
-        superWorkersCollector = null
+        superDispatchesCollector?.cancel()
+        superDispatchesCollector = null
         superQuestionsCollector?.cancel()
         superQuestionsCollector = null
-        superApprovalsCollector?.cancel()
-        superApprovalsCollector = null
         superEventsCollector?.cancel()
         superEventsCollector = null
+        visibilityCollector?.cancel()
+        visibilityCollector = null
+        floatingSurfaceCollector?.cancel()
+        floatingSurfaceCollector = null
         clearQuestionNotifications()
-        clearApprovalNotifications()
         clearResultNotifications()
         scope.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -250,14 +217,12 @@ class NotificationCenter(
 
     fun onAppForegrounded() {
         clearQuestionNotifications()
-        clearApprovalNotifications()
         clearResultNotifications()
     }
 
     fun refreshBackgroundAlerts() {
         scope.launch {
             refreshAllQuestions()
-            superRuntime?.pendingWorkerToolApprovals?.value?.let { onPendingApprovals(it) }
         }
     }
 
@@ -276,20 +241,6 @@ class NotificationCenter(
     fun clearQuestionNotification(sessionId: String) {
         postedQuestionSessions.remove(sessionId)
         cancelGrouped(notificationQuestionId(sessionId))
-        updateGroupSummary()
-    }
-
-    fun clearApprovalNotifications() {
-        postedApprovalIds.toList().forEach { approvalId ->
-            cancelGrouped(notificationApprovalId(approvalId))
-        }
-        postedApprovalIds.clear()
-        updateGroupSummary()
-    }
-
-    fun clearApprovalNotification(approvalId: String) {
-        postedApprovalIds.remove(approvalId)
-        cancelGrouped(notificationApprovalId(approvalId))
         updateGroupSummary()
     }
 
@@ -316,11 +267,16 @@ class NotificationCenter(
 
     private fun mergedPendingQuestions(): List<PendingQuestion> {
         val superRt = superRuntime ?: return pendingQuestions.value
-        return pendingQuestions.value + buildSuperPendingQuestions(superRt.threadState.value, superRt.workers.value)
+        val combined = pendingQuestions.value + buildSuperPendingQuestions(
+            superRt.threadState.value,
+            superRt.pendingBotQuestions.value,
+        )
+        val seen = HashSet<String>(combined.size)
+        return combined.filter { seen.add(it.requestId) }
     }
 
     private suspend fun onPendingQuestions(pending: List<PendingQuestion>) {
-        if (AppVisibility.foreground || pending.isEmpty()) {
+        if (AppVisibility.shouldSuppressBlockingQuestionNotifications() || pending.isEmpty()) {
             clearQuestionNotifications()
             return
         }
@@ -332,23 +288,6 @@ class NotificationCenter(
         }
         grouped.forEach { (sessionId, questions) ->
             postQuestion(sessionId, questions)
-        }
-        updateGroupSummary()
-    }
-
-    private suspend fun onPendingApprovals(pending: List<PendingToolApproval>) {
-        if (AppVisibility.foreground || pending.isEmpty()) {
-            clearApprovalNotifications()
-            return
-        }
-        val currentIds = pending.mapTo(mutableSetOf()) { it.id }
-        val stale = postedApprovalIds - currentIds
-        stale.forEach { approvalId ->
-            cancelGrouped(notificationApprovalId(approvalId))
-            postedApprovalIds -= approvalId
-        }
-        pending.forEach { approval ->
-            postToolApproval(approval)
         }
         updateGroupSummary()
     }
@@ -399,62 +338,29 @@ class NotificationCenter(
         postedQuestionSessions += sessionId
     }
 
-    private suspend fun postToolApproval(approval: PendingToolApproval) {
-        val targetSessionId = approval.workerId?.takeIf { it.isNotBlank() }
-            ?.let(::workerSessionTarget)
-            ?: approval.sessionId
-        val title = resolveNotificationTitle(targetSessionId)
-        val fullTitle = context.getString(R.string.notification_approval_title, title)
-        val body = approvalNotificationBody(approval)
-        val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(fullTitle)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(openAppIntent(targetSessionId))
-            .setAutoCancel(true)
-            .setGroup(GROUP_SESSIONS)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
-        val workerId = approval.workerId?.takeIf { it.isNotBlank() }
-        if (workerId != null) {
-            val allowAction = NotificationCompat.Action.Builder(
-                0,
-                context.getString(R.string.notification_approval_allow),
-                resolveApprovalIntent(workerId, approval.id, NotificationActionReceiver.DECISION_ALLOW_ONCE),
-            )
-                .setAuthenticationRequired(true)
-                .build()
-            val denyAction = NotificationCompat.Action.Builder(
-                0,
-                context.getString(R.string.notification_approval_deny),
-                resolveApprovalIntent(workerId, approval.id, NotificationActionReceiver.DECISION_DENY),
-            )
-                .setAuthenticationRequired(true)
-                .build()
-            builder.addAction(allowAction)
-            builder.addAction(denyAction)
-        }
-        val id = notificationApprovalId(approval.id)
-        postGrouped(id, "$fullTitle: $body", builder.build())
-        postedApprovalIds += approval.id
-    }
-
     private suspend fun resolveNotificationTitle(sessionId: String): String {
         if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
             return SUPER_DISPLAY_TITLE
         }
-        if (sessionId.startsWith(WORKER_TARGET_PREFIX)) {
-            val workerId = sessionId.removePrefix(WORKER_TARGET_PREFIX)
-            val worker = superRuntime?.workers?.value?.firstOrNull { it.workerId == workerId }
-            if (worker != null) {
-                return formatSuperWorkerTitle(worker.botName, worker.title)
+        val superRt = superRuntime
+        if (superRt != null) {
+            val dispatch = superRt.activeDispatches.value.firstOrNull {
+                it.botRef == sessionId || dispatchTargetSessionId(it, superRt.selfDeviceId) == sessionId
             }
-            return SUPER_DISPLAY_TITLE
+            if (dispatch != null) {
+                val deviceLabel = if (dispatch.isOnDevice(superRt.selfDeviceId)) "" else dispatch.deviceName
+                return formatDispatchedBotTitle(dispatch.botName, deviceLabel)
+            }
         }
-        return runCatching { runtime.sessionTitle(sessionId) }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: context.getString(R.string.app_name)
+        val botId = runtime.botIdForSession(sessionId) ?: AgentRuntime.parseBotSessionId(sessionId)
+        if (botId != null) {
+            val botName = runCatching { runtime.workspaces() }.getOrNull()
+                ?.firstOrNull { it.id == botId }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+            if (botName != null) return botName
+        }
+        return context.getString(R.string.app_name)
     }
 
     fun foregroundNotification(): Notification {
@@ -544,6 +450,7 @@ class NotificationCenter(
     }
 
     fun notifyInterruptedWork(questions: List<InterruptedQuestion>, runs: List<InterruptedRun>) {
+        if (AppVisibility.shouldSuppressCompletionNotifications()) return
         val sessionId = interruptedNotificationTarget(questions, runs) ?: return
         val title = context.getString(R.string.notification_interrupted_title)
         val text = context.getString(R.string.notification_interrupted_text, interruptedNotificationCount(questions, runs))
@@ -613,7 +520,13 @@ class NotificationCenter(
     private fun mergedActiveRuns(): Map<String, ActiveRunView> {
         val superRt = superRuntime ?: return store.activeRuns.value
         val merged = LinkedHashMap<String, ActiveRunView>(store.activeRuns.value)
-        merged.putAll(buildSuperActiveRuns(superRt.threadState.value, superRt.workers.value))
+        merged.putAll(
+            buildSuperActiveRuns(
+                superRt.threadState.value,
+                superRt.activeDispatches.value,
+                superRt.selfDeviceId,
+            ),
+        )
         return merged
     }
 
@@ -629,7 +542,7 @@ class NotificationCenter(
         text: String,
         error: String?,
     ) {
-        if (AppVisibility.foreground) return
+        if (AppVisibility.shouldSuppressCompletionNotifications()) return
         val line = when (status) {
             RunStatus.DONE -> context.getString(R.string.notification_result_done)
             RunStatus.STOPPED -> context.getString(R.string.notification_result_stopped)
@@ -744,26 +657,6 @@ class NotificationCenter(
         )
     }
 
-    private fun resolveApprovalIntent(workerId: String, approvalId: String, decision: String): PendingIntent {
-        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = NotificationActionReceiver.ACTION_RESOLVE_APPROVAL
-            putExtra(NotificationActionReceiver.EXTRA_WORKER_ID, workerId)
-            putExtra(NotificationActionReceiver.EXTRA_APPROVAL_ID, approvalId)
-            putExtra(NotificationActionReceiver.EXTRA_APPROVAL_DECISION, decision)
-        }
-        val base = if (decision == NotificationActionReceiver.DECISION_ALLOW_ONCE) {
-            REQUEST_BASE_APPROVE
-        } else {
-            REQUEST_BASE_DENY
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode(base, approvalId),
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
-
     @SuppressLint("MissingPermission")
     private fun post(id: Int, notification: Notification) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -806,15 +699,7 @@ class NotificationCenter(
                 description = context.getString(R.string.notification_channel_questions_desc)
             },
         )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_APPROVALS,
-                context.getString(R.string.notification_channel_approvals),
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = context.getString(R.string.notification_channel_approvals_desc)
-            },
-        )
+        manager.deleteNotificationChannel("agent_approvals")
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_DOWNLOADS,
@@ -829,21 +714,16 @@ class NotificationCenter(
 
     companion object {
         const val EXTRA_SESSION_ID = "io.github.sadami3066.sora.extra.SESSION_ID"
-        const val WORKER_TARGET_PREFIX = "worker:"
-        const val SUPER_DISPLAY_TITLE = "Orch"
-
-        fun workerSessionTarget(workerId: String): String = "$WORKER_TARGET_PREFIX$workerId"
+        const val SUPER_DISPLAY_TITLE = "Sora"
 
         internal const val CHANNEL_RUNTIME = "agent_runtime"
         internal const val CHANNEL_RESULTS = "session_results"
         internal const val CHANNEL_QUESTIONS = "agent_questions"
-        internal const val CHANNEL_APPROVALS = "agent_approvals"
         internal const val CHANNEL_DOWNLOADS = "downloads"
 
         private val CRITICAL_ALERT_CHANNELS = listOf(
             CHANNEL_RESULTS,
             CHANNEL_QUESTIONS,
-            CHANNEL_APPROVALS,
         )
 
         private const val FOREGROUND_ID = 1
@@ -858,8 +738,6 @@ class NotificationCenter(
         private const val REQUEST_BASE_OPEN = 0x100000
         private const val REQUEST_BASE_STOP = 0x200000
         private const val REQUEST_BASE_REPLY = 0x300000
-        private const val REQUEST_BASE_APPROVE = 0x400000
-        private const val REQUEST_BASE_DENY = 0x500000
 
         private fun requestCode(base: Int, key: String): Int = base or (key.hashCode() and 0x7FFFF)
 
@@ -893,8 +771,6 @@ internal fun notificationResultId(sessionId: String): Int = 0x100000 or (session
 
 internal fun notificationQuestionId(sessionId: String): Int = 0x200000 or (sessionId.hashCode() and 0x7FFFF)
 
-internal fun notificationApprovalId(approvalId: String): Int = 0x300000 or (approvalId.hashCode() and 0x7FFFF)
-
 internal fun interruptedNotificationCount(
     questions: List<InterruptedQuestion>,
     runs: List<InterruptedRun>,
@@ -919,13 +795,5 @@ internal fun questionNotificationBody(question: PendingQuestion): String {
     val header = first.header?.takeIf { it.isNotBlank() }
     val text = first.question.trim()
     val line = if (header == null) text else "$header · $text"
-    return if (line.length <= 160) line else line.take(160).trimEnd() + "…"
-}
-
-internal fun approvalNotificationBody(approval: PendingToolApproval): String {
-    val summary = approval.command?.takeIf { it.isNotBlank() }
-        ?: approval.path?.takeIf { it.isNotBlank() }
-        ?: approval.detail.trim()
-    val line = if (summary.isBlank()) approval.toolName else "${approval.toolName} · $summary"
     return if (line.length <= 160) line else line.take(160).trimEnd() + "…"
 }

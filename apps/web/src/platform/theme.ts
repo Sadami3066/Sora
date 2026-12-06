@@ -1,6 +1,6 @@
 import { syncNativeThemeAppearance } from "./bridge";
 
-export type ThemePresetId = "pi" | "minimal" | "oceanic" | "tokyo-night";
+export type ThemePresetId = "minimal" | "pi" | "oceanic" | "tokyo-night";
 export type AppearanceMode = "system" | "light" | "dark";
 export type FontStyleId = "manrope" | "open-runde" | "lora" | "fredoka" | "system";
 
@@ -115,24 +115,24 @@ const DARK_PI: SoraColorPalette = {
 // 2. Minimal — Pure Architectural Monochrome Light & Dark
 const LIGHT_MINIMAL: SoraColorPalette = {
   dark: false,
-  paper: "#F6F6F7",
+  paper: "#F2F3F5",
   surface: "#FFFFFF",
   raised: "#FFFFFF",
   ink: "#141416",
-  inkSecondary: "#47474D",
-  inkTertiary: "#63636B",
+  inkSecondary: "#45474F",
+  inkTertiary: "#5C5E66",
   accent: "#18181B",
   accentPressed: "#2E2E34",
   onAccent: "#FFFFFF",
-  accentSoft: "#EBEBEF",
-  userBubble: "#F1F1F4",
-  userBubbleBorder: "#E2E2E8",
+  accentSoft: "#E6E8EC",
+  userBubble: "#EAECEF",
+  userBubbleBorder: "#E2E4E9",
   danger: "#BE2B3B",
   onDanger: "#FFFFFF",
   success: "#166C49",
   warning: "#9A510B",
-  hairline: "#E4E4E9",
-  wash: "#EAEAEF",
+  hairline: "#E4E6EB",
+  wash: "#E8EAEE",
   composer: "#FFFFFF",
   scrim: "rgba(20, 20, 22, 0.24)",
   codeBackground: "#F2F2F4",
@@ -147,9 +147,9 @@ const LIGHT_MINIMAL: SoraColorPalette = {
 
 const DARK_MINIMAL: SoraColorPalette = {
   dark: true,
-  paper: "#0C0C0E",
-  surface: "#141417",
-  raised: "#1C1C21",
+  paper: "#0B0B0E",
+  surface: "#121216",
+  raised: "#1B1B22",
   ink: "#F4F4F6",
   inkSecondary: "#B8B8C2",
   inkTertiary: "#8D8D99",
@@ -157,15 +157,15 @@ const DARK_MINIMAL: SoraColorPalette = {
   accentPressed: "#FFFFFF",
   onAccent: "#111114",
   accentSoft: "#25252C",
-  userBubble: "#1D1D22",
-  userBubbleBorder: "#2E2E36",
+  userBubble: "#22222A",
+  userBubbleBorder: "#2E2E38",
   danger: "#F87171",
   onDanger: "#1A0808",
   success: "#5FE0A2",
   warning: "#F4C152",
   hairline: "#27272E",
   wash: "#282830",
-  composer: "#17171B",
+  composer: "#1A1A21",
   scrim: "rgba(5, 5, 7, 0.72)",
   codeBackground: "#101013",
   inlineCodeBackground: "#232329",
@@ -308,15 +308,6 @@ const DARK_TOKYO_NIGHT: SoraColorPalette = {
 };
 
 export const THEME_PRESETS: Record<ThemePresetId, ThemePresetDefinition> = {
-  pi: {
-    id: "pi",
-    nameZh: "Sora",
-    nameEn: "Sora",
-    descZh: "白云晴空与星空",
-    descEn: "Cloudscape & Starfield",
-    light: LIGHT_PI,
-    dark: DARK_PI,
-  },
   minimal: {
     id: "minimal",
     nameZh: "Minimal",
@@ -325,6 +316,15 @@ export const THEME_PRESETS: Record<ThemePresetId, ThemePresetDefinition> = {
     descEn: "Pure monochrome ink",
     light: LIGHT_MINIMAL,
     dark: DARK_MINIMAL,
+  },
+  pi: {
+    id: "pi",
+    nameZh: "Sora",
+    nameEn: "Sora",
+    descZh: "白云晴空与星空",
+    descEn: "Cloudscape & Starfield",
+    light: LIGHT_PI,
+    dark: DARK_PI,
   },
   oceanic: {
     id: "oceanic",
@@ -352,9 +352,9 @@ const LEGACY_PRESET_MAP: Record<string, ThemePresetId> = {
 };
 
 export function normalizeThemePresetId(raw: string | null | undefined): ThemePresetId {
-  if (!raw) return "pi";
+  if (!raw) return "minimal";
   if (raw in THEME_PRESETS) return raw as ThemePresetId;
-  return LEGACY_PRESET_MAP[raw] ?? "pi";
+  return LEGACY_PRESET_MAP[raw] ?? "minimal";
 }
 
 export const FONT_STYLES: Array<{
@@ -399,7 +399,7 @@ export function resolveThemePalette(
   preset: ThemePresetId,
   appearance: AppearanceMode,
 ): SoraColorPalette {
-  const def = THEME_PRESETS[normalizeThemePresetId(preset)] ?? THEME_PRESETS.pi;
+  const def = THEME_PRESETS[normalizeThemePresetId(preset)] ?? THEME_PRESETS.minimal;
   if (def.fixedMode === "light") return def.light;
   if (def.fixedMode === "dark") return def.dark;
   const prefersDark =
@@ -471,19 +471,45 @@ export function applyThemeTokens(
     ? `color-mix(in oklab, ${resolvedAccent} ${dark ? 28 : 20}%, ${palette.surface})`
     : palette.userBubbleBorder;
   const root = document.documentElement;
+  const presetId = normalizeThemePresetId(preset);
   root.classList.toggle("pi-dark", dark);
-  root.dataset.themePreset = normalizeThemePresetId(preset);
+  root.dataset.themePreset = presetId;
   root.style.colorScheme = dark ? "dark" : "light";
+
+  const canvasBg = dark
+    ? palette.surface
+    : presetId === "minimal"
+      ? "#F8F9FB"
+      : `color-mix(in oklab, ${palette.surface} 72%, ${palette.paper})`;
 
   const vars: Record<string, string> = {
     "--pi-chrome": palette.paper,
-    "--pi-canvas": palette.surface,
+    "--pi-canvas": canvasBg,
     "--pi-canvas-border": dark
       ? "rgba(255, 255, 255, 0.065)"
       : `color-mix(in oklab, ${palette.ink} 5.5%, transparent)`,
     "--pi-canvas-shadow": dark
-      ? "0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 30px -14px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.055)"
-      : "0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 26px -14px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(15, 23, 42, 0.04)",
+      ? "0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 30px -14px rgba(0, 0, 0, 0.58)"
+      : "0 1px 3px rgba(15, 23, 42, 0.03), 0 10px 28px -14px rgba(15, 23, 42, 0.07)",
+    "--pi-bubble-bg": dark ? palette.raised : palette.surface,
+    "--pi-border-subtle": dark ? "rgba(255, 255, 255, 0.065)" : "rgba(15, 23, 42, 0.055)",
+    "--pi-border-focus": dark ? "rgba(255, 255, 255, 0.16)" : "rgba(15, 23, 42, 0.14)",
+    "--pi-bubble-shadow": dark
+      ? "0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 18px -10px rgba(0, 0, 0, 0.45)"
+      : "0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px -4px rgba(15, 23, 42, 0.05)",
+    "--pi-card-shadow": dark
+      ? "0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 20px -12px rgba(0, 0, 0, 0.48)"
+      : "0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 14px -6px rgba(15, 23, 42, 0.06)",
+    "--pi-pill-shadow": dark
+      ? "0 1px 3px rgba(0, 0, 0, 0.36)"
+      : "0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.03)",
+    "--pi-input-bg": dark ? "rgba(255, 255, 255, 0.045)" : palette.surface,
+    "--pi-input-shadow": dark
+      ? "inset 0 1px 0 rgba(255, 255, 255, 0.03)"
+      : "0 1px 2px rgba(15, 23, 42, 0.03)",
+    "--pi-input-focus-shadow": dark
+      ? "0 4px 16px -6px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.12)"
+      : "0 4px 16px -6px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05)",
     "--pi-focus-ring": dark
       ? `color-mix(in oklab, ${resolvedAccent} 78%, #ffffff)`
       : `color-mix(in oklab, ${resolvedAccent} 82%, transparent)`,
@@ -513,8 +539,11 @@ export function applyThemeTokens(
     "--pi-scrim": palette.scrim,
     "--pi-surface-rim": dark ? "rgba(255,255,255,0.09)" : `${palette.hairline}B0`,
     "--pi-composer-shadow": dark
-      ? "0 12px 32px -14px rgba(0, 0, 0, 0.62), 0 2px 6px rgba(0, 0, 0, 0.3)"
-      : "0 10px 28px -12px rgba(11, 18, 32, 0.11), 0 2px 6px rgba(11, 18, 32, 0.04)",
+      ? "0 12px 32px -12px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.30)"
+      : "0 6px 22px -8px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03)",
+    "--pi-composer-focus-shadow": dark
+      ? "0 16px 38px -10px rgba(0, 0, 0, 0.68), 0 3px 10px rgba(0, 0, 0, 0.36)"
+      : "0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 3px 8px rgba(15, 23, 42, 0.04)",
     "--pi-popover-shadow": dark
       ? "0 20px 48px -14px rgba(0, 0, 0, 0.74), 0 2px 8px rgba(0, 0, 0, 0.42)"
       : "0 18px 42px -12px rgba(11, 18, 32, 0.16), 0 2px 8px rgba(11, 18, 32, 0.06)",

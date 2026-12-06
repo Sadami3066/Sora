@@ -7,9 +7,9 @@ import kotlinx.coroutines.CompletableDeferred
 class DelayedOpenRuntime(private val delegate: FakeAgentRuntime) : AgentRuntime by delegate {
     var gate: CompletableDeferred<Unit>? = null
 
-    override suspend fun openSession(filePath: String, cwd: String): OpenedSession {
+    override suspend fun openBotSession(botId: String): OpenedSession {
         val pending = gate
         if (pending != null) pending.await()
-        return delegate.openSession(filePath, cwd)
+        return delegate.openBotSession(botId)
     }
 }

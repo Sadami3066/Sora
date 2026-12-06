@@ -1,9 +1,11 @@
 package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
+import io.github.sadami3066.sora.remote.RemoteArtifactResult
 import io.github.sadami3066.sora.remote.RemoteFileResult
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantStep
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -236,89 +238,140 @@ internal object WorkspacePathGuard {
     }
 }
 
+private sealed interface FileTarget {
+    data class Local(val id: String, val rootDir: File) : FileTarget
+    data class Remote(
+        val workspaceId: String,
+        val deviceId: String,
+        val remoteBotId: String,
+        val displayRoot: String,
+    ) : FileTarget
+}
+
+private suspend fun resolveWorkspaceFileTarget(
+    controller: SoraController,
+    rawId: String,
+): FileTarget? {
+    if (rawId.startsWith("group:")) {
+        val groupId = rawId.removePrefix("group:").trim()
+        val group = controller.groupCoordinator.getGroup(groupId) ?: return null
+        val wd = group.workingDir ?: return null
+        val selfId = controller.currentSelfDeviceId()
+        return if (wd.deviceId == selfId || wd.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
+            FileTarget.Local(id = rawId, rootDir = File(wd.path))
+        } else {
+            val devName = if (controller.isRelayLiveInitialized) {
+                controller.relayLive.devices.value.firstOrNull { it.deviceId == wd.deviceId }?.name ?: wd.deviceId
+            } else {
+                wd.deviceId
+            }
+            FileTarget.Remote(
+                workspaceId = rawId,
+                deviceId = wd.deviceId,
+                remoteBotId = rawId,
+                displayRoot = "$devName:${wd.path}",
+            )
+        }
+    }
+    controller.findRemoteBotByWorkspaceId(rawId)?.let { rb ->
+        return FileTarget.Remote(
+            workspaceId = rawId,
+            deviceId = rb.deviceId,
+            remoteBotId = rb.botId,
+            displayRoot = rb.customCwd?.takeIf { it.isNotBlank() }?.let { "${rb.deviceName}:$it" }
+                ?: "${rb.deviceName}:${rb.botName}",
+        )
+    }
+    val bot = controller.botRegistry.findBotById(rawId) ?: return null
+    val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.defaultWorkingDir())
+    return FileTarget.Local(id = bot.id, rootDir = File(effectiveCwd))
+}
+
 internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
     get("/v1/bots/{id}/files") {
         val botId = call.parameters["id"].orEmpty()
         val reqPath = call.request.queryParameters["path"]
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            if (!reqPath.isNullOrBlank() && WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
-                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
+        when (val target = resolveWorkspaceFileTarget(controller, botId)) {
+            null -> {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
                 return@get
             }
-            when (val res = controller.remoteFileClient.list(remote.deviceId, remote.botId, reqPath.orEmpty())) {
-                is RemoteFileResult.Ok -> {
-                    val entries = res.value.entries
-                        .filterNot { WorkspacePathGuard.isDotGitSegment(it.name) || WorkspacePathGuard.containsForbiddenSegment(it.path) }
-                        .map { item ->
-                            WorkspaceFileEntryDto(
-                                name = item.name,
-                                path = item.path,
-                                isDirectory = item.isDirectory,
-                                sizeBytes = item.size,
-                                modifiedAt = item.modifiedAt,
-                            )
-                        }
-                        .sortedWith(compareByDescending<WorkspaceFileEntryDto> { it.isDirectory }.thenBy { it.name.lowercase() })
-                    call.respond(
-                        WorkspaceFileListResponse(
-                            botId = botId,
-                            root = "${remote.deviceName}:${remote.botName}",
-                            path = res.value.path,
-                            entries = entries,
-                        ),
-                    )
-                }
-                is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
-            }
-            return@get
-        }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@get
-        }
-        val resolved = withContext(Dispatchers.IO) {
-            WorkspacePathGuard.resolveSafe(File(bot.cwd), reqPath)
-        }
-        when (resolved) {
-            is WorkspacePathGuard.Resolution.Forbidden ->
-                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
-            is WorkspacePathGuard.Resolution.NotFound ->
-                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
-            is WorkspacePathGuard.Resolution.Allowed -> {
-                val dir = resolved.targetReal.toFile()
-                if (!dir.isDirectory) {
-                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a directory"))
+            is FileTarget.Remote -> {
+                if (!reqPath.isNullOrBlank() && WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
                     return@get
                 }
-                val entries = withContext(Dispatchers.IO) {
-                    dir.listFiles().orEmpty()
-                        .mapNotNull { child ->
-                            if (WorkspacePathGuard.isDotGitSegment(child.name)) return@mapNotNull null
-                            val childReal = runCatching { child.toPath().toRealPath() }.getOrNull()
-                                ?: return@mapNotNull null
-                            if (!childReal.startsWith(resolved.rootReal)) return@mapNotNull null
-                            val rel = resolved.rootReal.relativize(childReal).toString().replace('\\', '/')
-                            if (WorkspacePathGuard.containsForbiddenSegment(rel)) return@mapNotNull null
-                            WorkspaceFileEntryDto(
-                                name = child.name,
-                                path = rel,
-                                isDirectory = child.isDirectory,
-                                sizeBytes = if (child.isFile) child.length() else 0L,
-                                modifiedAt = child.lastModified(),
-                            )
-                        }
-                        .sortedWith(compareByDescending<WorkspaceFileEntryDto> { it.isDirectory }.thenBy { it.name.lowercase() })
+                when (val res = controller.remoteFileClient.list(target.deviceId, target.remoteBotId, reqPath.orEmpty())) {
+                    is RemoteFileResult.Ok -> {
+                        val entries = res.value.entries
+                            .filterNot { WorkspacePathGuard.isDotGitSegment(it.name) || WorkspacePathGuard.containsForbiddenSegment(it.path) }
+                            .map { item ->
+                                WorkspaceFileEntryDto(
+                                    name = item.name,
+                                    path = item.path,
+                                    isDirectory = item.isDirectory,
+                                    sizeBytes = item.size,
+                                    modifiedAt = item.modifiedAt,
+                                )
+                            }
+                            .sortedWith(compareByDescending<WorkspaceFileEntryDto> { it.isDirectory }.thenBy { it.name.lowercase() })
+                        call.respond(
+                            WorkspaceFileListResponse(
+                                botId = target.workspaceId,
+                                root = target.displayRoot,
+                                path = res.value.path,
+                                entries = entries,
+                            ),
+                        )
+                    }
+                    is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
                 }
-                call.respond(
-                    WorkspaceFileListResponse(
-                        botId = bot.id,
-                        root = resolved.rootReal.toString(),
-                        path = resolved.relativePath,
-                        entries = entries,
-                    ),
-                )
+                return@get
+            }
+            is FileTarget.Local -> {
+                val resolved = withContext(Dispatchers.IO) {
+                    WorkspacePathGuard.resolveSafe(target.rootDir, reqPath)
+                }
+                when (resolved) {
+                    is WorkspacePathGuard.Resolution.Forbidden ->
+                        call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+                    is WorkspacePathGuard.Resolution.NotFound ->
+                        call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+                    is WorkspacePathGuard.Resolution.Allowed -> {
+                        val dir = resolved.targetReal.toFile()
+                        if (!dir.isDirectory) {
+                            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a directory"))
+                            return@get
+                        }
+                        val entries = withContext(Dispatchers.IO) {
+                            dir.listFiles().orEmpty()
+                                .mapNotNull { child ->
+                                    if (WorkspacePathGuard.isDotGitSegment(child.name)) return@mapNotNull null
+                                    val childReal = runCatching { child.toPath().toRealPath() }.getOrNull()
+                                        ?: return@mapNotNull null
+                                    if (!childReal.startsWith(resolved.rootReal)) return@mapNotNull null
+                                    val rel = resolved.rootReal.relativize(childReal).toString().replace('\\', '/')
+                                    if (WorkspacePathGuard.containsForbiddenSegment(rel)) return@mapNotNull null
+                                    WorkspaceFileEntryDto(
+                                        name = child.name,
+                                        path = rel,
+                                        isDirectory = child.isDirectory,
+                                        sizeBytes = if (child.isFile) child.length() else 0L,
+                                        modifiedAt = child.lastModified(),
+                                    )
+                                }
+                                .sortedWith(compareByDescending<WorkspaceFileEntryDto> { it.isDirectory }.thenBy { it.name.lowercase() })
+                        }
+                        call.respond(
+                            WorkspaceFileListResponse(
+                                botId = target.id,
+                                root = resolved.rootReal.toString(),
+                                path = resolved.relativePath,
+                                entries = entries,
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
@@ -330,78 +383,79 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
             return@get
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            if (WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
-                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
+        when (val target = resolveWorkspaceFileTarget(controller, botId)) {
+            null -> {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
                 return@get
             }
-            val stat = controller.remoteFileClient.stat(remote.deviceId, remote.botId, reqPath)
-            val totalSize = (stat as? RemoteFileResult.Ok)?.value?.size ?: 0L
-            if ((stat as? RemoteFileResult.Ok)?.value?.isDirectory == true) {
-                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
-                return@get
-            }
-            val buffer = ByteArrayOutputStream()
-            val capped = object : OutputStream() {
-                private var written = 0
-                var truncated = false
-                override fun write(b: Int) {
-                    if (written < WorkspacePathGuard.MAX_PREVIEW_BYTES) {
-                        buffer.write(b)
-                        written++
-                    } else {
-                        truncated = true
+            is FileTarget.Remote -> {
+                if (WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
+                    return@get
+                }
+                val stat = controller.remoteFileClient.stat(target.deviceId, target.remoteBotId, reqPath)
+                val totalSize = (stat as? RemoteFileResult.Ok)?.value?.size ?: 0L
+                if ((stat as? RemoteFileResult.Ok)?.value?.isDirectory == true) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                val buffer = ByteArrayOutputStream()
+                val capped = object : OutputStream() {
+                    private var written = 0
+                    var truncated = false
+                    override fun write(b: Int) {
+                        if (written < WorkspacePathGuard.MAX_PREVIEW_BYTES) {
+                            buffer.write(b)
+                            written++
+                        } else {
+                            truncated = true
+                        }
+                    }
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        val remain = WorkspacePathGuard.MAX_PREVIEW_BYTES - written
+                        if (remain <= 0) {
+                            truncated = true
+                            return
+                        }
+                        val toWrite = minOf(len, remain)
+                        buffer.write(b, off, toWrite)
+                        written += toWrite
+                        if (toWrite < len) truncated = true
                     }
                 }
-                override fun write(b: ByteArray, off: Int, len: Int) {
-                    val remain = WorkspacePathGuard.MAX_PREVIEW_BYTES - written
-                    if (remain <= 0) {
-                        truncated = true
-                        return
-                    }
-                    val toWrite = minOf(len, remain)
-                    buffer.write(b, off, toWrite)
-                    written += toWrite
-                    if (toWrite < len) truncated = true
-                }
-            }
-            when (
-                val dl = controller.remoteFileClient.downloadToStream(
-                    deviceId = remote.deviceId,
-                    botId = remote.botId,
-                    remotePath = reqPath,
-                    outputStream = capped,
-                    maxBytes = (WorkspacePathGuard.MAX_PREVIEW_BYTES + 1).toLong(),
-                )
-            ) {
-                is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(dl.message))
-                is RemoteFileResult.Ok -> {
-                    val bytes = buffer.toByteArray()
-                    val binary = bytes.take(8192).any { it == 0.toByte() }
-                    val size = maxOf(totalSize, dl.value)
-                    call.respond(
-                        WorkspaceFileReadResponse(
-                            botId = botId,
-                            path = reqPath,
-                            content = if (binary) "" else String(bytes, Charsets.UTF_8),
-                            sizeBytes = size,
-                            truncated = capped.truncated || size > WorkspacePathGuard.MAX_PREVIEW_BYTES,
-                            isBinary = binary,
-                        ),
+                when (
+                    val dl = controller.remoteFileClient.downloadToStream(
+                        deviceId = target.deviceId,
+                        botId = target.remoteBotId,
+                        remotePath = reqPath,
+                        outputStream = capped,
+                        maxBytes = (WorkspacePathGuard.MAX_PREVIEW_BYTES + 1).toLong(),
                     )
+                ) {
+                    is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(dl.message))
+                    is RemoteFileResult.Ok -> {
+                        val bytes = buffer.toByteArray()
+                        val binary = bytes.take(8192).any { it == 0.toByte() }
+                        val size = maxOf(totalSize, dl.value)
+                        call.respond(
+                            WorkspaceFileReadResponse(
+                                botId = target.workspaceId,
+                                path = reqPath,
+                                content = if (binary) "" else String(bytes, Charsets.UTF_8),
+                                sizeBytes = size,
+                                truncated = capped.truncated || size > WorkspacePathGuard.MAX_PREVIEW_BYTES,
+                                isBinary = binary,
+                            ),
+                        )
+                    }
                 }
+                return@get
             }
-            return@get
-        }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@get
-        }
-        val resolved = withContext(Dispatchers.IO) {
-            WorkspacePathGuard.resolveSafe(File(bot.cwd), reqPath)
-        }
+            is FileTarget.Local -> {
+                val resolved = withContext(Dispatchers.IO) {
+                    WorkspacePathGuard.resolveSafe(target.rootDir, reqPath)
+                }
+                val botIdOut = target.id
         when (resolved) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
@@ -431,7 +485,7 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                         val binary = slice.take(8192).any { it == 0.toByte() }
                         if (binary) {
                             WorkspaceFileReadResponse(
-                                botId = bot.id,
+                                botId = botIdOut,
                                 path = resolved.relativePath,
                                 content = "",
                                 sizeBytes = totalSize,
@@ -441,7 +495,7 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                             )
                         } else {
                             WorkspaceFileReadResponse(
-                                botId = bot.id,
+                                botId = botIdOut,
                                 path = resolved.relativePath,
                                 content = String(slice, Charsets.UTF_8),
                                 sizeBytes = totalSize,
@@ -460,6 +514,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                 )
             }
         }
+            }
+        }
     }
 
     get("/v1/bots/{id}/files/raw") {
@@ -471,13 +527,17 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
             return@get
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@get
+        }
+        if (target is FileTarget.Remote) {
             if (WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
                 return@get
             }
-            val stat = controller.remoteFileClient.stat(remote.deviceId, remote.botId, reqPath)
+            val stat = controller.remoteFileClient.stat(target.deviceId, target.remoteBotId, reqPath)
             val entry = (stat as? RemoteFileResult.Ok)?.value
             if (entry?.isDirectory == true) {
                 call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
@@ -494,8 +554,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                 val dl = withContext(Dispatchers.IO) {
                     tmpFile.outputStream().buffered().use { out ->
                         controller.remoteFileClient.downloadToStream(
-                            deviceId = remote.deviceId,
-                            botId = remote.botId,
+                            deviceId = target.deviceId,
+                            botId = target.remoteBotId,
                             remotePath = reqPath,
                             outputStream = out,
                             maxBytes = MAX_RAW_SERVE_BYTES + 1L,
@@ -518,13 +578,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             }
             return@get
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@get
-        }
         val resolved = withContext(Dispatchers.IO) {
-            WorkspacePathGuard.resolveSafe(File(bot.cwd), reqPath)
+            WorkspacePathGuard.resolveSafe((target as FileTarget.Local).rootDir, reqPath)
         }
         when (resolved) {
             is WorkspacePathGuard.Resolution.Forbidden ->
@@ -553,14 +608,55 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
     get("/v1/sessions/{sessionId}/artifact") {
         val sessionId = call.parameters["sessionId"].orEmpty().trim()
         val rawPath = call.request.queryParameters["path"].orEmpty().trim()
+        val rawArtifactId = call.request.queryParameters["artifactId"]?.trim()?.takeIf { it.isNotEmpty() }
         val download = call.request.queryParameters["download"] == "1" ||
             call.request.queryParameters["download"].equals("true", ignoreCase = true)
-        if (sessionId.isEmpty() || rawPath.isEmpty()) {
+        if (sessionId.isEmpty() || (rawPath.isEmpty() && rawArtifactId == null)) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing sessionId or path"))
             return@get
         }
-        if (rawPath.contains('\u0000') || WorkspacePathGuard.containsForbiddenSegment(rawPath)) {
+        if (rawPath.contains('\u0000') || (rawPath.isNotEmpty() && WorkspacePathGuard.containsForbiddenSegment(rawPath))) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden artifact path"))
+            return@get
+        }
+        val sessionCwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
+        if (!sessionCwd.isNullOrBlank() && controller.isRemoteCwd(sessionCwd)) {
+            val target = controller.resolveRemoteTargetForCwd(sessionCwd)
+            if (target == null || !target.isOnline()) {
+                call.respond(HttpStatusCode.ServiceUnavailable, ApiErrorResponse("Remote bot is offline"))
+                return@get
+            }
+            val messages = runCatching { controller.runtimeHost.history(sessionId) }.getOrDefault(emptyList())
+            val match = findPresentedRemoteArtifact(messages, rawArtifactId, rawPath)
+            if (match == null) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Remote artifact not found or access denied"))
+                return@get
+            }
+            when (
+                val fetched = controller.remoteArtifactClient.fetch(
+                    deviceId = target.deviceId,
+                    botId = target.botId,
+                    workspaceRoot = File(sessionCwd),
+                    artifactId = match.artifactId,
+                    name = match.name,
+                    expectedSize = match.sizeBytes,
+                )
+            ) {
+                is RemoteArtifactResult.Ok -> {
+                    if (fetched.file.length() > MAX_RAW_SERVE_BYTES) {
+                        call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("Artifact exceeds 100 MB limit"))
+                        return@get
+                    }
+                    respondSafeRawFile(call, fetched.file, match.name, download)
+                }
+                is RemoteArtifactResult.PeerUpgradeRequired -> {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Remote device needs upgrade for artifacts"))
+                }
+                is RemoteArtifactResult.Error -> {
+                    val status = if (fetched.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
+                    call.respond(status, ApiErrorResponse(fetched.message))
+                }
+            }
             return@get
         }
         val resolved = withContext(Dispatchers.IO) {
@@ -643,7 +739,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
         }
         val staged = withContext(Dispatchers.IO) {
             runCatching {
-                val rootDir = File(bot.cwd)
+                val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.cwd)
+                val rootDir = File(effectiveCwd)
                 val rootReal = rootDir.toPath().toRealPath()
                 val attachDir = rootReal.resolve(ATTACHMENTS_DIR_NAME).toFile()
                 if (!attachDir.exists()) attachDir.mkdirs()
@@ -770,7 +867,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
         val localBot = bot!!
         val prepared = withContext(Dispatchers.IO) {
             runCatching {
-                val rootReal = File(localBot.cwd).toPath().toRealPath()
+                val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(localBot.id, localBot.cwd)
+                val rootReal = File(effectiveCwd).toPath().toRealPath()
                 val attachDir = rootReal.resolve(ATTACHMENTS_DIR_NAME).toFile()
                 if (!attachDir.exists()) attachDir.mkdirs()
                 val attachDirReal = attachDir.toPath().toRealPath()
@@ -953,12 +1051,16 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 50 MB limit"))
             return@post
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@post
+        }
+        if (target is FileTarget.Remote) {
             when (
                 val up = controller.remoteFileClient.uploadFromStream(
-                    deviceId = remote.deviceId,
-                    botId = remote.botId,
+                    deviceId = target.deviceId,
+                    botId = target.remoteBotId,
                     remotePath = relTarget,
                     inputStream = ByteArrayInputStream(bytes),
                     totalBytes = bytes.size.toLong(),
@@ -970,12 +1072,8 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             }
             return@post
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@post
-        }
-        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(File(bot.cwd), relTarget) }) {
+        val localRoot = (target as FileTarget.Local).rootDir
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(localRoot, relTarget) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
             is WorkspacePathGuard.Resolution.NotFound ->
@@ -1016,20 +1114,20 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty directory path"))
             return@post
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            when (val res = controller.remoteFileClient.mkdir(remote.deviceId, remote.botId, relTarget)) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@post
+        }
+        if (target is FileTarget.Remote) {
+            when (val res = controller.remoteFileClient.mkdir(target.deviceId, target.remoteBotId, relTarget)) {
                 is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
                 is RemoteFileResult.Ok -> call.respond(HttpStatusCode.Created, HealthResponse(ok = true))
             }
             return@post
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@post
-        }
-        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(File(bot.cwd), relTarget) }) {
+        val localRoot = (target as FileTarget.Local).rootDir
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(localRoot, relTarget) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
             is WorkspacePathGuard.Resolution.NotFound ->
@@ -1062,20 +1160,19 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty path"))
             return@post
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            when (val res = controller.remoteFileClient.rename(remote.deviceId, remote.botId, fromRel, toRel)) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@post
+        }
+        if (target is FileTarget.Remote) {
+            when (val res = controller.remoteFileClient.rename(target.deviceId, target.remoteBotId, fromRel, toRel)) {
                 is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
                 is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
             }
             return@post
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@post
-        }
-        val rootDir = File(bot.cwd)
+        val rootDir = (target as FileTarget.Local).rootDir
         val fromRes = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeNoFollow(rootDir, fromRel) }
         val toRes = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(rootDir, toRel) }
         when {
@@ -1117,20 +1214,20 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty delete path"))
             return@delete
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
-            when (val res = controller.remoteFileClient.delete(remote.deviceId, remote.botId, reqPath, recursive)) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@delete
+        }
+        if (target is FileTarget.Remote) {
+            when (val res = controller.remoteFileClient.delete(target.deviceId, target.remoteBotId, reqPath, recursive)) {
                 is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
                 is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
             }
             return@delete
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@delete
-        }
-        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeNoFollow(File(bot.cwd), reqPath) }) {
+        val localRoot = (target as FileTarget.Local).rootDir
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeNoFollow(localRoot, reqPath) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
             is WorkspacePathGuard.Resolution.NotFound ->
@@ -1172,13 +1269,17 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(WorkspaceSearchResponse(botId = botId, query = "", entries = emptyList()))
             return@get
         }
-        val remote = controller.findRemoteBotByWorkspaceId(botId)
-        if (remote != null) {
+        val target = resolveWorkspaceFileTarget(controller, botId)
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Workspace not found: $botId"))
+            return@get
+        }
+        if (target is FileTarget.Remote) {
             if (basePath.isNotEmpty() && WorkspacePathGuard.containsForbiddenSegment(basePath)) {
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden path"))
                 return@get
             }
-            when (val res = controller.remoteFileClient.list(remote.deviceId, remote.botId, basePath, query = query, limit = 200)) {
+            when (val res = controller.remoteFileClient.list(target.deviceId, target.remoteBotId, basePath, query = query, limit = 200)) {
                 is RemoteFileResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
                 is RemoteFileResult.Ok -> {
                     val items = res.value.entries
@@ -1192,17 +1293,13 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                                 modifiedAt = item.modifiedAt,
                             )
                         }
-                    call.respond(WorkspaceSearchResponse(botId = botId, query = query, entries = items))
+                    call.respond(WorkspaceSearchResponse(botId = target.workspaceId, query = query, entries = items))
                 }
             }
             return@get
         }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@get
-        }
-        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(File(bot.cwd), basePath) }) {
+        val localTarget = target as FileTarget.Local
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(localTarget.rootDir, basePath) }) {
             is WorkspacePathGuard.Resolution.Forbidden ->
                 call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
             is WorkspacePathGuard.Resolution.NotFound ->
@@ -1211,99 +1308,1011 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                 val results = withContext(Dispatchers.IO) {
                     searchLocalWorkspace(resolved.rootReal, resolved.targetReal, query)
                 }
-                call.respond(WorkspaceSearchResponse(botId = bot.id, query = query, entries = results))
+                call.respond(WorkspaceSearchResponse(botId = localTarget.id, query = query, entries = results))
             }
         }
     }
 
     get("/v1/bots/{id}/git/status") {
         val botId = call.parameters["id"].orEmpty()
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+        val target = resolveWorkspaceFileTarget(controller, botId) as? FileTarget.Local
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Local workspace not found: $botId"))
             return@get
         }
-        val status = withContext(Dispatchers.IO) {
-            val rootDir = File(bot.cwd)
-            if (!rootDir.isDirectory) return@withContext GitStatusResponse(isGitRepo = false)
-            val (code, out) = WorkspacePathGuard.runGit(rootDir, listOf("status", "--porcelain=v1", "-b", "--", "."))
-            if (code != 0) return@withContext GitStatusResponse(isGitRepo = false)
-            val lines = out.lines().filter { it.isNotEmpty() }
-            val branch = lines.firstOrNull()?.takeIf { it.startsWith("## ") }
-                ?.removePrefix("## ")
-                ?.substringBefore("...")
-                ?.trim()
-            val files = lines.dropWhile { it.startsWith("## ") }.mapNotNull { line ->
-                if (line.length < 4) return@mapNotNull null
-                val x = line[0].toString().trim()
-                val y = line[1].toString().trim()
-                val rawPath = line.substring(3).trim()
-                val cleanPath = rawPath.substringAfter(" -> ", rawPath).trim('"')
-                if (WorkspacePathGuard.containsForbiddenSegment(cleanPath)) return@mapNotNull null
-                GitChangedFileDto(path = cleanPath, indexStatus = x, workTreeStatus = y)
-            }
-            GitStatusResponse(isGitRepo = true, branch = branch, files = files)
-        }
+        val status = withContext(Dispatchers.IO) { collectGitStatus(target.rootDir) }
         call.respond(status)
     }
 
     get("/v1/bots/{id}/git/diff") {
         val botId = call.parameters["id"].orEmpty()
-        val wtId = call.request.queryParameters["worktreeId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+        val target = resolveWorkspaceFileTarget(controller, botId) as? FileTarget.Local
+        if (target == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Local workspace not found: $botId"))
             return@get
         }
-        val wtDir = if (wtId != null) {
-            val wt = controller.worktreeManager.findById(wtId)
-            if (wt == null || wt.botId != botId) {
-                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Worktree not found: $wtId"))
-                return@get
-            }
-            File(wt.worktreePath)
-        } else {
-            File(bot.cwd)
-        }
+        val rootDir = target.rootDir
         val reqPath = call.request.queryParameters["path"]?.trim()?.takeIf { it.isNotEmpty() }
-        val rootDir = wtDir
-        val safeRelPath = if (reqPath != null) {
-            when (val res = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
-                is WorkspacePathGuard.Resolution.Forbidden -> {
-                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(res.reason))
-                    return@get
-                }
-                is WorkspacePathGuard.Resolution.NotFound -> {
-                    val cleaned = reqPath.replace('\\', '/').trimStart('/')
-                    if (cleaned.startsWith("-") ||
-                        cleaned.startsWith(":") ||
-                        WorkspacePathGuard.containsForbiddenSegment(cleaned)
-                    ) {
-                        call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Invalid diff path"))
-                        return@get
-                    }
-                    cleaned
-                }
-                is WorkspacePathGuard.Resolution.Allowed -> res.relativePath
-            }
-        } else {
-            null
+        val staged = call.request.queryParameters["staged"] == "1" ||
+            call.request.queryParameters["staged"].equals("true", ignoreCase = true)
+        val safeRelPath = resolveSafeGitDiffPath(rootDir, reqPath) { statusCode, message ->
+            call.respond(statusCode, ApiErrorResponse(message))
+            return@get
         }
-        val diffResp = withContext(Dispatchers.IO) {
-            val targetSpec = safeRelPath ?: "."
-            val args = listOf("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", targetSpec)
-            var (code, out) = WorkspacePathGuard.runGit(rootDir, args)
-            if (code != 0) {
-                val fallbackArgs = listOf("diff", "--no-ext-diff", "--no-textconv", "--", targetSpec)
-                val fallback = WorkspacePathGuard.runGit(rootDir, fallbackArgs)
-                out = fallback.second
-            }
-            val truncated = out.length > WorkspacePathGuard.MAX_DIFF_CHARS
-            val text = if (truncated) out.substring(0, WorkspacePathGuard.MAX_DIFF_CHARS) else out
-            GitDiffResponse(path = safeRelPath, diff = text, truncated = truncated)
-        }
+        val diffResp = withContext(Dispatchers.IO) { collectGitDiff(rootDir, safeRelPath, staged) }
         call.respond(diffResp)
     }
+}
+
+internal fun Route.installIndependentFsRoutes(controller: SoraController) {
+    fun httpStatusForDeviceFileError(code: String): HttpStatusCode = when (code) {
+        "not_found" -> HttpStatusCode.NotFound
+        "permission_denied" -> HttpStatusCode.Forbidden
+        "already_exists", "conflict" -> HttpStatusCode.Conflict
+        "payload_too_large" -> HttpStatusCode.PayloadTooLarge
+        "bad_request" -> HttpStatusCode.BadRequest
+        else -> HttpStatusCode.BadGateway
+    }
+
+    fun resolveDevicePathOrNull(
+        rawRoot: String?,
+        rawPath: String?,
+        allowEmptyBoth: Boolean = false,
+    ): String? {
+        val cleanRoot = rawRoot?.trim().orEmpty()
+        val cleanPath = rawPath?.trim().orEmpty()
+        if (cleanRoot.isEmpty() && cleanPath.isEmpty()) {
+            return if (allowEmptyBoth) null else ""
+        }
+        val combined = when {
+            cleanRoot.isEmpty() -> cleanPath
+            cleanPath.isEmpty() || cleanPath == "." -> cleanRoot
+            cleanPath.startsWith("/") || Regex("^[A-Za-z]:[/\\\\]").containsMatchIn(cleanPath) -> cleanPath
+            else -> cleanRoot.trimEnd('/', '\\') + "/" + cleanPath.trimStart('/', '\\')
+        }
+        return io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(combined)
+    }
+
+    fun toRootRelativeOrAbsolute(entryAbsPath: String, rootPrefix: String): String {
+        if (rootPrefix.isEmpty()) return entryAbsPath
+        val normRoot = rootPrefix.trimEnd('/')
+        if (entryAbsPath == normRoot) return ""
+        val prefix = if (normRoot.isEmpty()) "/" else "$normRoot/"
+        return if (entryAbsPath.startsWith(prefix)) entryAbsPath.removePrefix(prefix) else entryAbsPath
+    }
+
+    fun isAbsoluteDevicePathLike(path: String?): Boolean {
+        val clean = path?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.startsWith("/") || (clean.length >= 3 && clean[0].isLetter() && clean[1] == ':' && (clean[2] == '/' || clean[2] == '\\'))
+    }
+
+    fun isDeviceMode(deviceId: String?, root: String?, path: String? = null): Boolean {
+        val hasRemoteDevice = !deviceId.isNullOrBlank() && !controller.isLocalDeviceTarget(deviceId)
+        val hasExplicitLocalDevice = !deviceId.isNullOrBlank() && controller.isLocalDeviceTarget(deviceId)
+        return hasRemoteDevice ||
+            (hasExplicitLocalDevice && root.isNullOrBlank()) ||
+            (deviceId.isNullOrBlank() && root.isNullOrBlank() && isAbsoluteDevicePathLike(path))
+    }
+
+    fun parseRootOrNull(rawRoot: String?): Pair<File?, Pair<HttpStatusCode, String>?> {
+        val clean = rawRoot?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            return null to (HttpStatusCode.BadRequest to "Missing root parameter")
+        }
+        val dir = File(clean)
+        if (!dir.isAbsolute) {
+            return null to (HttpStatusCode.BadRequest to "Root path must be absolute")
+        }
+        val existsDir = runCatching { dir.isDirectory && dir.toPath().toRealPath().toFile().isDirectory }.getOrDefault(false)
+        if (!existsDir) {
+            return null to (HttpStatusCode.NotFound to "Directory does not exist: $clean")
+        }
+        return dir to null
+    }
+
+    get("/v1/fs/roots") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        if (controller.isLocalDeviceTarget(deviceId)) {
+            val roots = withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.roots() }
+            call.respond(
+                DeviceFsRootsResponse(
+                    deviceId = controller.currentSelfDeviceId(),
+                    roots = roots.map { DeviceFsRootDto(it.id, it.label, it.path, it.kind) },
+                ),
+            )
+            return@get
+        }
+        when (val res = controller.remoteFileClient.deviceRoots(deviceId!!)) {
+            is RemoteFileResult.Ok -> {
+                call.respond(
+                    DeviceFsRootsResponse(
+                        deviceId = deviceId,
+                        roots = res.value.map { DeviceFsRootDto(it.id, it.label, it.path, it.kind) },
+                    ),
+                )
+            }
+            is RemoteFileResult.Error -> {
+                call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+        }
+    }
+
+    get("/v1/fs/list") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
+            val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
+                runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
+            } ?: ""
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = true)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching {
+                    withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.list(targetPath) }
+                }.fold(
+                    onSuccess = { (listedPath, items) ->
+                        call.respond(
+                            FsListResponse(
+                                root = normalizedRoot.ifEmpty { listedPath },
+                                path = if (normalizedRoot.isEmpty()) listedPath else toRootRelativeOrAbsolute(listedPath, normalizedRoot),
+                                entries = items.map {
+                                    WorkspaceFileEntryDto(
+                                        name = it.name,
+                                        path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                        isDirectory = it.type == "directory",
+                                        sizeBytes = it.size,
+                                        modifiedAt = it.modifiedAt,
+                                    )
+                                },
+                            ),
+                        )
+                    },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Failed to list directory"))
+                    },
+                )
+                return@get
+            }
+            when (val res = controller.remoteFileClient.listDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Ok -> {
+                    val listedPath = res.value.path
+                    call.respond(
+                        FsListResponse(
+                            root = normalizedRoot.ifEmpty { listedPath },
+                            path = if (normalizedRoot.isEmpty()) listedPath else toRootRelativeOrAbsolute(listedPath, normalizedRoot),
+                            entries = res.value.entries.map {
+                                WorkspaceFileEntryDto(
+                                    name = it.name,
+                                    path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                    isDirectory = it.isDirectory,
+                                    sizeBytes = it.size,
+                                    modifiedAt = it.modifiedAt,
+                                )
+                            },
+                        ),
+                    )
+                }
+                is RemoteFileResult.Error -> {
+                    call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val dir = resolved.targetReal.toFile()
+                if (!dir.isDirectory) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a directory"))
+                    return@get
+                }
+                val entries = withContext(Dispatchers.IO) { listLocalDirectoryEntries(resolved.rootReal, dir) }
+                call.respond(
+                    FsListResponse(
+                        root = resolved.rootReal.toString(),
+                        path = resolved.relativePath,
+                        entries = entries,
+                    ),
+                )
+            }
+        }
+    }
+
+    get("/v1/fs/read") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                val file = File(targetPath)
+                if (!file.exists()) {
+                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Path not found: $targetPath"))
+                    return@get
+                }
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                val preview = withContext(Dispatchers.IO) { readLocalFilePreview(file) }
+                call.respond(
+                    FsReadResponse(
+                        root = rawRoot.ifEmpty { targetPath.substringBeforeLast('/').ifEmpty { "/" } },
+                        path = reqPath,
+                        content = preview.content,
+                        sizeBytes = preview.sizeBytes,
+                        truncated = preview.truncated,
+                        isBinary = preview.isBinary,
+                        mtimeMs = preview.mtimeMs,
+                    ),
+                )
+                return@get
+            }
+            when (val stat = controller.remoteFileClient.statDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Error -> {
+                    call.respond(httpStatusForDeviceFileError(stat.code), ApiErrorResponse(stat.message))
+                }
+                is RemoteFileResult.Ok -> {
+                    val item = stat.value
+                    if (item.isDirectory) {
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                        return@get
+                    }
+                    when (val bytesRes = controller.remoteFileClient.readDeviceBytes(deviceId, targetPath, WorkspacePathGuard.MAX_PREVIEW_BYTES.toLong())) {
+                        is RemoteFileResult.Error -> {
+                            call.respond(httpStatusForDeviceFileError(bytesRes.code), ApiErrorResponse(bytesRes.message))
+                        }
+                        is RemoteFileResult.Ok -> {
+                            val bytes = bytesRes.value
+                            val isBinary = bytes.take(8192).any { it == 0.toByte() }
+                            call.respond(
+                                FsReadResponse(
+                                    root = rawRoot.ifEmpty { targetPath.substringBeforeLast('/').ifEmpty { "/" } },
+                                    path = reqPath,
+                                    content = if (isBinary) "" else String(bytes, Charsets.UTF_8),
+                                    sizeBytes = item.size,
+                                    truncated = item.size > bytes.size,
+                                    isBinary = isBinary,
+                                    mtimeMs = item.modifiedAt,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        if (reqPath.isBlank()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+            return@get
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val file = resolved.targetReal.toFile()
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val preview = readLocalFilePreview(file)
+                        FsReadResponse(
+                            root = resolved.rootReal.toString(),
+                            path = resolved.relativePath,
+                            content = preview.content,
+                            sizeBytes = preview.sizeBytes,
+                            truncated = preview.truncated,
+                            isBinary = preview.isBinary,
+                            mtimeMs = preview.mtimeMs,
+                        )
+                    }
+                }
+                result.fold(
+                    onSuccess = { call.respond(it) },
+                    onFailure = { e -> call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(e.message ?: "Unable to read file")) },
+                )
+            }
+        }
+    }
+
+    get("/v1/fs/raw") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val reqPath = call.request.queryParameters["path"].orEmpty()
+        val download = call.request.queryParameters["download"] == "1" ||
+            call.request.queryParameters["download"].equals("true", ignoreCase = true)
+        if (isDeviceMode(deviceId, rawRoot, reqPath)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, reqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                val file = File(targetPath)
+                if (!file.exists()) {
+                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Path not found: $targetPath"))
+                    return@get
+                }
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                if (file.length() > MAX_RAW_SERVE_BYTES) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+                    return@get
+                }
+                respondSafeRawFile(call, file, file.name, download)
+                return@get
+            }
+            when (val stat = controller.remoteFileClient.statDevice(deviceId!!, targetPath)) {
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(stat.code), ApiErrorResponse(stat.message))
+                is RemoteFileResult.Ok -> {
+                    if (stat.value.isDirectory) {
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                        return@get
+                    }
+                    when (val bytesRes = controller.remoteFileClient.readDeviceBytes(deviceId, targetPath)) {
+                        is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(bytesRes.code), ApiErrorResponse(bytesRes.message))
+                        is RemoteFileResult.Ok -> respondSafeRawBytes(call, bytesRes.value, stat.value.name, download)
+                    }
+                }
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        if (reqPath.isBlank()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+            return@get
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val file = resolved.targetReal.toFile()
+                if (!file.isFile) {
+                    call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Path is not a file"))
+                    return@get
+                }
+                if (file.length() > MAX_RAW_SERVE_BYTES) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+                    return@get
+                }
+                if (!file.canRead()) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Unable to read file"))
+                    return@get
+                }
+                respondSafeRawFile(call, file, file.name, download)
+            }
+        }
+    }
+
+    post("/v1/fs/upload") {
+        val req = call.receive<FsUploadRequest>()
+        val rawB64 = req.dataBase64.substringAfter("base64,", req.dataBase64).trim()
+        val maxEncodedLen = ((MAX_RAW_SERVE_BYTES + 2L) / 3L) * 4L
+        if (rawB64.length.toLong() > maxEncodedLen) {
+            call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+            return@post
+        }
+        val bytes = try {
+            if (rawB64.isEmpty()) ByteArray(0) else Base64.getDecoder().decode(rawB64)
+        } catch (_: IllegalArgumentException) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid base64 payload"))
+            return@post
+        }
+        if (bytes.size.toLong() > MAX_RAW_SERVE_BYTES) {
+            call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("File exceeds 100 MB limit"))
+            return@post
+        }
+        if (isDeviceMode(req.deviceId, req.root, req.path)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                val targetFile = File(targetPath)
+                if (targetFile.exists() && !req.overwrite) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File already exists"))
+                    return@post
+                }
+                if (req.expectedMtimeMs != null && targetFile.exists() && targetFile.lastModified() != req.expectedMtimeMs) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File was modified externally"))
+                    return@post
+                }
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        writeBytesAtomically(targetFile, bytes)
+                        targetFile.lastModified()
+                    }
+                }
+                res.fold(
+                    onSuccess = { call.respond(HttpStatusCode.Created, UploadWorkspaceFileResponse(ok = true, mtimeMs = it)) },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Upload failed")) },
+                )
+                return@post
+            }
+            when (
+                val up = controller.remoteFileClient.uploadDeviceFromStream(
+                    deviceId = req.deviceId!!,
+                    remotePath = targetPath,
+                    inputStream = ByteArrayInputStream(bytes),
+                    totalBytes = bytes.size.toLong(),
+                    overwrite = req.overwrite,
+                )
+            ) {
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(up.code), ApiErrorResponse(up.message))
+                is RemoteFileResult.Ok -> {
+                    val mtime = (controller.remoteFileClient.statDevice(req.deviceId, targetPath) as? RemoteFileResult.Ok)?.value?.modifiedAt
+                    call.respond(HttpStatusCode.Created, UploadWorkspaceFileResponse(ok = true, mtimeMs = mtime))
+                }
+            }
+            return@post
+        }
+
+        val (rootDir, err) = parseRootOrNull(req.root)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@post
+        }
+        val relTarget = req.path.trim().replace('\\', '/').trimStart('/')
+        if (relTarget.isEmpty() || WorkspacePathGuard.containsForbiddenSegment(relTarget)) {
+            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty target path"))
+            return@post
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(rootDir, relTarget) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val targetFile = resolved.targetReal.toFile()
+                if (targetFile.exists() && !req.overwrite) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File already exists"))
+                    return@post
+                }
+                if (req.expectedMtimeMs != null && targetFile.exists() && targetFile.lastModified() != req.expectedMtimeMs) {
+                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("File was modified externally"))
+                    return@post
+                }
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        writeBytesAtomically(targetFile, bytes)
+                        targetFile.lastModified()
+                    }
+                }
+                res.fold(
+                    onSuccess = { newMtime ->
+                        call.respond(HttpStatusCode.Created, UploadWorkspaceFileResponse(ok = true, mtimeMs = newMtime))
+                    },
+                    onFailure = { e ->
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Upload failed"))
+                    },
+                )
+            }
+        }
+    }
+
+    post("/v1/fs/mkdir") {
+        val req = call.receive<FsMkdirRequest>()
+        if (isDeviceMode(req.deviceId, req.root, req.path)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(req.root, req.path, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.mkdir(targetPath) } }.fold(
+                    onSuccess = { call.respond(HttpStatusCode.Created, HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Failed to create folder"))
+                    },
+                )
+                return@post
+            }
+            when (val res = controller.remoteFileClient.mkdirDevice(req.deviceId!!, targetPath)) {
+                is RemoteFileResult.Ok -> call.respond(HttpStatusCode.Created, HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@post
+        }
+
+        val (rootDir, err) = parseRootOrNull(req.root)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@post
+        }
+        val relTarget = req.path.trim().replace('\\', '/').trimStart('/')
+        if (relTarget.isEmpty() || WorkspacePathGuard.containsForbiddenSegment(relTarget)) {
+            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty directory path"))
+            return@post
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(rootDir, relTarget) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val created = withContext(Dispatchers.IO) {
+                    runCatching { Files.createDirectories(resolved.targetReal) }
+                }
+                created.fold(
+                    onSuccess = { call.respond(HttpStatusCode.Created, HealthResponse(ok = true)) },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Failed to create folder")) },
+                )
+            }
+        }
+    }
+
+    post("/v1/fs/rename") {
+        val req = call.receive<FsRenameRequest>()
+        if (isDeviceMode(req.deviceId, req.root, req.from)) {
+            val fromPath = try {
+                resolveDevicePathOrNull(req.root, req.from, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            val toPath = try {
+                resolveDevicePathOrNull(req.root, req.to, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@post
+            }.orEmpty()
+            if (fromPath.isEmpty() || toPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing from/to path"))
+                return@post
+            }
+            if (controller.isLocalDeviceTarget(req.deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.rename(fromPath, toPath) } }.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Rename failed"))
+                    },
+                )
+                return@post
+            }
+            when (val res = controller.remoteFileClient.renameDevice(req.deviceId!!, fromPath, toPath)) {
+                is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@post
+        }
+
+        val (rootDir, err) = parseRootOrNull(req.root)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@post
+        }
+        val fromRel = req.from.trim().replace('\\', '/').trimStart('/')
+        val toRel = req.to.trim().replace('\\', '/').trimStart('/')
+        if (fromRel.isEmpty() || toRel.isEmpty() ||
+            WorkspacePathGuard.containsForbiddenSegment(fromRel) ||
+            WorkspacePathGuard.containsForbiddenSegment(toRel)
+        ) {
+            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty path"))
+            return@post
+        }
+        val fromRes = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeNoFollow(rootDir, fromRel) }
+        val toRes = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeWriteTarget(rootDir, toRel) }
+        when {
+            fromRes is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(fromRes.reason))
+            fromRes is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(fromRes.reason))
+            toRes is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(toRes.reason))
+            toRes is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(toRes.reason))
+            fromRes is WorkspacePathGuard.Resolution.Allowed && toRes is WorkspacePathGuard.Resolution.Allowed -> {
+                if (fromRes.relativePath.isEmpty()) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Cannot rename workspace root"))
+                    return@post
+                }
+                val moved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        toRes.targetReal.parent?.let { Files.createDirectories(it) }
+                        Files.move(fromRes.targetReal, toRes.targetReal)
+                    }
+                }
+                moved.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Rename failed")) },
+                )
+            }
+        }
+    }
+
+    delete("/v1/fs") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val rawReqPath = call.request.queryParameters["path"].orEmpty()
+        val recursive = call.request.queryParameters["recursive"] == "true" ||
+            call.request.queryParameters["recursive"] == "1"
+        if (isDeviceMode(deviceId, rawRoot, rawReqPath)) {
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, rawReqPath, allowEmptyBoth = false)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@delete
+            }.orEmpty()
+            if (targetPath.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Missing path parameter"))
+                return@delete
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching { withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.delete(targetPath, recursive) } }.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e ->
+                        val status = if (e is io.github.sadami3066.sora.data.relay.RemoteFileException) {
+                            httpStatusForDeviceFileError(e.code)
+                        } else {
+                            HttpStatusCode.BadRequest
+                        }
+                        call.respond(status, ApiErrorResponse(e.message ?: "Delete failed"))
+                    },
+                )
+                return@delete
+            }
+            when (val res = controller.remoteFileClient.deleteDevice(deviceId!!, targetPath, recursive)) {
+                is RemoteFileResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@delete
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@delete
+        }
+        val reqPath = rawReqPath.trim().replace('\\', '/').trimStart('/')
+        if (reqPath.isEmpty() || reqPath == "." || WorkspacePathGuard.containsForbiddenSegment(reqPath)) {
+            call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden or empty delete path"))
+            return@delete
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafeNoFollow(rootDir, reqPath) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                if (resolved.relativePath.isEmpty() || resolved.targetReal == resolved.rootReal) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Cannot delete workspace root"))
+                    return@delete
+                }
+                val isSym = Files.isSymbolicLink(resolved.targetReal)
+                val file = resolved.targetReal.toFile()
+                val deleted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (!isSym && Files.isDirectory(resolved.targetReal, LinkOption.NOFOLLOW_LINKS)) {
+                            if (!recursive && file.listFiles().orEmpty().isNotEmpty()) {
+                                throw IllegalStateException("Directory is not empty")
+                            }
+                            deleteSafeRecursively(resolved.targetReal, resolved.rootReal)
+                        } else {
+                            Files.deleteIfExists(resolved.targetReal)
+                        }
+                    }
+                }
+                deleted.fold(
+                    onSuccess = { call.respond(HealthResponse(ok = true)) },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Delete failed")) },
+                )
+            }
+        }
+    }
+
+    get("/v1/fs/search") {
+        val deviceId = call.request.queryParameters["deviceId"]?.trim()
+        val rawRoot = call.request.queryParameters["root"]?.trim().orEmpty()
+        val query = call.request.queryParameters["q"].orEmpty().trim()
+        val basePath = call.request.queryParameters["path"].orEmpty().trim()
+        if (isDeviceMode(deviceId, rawRoot, basePath)) {
+            val normalizedRoot = rawRoot.takeIf { it.isNotEmpty() }?.let {
+                runCatching { io.github.sadami3066.sora.data.relay.RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull()
+            } ?: ""
+            if (query.isEmpty()) {
+                call.respond(FsSearchResponse(root = normalizedRoot, query = "", entries = emptyList()))
+                return@get
+            }
+            val targetPath = try {
+                resolveDevicePathOrNull(rawRoot, basePath, allowEmptyBoth = true)
+            } catch (e: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Invalid path"))
+                return@get
+            }
+            if (controller.isLocalDeviceTarget(deviceId)) {
+                runCatching {
+                    withContext(Dispatchers.IO) { controller.deviceFileSystemHandler.list(targetPath, query = query, limit = 200) }
+                }.fold(
+                    onSuccess = { (listedPath, items) ->
+                        call.respond(
+                            FsSearchResponse(
+                                root = normalizedRoot.ifEmpty { listedPath },
+                                query = query,
+                                entries = items.map {
+                                    WorkspaceFileEntryDto(
+                                        name = it.name,
+                                        path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                        isDirectory = it.type == "directory",
+                                        sizeBytes = it.size,
+                                        modifiedAt = it.modifiedAt,
+                                    )
+                                },
+                            ),
+                        )
+                    },
+                    onFailure = { e -> call.respond(HttpStatusCode.BadRequest, ApiErrorResponse(e.message ?: "Search failed")) },
+                )
+                return@get
+            }
+            when (val res = controller.remoteFileClient.listDevice(deviceId!!, targetPath, query = query, limit = 200)) {
+                is RemoteFileResult.Ok -> {
+                    call.respond(
+                        FsSearchResponse(
+                            root = normalizedRoot.ifEmpty { res.value.path },
+                            query = query,
+                            entries = res.value.entries.map {
+                                WorkspaceFileEntryDto(
+                                    name = it.name,
+                                    path = toRootRelativeOrAbsolute(it.path, normalizedRoot),
+                                    isDirectory = it.isDirectory,
+                                    sizeBytes = it.size,
+                                    modifiedAt = it.modifiedAt,
+                                )
+                            },
+                        ),
+                    )
+                }
+                is RemoteFileResult.Error -> call.respond(httpStatusForDeviceFileError(res.code), ApiErrorResponse(res.message))
+            }
+            return@get
+        }
+
+        val (rootDir, err) = parseRootOrNull(rawRoot)
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        if (query.isEmpty()) {
+            call.respond(FsSearchResponse(root = rootDir.absolutePath, query = "", entries = emptyList()))
+            return@get
+        }
+        when (val resolved = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, basePath) }) {
+            is WorkspacePathGuard.Resolution.Forbidden ->
+                call.respond(HttpStatusCode.Forbidden, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.NotFound ->
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse(resolved.reason))
+            is WorkspacePathGuard.Resolution.Allowed -> {
+                val results = withContext(Dispatchers.IO) {
+                    searchLocalWorkspace(resolved.rootReal, resolved.targetReal, query)
+                }
+                call.respond(FsSearchResponse(root = resolved.rootReal.toString(), query = query, entries = results))
+            }
+        }
+    }
+
+    get("/v1/fs/git/status") {
+        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        call.respond(withContext(Dispatchers.IO) { collectGitStatus(rootDir) })
+    }
+
+    get("/v1/fs/git/diff") {
+        val (rootDir, err) = parseRootOrNull(call.request.queryParameters["root"])
+        if (rootDir == null) {
+            call.respond(err!!.first, ApiErrorResponse(err.second))
+            return@get
+        }
+        val reqPath = call.request.queryParameters["path"]?.trim()?.takeIf { it.isNotEmpty() }
+        val staged = call.request.queryParameters["staged"] == "1" ||
+            call.request.queryParameters["staged"].equals("true", ignoreCase = true)
+        val safeRelPath = resolveSafeGitDiffPath(rootDir, reqPath) { statusCode, message ->
+            call.respond(statusCode, ApiErrorResponse(message))
+            return@get
+        }
+        call.respond(withContext(Dispatchers.IO) { collectGitDiff(rootDir, safeRelPath, staged) })
+    }
+}
+
+private data class LocalFilePreview(
+    val content: String,
+    val sizeBytes: Long,
+    val truncated: Boolean,
+    val isBinary: Boolean,
+    val mtimeMs: Long,
+)
+
+private fun listLocalDirectoryEntries(rootReal: Path, dir: File): List<WorkspaceFileEntryDto> =
+    dir.listFiles().orEmpty()
+        .mapNotNull { child ->
+            if (WorkspacePathGuard.isDotGitSegment(child.name)) return@mapNotNull null
+            val childReal = runCatching { child.toPath().toRealPath() }.getOrNull() ?: return@mapNotNull null
+            if (!childReal.startsWith(rootReal)) return@mapNotNull null
+            val rel = rootReal.relativize(childReal).toString().replace('\\', '/')
+            if (WorkspacePathGuard.containsForbiddenSegment(rel)) return@mapNotNull null
+            WorkspaceFileEntryDto(
+                name = child.name,
+                path = rel,
+                isDirectory = child.isDirectory,
+                sizeBytes = if (child.isFile) child.length() else 0L,
+                modifiedAt = child.lastModified(),
+            )
+        }
+        .sortedWith(compareByDescending<WorkspaceFileEntryDto> { it.isDirectory }.thenBy { it.name.lowercase() })
+
+private fun readLocalFilePreview(file: File): LocalFilePreview {
+    val totalSize = file.length()
+    val toRead = totalSize.coerceAtMost(WorkspacePathGuard.MAX_PREVIEW_BYTES.toLong()).toInt()
+    val bytes = ByteArray(toRead)
+    var readTotal = 0
+    file.inputStream().use { input ->
+        while (readTotal < toRead) {
+            val r = input.read(bytes, readTotal, toRead - readTotal)
+            if (r < 0) break
+            readTotal += r
+        }
+    }
+    val slice = if (readTotal == bytes.size) bytes else bytes.copyOf(readTotal)
+    val mtimeMs = file.lastModified()
+    val binary = slice.take(8192).any { it == 0.toByte() }
+    return if (binary) {
+        LocalFilePreview(
+            content = "",
+            sizeBytes = totalSize,
+            truncated = false,
+            isBinary = true,
+            mtimeMs = mtimeMs,
+        )
+    } else {
+        LocalFilePreview(
+            content = String(slice, Charsets.UTF_8),
+            sizeBytes = totalSize,
+            truncated = totalSize > WorkspacePathGuard.MAX_PREVIEW_BYTES,
+            isBinary = false,
+            mtimeMs = mtimeMs,
+        )
+    }
+}
+
+private fun collectGitStatus(rootDir: File): GitStatusResponse {
+    if (!rootDir.isDirectory) return GitStatusResponse(isGitRepo = false)
+    val (code, out) = WorkspacePathGuard.runGit(rootDir, listOf("status", "--porcelain=v1", "-b", "--", "."))
+    if (code != 0) return GitStatusResponse(isGitRepo = false)
+    val lines = out.lines().filter { it.isNotEmpty() }
+    val branch = lines.firstOrNull()?.takeIf { it.startsWith("## ") }
+        ?.removePrefix("## ")
+        ?.substringBefore("...")
+        ?.trim()
+    val files = lines.dropWhile { it.startsWith("## ") }.mapNotNull { line ->
+        if (line.length < 4) return@mapNotNull null
+        val x = line[0].toString().trim()
+        val y = line[1].toString().trim()
+        val rawPath = line.substring(3).trim()
+        val cleanPath = rawPath.substringAfter(" -> ", rawPath).trim('"')
+        if (WorkspacePathGuard.containsForbiddenSegment(cleanPath)) return@mapNotNull null
+        GitChangedFileDto(path = cleanPath, indexStatus = x, workTreeStatus = y)
+    }
+    return GitStatusResponse(isGitRepo = true, branch = branch, files = files)
+}
+
+private suspend inline fun resolveSafeGitDiffPath(
+    rootDir: File,
+    reqPath: String?,
+    onReject: (HttpStatusCode, String) -> Unit,
+): String? {
+    if (reqPath == null) return null
+    return when (val res = withContext(Dispatchers.IO) { WorkspacePathGuard.resolveSafe(rootDir, reqPath) }) {
+        is WorkspacePathGuard.Resolution.Forbidden -> {
+            onReject(HttpStatusCode.Forbidden, res.reason)
+            null
+        }
+        is WorkspacePathGuard.Resolution.NotFound -> {
+            val cleaned = reqPath.replace('\\', '/').trimStart('/')
+            if (cleaned.startsWith("-") ||
+                cleaned.startsWith(":") ||
+                WorkspacePathGuard.containsForbiddenSegment(cleaned)
+            ) {
+                onReject(HttpStatusCode.Forbidden, "Invalid diff path")
+                null
+            } else {
+                cleaned
+            }
+        }
+        is WorkspacePathGuard.Resolution.Allowed -> res.relativePath
+    }
+}
+
+private fun collectGitDiff(rootDir: File, safeRelPath: String?, staged: Boolean = false): GitDiffResponse {
+    val targetSpec = safeRelPath ?: "."
+    val args = if (staged) {
+        listOf("diff", "--cached", "--no-ext-diff", "--no-textconv", "--", targetSpec)
+    } else {
+        listOf("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", targetSpec)
+    }
+    var (code, out) = WorkspacePathGuard.runGit(rootDir, args)
+    if (code != 0 && !staged) {
+        val fallbackArgs = listOf("diff", "--no-ext-diff", "--no-textconv", "--", targetSpec)
+        out = WorkspacePathGuard.runGit(rootDir, fallbackArgs).second
+    }
+    val truncated = out.length > WorkspacePathGuard.MAX_DIFF_CHARS
+    val text = if (truncated) out.substring(0, WorkspacePathGuard.MAX_DIFF_CHARS) else out
+    return GitDiffResponse(path = safeRelPath, diff = text, truncated = truncated)
 }
 
 private const val MAX_RAW_SERVE_BYTES = 100L * 1024L * 1024L
@@ -1372,22 +2381,20 @@ private suspend fun resolveAuthorizedArtifactFile(
     sessionId: String,
     rawPath: String,
 ): File? {
+    if (rawPath.startsWith(io.github.sadami3066.sora.runtime.SuperRuntime.BOT_ARTIFACT_SCHEME)) {
+        if (!controller.isSuperOrchestratorInitialized) return null
+        val file = controller.superOrchestrator.resolveArtifactFile(rawPath) ?: return null
+        if (!file.exists() || !file.isFile) return null
+        val real = runCatching { file.toPath().toRealPath() }.getOrNull() ?: return null
+        if (WorkspacePathGuard.containsForbiddenSegment(real.toString())) return null
+        return real.toFile()
+    }
     val candidateFile = File(rawPath)
     val isSuperMain = sessionId == "super-main" ||
         sessionId == "__super__" ||
         sessionId == io.github.sadami3066.sora.runtime.SuperRuntime.SUPER_THREAD_SESSION_ID
-    val resolvedWorkerId = when {
-        sessionId.startsWith("worker:") -> sessionId.removePrefix("worker:")
-        else -> io.github.sadami3066.sora.runtime.SuperRuntime.parseWorkerSessionId(sessionId)
-    }
     val sessionCwd = when {
         isSuperMain -> controller.botRegistry.homeBot().cwd
-        resolvedWorkerId != null -> {
-            val worker = if (controller.isSuperOrchestratorInitialized) {
-                controller.superOrchestrator.workers.value.firstOrNull { it.workerId == resolvedWorkerId }
-            } else null
-            worker?.let { controller.botRegistry.findBotById(it.botId)?.cwd }
-        }
         else -> runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
     }
 
@@ -1420,12 +2427,10 @@ private suspend fun resolveAuthorizedArtifactFile(
         }
     }
 
-    // 3. Explicitly referenced by a completed `present` tool result in this session/super/worker history
+    // 3. Explicitly referenced by a completed `present` tool result in this session/super history
     val messages: List<AssistantMessage> = when {
         isSuperMain && controller.isSuperOrchestratorInitialized ->
             controller.superOrchestrator.threadState.value.messages
-        resolvedWorkerId != null && controller.isSuperOrchestratorInitialized ->
-            controller.superOrchestrator.observeWorkerSession(resolvedWorkerId).value.messages
         else -> runCatching { controller.runtimeHost.history(sessionId) }.getOrDefault(emptyList())
     }
     val presentedPaths = extractPresentedPaths(messages)
@@ -1434,6 +2439,45 @@ private suspend fun resolveAuthorizedArtifactFile(
         pReal != null && pReal == targetReal
     }
     return if (allowedByPresent) targetReal.toFile() else null
+}
+
+private data class PresentedRemoteArtifactMatch(
+    val artifactId: String,
+    val name: String,
+    val sizeBytes: Long?,
+)
+
+private fun findPresentedRemoteArtifact(
+    messages: List<AssistantMessage>,
+    requestedArtifactId: String?,
+    requestedPath: String,
+): PresentedRemoteArtifactMatch? {
+    for (msg in messages.asReversed()) {
+        for (step in msg.steps.asReversed()) {
+            val trace = (step as? AssistantStep.Tool)?.trace ?: continue
+            if (trace.name != "present") continue
+            val output = trace.output?.takeIf { it.isNotBlank() } ?: continue
+            val root = runCatching { Json.parseToJsonElement(output) as? JsonObject }.getOrNull() ?: continue
+            val items = root["items"] as? JsonArray ?: continue
+            for (el in items) {
+                val obj = el as? JsonObject ?: continue
+                val artId = (obj["artifactId"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: continue
+                val itemPath = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val matches = if (requestedArtifactId != null) {
+                    artId == requestedArtifactId
+                } else {
+                    requestedPath.isNotEmpty() && itemPath == requestedPath
+                }
+                if (!matches) continue
+                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: File(itemPath.ifEmpty { artId }).name
+                val size = (obj["artifactSize"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                return PresentedRemoteArtifactMatch(artifactId = artId, name = name, sizeBytes = size)
+            }
+        }
+    }
+    return null
 }
 
 private fun extractPresentedPaths(messages: List<AssistantMessage>): Set<String> {

@@ -49,7 +49,7 @@ fun miniappLookup(store: MiniappStore): suspend (String) -> PresentedMiniapp? = 
     }
 }
 
-private val presentParameters: JsonObject = buildJsonObject {
+private fun buildPresentParameters(miniappsEnabled: Boolean): JsonObject = buildJsonObject {
     put("type", "object")
     putJsonObject("properties") {
         putJsonObject("items") {
@@ -67,12 +67,16 @@ private val presentParameters: JsonObject = buildJsonObject {
                             add(JsonPrimitive("image"))
                             add(JsonPrimitive("video"))
                             add(JsonPrimitive("html"))
-                            add(JsonPrimitive("miniapp"))
+                            if (miniappsEnabled) add(JsonPrimitive("miniapp"))
                             add(JsonPrimitive("card"))
                         }
                         put(
                             "description",
-                            "file: any generated file; image: picture shown inline; video: clip shown with a cover and player; html: web page shown inline; miniapp: installed mini app; card: a card produced by a tool, shown when it adds value",
+                            if (miniappsEnabled) {
+                                "file: any generated file; image: picture shown inline; video: clip shown with a cover and player; html: web page shown inline; miniapp: installed mini app; card: a card produced by a tool, shown when it adds value"
+                            } else {
+                                "file: any generated file; image: picture shown inline; video: clip shown with a cover and player; html: web page shown inline; card: a card produced by a tool, shown when it adds value"
+                            },
                         )
                     }
                     putJsonObject("path") {
@@ -86,7 +90,11 @@ private val presentParameters: JsonObject = buildJsonObject {
                         put("type", "string")
                         put(
                             "description",
-                            "For miniapp: miniapp id, from miniapp_load. For card: the card id shown in a tool result",
+                            if (miniappsEnabled) {
+                                "For miniapp: miniapp id, from miniapp_load. For card: the card id shown in a tool result"
+                            } else {
+                                "For card: the card id shown in a tool result"
+                            },
                         )
                     }
                     putJsonObject("title") {
@@ -101,17 +109,29 @@ private val presentParameters: JsonObject = buildJsonObject {
     put("required", buildJsonArray { add(JsonPrimitive("items")) })
 }
 
+private val presentParametersAll: JsonObject = buildPresentParameters(miniappsEnabled = true)
+private val presentParametersDesktop: JsonObject = buildPresentParameters(miniappsEnabled = false)
+
 fun presentTool(
     miniappLookup: (suspend (String) -> PresentedMiniapp?)? = null,
     cardExists: ((String) -> Boolean)? = null,
     artifactResolver: (suspend (String) -> File?)? = null,
+    miniappsEnabled: Boolean = true,
     session: () -> BoundSession?,
 ): CodingTool = CodingTool(
     name = "present",
-    description = "Deliver finished work to the user: files, images, videos, web pages, installed miniapps, or a card produced by a tool. Use type=card with the id shown in a tool result when showing that card helps the answer; skip cards that add nothing to the text.",
-    parameters = presentParameters,
+    description = if (miniappsEnabled) {
+        "Deliver finished work to the user: files, images, videos, web pages, installed miniapps, or a card produced by a tool. Use type=card with the id shown in a tool result when showing that card helps the answer; skip cards that add nothing to the text."
+    } else {
+        "Deliver finished work to the user: files, images, videos, web pages, or a card produced by a tool. Use type=card with the id shown in a tool result when showing that card helps the answer; skip cards that add nothing to the text."
+    },
+    parameters = if (miniappsEnabled) presentParametersAll else presentParametersDesktop,
     label = "present",
-    promptSnippet = "Deliver finished work to the user: files, images, pages, miniapps, or cards from tool results",
+    promptSnippet = if (miniappsEnabled) {
+        "Deliver finished work to the user: files, images, pages, miniapps, or cards from tool results"
+    } else {
+        "Deliver finished work to the user: files, images, pages, or cards from tool results"
+    },
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         val bound = session()
@@ -119,7 +139,8 @@ fun presentTool(
             textResult("Session is not bound", isError = true)
         } else {
             try {
-                val items = parsePresentedItems(args, File(bound.cwd), miniappLookup, cardExists, artifactResolver)
+                val effectiveMiniappLookup = if (miniappsEnabled) miniappLookup else null
+                val items = parsePresentedItems(args, File(bound.cwd), effectiveMiniappLookup, cardExists, artifactResolver, miniappsEnabled)
                 textResult(presentedItemsJson(items).toString())
             } catch (error: RequestAbortedException) {
                 throw error
@@ -138,6 +159,7 @@ private suspend fun parsePresentedItems(
     miniappLookup: (suspend (String) -> PresentedMiniapp?)?,
     cardExists: ((String) -> Boolean)?,
     artifactResolver: (suspend (String) -> File?)?,
+    miniappsEnabled: Boolean = true,
 ): List<JsonObject> {
     val items = args["items"] as? JsonArray
         ?: throw IllegalArgumentException("items must be an array")
@@ -145,7 +167,7 @@ private suspend fun parsePresentedItems(
         throw IllegalArgumentException("items needs 1..$MAX_PRESENTED_ITEMS entries")
     }
     return items.mapIndexed { index, element ->
-        normalizeItem(index, element, cwd, miniappLookup, cardExists, artifactResolver)
+        normalizeItem(index, element, cwd, miniappLookup, cardExists, artifactResolver, miniappsEnabled)
     }
 }
 
@@ -156,6 +178,7 @@ private suspend fun normalizeItem(
     miniappLookup: (suspend (String) -> PresentedMiniapp?)?,
     cardExists: ((String) -> Boolean)?,
     artifactResolver: (suspend (String) -> File?)?,
+    miniappsEnabled: Boolean = true,
 ): JsonObject {
     val item = element as? JsonObject
         ?: throw IllegalArgumentException("items[$index] must be an object")
@@ -167,10 +190,18 @@ private suspend fun normalizeItem(
         "image" -> fileItem(index, item, cwd, title, PresentKind.IMAGE, artifactResolver)
         "video" -> fileItem(index, item, cwd, title, PresentKind.VIDEO, artifactResolver)
         "html" -> fileItem(index, item, cwd, title, PresentKind.HTML, artifactResolver)
-        "miniapp" -> miniappItem(index, item, title, miniappLookup)
+        "miniapp" -> if (miniappsEnabled) {
+            miniappItem(index, item, title, miniappLookup)
+        } else {
+            throw IllegalArgumentException("presenting miniapp items is not available on this platform")
+        }
         "card" -> cardItem(index, item, cardExists)
         else -> throw IllegalArgumentException(
-            "items[$index].type must be one of file, image, video, html, miniapp, card",
+            if (miniappsEnabled) {
+                "items[$index].type must be one of file, image, video, html, miniapp, card"
+            } else {
+                "items[$index].type must be one of file, image, video, html, card"
+            },
         )
     }
 }
@@ -207,7 +238,7 @@ private suspend fun fileItem(
 ): JsonObject {
     val rawPath = item.argumentString("path")
         ?: throw IllegalArgumentException("items[$index].path is required")
-    val file = if (rawPath.startsWith(SuperRuntime.WORKER_ARTIFACT_SCHEME)) {
+    val file = if (rawPath.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME)) {
         artifactResolver?.invoke(rawPath)
             ?: throw IllegalArgumentException("artifact not found: $rawPath")
     } else {

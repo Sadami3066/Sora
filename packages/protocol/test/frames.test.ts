@@ -13,6 +13,7 @@ import {
   encodeFrame,
   parseClientFrame,
   parseServerFrame,
+  validateAbsoluteDevicePath,
   validateRelativeWorkspacePath,
   type ClientFrame,
   type RemoteSessionSummary,
@@ -144,15 +145,15 @@ describe('protocol validation', () => {
     ).toThrow(ProtocolError)
   })
 
-  it('accepts bot.sessions and bot.history route frames', () => {
-    const sessionsRoute = parseClientFrame({
+  it('accepts bot.archives and bot.history route frames', () => {
+    const archivesRoute = parseClientFrame({
       type: 'route',
       id: 'req-s',
       to: 'dev-phone',
-      method: 'bot.sessions',
+      method: 'bot.archives',
       params: { botId: 'pi' },
     })
-    expect(sessionsRoute).toMatchObject({ method: 'bot.sessions' })
+    expect(archivesRoute).toMatchObject({ method: 'bot.archives' })
 
     const historyRoute = parseClientFrame({
       type: 'route',
@@ -451,11 +452,14 @@ describe('protocol validation', () => {
     ).toThrow(ProtocolError)
   })
 
-  it('validates bot manage, session manage, workspace file routes, relative paths, and sync_event frames', () => {
+  it('validates bot manage, single-session bot routes, workspace file routes, relative paths, and sync_event frames', () => {
     expect(RELAY_CAPABILITIES).toContain('bot-manage')
-    expect(RELAY_CAPABILITIES).toContain('session-manage')
     expect(RELAY_CAPABILITIES).toContain('workspace-files')
     expect(RELAY_CAPABILITIES).toContain('sync-events')
+    expect(RELAY_CAPABILITIES).not.toContain('bot-sessions')
+    expect(RELAY_CAPABILITIES).not.toContain('session-manage')
+    expect(RELAY_CAPABILITIES).not.toContain('session-controls')
+    expect(RELAY_CAPABILITIES).not.toContain('super-worker')
 
     expect(validateRelativeWorkspacePath('', true)).toBe('')
     expect(validateRelativeWorkspacePath('src//app/main.ts', false)).toBe('src/app/main.ts')
@@ -468,17 +472,54 @@ describe('protocol validation', () => {
       id: 'r-bc',
       to: 'dev-phone-2',
       method: 'bot.create',
-      params: { name: 'Researcher', avatar: 'data:image/jpeg;base64,/9j/4AAQ', intro: 'Notes' },
+      params: { name: 'Researcher', avatar: 'data:image/jpeg;base64,/9j/4AAQ', intro: 'Notes', enabledInSuper: false },
     })
-    expect(botCreate).toMatchObject({ method: 'bot.create', params: { name: 'Researcher' } })
+    expect(botCreate).toMatchObject({ method: 'bot.create', params: { name: 'Researcher', enabledInSuper: false } })
+
+    const botCreateWithCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bc-cwd',
+      to: 'dev-phone-2',
+      method: 'bot.create',
+      params: { name: 'Custom', cwd: '/tmp/work' },
+    })
+    expect(botCreateWithCwd).toMatchObject({ method: 'bot.create', params: { name: 'Custom', cwd: '/tmp/work' } })
+
+    const botUpdateWithCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bu-cwd',
+      to: 'dev-phone-2',
+      method: 'bot.update',
+      params: { botId: 'custom', cwd: '/tmp/next' },
+    })
+    expect(botUpdateWithCwd).toMatchObject({ method: 'bot.update', params: { botId: 'custom', cwd: '/tmp/next' } })
+
+    const botUpdateClearCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bu-clear',
+      to: 'dev-phone-2',
+      method: 'bot.update',
+      params: { botId: 'custom', cwd: '' },
+    })
+    expect(botUpdateClearCwd).toMatchObject({ method: 'bot.update', params: { botId: 'custom', cwd: null } })
 
     expect(() =>
       parseClientFrame({
         type: 'route',
-        id: 'r-bc-cwd',
+        id: 'r-bc-bad-cwd',
         to: 'dev-phone-2',
         method: 'bot.create',
-        params: { name: 'Bad', cwd: '/tmp/work' },
+        params: { name: 'Bad', cwd: 'relative/work' },
+      }),
+    ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'r-bu-trav-cwd',
+        to: 'dev-phone-2',
+        method: 'bot.update',
+        params: { botId: 'custom', cwd: '/tmp/../etc' },
       }),
     ).toThrow(RouteValidationError)
 
@@ -492,14 +533,14 @@ describe('protocol validation', () => {
       }),
     ).toThrow(RouteValidationError)
 
-    const sessionMeta = parseClientFrame({
+    const archiveReset = parseClientFrame({
       type: 'route',
-      id: 'r-sm',
+      id: 'r-ar',
       to: 'dev-desktop',
-      method: 'session.update_meta',
-      params: { botId: 'pi', sessionId: 's1', pinned: true, archived: false },
+      method: 'bot.archive_reset',
+      params: { botId: 'pi' },
     })
-    expect(sessionMeta).toMatchObject({ method: 'session.update_meta' })
+    expect(archiveReset).toMatchObject({ method: 'bot.archive_reset' })
 
     const fileList = parseClientFrame({
       type: 'route',
@@ -619,14 +660,31 @@ describe('protocol validation', () => {
       type: 'route',
       id: 'r-cmp',
       to: 'dev-desktop',
-      method: 'session.compact',
-      params: { botId: 'pi', sessionId: 's1', customInstructions: 'focus on decisions' },
+      method: 'bot.compact',
+      params: { botId: 'pi', customInstructions: 'focus on decisions' },
     })
-    expect(compactFrame).toMatchObject({ method: 'session.compact' })
+    expect(compactFrame).toMatchObject({ method: 'bot.compact' })
 
     expect(RELAY_CAPABILITIES).not.toContain('workspace-git')
     expect(RELAY_CAPABILITIES).not.toContain('session-fork')
-    for (const removedMethod of ['workspace.git_status', 'session.fork_messages', 'session.fork']) {
+    for (const removedMethod of [
+      'workspace.git_status',
+      'session.fork_messages',
+      'session.fork',
+      'bot.sessions',
+      'session.create',
+      'session.rename',
+      'session.delete',
+      'session.update_meta',
+      'session.compact',
+      'session.retry',
+      'worker.list',
+      'worker.start',
+      'worker.approval',
+      'super.worker.snapshot',
+      'super.worker.subscribe',
+      'super.worker.question',
+    ]) {
       expect(() =>
         parseClientFrame({
           type: 'route',
@@ -794,8 +852,8 @@ describe('protocol validation', () => {
     }
   })
 
-  it('supports super-worker capability, rich BotInfo metadata, and worker.* route validation', () => {
-    expect(RELAY_CAPABILITIES).toContain('super-worker')
+  it('supports rich BotInfo metadata, direct bot.dispatch, single-session routes, and super.bot.* route validation', () => {
+    expect(RELAY_CAPABILITIES).not.toContain('super-worker')
 
     const richHello = parseClientFrame({
       ...(readVector('client-hello.json') as Record<string, unknown>),
@@ -804,6 +862,8 @@ describe('protocol validation', () => {
           id: 'coder',
           name: 'Coder',
           intro: '  Fixes bugs and runs tests  ',
+          enabledInSuper: true,
+          busy: false,
           capabilities: {
             skills: ['git-workflow', 'kotlin'],
             plugins: ['mail'],
@@ -824,6 +884,8 @@ describe('protocol validation', () => {
           id: 'coder',
           name: 'Coder',
           intro: 'Fixes bugs and runs tests',
+          enabledInSuper: true,
+          busy: false,
           capabilities: {
             skills: ['git-workflow', 'kotlin'],
             plugins: ['mail'],
@@ -888,124 +950,108 @@ describe('protocol validation', () => {
       }),
     ).toThrow(ProtocolError)
 
-    const validWorkerRoutes = [
-      { id: 'w-list', method: 'worker.list', params: { botId: 'home' } },
-      { id: 'w-list-all', method: 'worker.list', params: {} },
-      { id: 'w-start', method: 'worker.start', params: { botId: 'home', task: 'Check train tickets', workerId: 'wrk-1', title: 'Train Tickets' } },
-      { id: 'w-continue', method: 'worker.continue', params: { botId: 'home', workerId: 'wrk-1', message: 'Check tomorrow' } },
-      { id: 'w-resume', method: 'worker.resume', params: { botId: 'home', workerId: 'wrk-1', afterSeq: 12 } },
-      { id: 'w-steer', method: 'worker.steer', params: { botId: 'home', workerId: 'wrk-1', message: 'Prefer direct train' } },
-      { id: 'w-abort', method: 'worker.abort', params: { botId: 'home', workerId: 'wrk-1' } },
+    const validDirectRoutes = [
       {
-        id: 'w-approval',
-        method: 'worker.approval',
-        params: { botId: 'home', workerId: 'wrk-1', requestId: 'req-1', answers: [{ id: 'q1', selected: ['Yes'] }] },
+        id: 'd-dispatch',
+        method: 'bot.dispatch',
+        params: { botId: 'home', dispatchId: 'dsp-1', text: 'Check train tickets' },
       },
-      { id: 'w-inspect', method: 'worker.inspect', params: { botId: 'home', workerId: 'wrk-1', tail: 20 } },
-      { id: 'w-delete', method: 'worker.delete', params: { botId: 'home', workerId: 'wrk-1' } },
-      { id: 'w-compact', method: 'worker.compact', params: { botId: 'home', workerId: 'wrk-1' } },
+      { id: 'd-abort', method: 'bot.abort', params: { botId: 'home', cancelQueuedDispatches: true } },
+      { id: 'd-history', method: 'bot.history', params: { botId: 'home', tail: 30 } },
+      { id: 'd-archives', method: 'bot.archives', params: { botId: 'home' } },
+      { id: 'd-archive-reset', method: 'bot.archive_reset', params: { botId: 'home' } },
+      { id: 'd-archive-history', method: 'bot.archive_history', params: { botId: 'home', archiveId: 'arch-1' } },
+      { id: 'd-rewind', method: 'bot.rewind', params: { botId: 'home', beforeUserTurnIndex: 2 } },
+      { id: 'd-compact', method: 'bot.compact', params: { botId: 'home' } },
+      { id: 'd-retry', method: 'bot.retry', params: { botId: 'home' } },
+      { id: 'd-approval-dismiss', method: 'bot.approval', params: { approvalId: 'ask:1', dismissed: true } },
+      { id: 'sb-stop', method: 'super.bot.stop', params: { botRef: 'dev-phone-2:home' } },
+      { id: 'sb-inspect', method: 'super.bot.inspect', params: { botRef: 'home', tail: 25 } },
       {
-        id: 'w-set-model',
-        method: 'worker.set_model',
-        params: { botId: 'home', workerId: 'wrk-1', providerId: 'deepseek', modelId: 'deepseek-reasoner', thinkingLevel: 'MEDIUM' },
+        id: 'sb-question',
+        method: 'super.bot.question',
+        params: { botRef: 'home', requestId: 'req-1', answers: [{ id: 'q1', selected: ['Yes'] }] },
       },
       {
-        id: 'w-set-thinking',
-        method: 'worker.set_model',
-        params: { botId: 'home', workerId: 'wrk-1', thinkingLevel: 'HIGH' },
+        id: 'sb-question-dismiss',
+        method: 'super.bot.question',
+        params: { botRef: 'home', requestId: 'req-1', dismissed: true },
       },
     ]
-    for (const route of validWorkerRoutes) {
+    for (const route of validDirectRoutes) {
       const parsed = parseClientFrame({ type: 'route', to: 'dev-phone-2', ...route })
       expect(parsed).toMatchObject({ type: 'route', method: route.method })
     }
 
-    expect(() =>
-      parseClientFrame({
-        type: 'route',
-        id: 'w-set-model-empty',
-        to: 'dev-phone-2',
-        method: 'worker.set_model',
-        params: { botId: 'home', workerId: 'wrk-1' },
-      }),
-    ).toThrow(RouteValidationError)
-
-    expect(() =>
-      parseClientFrame({
-        type: 'route',
-        id: 'w-start-empty',
-        to: 'dev-phone-2',
-        method: 'worker.start',
-        params: { botId: 'home', task: '   ' },
-      }),
-    ).toThrow(RouteValidationError)
-
-    expect(() =>
-      parseClientFrame({
-        type: 'route',
-        id: 'w-resume-neg',
-        to: 'dev-phone-2',
-        method: 'worker.resume',
-        params: { botId: 'home', workerId: 'wrk-1', afterSeq: -1 },
-      }),
-    ).toThrow(RouteValidationError)
-
-    expect(() =>
-      parseClientFrame({
-        type: 'route',
-        id: 'w-inspect-bad-tail',
-        to: 'dev-phone-2',
-        method: 'worker.inspect',
-        params: { botId: 'home', workerId: 'wrk-1', tail: 500 },
-      }),
-    ).toThrow(RouteValidationError)
-
-    expect(() =>
-      parseClientFrame({
-        type: 'route',
-        id: 'w-approval-empty',
-        to: 'dev-phone-2',
-        method: 'worker.approval',
-        params: { botId: 'home', workerId: 'wrk-1', requestId: 'req-1' },
-      }),
-    ).toThrow(RouteValidationError)
-
-    const validImageStart = parseClientFrame({
+    const validImageDispatch = parseClientFrame({
       type: 'route',
-      id: 'w-start-img',
+      id: 'd-dispatch-img',
       to: 'dev-phone-2',
-      method: 'worker.start',
+      method: 'bot.dispatch',
       params: {
         botId: 'home',
-        task: '',
+        dispatchId: 'dsp-img',
+        text: '',
         images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }],
       },
     })
-    expect(validImageStart).toMatchObject({ type: 'route', method: 'worker.start' })
-
-    const validImageContinue = parseClientFrame({
-      type: 'route',
-      id: 'w-cont-img',
-      to: 'dev-phone-2',
-      method: 'worker.continue',
-      params: {
-        botId: 'home',
-        workerId: 'wrk-1',
-        message: ' ',
-        images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }],
-      },
-    })
-    expect(validImageContinue).toMatchObject({ type: 'route', method: 'worker.continue' })
+    expect(validImageDispatch).toMatchObject({ type: 'route', method: 'bot.dispatch' })
 
     expect(() =>
       parseClientFrame({
         type: 'route',
-        id: 'w-steer-empty-both',
+        id: 'd-dispatch-empty',
         to: 'dev-phone-2',
-        method: 'worker.steer',
-        params: { botId: 'home', workerId: 'wrk-1', message: '', images: [] },
+        method: 'bot.dispatch',
+        params: { botId: 'home', dispatchId: 'dsp-empty', text: '   ' },
       }),
     ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'd-rewind-neg',
+        to: 'dev-phone-2',
+        method: 'bot.rewind',
+        params: { botId: 'home', beforeUserTurnIndex: -1 },
+      }),
+    ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'sb-inspect-bad-tail',
+        to: 'dev-phone-2',
+        method: 'super.bot.inspect',
+        params: { botRef: 'home', tail: 500 },
+      }),
+    ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'sb-question-empty',
+        to: 'dev-phone-2',
+        method: 'super.bot.question',
+        params: { botRef: 'home', requestId: 'req-1' },
+      }),
+    ).toThrow(RouteValidationError)
+
+    const dispatchEvent = parseServerFrame({
+      type: 'route_event',
+      id: 'd-dispatch',
+      seq: 1,
+      event: {
+        type: 'dispatch_event',
+        dispatchId: 'dsp-1',
+        kind: 'started',
+        payload: { status: 'running' },
+      },
+    })
+    expect(dispatchEvent).toMatchObject({
+      type: 'route_event',
+      event: { type: 'dispatch_event', dispatchId: 'dsp-1', kind: 'started' },
+    })
   })
 
   it('validates plugin_custom_message and lifecycle route events for remote worker cards', () => {
@@ -1102,8 +1148,6 @@ describe('protocol validation', () => {
     expect(decodeFrameLine('server', encodeFrame(changed).trimEnd())).toEqual(changed)
 
     for (const method of [
-      'worker.tool_approval',
-      'super.worker.tool_approval',
       'super.timers.list',
       'super.timers.save',
       'super.timers.delete',
@@ -1125,7 +1169,7 @@ describe('protocol validation', () => {
       id: 'rt-super-settings-patch',
       to: 'dev-host',
       method: 'super.settings.set',
-      params: { patch: { maxConcurrentWorkers: 4 } },
+      params: { patch: { stallTimeoutMs: 600000 } },
     })
     expect(patchRoute).toMatchObject({ type: 'route', method: 'super.settings.set' })
   })
@@ -1220,5 +1264,382 @@ describe('protocol validation', () => {
         },
       }),
     ).toThrow(RouteValidationError)
+  })
+
+  it('validates bot-timers capability and bot.timers.* route methods', () => {
+    expect(RELAY_CAPABILITIES).toContain('bot-timers')
+
+    const validRoutes = [
+      { id: 'rt-bt-list', method: 'bot.timers.list', params: {} },
+      {
+        id: 'rt-bt-save',
+        method: 'bot.timers.save',
+        params: {
+          id: 'tmr-1',
+          timer: {
+            name: 'Daily Brief',
+            prompt: 'Check inbox',
+            triggerType: 'daily',
+            time: '09:00',
+            targetBotId: 'home',
+            enabled: true,
+          },
+        },
+      },
+      { id: 'rt-bt-toggle', method: 'bot.timers.toggle', params: { id: 'tmr-1', enabled: false } },
+      { id: 'rt-bt-delete', method: 'bot.timers.delete', params: { id: 'tmr-1' } },
+      { id: 'rt-bt-run', method: 'bot.timers.run_now', params: { id: 'tmr-1' } },
+    ] as const
+
+    for (const item of validRoutes) {
+      const route = parseClientFrame({
+        type: 'route',
+        id: item.id,
+        to: 'dev-desktop-1',
+        method: item.method,
+        params: item.params,
+      })
+      expect(route).toMatchObject({ type: 'route', method: item.method })
+    }
+
+    for (const bad of [
+      { method: 'bot.timers.save', params: { timer: 'not-object' } },
+      { method: 'bot.timers.save', params: { id: '', timer: {} } },
+      { method: 'bot.timers.toggle', params: { id: 'tmr-1', enabled: 'yes' } },
+      { method: 'bot.timers.delete', params: {} },
+      { method: 'bot.timers.run_now', params: { id: '  ' } },
+    ] as const) {
+      expect(() =>
+        parseClientFrame({
+          type: 'route',
+          id: `rt-bad-${bad.method}`,
+          to: 'dev-desktop-1',
+          method: bad.method,
+          params: bad.params,
+        }),
+      ).toThrow(RouteValidationError)
+    }
+  })
+
+  it('encodes and parses groups-v1 frames and bot route group tags', () => {
+    const sampleGroup = {
+      id: 'grp_alpha',
+      name: 'Sora Project',
+      projectBrief: 'Build minimalist Group mode',
+      workingDir: { deviceId: 'dev-pc', path: '/workspace/Sora' },
+      memberBotRefs: ['bot:dev-pc:coder', 'bot:dev-phone:helper'],
+      version: 2,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_001_000,
+      lastMessagePreview: 'Coder: Implemented store and routes.',
+      lastMessageAt: 1_700_000_002_000,
+    }
+    const sampleReply = {
+      messageId: 'gmsg_1',
+      groupId: 'grp_alpha',
+      botRef: 'bot:dev-pc:coder',
+      botName: 'Coder',
+      botAvatar: null,
+      deviceId: 'dev-pc',
+      sessionId: 'sess-1',
+      runId: 'run-1',
+      status: 'done' as const,
+      text: 'Implemented store and routes.',
+      cards: [{ type: 'file', path: 'store.ts' }],
+      pendingQuestion: null,
+      error: null,
+      updatedAt: 1_700_000_002_000,
+    }
+    const sampleMessage = {
+      id: 'gmsg_1',
+      groupId: 'grp_alpha',
+      seq: 1,
+      senderDeviceId: 'dev-phone',
+      text: 'Ship Step 1',
+      images: [],
+      targetBotRefs: ['bot:dev-pc:coder'],
+      isBroadcast: false,
+      createdAt: 1_700_000_001_500,
+      replies: [sampleReply],
+    }
+
+    const hello = parseServerFrame({
+      type: 'hello_ok',
+      accountId: 'acc-1',
+      devices: [],
+      memoryVersion: 0,
+      capabilities: ['groups-v1'],
+      groups: [sampleGroup],
+    })
+    expect(hello).toMatchObject({ type: 'hello_ok', groups: [sampleGroup] })
+
+    const groupsChanged = parseServerFrame({ type: 'groups_changed', groups: [sampleGroup] })
+    expect(decodeFrameLine('server', encodeFrame(groupsChanged).trimEnd())).toEqual(groupsChanged)
+
+    const msgChanged = parseServerFrame({
+      type: 'group_message_changed',
+      groupId: 'grp_alpha',
+      message: sampleMessage,
+    })
+    expect(decodeFrameLine('server', encodeFrame(msgChanged).trimEnd())).toEqual(msgChanged)
+
+    const replyChanged = parseServerFrame({
+      type: 'group_reply_changed',
+      groupId: 'grp_alpha',
+      messageId: 'gmsg_1',
+      reply: sampleReply,
+    })
+    expect(decodeFrameLine('server', encodeFrame(replyChanged).trimEnd())).toEqual(replyChanged)
+
+    const promptRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-grp-prompt',
+      to: 'dev-pc',
+      method: 'bot.prompt',
+      params: { botId: 'coder', text: 'hi', groupId: 'grp_alpha', groupMessageId: 'gmsg_1' },
+    })
+    expect(promptRoute).toMatchObject({
+      type: 'route',
+      method: 'bot.prompt',
+      params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1' },
+    })
+
+    const groupPromptRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-group-prompt',
+      to: 'dev-pc',
+      method: 'group.prompt',
+      params: {
+        botId: 'coder',
+        text: 'hi group',
+        groupId: 'grp_alpha',
+        groupMessageId: 'gmsg_1',
+        attempt: 2,
+        mode: 'steer',
+      },
+    })
+    expect(groupPromptRoute).toMatchObject({
+      type: 'route',
+      method: 'group.prompt',
+      params: { botId: 'coder', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', attempt: 2, mode: 'steer' },
+    })
+
+    const groupStopRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-group-stop',
+      to: 'dev-pc',
+      method: 'group.stop',
+      params: { groupId: 'grp_alpha', botId: 'coder', messageId: 'gmsg_1', cancelQueued: true },
+    })
+    expect(groupStopRoute).toMatchObject({
+      type: 'route',
+      method: 'group.stop',
+      params: { groupId: 'grp_alpha', botId: 'coder', messageId: 'gmsg_1', cancelQueued: true },
+    })
+
+    for (const method of ['group.queue.cancel', 'group.queue.promote'] as const) {
+      const parsedQueue = parseClientFrame({
+        type: 'route',
+        id: `rt-${method}`,
+        to: 'dev-pc',
+        method,
+        params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1', botId: 'coder', attempt: 1 },
+      })
+      expect(parsedQueue).toMatchObject({
+        type: 'route',
+        method,
+        params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_1', botId: 'coder', attempt: 1 },
+      })
+    }
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'rt-group-bad-mode',
+        to: 'dev-pc',
+        method: 'group.prompt',
+        params: { botId: 'coder', text: 'hi', groupId: 'grp_alpha', groupMessageId: 'gmsg_1', mode: 'invalid' },
+      }),
+    ).toThrow(ProtocolError)
+
+    const followUpRoute = parseClientFrame({
+      type: 'route',
+      id: 'rt-grp-follow',
+      to: 'dev-pc',
+      method: 'bot.follow_up',
+      params: { botId: 'coder', text: 'next', groupId: 'grp_alpha', groupMessageId: 'gmsg_2' },
+    })
+    expect(followUpRoute).toMatchObject({
+      type: 'route',
+      method: 'bot.follow_up',
+      params: { groupId: 'grp_alpha', groupMessageId: 'gmsg_2' },
+    })
+  })
+
+  it('validates device-fs capability, absolute paths, and fs.* route methods', () => {
+    expect(RELAY_CAPABILITIES).toContain('device-fs')
+
+    expect(validateAbsoluteDevicePath('/')).toBe('/')
+    expect(validateAbsoluteDevicePath('/home/alice/project/')).toBe('/home/alice/project')
+    expect(validateAbsoluteDevicePath('C:\\Users\\Alice\\Docs')).toBe('C:/Users/Alice/Docs')
+    expect(validateAbsoluteDevicePath('d:')).toBe('D:/')
+
+    for (const invalidPath of ['relative/path', '', '  ', '/home/../etc', 'C:/Users/../Admin', '/bad\u0000path', '/' + 'a'.repeat(4096)]) {
+      expect(() => validateAbsoluteDevicePath(invalidPath)).toThrow(ProtocolError)
+    }
+
+    const validFsRoutes = [
+      { id: 'fs-roots', method: 'fs.roots', params: {} },
+      { id: 'fs-list-root', method: 'fs.list', params: { path: '/workspace', query: 'foo', limit: 100 } },
+      { id: 'fs-stat', method: 'fs.stat', params: { path: 'C:\\workspace\\a.txt', includeSha256: true } },
+      { id: 'fs-read', method: 'fs.read_chunk', params: { path: '/workspace/a.txt', offset: 0, length: 1024 } },
+      {
+        id: 'fs-write',
+        method: 'fs.write_chunk',
+        params: {
+          path: '/workspace/b.txt',
+          offset: 0,
+          data: 'SGVsbG8=',
+          eof: true,
+          expectedBaseSha256: 'a'.repeat(64),
+          createOnly: false,
+        },
+      },
+      { id: 'fs-write-cancel', method: 'fs.write_cancel', params: { transferId: 'ul-1' } },
+      { id: 'file-write-cancel', method: 'file.write_cancel', params: { botId: 'coder', transferId: 'ul-2' } },
+      { id: 'fs-mkdir', method: 'fs.mkdir', params: { path: '/workspace/sub' } },
+      { id: 'fs-rename', method: 'fs.rename', params: { from: '/workspace/a.txt', to: '/workspace/b.txt' } },
+      { id: 'fs-delete', method: 'fs.delete', params: { path: '/workspace/b.txt', recursive: false } },
+    ] as const
+
+    for (const item of validFsRoutes) {
+      const route = parseClientFrame({
+        type: 'route',
+        id: item.id,
+        to: 'dev-desktop-1',
+        method: item.method,
+        params: item.params,
+      })
+      expect(route).toMatchObject({ type: 'route', method: item.method })
+    }
+
+    for (const bad of [
+      { method: 'fs.list', params: { path: 'relative/path' } },
+      { method: 'fs.stat', params: { path: '/a/../b' } },
+      { method: 'fs.read_chunk', params: { path: '/a.txt', offset: -1, length: 10 } },
+      { method: 'fs.mkdir', params: {} },
+      { method: 'fs.rename', params: { from: '/a', to: 'b' } },
+      { method: 'fs.delete', params: { path: '/a', recursive: 'yes' } },
+      { method: 'fs.write_cancel', params: {} },
+      { method: 'file.write_cancel', params: { transferId: 'ul-1' } },
+      { method: 'fs.stat', params: { path: '/a.txt', includeSha256: 'yes' } },
+      {
+        method: 'fs.write_chunk',
+        params: { path: '/a.txt', offset: 0, data: 'SGVsbG8=', eof: true, expectedBaseSha256: 'not-hex' },
+      },
+    ] as const) {
+      expect(() =>
+        parseClientFrame({
+          type: 'route',
+          id: `bad-${bad.method}`,
+          to: 'dev-desktop-1',
+          method: bad.method,
+          params: bad.params,
+        }),
+      ).toThrow(RouteValidationError)
+    }
+
+    const msgWithAtt = parseServerFrame({
+      type: 'group_message_changed',
+      groupId: 'grp_alpha',
+      message: {
+        id: 'gmsg_att_1',
+        groupId: 'grp_alpha',
+        seq: 1,
+        senderDeviceId: 'dev-1',
+        text: 'See attached spec',
+        targetBotRefs: ['bot:dev-1:coder'],
+        isBroadcast: false,
+        createdAt: 1000,
+        replies: [],
+        attachments: [
+          {
+            id: 'att-1',
+            name: 'spec.pdf',
+            mimeType: 'application/pdf',
+            size: 2048,
+            sha256: 'b'.repeat(64),
+            sourceDeviceId: 'dev-1',
+            sourcePath: '/tmp/spec.pdf',
+            kind: 'other',
+            stagedDevices: { 'dev-2': '/home/u/.sora/group-attachments/grp_alpha/att-1_spec.pdf' },
+          },
+        ],
+      },
+    })
+    expect(msgWithAtt).toMatchObject({
+      type: 'group_message_changed',
+      message: {
+        id: 'gmsg_att_1',
+        attachments: [{ id: 'att-1', name: 'spec.pdf', sha256: 'b'.repeat(64) }],
+      },
+    })
+
+    const groupsChangedDefault = parseServerFrame({
+      type: 'groups_changed',
+      groups: [
+        {
+          id: 'grp_default',
+          name: 'Default Team',
+          projectBrief: '',
+          memberBotRefs: [],
+          version: 1,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+    })
+    expect(groupsChangedDefault).toMatchObject({
+      type: 'groups_changed',
+      groups: [{ id: 'grp_default', enabledInSuper: true }],
+    })
+
+    const groupsChangedDisabled = parseServerFrame({
+      type: 'groups_changed',
+      groups: [
+        {
+          id: 'grp_disabled',
+          name: 'Muted Team',
+          projectBrief: '',
+          memberBotRefs: [],
+          enabledInSuper: false,
+          version: 2,
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    })
+    expect(groupsChangedDisabled).toMatchObject({
+      type: 'groups_changed',
+      groups: [{ id: 'grp_disabled', enabledInSuper: false }],
+    })
+
+    expect(() =>
+      parseServerFrame({
+        type: 'groups_changed',
+        groups: [
+          {
+            id: 'grp_bad',
+            name: 'Bad Team',
+            projectBrief: '',
+            memberBotRefs: [],
+            enabledInSuper: 'yes',
+            version: 1,
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      }),
+    ).toThrow(ProtocolError)
   })
 })

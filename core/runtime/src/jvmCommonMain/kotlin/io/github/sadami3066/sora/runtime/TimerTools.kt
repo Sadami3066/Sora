@@ -1,7 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
-import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.textResult
 import java.time.LocalDate
@@ -21,7 +21,60 @@ import kotlinx.serialization.json.putJsonObject
 
 enum class TimerToolScope {
     SESSION_ONLY,
-    SUPER_AND_WORKERS,
+    SORA_AND_BOTS,
+}
+
+data class FederatedTimerEntry(
+    val timer: SuperTimerItem,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val isRemote: Boolean = false,
+    val targetBotRef: String? = null,
+)
+
+class FederatedTimerException(
+    val code: String,
+    override val message: String,
+) : IllegalStateException(message)
+
+interface FederatedTimerGateway {
+    suspend fun listTimers(): List<FederatedTimerEntry>
+
+    suspend fun createTimer(
+        targetBotRef: String?,
+        name: String,
+        prompt: String,
+        trigger: TimerTrigger,
+        enabled: Boolean,
+        targetMemberBotRefs: List<String> = emptyList(),
+    ): FederatedTimerEntry
+
+    suspend fun updateTimer(
+        id: String,
+        sourceDeviceId: String? = null,
+        targetBotRef: String? = null,
+        name: String? = null,
+        prompt: String? = null,
+        trigger: TimerTrigger? = null,
+        enabled: Boolean? = null,
+        targetMemberBotRefs: List<String>? = null,
+    ): FederatedTimerEntry?
+
+    suspend fun toggleTimer(
+        id: String,
+        enabled: Boolean,
+        sourceDeviceId: String? = null,
+    ): FederatedTimerEntry?
+
+    suspend fun deleteTimer(
+        id: String,
+        sourceDeviceId: String? = null,
+    ): Boolean
+
+    suspend fun runTimerNow(
+        id: String,
+        sourceDeviceId: String? = null,
+    ): Boolean
 }
 
 private val TOOL_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
@@ -38,7 +91,10 @@ private val TIMER_ACTION_VALUES = buildJsonArray {
     add(JsonPrimitive("delete"))
 }
 
-private fun buildTimerParameters(scope: TimerToolScope): JsonObject = buildJsonObject {
+private fun buildTimerParameters(
+    scope: TimerToolScope,
+    hasFederatedGateway: Boolean = false,
+): JsonObject = buildJsonObject {
     put("type", "object")
     putJsonObject("properties") {
         putJsonObject("action") {
@@ -79,10 +135,17 @@ private fun buildTimerParameters(scope: TimerToolScope): JsonObject = buildJsonO
             put("type", "boolean")
             put("description", "Whether the timer is enabled")
         }
-        if (scope == TimerToolScope.SUPER_AND_WORKERS) {
-            putJsonObject("workerId") {
+        if (scope == TimerToolScope.SORA_AND_BOTS) {
+            putJsonObject("botId") {
                 put("type", "string")
-                put("description", "Optional worker id (e.g. wrk-...) to bind a created timer to that worker instead of Super router")
+                put(
+                    "description",
+                    if (hasFederatedGateway) {
+                        "Optional target Bot id or canonical ref (e.g. home, bot:<deviceId>:<botId>, or sora). Supported on create and update."
+                    } else {
+                        "Optional bot id (e.g. home) to bind a created timer to that Bot instead of Sora"
+                    },
+                )
             }
         }
     }
@@ -93,32 +156,34 @@ fun timerTools(
     service: TimerService,
     binding: SessionBinding,
     scope: TimerToolScope = TimerToolScope.SESSION_ONLY,
-    targetResolver: (suspend (String) -> BoundSession?)? = null,
+    botTargetValidator: (suspend (String) -> Boolean)? = null,
     hasCalendarTool: Boolean = true,
-): List<CodingTool> = listOf(timerTool(service, binding, scope, targetResolver, hasCalendarTool))
+    federatedGateway: FederatedTimerGateway? = null,
+): List<CodingTool> = listOf(timerTool(service, binding, scope, botTargetValidator, hasCalendarTool, federatedGateway))
 
 private fun timerTool(
     service: TimerService,
     binding: SessionBinding,
     scope: TimerToolScope,
-    targetResolver: (suspend (String) -> BoundSession?)?,
+    botTargetValidator: (suspend (String) -> Boolean)?,
     hasCalendarTool: Boolean,
+    federatedGateway: FederatedTimerGateway?,
 ): CodingTool {
-    val parameters = buildTimerParameters(scope)
-    val boundSession = binding.current()
-    val isWorker = boundSession != null && SuperRuntime.parseWorkerSessionId(boundSession.sessionId) != null
+    val activeGateway = if (scope == TimerToolScope.SORA_AND_BOTS) federatedGateway else null
+    val parameters = buildTimerParameters(scope, hasFederatedGateway = activeGateway != null)
     val baseDescription = if (hasCalendarTool) {
         "Create, list, update or delete timers bound to this conversation. A timer triggers an automated conversation prompt on a schedule (unlike calendar, which manages events in the phone's Calendar app). frequency=once needs date/time; frequency=cron needs a five-field expression."
     } else {
         "Create, list, update or delete timers bound to this conversation. A timer triggers an automated conversation prompt on a schedule. frequency=once needs date/time; frequency=cron needs a five-field expression."
     }
-    val fullDescription = buildString {
-        append(baseDescription)
-        if (scope == TimerToolScope.SUPER_AND_WORKERS) {
-            append(" Lists and manages both Super router timers and worker timers; pass workerId on create to schedule a check directly on a specific worker.")
-        } else if (isWorker) {
-            append(" For recurring monitoring checks on a worker, if a scheduled check finds nothing new to report back to Super, reply ONLY with [NO_UPDATE].")
+    val fullDescription = if (scope == TimerToolScope.SORA_AND_BOTS) {
+        if (activeGateway != null) {
+            "$baseDescription Lists and manages Sora timers plus local and paired peer Bot timers; pass botId (local id or canonical bot:<deviceId>:<botId>) on create or update."
+        } else {
+            "$baseDescription Lists and manages both Sora timers and Bot timers; pass botId on create to schedule a reminder directly on a specific Bot."
         }
+    } else {
+        baseDescription
     }
     return CodingTool(
         name = "timer",
@@ -129,10 +194,26 @@ private fun timerTool(
             signal?.throwIfAborted()
             timerToolResult {
                 when (args.requiredString("action").lowercase()) {
-                    "create" -> createTimer(service, binding, parameters, scope, targetResolver, args)
-                    "list" -> listTimers(service, binding, parameters, scope, args)
-                    "update" -> updateTimer(service, binding, parameters, scope, args)
-                    "delete" -> deleteTimer(service, binding, parameters, scope, args)
+                    "create" -> if (activeGateway != null) {
+                        createFederatedTimer(activeGateway, binding, parameters, args)
+                    } else {
+                        createTimer(service, binding, parameters, scope, botTargetValidator, args)
+                    }
+                    "list" -> if (activeGateway != null) {
+                        listFederatedTimers(activeGateway, binding, parameters, args)
+                    } else {
+                        listTimers(service, binding, parameters, scope, args)
+                    }
+                    "update" -> if (activeGateway != null) {
+                        updateFederatedTimer(activeGateway, binding, parameters, args)
+                    } else {
+                        updateTimer(service, binding, parameters, scope, args)
+                    }
+                    "delete" -> if (activeGateway != null) {
+                        deleteFederatedTimer(activeGateway, binding, parameters, args)
+                    } else {
+                        deleteTimer(service, binding, parameters, scope, args)
+                    }
                     else -> textResult("action must be create, list, update or delete.", isError = true)
                 }
             }
@@ -145,12 +226,12 @@ private suspend fun createTimer(
     binding: SessionBinding,
     parameters: JsonObject,
     scope: TimerToolScope,
-    targetResolver: (suspend (String) -> BoundSession?)?,
+    botTargetValidator: (suspend (String) -> Boolean)?,
     args: JsonObject,
 ): AgentToolResult {
     val allowed = buildSet {
         addAll(listOf("action", "prompt", "name", "frequency", "date", "time", "cron", "enabled"))
-        if (scope == TimerToolScope.SUPER_AND_WORKERS) add("workerId")
+        if (scope == TimerToolScope.SORA_AND_BOTS) add("botId")
     }
     validateActionArgs(
         label = "timer(action=create)",
@@ -159,19 +240,20 @@ private suspend fun createTimer(
         allowedFields = allowed,
         requiredFields = setOf("prompt", "frequency"),
     )
-    val requestedWorkerId = if (scope == TimerToolScope.SUPER_AND_WORKERS) {
-        args.stringOrNull("workerId")?.trim()?.takeIf { it.isNotEmpty() }
+    val session = requireSession(binding)
+    val requestedBotId = if (scope == TimerToolScope.SORA_AND_BOTS) {
+        args.stringOrNull("botId")?.trim()?.takeIf { it.isNotEmpty() }
     } else {
         null
     }
-    val session = if (requestedWorkerId != null) {
-        targetResolver?.invoke(requestedWorkerId)
-            ?: throw IllegalArgumentException("Worker not found: $requestedWorkerId")
+    val targetBotId = if (requestedBotId != null) {
+        if (botTargetValidator != null && !botTargetValidator(requestedBotId)) {
+            throw IllegalArgumentException("Bot not found: $requestedBotId")
+        }
+        requestedBotId
     } else {
-        requireSession(binding)
+        currentTargetBotId(session)
     }
-    val sessionFile = session.sessionFile
-        ?: throw IllegalArgumentException("Current conversation is not saved yet; cannot create a timer")
     val prompt = args.requiredString("prompt")
     val frequency = args.requiredString("frequency")
     val name = args.stringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() } ?: promptPreview(prompt)
@@ -182,12 +264,10 @@ private suspend fun createTimer(
             prompt = prompt,
             trigger = trigger,
             enabled = args.boolOrNull("enabled") ?: true,
-            sessionId = session.sessionId,
-            sessionFile = sessionFile,
-            cwd = session.cwd,
+            targetBotId = targetBotId,
         ),
     )
-    return textResult(timerJson(created, includeTarget = scope == TimerToolScope.SUPER_AND_WORKERS).toString())
+    return textResult(timerJson(created, includeTarget = scope == TimerToolScope.SORA_AND_BOTS).toString())
 }
 
 private suspend fun listTimers(
@@ -198,13 +278,13 @@ private suspend fun listTimers(
     args: JsonObject,
 ): AgentToolResult {
     validateActionArgs("timer(action=list)", args = args, parameters = parameters, allowedFields = setOf("action"))
-    val session = requireSession(binding)
+    val currentTarget = currentTargetBotId(requireSession(binding))
     val timers = service.list()
-        .filter { belongsToScope(it.sessionId, session.sessionId, scope) }
+        .filter { belongsToScope(it.targetBotId, currentTarget, scope) }
         .sortedWith(compareBy({ it.nextRunAt ?: Long.MAX_VALUE }, { it.createdAt }))
     val result = buildJsonObject {
         putJsonArray("timers") {
-            timers.forEach { add(timerJson(it, includeTarget = scope == TimerToolScope.SUPER_AND_WORKERS)) }
+            timers.forEach { add(timerJson(it, includeTarget = scope == TimerToolScope.SORA_AND_BOTS)) }
         }
     }
     return textResult(result.toString())
@@ -224,10 +304,10 @@ private suspend fun updateTimer(
         allowedFields = setOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled"),
         requiredFields = setOf("id"),
     )
-    val session = requireSession(binding)
+    val currentTarget = currentTargetBotId(requireSession(binding))
     val id = args.requiredString("id")
     val existing = service.list()
-        .firstOrNull { it.id == id && belongsToScope(it.sessionId, session.sessionId, scope) }
+        .firstOrNull { it.id == id && belongsToScope(it.targetBotId, currentTarget, scope) }
         ?: throw IllegalArgumentException("Timer not found: $id")
     val hasTriggerArgs = listOf("frequency", "date", "time", "cron").any { args.containsKey(it) }
     val trigger = if (hasTriggerArgs) {
@@ -244,7 +324,7 @@ private suspend fun updateTimer(
     )
     val updated = service.update(id, patch)
         ?: throw IllegalArgumentException("Timer not found: $id")
-    return textResult(timerJson(updated, includeTarget = scope == TimerToolScope.SUPER_AND_WORKERS).toString())
+    return textResult(timerJson(updated, includeTarget = scope == TimerToolScope.SORA_AND_BOTS).toString())
 }
 
 private suspend fun deleteTimer(
@@ -261,10 +341,10 @@ private suspend fun deleteTimer(
         allowedFields = setOf("action", "id"),
         requiredFields = setOf("id"),
     )
-    val session = requireSession(binding)
+    val currentTarget = currentTargetBotId(requireSession(binding))
     val id = args.requiredString("id")
     val existing = service.list()
-        .firstOrNull { it.id == id && belongsToScope(it.sessionId, session.sessionId, scope) }
+        .firstOrNull { it.id == id && belongsToScope(it.targetBotId, currentTarget, scope) }
         ?: throw IllegalArgumentException("Timer not found: $id")
     if (!service.delete(existing.id)) {
         throw IllegalArgumentException("Timer not found: $id")
@@ -276,13 +356,155 @@ private suspend fun deleteTimer(
     return textResult(result.toString())
 }
 
+private suspend fun createFederatedTimer(
+    gateway: FederatedTimerGateway,
+    binding: SessionBinding,
+    parameters: JsonObject,
+    args: JsonObject,
+): AgentToolResult {
+    validateActionArgs(
+        label = "timer(action=create)",
+        args = args,
+        parameters = parameters,
+        allowedFields = setOf("action", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId"),
+        requiredFields = setOf("prompt", "frequency"),
+    )
+    val session = requireSession(binding)
+    val requestedBotRef = args.stringOrNull("botId")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: currentTargetBotId(session)
+    val prompt = args.requiredString("prompt")
+    val frequency = args.requiredString("frequency")
+    val name = args.stringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() } ?: promptPreview(prompt)
+    val trigger = parseTrigger(args, base = null, requestedFrequency = frequency)
+    val created = gateway.createTimer(
+        targetBotRef = requestedBotRef,
+        name = name,
+        prompt = prompt,
+        trigger = trigger,
+        enabled = args.boolOrNull("enabled") ?: true,
+    )
+    return textResult(federatedTimerJson(created).toString())
+}
+
+private suspend fun listFederatedTimers(
+    gateway: FederatedTimerGateway,
+    binding: SessionBinding,
+    parameters: JsonObject,
+    args: JsonObject,
+): AgentToolResult {
+    validateActionArgs("timer(action=list)", args = args, parameters = parameters, allowedFields = setOf("action"))
+    requireSession(binding)
+    val entries = gateway.listTimers()
+        .sortedWith(compareBy({ it.timer.nextRunAt ?: Long.MAX_VALUE }, { it.timer.createdAt }))
+    val result = buildJsonObject {
+        putJsonArray("timers") {
+            entries.forEach { add(federatedTimerJson(it)) }
+        }
+    }
+    return textResult(result.toString())
+}
+
+private suspend fun updateFederatedTimer(
+    gateway: FederatedTimerGateway,
+    binding: SessionBinding,
+    parameters: JsonObject,
+    args: JsonObject,
+): AgentToolResult {
+    validateActionArgs(
+        label = "timer(action=update)",
+        args = args,
+        parameters = parameters,
+        allowedFields = setOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId"),
+        requiredFields = setOf("id"),
+    )
+    requireSession(binding)
+    val id = args.requiredString("id")
+    require(args.keys.any { it !in setOf("id", "action") }) { "timer update requires at least one changed field" }
+    val hasTriggerArgs = listOf("frequency", "date", "time", "cron").any { args.containsKey(it) }
+    val trigger = if (hasTriggerArgs) {
+        val baseTrigger = gateway.listTimers().firstOrNull { it.timer.id == id }?.timer
+            ?.let { runCatching { it.toTimerTrigger() }.getOrNull() }
+        parseTrigger(args, base = baseTrigger, requestedFrequency = args.stringOrNull("frequency"))
+    } else {
+        null
+    }
+    val updated = gateway.updateTimer(
+        id = id,
+        sourceDeviceId = null,
+        targetBotRef = args.stringOrNull("botId")?.trim()?.takeIf { it.isNotEmpty() },
+        name = args.stringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() },
+        prompt = args.stringOrNull("prompt")?.takeIf { it.isNotBlank() },
+        trigger = trigger,
+        enabled = args.boolOrNull("enabled"),
+    ) ?: throw IllegalArgumentException("Timer not found: $id")
+    return textResult(federatedTimerJson(updated).toString())
+}
+
+private suspend fun deleteFederatedTimer(
+    gateway: FederatedTimerGateway,
+    binding: SessionBinding,
+    parameters: JsonObject,
+    args: JsonObject,
+): AgentToolResult {
+    validateActionArgs(
+        label = "timer(action=delete)",
+        args = args,
+        parameters = parameters,
+        allowedFields = setOf("action", "id"),
+        requiredFields = setOf("id"),
+    )
+    requireSession(binding)
+    val id = args.requiredString("id")
+    if (!gateway.deleteTimer(id)) {
+        throw IllegalArgumentException("Timer not found: $id")
+    }
+    val result = buildJsonObject {
+        put("deleted", true)
+        put("id", id)
+    }
+    return textResult(result.toString())
+}
+
+private fun federatedTimerJson(entry: FederatedTimerEntry): JsonObject = buildJsonObject {
+    val item = entry.timer
+    put("id", item.id)
+    put("name", item.name)
+    val isSora = item.targetBotId == SuperRuntime.SORA_TIMER_TARGET
+    put("target", if (isSora) "sora" else "bot")
+    if (!isSora) {
+        put("botId", entry.targetBotRef?.takeIf { it.isNotBlank() } ?: item.targetBotId)
+    }
+    entry.deviceId?.let { put("deviceId", it) }
+    entry.deviceName?.let { put("deviceName", it) }
+    put("isRemote", entry.isRemote)
+    val triggerObj = runCatching { item.toTimerTrigger().toJsonObject() }.getOrNull()
+    if (triggerObj != null) {
+        put("trigger", triggerObj)
+    } else {
+        put("triggerType", item.triggerType)
+    }
+    if (item.nextRunAt == null) put("nextRunAt", JsonNull) else put("nextRunAt", item.nextRunAt)
+    put("enabled", item.enabled)
+    if (item.lastDeliveredAt == null) put("lastDeliveredAt", JsonNull) else put("lastDeliveredAt", item.lastDeliveredAt)
+    if (item.lastError == null) put("lastError", JsonNull) else put("lastError", item.lastError)
+}
+
+private fun currentTargetBotId(session: BoundSession): String {
+    val explicit = session.botId?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) return explicit
+    if (session.sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) return SuperRuntime.SORA_TIMER_TARGET
+    return AgentRuntime.parseBotSessionId(session.sessionId)
+        ?: session.sessionId.takeIf { it.isNotBlank() }
+        ?: AgentRuntimeHost.HOME_ID
+}
+
 private fun belongsToScope(
-    timerSessionId: String,
-    currentSessionId: String,
+    timerTargetBotId: String,
+    currentTargetBotId: String,
     scope: TimerToolScope,
 ): Boolean = when (scope) {
-    TimerToolScope.SESSION_ONLY -> timerSessionId == currentSessionId
-    TimerToolScope.SUPER_AND_WORKERS -> SuperRuntime.isSuperManagedSessionId(timerSessionId)
+    TimerToolScope.SESSION_ONLY -> timerTargetBotId == currentTargetBotId
+    TimerToolScope.SORA_AND_BOTS -> true
 }
 
 private fun requireSession(binding: SessionBinding): BoundSession =
@@ -303,10 +525,10 @@ private fun timerJson(timer: Timer, includeTarget: Boolean = false): JsonObject 
     put("id", timer.id)
     put("name", timer.name)
     if (includeTarget) {
-        val workerId = SuperRuntime.parseWorkerSessionId(timer.sessionId)
-        put("target", if (workerId != null) "worker" else "super")
-        if (workerId != null) {
-            put("workerId", workerId)
+        val isSora = timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET
+        put("target", if (isSora) "sora" else "bot")
+        if (!isSora) {
+            put("botId", timer.targetBotId)
         }
     }
     put("trigger", timer.trigger.toJsonObject())

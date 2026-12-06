@@ -21,7 +21,7 @@
     <string name="timers_name_label">Name</string>
     <string name="timers_name_hint">For example: Morning brief</string>
     <string name="timers_prompt_label">Prompt</string>
-    <string name="timers_prompt_hint">Message sent to Sora when due</string>
+    <string name="timers_prompt_hint">Message delivered when due</string>
     <string name="timers_repeat_label">Repeat</string>
     <string name="timers_frequency_once">Once</string>
     <string name="timers_frequency_daily">Daily</string>
@@ -72,4 +72,19 @@
     <string name="timer_error_delete_failed">Could not delete. Try again.</string>
     <string name="timer_error_run_failed">Could not run. Try again.</string>
     <string name="timers_search_placeholder">Search timers</string>
+    <string name="timers_device_offline">Offline</string>
+    <string name="timers_device_upgrade_required">Upgrade required for remote timers</string>
+    <string name="timers_this_device">This device</string>
+    <string name="timers_filter_all">All</string>
+    <string name="timers_filter_sora">Sora</string>
+    <string name="timers_filter_groups">Groups</string>
+    <string name="timers_filter_bots">Bots</string>
+    <string name="timers_target_section_sora">Sora</string>
+    <string name="timers_target_section_groups">Groups</string>
+    <string name="timers_target_section_bots">Bots</string>
+    <string name="timers_group_members_count">%1$d members</string>
+    <string name="timers_group_members_label">Group recipients</string>
+    <string name="timers_group_members_all">All group members</string>
+    <string name="timers_group_members_selected">%1$d/%2$d selected: %3$s</string>
+    <string name="timers_group_broadcast_tag">All members</string>
 </resources>

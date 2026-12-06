@@ -30,9 +30,7 @@ class TimerDraftTest {
         prompt = "Summarize my notes",
         trigger = trigger,
         enabled = enabled,
-        sessionId = "session-1",
-        sessionFile = "/data/session.json",
-        cwd = "/data/workspace",
+        targetBotId = "bot-1",
         nextRunAt = null,
         lastDeliveredAt = null,
         lastError = null,
@@ -47,7 +45,7 @@ class TimerDraftTest {
         date: LocalDate = LocalDate.of(2026, 10, 24),
         time: LocalTime = LocalTime.of(9, 0),
         cronExpression: String = "0 9 * * *",
-        sessionId: String = "session-1",
+        targetBotId: String = "bot-1",
     ): TimerDraft = TimerDraft(
         name = name,
         prompt = prompt,
@@ -55,10 +53,8 @@ class TimerDraftTest {
         date = date,
         time = time,
         cronExpression = cronExpression,
-        sessionId = sessionId,
-        sessionFile = "/data/session.json",
-        cwd = "/data/workspace",
-        conversationTitle = "Conversation",
+        targetBotId = targetBotId,
+        targetLabel = "Bot 1",
         enabled = true,
     )
 
@@ -166,8 +162,8 @@ class TimerDraftTest {
     }
 
     @Test
-    fun validatesMissingConversation() {
-        assertEquals(DraftError.NO_CONVERSATION, draft(sessionId = "").validate(now))
+    fun validatesMissingTarget() {
+        assertEquals(DraftError.NO_TARGET, draft(targetBotId = "").validate(now))
     }
 
     @Test
@@ -238,15 +234,13 @@ class TimerDraftTest {
     fun fromMapsTimerMetadata() {
         val mapped = TimerDraft.from(
             timer(TimerTrigger.Cron("0 9 * * 1-5"), enabled = false),
-            "Morning conversation",
+            "Bot 1",
         )
         assertEquals("timer-1", mapped.id)
         assertEquals("Morning brief", mapped.name)
         assertEquals("Summarize my notes", mapped.prompt)
-        assertEquals("session-1", mapped.sessionId)
-        assertEquals("/data/session.json", mapped.sessionFile)
-        assertEquals("/data/workspace", mapped.cwd)
-        assertEquals("Morning conversation", mapped.conversationTitle)
+        assertEquals("bot-1", mapped.targetBotId)
+        assertEquals("Bot 1", mapped.targetLabel)
         assertEquals(false, mapped.enabled)
     }
 }

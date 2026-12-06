@@ -12,6 +12,10 @@
     <string name="assistant_overlay_error_switch">Could not switch. Try again.</string>
     <string name="assistant_overlay_error_mic">Microphone permission is required for voice.</string>
     <string name="assistant_overlay_voice_unavailable">Speech recognition is unavailable.</string>
+    <string name="assistant_overlay_error_capture_permission">Enable accessibility permission to capture the current screen.</string>
+    <string name="assistant_overlay_error_capture_secure">This screen is protected and cannot be captured.</string>
+    <string name="assistant_overlay_error_capture_rate_limited">Too many screenshots right now. Please try again.</string>
+    <string name="assistant_overlay_error_capture_failed">Could not capture the current screen. Try again.</string>
     <string name="assistant_overlay_open_settings">Open settings</string>
     <string name="assistant_overlay_session">Chat</string>
     <string name="assistant_overlay_workspace">Bot</string>

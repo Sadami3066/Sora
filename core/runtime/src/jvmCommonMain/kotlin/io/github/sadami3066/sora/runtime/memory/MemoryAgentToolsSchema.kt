@@ -69,7 +69,7 @@ internal object MemoryAgentToolsSchema {
             put("domain", strProp("Life domain such as PERSONAL, RELATIONSHIPS, LIFE, HEALTH, WORK, STUDY, CUSTOM."))
             put("sensitivity", strProp("Privacy tier", SENSITIVITIES))
             put("epistemic_tier", strProp("Evidence certainty", EPISTEMIC_TIERS))
-            put("importance", intProp("Importance 1-5 (default 3)."))
+            put("importance", intProp("Importance 1-5 (default 3): 5 = core identity, key relationship, or explicit boundary; 4 = lasting preference or major active goal; 3 = meaningful personal commitment or dated life event; 1-2 = minor situational context (prefer noop unless genuinely helpful)."))
             put("event_date", strProp("True date when the event happened or will happen: yyyy-MM-dd or yyyy-MM."))
             put("valid_until_days", intProp("Optional expiry window in days (1-365) for temporary plans."))
             put("valid_until_date", strProp("Optional explicit expiry date yyyy-MM-dd."))

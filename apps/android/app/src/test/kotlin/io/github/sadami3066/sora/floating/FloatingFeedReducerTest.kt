@@ -71,16 +71,16 @@ class FloatingFeedReducerTest {
     }
 
     @Test
-    fun foregroundCompletionKeepsPanelEntryWithoutCard() {
+    fun foregroundCompletionDoesNotRecordCompletedOrCard() {
         val state = reduceFloatingFeed(
             baseState(),
             FloatingFeedEvent.Completed("session-a", "会话", RunStatus.DONE, "好了", null, whileForeground = true),
             1_000L,
         )
-        assertEquals(1, state.completed.size)
+        assertTrue(state.completed.isEmpty())
         assertNull(floatingEventCard(state))
-        assertEquals(1, floatingPendingCount(state))
-        assertTrue(state.completed.single().key in state.dismissedCardKeys)
+        assertEquals(0, floatingPendingCount(state))
+        assertTrue(state.dismissedCardKeys.isEmpty())
     }
 
     @Test

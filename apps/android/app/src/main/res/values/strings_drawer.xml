@@ -112,9 +112,9 @@
     <string name="bot_tools_screen_permission">需要在“系统访问”中开启更高级别的控制权限</string>
     <string name="bot_memory_section">个人记忆</string>
     <string name="bot_memory_scope">记忆范围</string>
-    <string name="bot_memory_scope_personal">全部记忆</string>
-    <string name="bot_memory_scope_work">工作学习</string>
-    <string name="bot_memory_scope_off">关闭</string>
+    <string name="bot_memory_scope_personal">共享记忆</string>
+    <string name="bot_memory_scope_work">独立记忆</string>
+    <string name="bot_memory_scope_off">关闭记忆</string>
     <string name="bot_memory_dispatch">允许主动更新记忆</string>
     <string name="bot_instructions">设定</string>
     <string name="bot_model_section">模型</string>

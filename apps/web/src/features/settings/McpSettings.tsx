@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { IconBolt, IconKey, IconPlugConnected } from "@tabler/icons-react";
+import { IconBolt, IconKey } from "@tabler/icons-react";
 import { formatMcpStatus } from "../../api/formatters";
 import type {
   HostMcpServerDto,
@@ -316,7 +316,7 @@ export function McpSettings() {
         </div>
       ) : servers.length === 0 ? (
         <EmptyState
-          icon={<IconPlugConnected size={20} stroke={1.65} />}
+          icon={<BrandIcon name="ai/connectors" size={20} />}
           title={t("mcp.empty")}
           action={
             <Button variant="secondary" size="sm" onClick={() => openEditor()}>

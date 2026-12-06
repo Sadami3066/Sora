@@ -30,6 +30,7 @@ import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.TimerService
+import io.github.sadami3066.sora.runtime.TimerToolScope
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
@@ -39,6 +40,7 @@ import io.github.sadami3066.sora.runtime.memory.MemoryStore
 import io.github.sadami3066.sora.runtime.memory.memoryTools
 import io.github.sadami3066.sora.runtime.miniappLookup
 import io.github.sadami3066.sora.runtime.presentTool
+import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.runtime.runtimeValue
 import io.github.sadami3066.sora.runtime.text
 import io.github.sadami3066.sora.runtime.thinkingLevelOf
@@ -118,7 +120,6 @@ class SuperThreadEngine(
     private val scope: CoroutineScope,
     private val idleDebounceMs: Long = DEFAULT_IDLE_DEBOUNCE_MS,
     private val idleDebounceMsProvider: (suspend () -> Long)? = null,
-    private val maxSlotsProvider: () -> Int = { SuperRuntime.MAX_WORKERS_PER_BOT },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val localDeviceLabel: String = "This phone",
@@ -126,6 +127,8 @@ class SuperThreadEngine(
     private val multiDeviceModeProvider: () -> Boolean = { false },
     private val hostDeviceNameProvider: () -> String = { localDeviceLabel },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val configuredProviderIds: (() -> Set<String>)? = null,
+    private val groupGateway: GroupSuperGateway? = null,
 ) {
     val questionCenter = QuestionCenter()
     val routerDir: File = File(superDir, "router")
@@ -257,6 +260,7 @@ class SuperThreadEngine(
         ensureLoaded()
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             steer(cleanText, images, caller)
             return
@@ -315,6 +319,7 @@ class SuperThreadEngine(
         ensureLoaded()
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             withContext(ioDispatcher) {
                 currentHandle.prompt(cleanText, null, QueueBehavior.FollowUp)
@@ -343,6 +348,7 @@ class SuperThreadEngine(
         val displayBody = cleanPrompt.removePrefix(bodyPrefix).trim().ifEmpty { cleanPrompt }
         val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
         awaitActivePromptReady(currentHandle)
+        ensureConfiguredHandleModel(currentHandle)
         if (currentHandle.isBusy || _state.value.busy) {
             appendLiveUserMessage(displayBody, reminderTitle = title)
             publishMessagesState()
@@ -525,7 +531,7 @@ class SuperThreadEngine(
     suspend fun importSnapshot(
         export: SuperRouterExport,
         archiveExistingLocal: Boolean,
-        configuredProviderIds: Set<String> = emptySet(),
+        configuredProviderIds: Set<String>? = null,
     ): String? {
         return loadMutex.withLock {
             val (jobToWait, currentHandle) = mutex.withLock {
@@ -596,7 +602,7 @@ class SuperThreadEngine(
 
                 val pref = export.modelPreference
                 if (pref != null) {
-                    val providerAvailable = configuredProviderIds.isEmpty() || pref.providerId in configuredProviderIds
+                    val providerAvailable = configuredProviderIds == null || pref.providerId in configuredProviderIds
                     val sdkModel = providers.sdkModel(pref.providerId, pref.modelId)
                     if (providerAvailable && sdkModel != null) {
                         writeModelOverride(pref)
@@ -666,11 +672,25 @@ class SuperThreadEngine(
         _dirty.tryEmit(Unit)
     }
 
+    private suspend fun ensureConfiguredHandleModel(currentHandle: SessionHandle) {
+        val configured = configuredProviderIds?.invoke()
+        if (configured != null && configured.isNotEmpty() && currentHandle.model.provider !in configured) {
+            syncDefaultModel(initialModelConfig())
+        }
+    }
+
     suspend fun syncDefaultModel(config: ModelConfig) {
         loadMutex.withLock {
-            val hasOverride = withContext(ioDispatcher) { readModelOverride() != null }
-            if (hasOverride) return
-            val resolved = providers.resolveConfig(config)
+            val configured = configuredProviderIds?.invoke()
+            val rawOverride = withContext(ioDispatcher) { readModelOverride() }
+            val validOverride = rawOverride?.takeIf {
+                configured == null || configured.isEmpty() || it.providerId in configured
+            }
+            if (validOverride != null) return
+            if (rawOverride != null) {
+                withContext(ioDispatcher) { modelOverrideFile.delete() }
+            }
+            val resolved = resolveConfiguredModel(config)
             val sdkModel = providers.sdkModel(resolved.providerId, resolved.modelId) ?: return
             val currentHandle = mutex.withLock {
                 if (activeTurnJob?.isActive == true) null else handle
@@ -686,6 +706,28 @@ class SuperThreadEngine(
             }
             syncModelState(currentHandle)
         }
+    }
+
+    private fun resolveConfiguredModel(preferred: ModelConfig): ModelConfig {
+        val resolvedPreferred = providers.resolveConfig(preferred)
+        val configured = configuredProviderIds?.invoke()
+        if (configured == null || configured.isEmpty()) return resolvedPreferred
+        if (resolvedPreferred.providerId in configured &&
+            providers.sdkModel(resolvedPreferred.providerId, resolvedPreferred.modelId) != null
+        ) {
+            return resolvedPreferred
+        }
+        val fallbackSummary = providers.summaries.firstOrNull { summary ->
+            summary.id in configured && providers.models(summary.id).isNotEmpty()
+        } ?: return resolvedPreferred
+        val fallbackOption = providers.models(fallbackSummary.id).firstOrNull() ?: return resolvedPreferred
+        return providers.resolveConfig(
+            ModelConfig(
+                providerId = fallbackSummary.id,
+                modelId = fallbackOption.id,
+                thinkingLevel = fallbackOption.thinkingLevels.resolveThinkingLevel(ThinkingLevel.OFF),
+            ),
+        )
     }
 
     suspend fun answerQuestion(requestId: String, answers: List<QuestionAnswer>) {
@@ -705,8 +747,15 @@ class SuperThreadEngine(
             routerDir.mkdirs()
             workspaceDir.mkdirs()
             archiveDir.mkdirs()
-            val override = readModelOverride()
-            val fallbackConfig = override ?: initialModelConfig()
+            val rawOverride = readModelOverride()
+            val configured = configuredProviderIds?.invoke()
+            val override = rawOverride?.takeIf {
+                configured == null || configured.isEmpty() || it.providerId in configured
+            }
+            if (rawOverride != null && override == null) {
+                modelOverrideFile.delete()
+            }
+            val fallbackConfig = override ?: resolveConfiguredModel(initialModelConfig())
             val hasOverride = override != null
             val session = sessionFactory.open(
                 workspaceDir = workspaceDir,
@@ -719,7 +768,7 @@ class SuperThreadEngine(
             if (!hasOverride &&
                 (session.model.provider != fallbackConfig.providerId || session.model.id != fallbackConfig.modelId)
             ) {
-                val resolved = providers.resolveConfig(fallbackConfig)
+                val resolved = resolveConfiguredModel(fallbackConfig)
                 val sdkModel = providers.sdkModel(resolved.providerId, resolved.modelId)
                 if (sdkModel != null) {
                     session.setModel(sdkModel, resolved.thinkingLevel.runtimeValue())
@@ -1201,21 +1250,114 @@ class SuperThreadEngine(
     }
 
     private fun buildSystemSections(): Map<String, String> = buildMap {
+        val allGroups = groupGateway?.currentGroups().orEmpty()
+        val selfDeviceId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val groupedBotKeys = buildGroupedBotKeys(allGroups, selfDeviceId)
+        val standaloneBlueprints = currentBlueprints.filterNot { bp ->
+            isBotInGroupedSet(bp, groupedBotKeys, selfDeviceId)
+        }
+        val enabledGroups = allGroups.filter { it.enabledInSuper }
         put(
             "super_role",
             wrapPromptSection(
                 "super_role",
                 superRoleInstructions(
-                    maxSlotsPerBot = maxSlotsProvider().coerceAtLeast(1),
                     profile = platformProfile,
                     multiDevice = multiDeviceModeProvider(),
                     hostDeviceName = hostDeviceNameProvider(),
+                    blueprints = currentBlueprints,
+                    hasEnabledGroups = enabledGroups.isNotEmpty(),
                 ),
             ),
         )
-        put("available_bots", wrapPromptSection("available_bots", formatAvailableBots(currentBlueprints)))
+        put("available_bots", wrapPromptSection("available_bots", formatAvailableBots(standaloneBlueprints)))
+        if (groupGateway != null || enabledGroups.isNotEmpty()) {
+            put(
+                "available_groups",
+                wrapPromptSection("available_groups", formatAvailableGroups(enabledGroups, currentBlueprints, selfDeviceId)),
+            )
+        }
         readSuperInstructions()?.let { instructions ->
             put("super_instructions", wrapPromptSection("super_instructions", instructions))
+        }
+    }
+
+    private fun buildGroupedBotKeys(
+        groups: List<io.github.sadami3066.sora.runtime.ProjectGroup>,
+        selfDeviceId: String,
+    ): Set<String> {
+        if (groups.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for (grp in groups) {
+            for (ref in grp.memberBotRefs) {
+                val trimmed = ref.trim()
+                if (trimmed.isEmpty()) continue
+                out += trimmed
+                out += SuperRuntime.toCanonicalBotRef(trimmed, selfDeviceId)
+                SuperRuntime.parseAnyBotRef(trimmed, selfDeviceId)?.let { (devId, botId) ->
+                    out += SuperRuntime.canonicalBotRef(devId, botId)
+                    if (devId == selfDeviceId || devId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
+                        out += SuperRuntime.canonicalBotRef(selfDeviceId, botId)
+                        out += SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun isBotInGroupedSet(
+        bp: BotBlueprint,
+        groupedKeys: Set<String>,
+        selfDeviceId: String,
+    ): Boolean {
+        if (groupedKeys.isEmpty()) return false
+        if (bp.ref in groupedKeys) return true
+        val canonical = SuperRuntime.canonicalBotRef(bp.deviceId, bp.botId)
+        if (canonical in groupedKeys) return true
+        if (bp.isOnDevice(selfDeviceId) && SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, bp.botId) in groupedKeys) {
+            return true
+        }
+        return false
+    }
+
+    private fun formatAvailableGroups(
+        enabledGroups: List<io.github.sadami3066.sora.runtime.ProjectGroup>,
+        blueprints: List<BotBlueprint>,
+        selfDeviceId: String,
+    ): String {
+        if (enabledGroups.isEmpty()) {
+            return "No multi-bot teams (groups) are currently enabled in Sora Team."
+        }
+        val botsByRef = blueprints.associateBy { it.ref }
+        return enabledGroups.joinToString("\n\n") { grp ->
+            buildString {
+                append("- id: ").append(grp.id)
+                append(" | name: ").append(grp.name)
+                grp.workingDir?.let { wd ->
+                    append(" | cwd=").append(wd.path).append(" (device=").append(wd.deviceId).append(")")
+                }
+                if (grp.projectBrief.isNotBlank()) {
+                    append("\n  brief: ").append(grp.projectBrief.trim().take(400))
+                }
+                append("\n  members (${grp.memberBotRefs.size}): ")
+                if (grp.memberBotRefs.isEmpty()) {
+                    append("none")
+                } else {
+                    append(
+                        grp.memberBotRefs.joinToString("; ") { ref ->
+                            val canonical = SuperRuntime.toCanonicalBotRef(ref, selfDeviceId)
+                            val bp = botsByRef[ref] ?: botsByRef[canonical]
+                            if (bp != null) {
+                                val devName = bp.deviceName.ifBlank { bp.deviceId }
+                                "${bp.name} (ref=$ref, device=$devName, ${if (bp.online) "online" else "offline"})"
+                            } else {
+                                ref
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -1283,6 +1425,14 @@ class SuperThreadEngine(
                 append("- ref: ").append(bot.ref)
                 append(" | name: ").append(bot.name)
                 append(" | device: ").append(deviceLabel)
+                append(" | online=").append(if (bot.online) "yes" else "no")
+                append(" | state=").append(if (bot.busy) "busy" else "idle")
+                bot.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
+                    append(" | group=").append(groupName)
+                    bot.groupWorkingDir?.takeIf { it.isNotBlank() }?.let { dir ->
+                        append(" (").append(dir).append(")")
+                    }
+                }
                 if (bot.intro.isNotBlank()) {
                     append("\n  intro: ").append(bot.intro.trim())
                 }
@@ -1344,7 +1494,8 @@ class SuperThreadEngine(
             "calendar",
             "web_search",
             "web_fetch",
-            "worker",
+            "bot",
+            "group",
         )
 
         private val CALLER_HEADER_REGEX = Regex("^\\[super_caller [^\\]]+\\]\\n?")
@@ -1367,45 +1518,53 @@ class SuperThreadEngine(
             }
 
         private fun superRoleInstructions(
-            maxSlotsPerBot: Int,
             profile: SuperPlatformProfile = SuperPlatformProfile(),
             multiDevice: Boolean = false,
             hostDeviceName: String = "",
+            blueprints: List<BotBlueprint> = emptyList(),
+            hasEnabledGroups: Boolean = false,
         ): String {
+            val activeTeam = if (multiDevice) blueprints.filter { it.enabledInSuper && it.online } else emptyList()
+            val canDelegateScreen = profile.hasScreenAutomation || activeTeam.any { it.capabilities.screenTools }
+            val canDelegateMiniapps = profile.hasMiniapps || activeTeam.any { it.capabilities.miniappTools }
+            val canDelegatePlugins = profile.hasPlugins || activeTeam.any { it.capabilities.plugins.isNotEmpty() }
             val directCapabilities = buildList {
                 add("personal memory (search/inspect/read archive and async memory_dispatch)")
-                add("timers (including Super and Worker timers)")
+                add("timers (including Sora and Bot timers)")
                 if (profile.hasCalendar) add("calendar events")
                 add("quick web lookups")
             }.joinToString(", ")
             val delegateCapabilities = buildList {
                 add("file writes/edits")
                 add("shell execution")
-                if (profile.hasScreenAutomation) add("screen automation")
-                if (profile.hasMiniapps) add("miniapp authoring")
-                if (profile.hasPlugins) add("plugins")
+                if (canDelegateScreen) add("screen automation")
+                if (canDelegateMiniapps) add("miniapp authoring")
+                if (canDelegatePlugins) add("plugins")
                 add("MCP")
                 add("tasks targeting another device")
             }.joinToString(", ")
             val deviceLocation = if (profile.isDesktop) "the local computer's" else "the phone's"
             val identityLine = if (multiDevice) {
                 val hostDesc = hostDeviceName.takeIf { it.isNotBlank() } ?: profile.deviceNoun
-                "You are Sora, the user's single unified Personal Agent & Task Router across all connected devices (currently hosted on $hostDesc). When a user message starts with [super_caller device=\"...\" platform=\"...\" id=\"...\"], the user is currently typing from that device—treat references like 'this phone' / 'this device' / 'here' as referring to that caller device and delegate device-specific actions to a bot on that device via the worker tool."
+                "You are Sora, the user's single unified Personal Agent & Task Router across all connected devices (currently hosted on $hostDesc). When a user message starts with [super_caller device=\"...\" platform=\"...\" id=\"...\"], the user is currently typing from that device—treat references like 'this phone' / 'this device' / 'here' as referring to that caller device and delegate device-specific actions to a bot on that device via the bot tool."
             } else {
                 "You are Sora, the user's single persistent Personal Agent & Task Router on ${profile.deviceNoun}."
             }
             return """
             $identityLine
             - Respond quickly and naturally. Handle light conversation, $directCapabilities directly without delegating.
-            - You also have read-only local query tools (read, ls, grep, find) with explicit absolute paths to inspect $deviceLocation files and environment before answering or delegating. Do not fabricate file edits or shell outputs—delegate $delegateCapabilities to a suitable whitelisted bot from <available_bots> using the worker tool.
-            - Use worker(action=list) whenever you need to discover existing persistent worker slots and their ids after conversation resets, compaction, or between tasks.
-            - When calling worker(action=start), always set a short descriptive `name` so the user and worker lists clearly show what each worker owns.
-            - Forward user-provided images, local file paths, or worker:// artifact URIs via worker(action=start|continue, attachments=[...]) when a worker needs them.
-            - Each bot keeps at most $maxSlotsPerBot persistent worker slots across callers. Reuse an existing worker with worker(action=continue) when extending related work, or delete an idle slot before starting another.
-            - worker(action=start) and worker(action=continue) run asynchronously and return immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion update.
-            - When a worker asks the user a question (ask_user_question), the user answers directly in the UI. Do not call worker(action=answer|dismiss) unless you receive a [Worker waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
-            - When a worker produces files, images, videos, or html reports (returned as worker://<workerId>/<artifactId> URIs), call present(items=[...]) with those worker:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
-        """.trimIndent()
+            - You also have read-only local query tools (read, ls, grep, find) with explicit absolute paths to inspect $deviceLocation files and environment before answering or delegating. Do not fabricate file edits or shell outputs—delegate $delegateCapabilities to a suitable enabled bot from <available_bots> using the bot tool.
+            - Each Bot owns a single persistent conversation session. Use bot(action=list) whenever you need to check active dispatches or inspect a Bot's busy state after resets or compaction.
+            - Dispatch work directly to a Bot with bot(action=send, bot=..., message=...). If the Bot is idle, it runs immediately; if busy, your dispatch is queued FIFO on that Bot and starts after its current turn finishes. Use bot(action=steer) only when urgent mid-turn course correction is needed.
+            - Forward user-provided images, local file paths, or bot-artifact:// URIs via bot(action=send, attachments=[...]) when a Bot needs them.
+            - bot(action=send) runs asynchronously and returns immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion receipt.
+            - When a dispatched Bot asks the user a question (ask_user_question), the user can answer directly in either Sora or that Bot's chat UI. Do not call bot(action=answer|dismiss) unless you receive a [Bot waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
+            - When a Bot produces files, images, videos, or html reports (returned as bot-artifact://<botRef>/<artifactId> URIs), call present(items=[...]) with those bot-artifact:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
+        """.trimIndent() + if (hasEnabledGroups) {
+                "\n- Coordinated multi-bot teams listed in <available_groups> handle tasks via group(action=list|send|inspect|stop). Bots belonging to a team are omitted from <available_bots> so work flows cleanly through their team."
+            } else {
+                ""
+            }
         }
 
         fun defaultFactory(
@@ -1418,7 +1577,8 @@ class SuperThreadEngine(
             timerService: () -> TimerService,
             miniappStore: MiniappStore? = null,
             extraTools: () -> List<CodingTool>,
-            workerGateway: WorkerOrchestrationGateway,
+            botGateway: BotOrchestrationGateway,
+            botTargetValidator: (suspend (String) -> Boolean)? = null,
             cardExists: (String) -> Boolean,
             artifactResolver: suspend (String) -> File?,
             compactionSettingsProvider: () -> CompactionSettings,
@@ -1426,11 +1586,21 @@ class SuperThreadEngine(
             sharedStorage: suspend () -> Boolean = { false },
             storageMounts: suspend () -> List<StorageMountInfo> = { emptyList() },
             timerFactory: (TimerService, SessionBinding) -> List<CodingTool> = { service, binding ->
-                timerTools(service, binding)
+                timerTools(
+                    service = service,
+                    binding = binding,
+                    scope = TimerToolScope.SORA_AND_BOTS,
+                    botTargetValidator = botTargetValidator,
+                    hasCalendarTool = true,
+                )
             },
             memoryAgent: MemoryAgentService? = null,
             hostPlatformLabel: String = "Android",
             platformProfile: SuperPlatformProfile = SuperPlatformProfile(),
+            promptAppDataDir: File? = null,
+            groupGateway: GroupSuperGateway? = null,
+            blueprintsProvider: () -> List<BotBlueprint> = { emptyList() },
+            selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
         ): SuperEngineFactory = SuperEngineFactory { workspaceDir, sessionFile, config, questionCenter, extraSectionsProvider ->
             val superTimerBinding = SessionBinding(supportsChatDelivery = true)
             superTimerBinding.bind(
@@ -1438,10 +1608,12 @@ class SuperThreadEngine(
                     sessionId = SuperRuntime.SUPER_THREAD_SESSION_ID,
                     sessionFile = sessionFile.absolutePath,
                     cwd = workspaceDir.absolutePath,
+                    botId = SuperRuntime.SORA_TIMER_TARGET,
                 ),
             )
             val toolContext = AppToolContext(
                 questionCenter = questionCenter,
+                supportsPlugins = platformProfile.hasPlugins,
                 extraToolFactories = listOf(
                     { _, binding ->
                         buildList {
@@ -1463,11 +1635,15 @@ class SuperThreadEngine(
                                     session = { binding.current() },
                                     cardExists = { id -> binding.hasCardToolResult(id) || cardExists(id) },
                                     artifactResolver = artifactResolver,
+                                    miniappsEnabled = platformProfile.hasMiniapps,
                                 ),
                             )
                             addAll(timerFactory(timerService(), superTimerBinding))
                             addAll(extraTools())
-                            add(workerOrchestrationTool(workerGateway))
+                            add(botOrchestrationTool(botGateway))
+                            if (groupGateway != null) {
+                                add(groupOrchestrationTool(groupGateway, blueprintsProvider, selfDeviceIdProvider))
+                            }
                         }
                     },
                 ),
@@ -1484,6 +1660,7 @@ class SuperThreadEngine(
                 storageMounts = storageMounts,
                 toolContext = toolContext,
                 memory = memoryStore,
+                promptAppDataDir = promptAppDataDir ?: if (platformProfile.isDesktop) agentDir else null,
                 compactionSettingsProvider = compactionSettingsProvider,
                 extraSystemPromptSectionsProvider = extraSectionsProvider,
                 defaultShellEnabled = false,
@@ -1498,11 +1675,11 @@ class SuperThreadEngine(
                 environmentLinesOverride = {
                     if (platformProfile.isDesktop) {
                         val envLines = hostEnvironment?.current()?.promptLines.orEmpty()
-                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, bash execution, and MCP tasks to workers)."
+                        envLines + "Role: Sora desktop orchestrator (read-only local inspection via read/ls/grep/find; delegate file edits, shell execution, and MCP tasks directly to bots)."
                     } else {
                         val access = hostEnvironment?.current()?.access?.name?.lowercase() ?: "local"
                         listOf(
-                            "Env: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP to workers).",
+                            "Platform: $hostPlatformLabel Sora orchestrator (read-only local inspection via read/ls/grep/find; host access: $access; delegate file writes, bash, screen, miniapp, plugins and MCP directly to bots).",
                         )
                     }
                 },

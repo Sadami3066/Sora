@@ -6,6 +6,8 @@ import io.github.sadami3066.sora.runtime.ActiveRunSnapshot
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantStep
 import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotInspectResult
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.InputQueueKind
 import io.github.sadami3066.sora.runtime.InterruptedRun
@@ -17,14 +19,12 @@ import io.github.sadami3066.sora.runtime.MemoryEvent
 import io.github.sadami3066.sora.runtime.MemoryOverview
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.TurnNotice
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import java.util.Base64
 import kotlinx.serialization.Serializable
 
@@ -70,6 +70,7 @@ data class BotDto(
     val id: String,
     val name: String,
     val cwd: String,
+    val customCwd: String? = null,
     val isHome: Boolean,
     val avatar: String? = null,
     val intro: String? = null,
@@ -78,24 +79,30 @@ data class BotDto(
     val hasAgentsDoc: Boolean = false,
     val memoryScope: String = "personal",
     val memoryDispatch: Boolean = false,
+    val enabledInSuper: Boolean = true,
+    val busy: Boolean = false,
     val isRemote: Boolean = false,
     val deviceId: String? = null,
     val deviceName: String? = null,
     val remoteBotId: String? = null,
     val online: Boolean = true,
     val capabilities: List<String> = emptyList(),
-    val permissionMode: String = "workspace_auto",
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
 )
 
 @Serializable
 data class AddBotRequest(
-    val dir: String? = null,
     val name: String? = null,
     val model: String? = null,
     val thinkingLevel: String? = null,
     val intro: String? = null,
     val targetDeviceId: String? = null,
     val avatar: String? = null,
+    val enabledInSuper: Boolean = true,
+    val customCwd: String? = null,
 )
 
 @Serializable
@@ -123,6 +130,9 @@ data class UpdateBotRequest(
     val defaultModel: String? = null,
     val defaultThinkingLevel: String? = null,
     val updateDefaultModel: Boolean = false,
+    val enabledInSuper: Boolean? = null,
+    val customCwd: String? = null,
+    val clearCustomCwd: Boolean = false,
 )
 
 @Serializable
@@ -145,12 +155,19 @@ data class BotCapabilityPluginDto(
 )
 
 @Serializable
+data class SkillSummaryDto(
+    val name: String,
+    val description: String = "",
+)
+
+@Serializable
 data class BotPolicyDto(
     val allCapabilities: Boolean = true,
     val skills: List<String> = emptyList(),
     val plugins: List<String> = emptyList(),
     val mcpServers: List<String> = emptyList(),
     val availableSkills: List<String> = emptyList(),
+    val availableSkillItems: List<SkillSummaryDto> = emptyList(),
     val availablePlugins: List<BotCapabilityPluginDto> = emptyList(),
     val availableMcpServers: List<String> = emptyList(),
     val screenTools: Boolean = false,
@@ -249,33 +266,6 @@ data class QuestionAnswerDto(
 )
 
 @Serializable
-data class AnswerQuestionRequest(
-    val answers: List<QuestionAnswerDto> = emptyList(),
-)
-
-@Serializable
-data class PendingToolApprovalDto(
-    val id: String,
-    val sessionId: String,
-    val workerId: String? = null,
-    val toolCallId: String,
-    val toolName: String,
-    val riskLevel: String,
-    val reason: String,
-    val command: String? = null,
-    val path: String? = null,
-    val workspaceRoot: String? = null,
-    val detail: String,
-    val createdAt: Long,
-)
-
-@Serializable
-data class ResolveToolApprovalRequest(
-    val decision: String,
-    val note: String? = null,
-)
-
-@Serializable
 data class PairCodeResponse(
     val link: String,
     val expiresAt: Long? = null,
@@ -289,39 +279,42 @@ data class RelayPairRequest(
 )
 
 @Serializable
+data class AnswerQuestionRequest(
+    val answers: List<QuestionAnswerDto> = emptyList(),
+)
+
+@Serializable
 data class SseTicketResponse(
     val ticket: String,
     val expiresInSeconds: Int = 30,
 )
 
 @Serializable
-data class SessionSummaryDto(
-    val id: String,
-    val title: String,
-    val updatedAt: Long,
-    val filePath: String,
-    val cwd: String,
-    val pinned: Boolean = false,
-    val archived: Boolean = false,
-    val memoryExcluded: Boolean = false,
-    val busy: Boolean = false,
-    val worktreeId: String? = null,
-    val worktreeBranch: String? = null,
+data class ResetBotSessionResponse(
+    val botId: String,
+    val newSessionId: String,
+    val archivedId: String? = null,
 )
 
 @Serializable
-data class CreateSessionRequest(
-    val useWorktree: Boolean = false,
-    val label: String? = null,
+data class ArchivedSessionSummaryDto(
+    val archiveId: String,
+    val botId: String,
+    val archivedAt: Long,
+    val messageCount: Int,
+    val preview: String = "",
 )
 
 @Serializable
-data class CreateSessionResponse(
-    val sessionId: String,
-    val filePath: String? = null,
-    val cwd: String,
-    val worktreeId: String? = null,
-    val worktreeBranch: String? = null,
+data class ArchivedSessionDetailDto(
+    val archiveId: String,
+    val botId: String,
+    val messages: List<MessageDto> = emptyList(),
+)
+
+@Serializable
+data class RewindBotRequest(
+    val beforeUserTurnIndex: Int,
 )
 
 @Serializable
@@ -489,6 +482,7 @@ data class InterruptedRunDto(
 @Serializable
 data class SessionDetailDto(
     val sessionId: String,
+    val botId: String? = null,
     val title: String? = null,
     val cwd: String? = null,
     val busy: Boolean = false,
@@ -501,21 +495,8 @@ data class SessionDetailDto(
     val userTurnOffset: Int = 0,
     val queuedInputs: List<QueuedInputDto> = emptyList(),
     val pendingQuestion: PendingQuestionDto? = null,
-    val pendingApprovals: List<PendingToolApprovalDto> = emptyList(),
-    val worktreeId: String? = null,
-    val worktreeBranch: String? = null,
-    val worktreeBaseBranch: String? = null,
     val activeRunSnapshot: ActiveRunSnapshotDto? = null,
     val interruptedRun: InterruptedRunDto? = null,
-    val interruptedApprovals: List<PendingToolApprovalDto> = emptyList(),
-)
-
-@Serializable
-data class UpdateSessionRequest(
-    val title: String? = null,
-    val pinned: Boolean? = null,
-    val archived: Boolean? = null,
-    val memoryExcluded: Boolean? = null,
 )
 
 @Serializable
@@ -619,51 +600,102 @@ data class GitDiffResponse(
 )
 
 @Serializable
-data class WorkerStepDto(
+data class DeviceFsRootDto(
+    val id: String,
     val label: String,
-    val status: String,
-    val outputPreview: String? = null,
-    val isError: Boolean = false,
-    val updatedAt: Long = 0L,
+    val path: String,
+    val kind: String,
 )
 
 @Serializable
-data class WorkerDto(
-    val workerId: String,
+data class DeviceFsRootsResponse(
+    val deviceId: String,
+    val roots: List<DeviceFsRootDto> = emptyList(),
+)
+
+@Serializable
+data class FsListResponse(
+    val root: String,
+    val path: String,
+    val entries: List<WorkspaceFileEntryDto>,
+)
+
+@Serializable
+data class FsReadResponse(
+    val root: String,
+    val path: String,
+    val content: String = "",
+    val sizeBytes: Long = 0L,
+    val truncated: Boolean = false,
+    val isBinary: Boolean = false,
+    val mtimeMs: Long? = null,
+)
+
+@Serializable
+data class FsUploadRequest(
+    val root: String = "",
+    val path: String,
+    val dataBase64: String,
+    val overwrite: Boolean = true,
+    val expectedMtimeMs: Long? = null,
+    val deviceId: String? = null,
+)
+
+@Serializable
+data class FsMkdirRequest(
+    val root: String = "",
+    val path: String,
+    val deviceId: String? = null,
+)
+
+@Serializable
+data class FsRenameRequest(
+    val root: String = "",
+    val from: String,
+    val to: String,
+    val deviceId: String? = null,
+)
+
+@Serializable
+data class FsSearchResponse(
+    val root: String,
+    val query: String,
+    val entries: List<WorkspaceFileEntryDto> = emptyList(),
+)
+
+@Serializable
+data class BotDispatchDto(
+    val dispatchId: String,
+    val botRef: String,
     val botId: String,
     val botName: String,
-    val title: String,
-    val status: String,
-    val lastOutcome: String,
-    val turnCount: Int,
-    val createdAt: Long,
-    val updatedAt: Long,
-    val lastSummary: String? = null,
-    val lastError: String? = null,
-    val activeStepText: String? = null,
-    val deviceId: String? = null,
-    val deviceName: String? = null,
+    val botAvatar: String? = null,
+    val deviceId: String,
+    val deviceName: String = "",
     val isRemote: Boolean = false,
     val isLocalDevice: Boolean = true,
+    val status: String,
+    val promptPreview: String,
+    val activeStepText: String? = null,
     val pendingQuestion: PendingQuestionDto? = null,
-    val pendingApproval: PendingToolApprovalDto? = null,
-    val steps: List<WorkerStepDto> = emptyList(),
+    val startedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val lastProgressAt: Long = 0L,
+    val linkOffline: Boolean = false,
 )
 
 @Serializable
-data class WorkerDetailDto(
-    val worker: WorkerDto,
+data class BotInspectDto(
+    val botRef: String,
+    val botId: String,
+    val botName: String,
+    val deviceId: String,
+    val busy: Boolean = false,
+    val activeStepText: String? = null,
     val messages: List<MessageDto> = emptyList(),
-    val streaming: Boolean = false,
-    val activeToolText: String? = null,
-    val providerId: String = "",
-    val modelId: String = "",
-    val modelLabel: String = "",
-    val thinkingLevel: String = "OFF",
-    val thinkingLevels: List<String> = listOf("OFF"),
+    val pendingQuestion: PendingQuestionDto? = null,
     val usage: SessionUsageDto? = null,
-    val loaded: Boolean = false,
-    val error: String? = null,
+    val activeDispatch: BotDispatchDto? = null,
 )
 
 @Serializable
@@ -678,10 +710,8 @@ data class SuperTeamBotDto(
     val isRemote: Boolean = false,
     val isLocalDevice: Boolean = false,
     val online: Boolean = true,
-    val supportsSuperWorker: Boolean = true,
-    val enabledInSuper: Boolean = false,
-    val usedWorkerSlots: Int = 0,
-    val maxWorkerSlots: Int = 3,
+    val enabledInSuper: Boolean = true,
+    val busy: Boolean = false,
     val skills: List<String> = emptyList(),
     val plugins: List<String> = emptyList(),
     val mcpServers: List<String> = emptyList(),
@@ -701,30 +731,18 @@ data class SetSuperTeamRequest(
 
 @Serializable
 data class SuperSettingsDto(
-    val maxConcurrentWorkers: Int = 5,
-    val workerMaxSlotsPerBot: Int = io.github.sadami3066.sora.runtime.SuperRuntime.MAX_WORKERS_PER_BOT,
-    val workerIdleCleanupMinutes: Int = 5,
-    val workerStallTimeoutMinutes: Int = 10,
+    val stallTimeoutMinutes: Int = 10,
     val questionTimeoutMinutes: Int = 3,
     val coalesceWindowMs: Long = 1500L,
     val receiptMaxChars: Int = 1500,
-    val workerJobWake: Boolean = true,
-    val workerCompactionOverrideEnabled: Boolean = false,
-    val workerCompactionTriggerPercent: Int = 75,
 )
 
 @Serializable
 data class UpdateSuperSettingsRequest(
-    val maxConcurrentWorkers: Int? = null,
-    val workerMaxSlotsPerBot: Int? = null,
-    val workerIdleCleanupMinutes: Int? = null,
-    val workerStallTimeoutMinutes: Int? = null,
+    val stallTimeoutMinutes: Int? = null,
     val questionTimeoutMinutes: Int? = null,
     val coalesceWindowMs: Long? = null,
     val receiptMaxChars: Int? = null,
-    val workerJobWake: Boolean? = null,
-    val workerCompactionOverrideEnabled: Boolean? = null,
-    val workerCompactionTriggerPercent: Int? = null,
 )
 
 @Serializable
@@ -792,7 +810,8 @@ data class SuperStateResponse(
     val error: String? = null,
     val pendingQuestion: PendingQuestionDto? = null,
     val messages: List<MessageDto> = emptyList(),
-    val workers: List<WorkerDto> = emptyList(),
+    val activeDispatches: List<BotDispatchDto> = emptyList(),
+    val pendingBotQuestions: List<PendingQuestionDto> = emptyList(),
     val hostStatus: SuperHostStatusDto? = null,
 )
 
@@ -993,8 +1012,6 @@ data class SettingsDto(
     val processDetail: String = "detailed",
     val autoRetry: Boolean = true,
     val backgroundJobWake: Boolean = true,
-    val autoSessionTitle: Boolean = true,
-    val sessionTitleModel: String = "",
     val userNickname: String = "",
     val userAvatar: String = "",
     val customSystemInstruction: String = "",
@@ -1018,8 +1035,6 @@ data class PatchSettingsRequest(
     val processDetail: String? = null,
     val autoRetry: Boolean? = null,
     val backgroundJobWake: Boolean? = null,
-    val autoSessionTitle: Boolean? = null,
-    val sessionTitleModel: String? = null,
     val userNickname: String? = null,
     val userAvatar: String? = null,
     val clearUserAvatar: Boolean = false,
@@ -1074,7 +1089,9 @@ data class McpServerDto(
 data class SseEventPayload(
     val type: String,
     val sessionId: String? = null,
-    val workerId: String? = null,
+    val botId: String? = null,
+    val botRef: String? = null,
+    val dispatchId: String? = null,
     val runId: String? = null,
     val text: String? = null,
     val callId: String? = null,
@@ -1092,8 +1109,14 @@ data class SseEventPayload(
     val followUp: List<String>? = null,
     val archived: Boolean? = null,
     val deviceId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
     val usage: SessionUsageDto? = null,
     val capabilitiesDelta: CapabilitiesDeltaDto? = null,
+    val groupId: String? = null,
+    val messageId: String? = null,
+    val delta: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
 )
 
@@ -1214,55 +1237,45 @@ internal fun AssistantMessage.toDto(): MessageDto = MessageDto(
     },
 )
 
-internal fun WorkerRunRecord.toDto(
-    pendingApproval: PendingToolApproval? = null,
+internal fun BotDispatchRecord.toDto(
     selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
-): WorkerDto {
+): BotDispatchDto {
     val local = isOnDevice(selfDeviceId)
-    return WorkerDto(
-        workerId = workerId,
+    return BotDispatchDto(
+        dispatchId = dispatchId,
+        botRef = botRef,
         botId = botId,
         botName = botName,
-        title = title,
-        status = status.name.lowercase(),
-        lastOutcome = lastOutcome.name.lowercase(),
-        turnCount = turnCount,
-        createdAt = createdAt,
-        updatedAt = updatedAt,
-        lastSummary = lastSummary,
-        lastError = lastError,
-        activeStepText = activeStepText,
+        botAvatar = botAvatar,
         deviceId = deviceId,
-        deviceName = deviceName.takeIf { it.isNotBlank() },
+        deviceName = deviceName,
         isRemote = !local,
         isLocalDevice = local,
+        status = status.name.lowercase(),
+        promptPreview = promptPreview,
+        activeStepText = activeStepText,
         pendingQuestion = pendingQuestion?.toDto(),
-        pendingApproval = pendingApproval?.toDto(),
-        steps = steps.map { s ->
-            WorkerStepDto(
-                label = s.toolName,
-                status = s.status.name.lowercase(),
-                outputPreview = s.outputPreview,
-                isError = s.isError,
-                updatedAt = s.updatedAt,
-            )
-        },
+        startedAt = startedAt,
+        updatedAt = updatedAt,
+        lastProgressAt = lastProgressAt,
+        linkOffline = linkOffline,
     )
 }
 
-internal fun PendingToolApproval.toDto(): PendingToolApprovalDto = PendingToolApprovalDto(
-    id = id,
-    sessionId = sessionId,
-    workerId = workerId,
-    toolCallId = toolCallId,
-    toolName = toolName,
-    riskLevel = riskLevel.wire,
-    reason = reason.wire,
-    command = command,
-    path = path,
-    workspaceRoot = workspaceRoot,
-    detail = detail,
-    createdAt = createdAt,
+internal fun BotInspectResult.toDto(
+    selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    compactionTriggerPercent: Int = 75,
+): BotInspectDto = BotInspectDto(
+    botRef = botRef,
+    botId = botId,
+    botName = botName,
+    deviceId = deviceId,
+    busy = busy,
+    activeStepText = activeStepText,
+    messages = historyMessages.map { it.toDto() },
+    pendingQuestion = pendingQuestion?.toDto(),
+    usage = usage?.toDto(compactionTriggerPercent),
+    activeDispatch = activeDispatch?.toDto(selfDeviceId),
 )
 
 internal fun PendingQuestion.toDto(): PendingQuestionDto = PendingQuestionDto(
@@ -1310,10 +1323,8 @@ internal fun BotBlueprint.toTeamDto(
         isRemote = !local,
         isLocalDevice = local,
         online = online,
-        supportsSuperWorker = supportsSuperWorker,
         enabledInSuper = enabledInSuper,
-        usedWorkerSlots = usedWorkerSlots,
-        maxWorkerSlots = maxWorkerSlots,
+        busy = busy,
         skills = capabilities.skills,
         plugins = capabilities.plugins,
         mcpServers = capabilities.mcpServers,
@@ -1327,29 +1338,17 @@ internal fun BotBlueprint.toTeamDto(
 }
 
 internal fun HostSuperSettings.toDto(): SuperSettingsDto = SuperSettingsDto(
-    maxConcurrentWorkers = maxConcurrentWorkers,
-    workerMaxSlotsPerBot = workerMaxSlotsPerBot,
-    workerIdleCleanupMinutes = workerIdleCleanupMinutes,
-    workerStallTimeoutMinutes = workerStallTimeoutMinutes,
+    stallTimeoutMinutes = stallTimeoutMinutes,
     questionTimeoutMinutes = questionTimeoutMinutes,
     coalesceWindowMs = coalesceWindowMs,
     receiptMaxChars = receiptMaxChars,
-    workerJobWake = workerJobWake,
-    workerCompactionOverrideEnabled = workerCompactionOverrideEnabled,
-    workerCompactionTriggerPercent = workerCompactionTriggerPercent,
 )
 
 internal fun io.github.sadami3066.sora.runtime.SuperRuntimeSettings.toDto(): SuperSettingsDto = SuperSettingsDto(
-    maxConcurrentWorkers = maxConcurrentWorkers,
-    workerMaxSlotsPerBot = maxSlotsPerBot,
-    workerIdleCleanupMinutes = (idleEvictMs / 60_000L).toInt().coerceIn(5, 1440),
-    workerStallTimeoutMinutes = (stallTimeoutMs / 60_000L).toInt().coerceIn(0, 60),
-    questionTimeoutMinutes = (questionTimeoutMs / 60_000L).toInt().coerceIn(0, 60),
+    stallTimeoutMinutes = (stallTimeoutMs / 60_000L).toInt().coerceIn(0, 60),
+    questionTimeoutMinutes = (questionTimeoutMs / 60_000L).toInt().coerceIn(0, 180),
     coalesceWindowMs = coalesceWindowMs,
     receiptMaxChars = receiptMaxChars,
-    workerJobWake = workerJobWake,
-    workerCompactionOverrideEnabled = workerCompactionOverrideEnabled,
-    workerCompactionTriggerPercent = workerCompactionTriggerPercent,
 )
 
 internal fun io.github.sadami3066.sora.runtime.SuperHostStatus.toDto(): SuperHostStatusDto = SuperHostStatusDto(
@@ -1557,3 +1556,246 @@ internal fun parseControlModelSpec(raw: String): ModelConfig? {
         thinkingLevel = ThinkingLevel.OFF,
     )
 }
+
+@Serializable
+data class GroupWorkingDirDto(
+    val deviceId: String,
+    val path: String,
+)
+
+@Serializable
+data class ProjectGroupDto(
+    val id: String,
+    val name: String,
+    val projectBrief: String = "",
+    val workingDir: GroupWorkingDirDto? = null,
+    val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean = true,
+    val version: Long = 1L,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
+)
+
+@Serializable
+data class GroupReplyQuestionOptionDto(
+    val label: String,
+    val description: String? = null,
+)
+
+@Serializable
+data class GroupReplyUserQuestionDto(
+    val id: String,
+    val header: String? = null,
+    val question: String,
+    val options: List<GroupReplyQuestionOptionDto> = emptyList(),
+    val multiSelect: Boolean = false,
+)
+
+@Serializable
+data class GroupReplyQuestionDto(
+    val requestId: String,
+    val sessionId: String,
+    val toolCallId: String = "",
+    val questions: List<GroupReplyUserQuestionDto> = emptyList(),
+)
+
+@Serializable
+data class GroupReplyDto(
+    val messageId: String,
+    val groupId: String,
+    val botRef: String,
+    val botName: String,
+    val botAvatar: String? = null,
+    val deviceId: String,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val status: String,
+    val text: String = "",
+    val cards: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+    val pendingQuestion: GroupReplyQuestionDto? = null,
+    val error: String? = null,
+    val updatedAt: Long = 0L,
+    val attempt: Int = 1,
+    val revision: Long = 0L,
+    val stage: String? = null,
+)
+
+@Serializable
+data class GroupMessageImageDto(
+    val data: String,
+    val mimeType: String,
+    val name: String? = null,
+)
+
+@Serializable
+data class GroupAttachmentMetaDto(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val sha256: String,
+    val sourceDeviceId: String,
+    val sourcePath: String,
+    val kind: String = "file",
+    val stagedDevices: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class GroupMessageDto(
+    val id: String,
+    val groupId: String,
+    val seq: Long = 0L,
+    val senderDeviceId: String,
+    val text: String = "",
+    val images: List<GroupMessageImageDto> = emptyList(),
+    val attachments: List<GroupAttachmentMetaDto> = emptyList(),
+    val targetBotRefs: List<String> = emptyList(),
+    val isBroadcast: Boolean = true,
+    val createdAt: Long = 0L,
+    val replies: List<GroupReplyDto> = emptyList(),
+)
+
+@Serializable
+data class GroupFeedPageDto(
+    val messages: List<GroupMessageDto> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextBefore: Long? = null,
+)
+
+@Serializable
+data class CreateGroupRequest(
+    val name: String,
+    val projectBrief: String = "",
+    val workingDir: GroupWorkingDirDto? = null,
+    val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean = true,
+)
+
+@Serializable
+data class UpdateGroupRequest(
+    val name: String? = null,
+    val projectBrief: String? = null,
+    val workingDir: GroupWorkingDirDto? = null,
+    val clearWorkingDir: Boolean = false,
+    val enabledInSuper: Boolean? = null,
+)
+
+@Serializable
+data class InviteGroupMembersRequest(
+    val botRefs: List<String> = emptyList(),
+)
+
+@Serializable
+data class SendGroupMessageRequest(
+    val text: String = "",
+    val images: List<GroupMessageImageDto> = emptyList(),
+    val attachments: List<GroupAttachmentMetaDto> = emptyList(),
+    val targetBotRefs: List<String> = emptyList(),
+    val mode: String? = null,
+)
+
+@Serializable
+data class StopGroupRequest(
+    val botRef: String? = null,
+    val messageId: String? = null,
+    val cancelQueued: Boolean = false,
+)
+
+@Serializable
+data class RetryGroupReplyRequest(
+    val botRef: String,
+)
+
+@Serializable
+data class AnswerGroupQuestionRequest(
+    val botRef: String,
+    val answers: List<QuestionAnswerDto> = emptyList(),
+)
+
+@Serializable
+data class CancelGroupQuestionRequest(
+    val botRef: String,
+)
+
+internal fun io.github.sadami3066.sora.runtime.ProjectGroup.toDto(): ProjectGroupDto = ProjectGroupDto(
+    id = id,
+    name = name,
+    projectBrief = projectBrief,
+    workingDir = workingDir?.let { GroupWorkingDirDto(deviceId = it.deviceId, path = it.path) },
+    memberBotRefs = memberBotRefs,
+    enabledInSuper = enabledInSuper,
+    version = version,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    lastMessagePreview = lastMessagePreview,
+    lastMessageAt = lastMessageAt,
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupReplyQuestion.toDto(): GroupReplyQuestionDto = GroupReplyQuestionDto(
+    requestId = requestId,
+    sessionId = sessionId,
+    toolCallId = toolCallId,
+    questions = questions.map { q ->
+        GroupReplyUserQuestionDto(
+            id = q.id,
+            header = q.header,
+            question = q.question,
+            options = q.options.map { o -> GroupReplyQuestionOptionDto(label = o.label, description = o.description) },
+            multiSelect = q.multiSelect,
+        )
+    },
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupReply.toDto(): GroupReplyDto = GroupReplyDto(
+    messageId = messageId,
+    groupId = groupId,
+    botRef = botRef,
+    botName = botName,
+    botAvatar = botAvatar,
+    deviceId = deviceId,
+    sessionId = sessionId,
+    runId = runId,
+    status = status.wireValue(),
+    text = text,
+    cards = cards,
+    pendingQuestion = pendingQuestion?.toDto(),
+    error = error,
+    updatedAt = updatedAt,
+    attempt = attempt,
+    revision = revision,
+    stage = stage,
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupAttachmentMeta.toDto(): GroupAttachmentMetaDto = GroupAttachmentMetaDto(
+    id = id,
+    name = name,
+    mimeType = mimeType,
+    size = size,
+    sha256 = sha256,
+    sourceDeviceId = sourceDeviceId,
+    sourcePath = sourcePath,
+    kind = kind,
+    stagedDevices = stagedDevices,
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupMessage.toDto(): GroupMessageDto = GroupMessageDto(
+    id = id,
+    groupId = groupId,
+    seq = seq,
+    senderDeviceId = senderDeviceId,
+    text = text,
+    images = images.map { GroupMessageImageDto(data = it.data, mimeType = it.mimeType, name = it.name) },
+    attachments = attachments.map { it.toDto() },
+    targetBotRefs = targetBotRefs,
+    isBroadcast = isBroadcast,
+    createdAt = createdAt,
+    replies = replies.map { it.toDto() },
+)
+
+internal fun io.github.sadami3066.sora.runtime.GroupFeedPage.toDto(): GroupFeedPageDto = GroupFeedPageDto(
+    messages = messages.map { it.toDto() },
+    hasMore = hasMore,
+    nextBefore = nextBefore,
+)

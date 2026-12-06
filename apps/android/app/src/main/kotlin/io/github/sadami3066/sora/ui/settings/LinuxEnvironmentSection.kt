@@ -48,7 +48,6 @@ import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
@@ -304,39 +303,59 @@ internal fun LinuxEnvironmentSection(
     }
 
     if (editorOpen) {
-        DdSheet(onDismiss = { editorOpen = false }) {
+        io.github.sadami3066.sora.ui.common.DdSubPageHost(
+            title = stringResource(
+                if (editingMount == null) {
+                    R.string.settings_linux_mount_add_title
+                } else {
+                    R.string.settings_linux_mount_edit_title
+                },
+            ),
+            onDismiss = { editorOpen = false },
+            backContentDescription = stringResource(R.string.settings_back),
+            bottomBar = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Sm),
+                ) {
+                    DdPrimaryButton(
+                        text = stringResource(
+                            if (editingMount == null) {
+                                R.string.settings_linux_mount_add_confirm
+                            } else {
+                                R.string.settings_linux_mount_save
+                            },
+                        ),
+                        onClick = { saveDraft() },
+                        modifier = Modifier.fillMaxWidth().testTag("linux_mount_save"),
+                        enabled = draftName.isNotBlank() && draftPath.isNotBlank(),
+                    )
+                    if (editingMount != null) {
+                        Box(Modifier.fillMaxWidth().padding(top = DdSpacing.Xs), contentAlignment = Alignment.Center) {
+                            DdTextAction(
+                                text = stringResource(R.string.settings_linux_mount_remove),
+                                onClick = {
+                                    onRemoveMount(editingMount!!.id)
+                                    editorOpen = false
+                                },
+                                color = colors.danger,
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = DdSpacing.ScreenHorizontal),
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    DdIconButton(
-                        icon = DdIcons.Close,
-                        onClick = { editorOpen = false },
-                        contentDescription = stringResource(R.string.dev_close),
-                        tint = colors.inkSecondary,
-                        iconSize = 20.dp,
-                    )
-                }
-                Text(
-                    text = stringResource(
-                        if (editingMount == null) {
-                            R.string.settings_linux_mount_add_title
-                        } else {
-                            R.string.settings_linux_mount_edit_title
-                        },
-                    ),
-                    style = DdType.heading,
-                    color = colors.ink,
-                )
                 Text(
                     text = stringResource(R.string.settings_linux_mount_section),
-                    modifier = Modifier.padding(top = DdSpacing.Xl, bottom = DdSpacing.Sm),
+                    modifier = Modifier.padding(top = DdSpacing.Sm, bottom = DdSpacing.Sm),
                     style = DdType.label,
                     color = colors.ink,
                 )
@@ -427,31 +446,6 @@ internal fun LinuxEnvironmentSection(
                     )
                 }
                 Spacer(Modifier.height(DdSpacing.Xl))
-                DdPrimaryButton(
-                    text = stringResource(
-                        if (editingMount == null) {
-                            R.string.settings_linux_mount_add_confirm
-                        } else {
-                            R.string.settings_linux_mount_save
-                        },
-                    ),
-                    onClick = { saveDraft() },
-                    modifier = Modifier.fillMaxWidth().testTag("linux_mount_save"),
-                    enabled = draftName.isNotBlank() && draftPath.isNotBlank(),
-                )
-                if (editingMount != null) {
-                    Box(Modifier.fillMaxWidth().padding(top = DdSpacing.Xs), contentAlignment = Alignment.Center) {
-                        DdTextAction(
-                            text = stringResource(R.string.settings_linux_mount_remove),
-                            onClick = {
-                                onRemoveMount(editingMount!!.id)
-                                editorOpen = false
-                            },
-                            color = colors.danger,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(DdSpacing.Md))
             }
         }
     }

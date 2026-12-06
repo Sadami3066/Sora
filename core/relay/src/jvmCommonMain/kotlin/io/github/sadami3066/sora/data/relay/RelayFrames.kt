@@ -1,11 +1,17 @@
 package io.github.sadami3066.sora.data.relay
 
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupStore
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionOption
 import io.github.sadami3066.sora.runtime.UserQuestion
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -22,31 +28,30 @@ import kotlinx.serialization.json.put
 
 internal val RELAY_CAPABILITIES = listOf(
     "remote-bot",
-    "bot-sessions",
     "bot-images",
     "bot-approval",
     "bot-live-sync",
     "bot-manage",
-    "session-manage",
     "workspace-files",
     "bot-controls",
-    "session-controls",
     "sync-events",
     "bot-capabilities",
+    "bot-timers",
     "present-artifacts",
-    "super-worker",
+    "groups-v1",
     "memory-v3",
     "super-host",
     "mesh-v2",
+    "device-fs",
 )
 
 internal val RELAY_CAPABILITIES_READONLY = listOf(
     "remote-bot",
-    "bot-sessions",
     "bot-images",
     "bot-approval",
     "bot-live-sync",
     "sync-events",
+    "groups-v1",
     "memory-v3",
     "mesh-v2",
 )
@@ -68,7 +73,12 @@ data class RelayBot(
     val name: String,
     val avatar: String? = null,
     val intro: String = "",
+    val enabledInSuper: Boolean? = null,
+    val busy: Boolean? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
     val capabilities: RelayBotCapabilities? = null,
+    val customCwd: String? = null,
 )
 
 data class RelayDevice(
@@ -86,14 +96,11 @@ data class RouteImagePart(
     val mimeType: String,
 )
 
-data class RemoteSessionSummaryDto(
-    val id: String,
-    val title: String,
-    val updatedAt: Long,
+data class ArchivedSessionSummaryDto(
+    val archiveId: String,
+    val archivedAt: Long,
     val messageCount: Int = 0,
-    val busy: Boolean = false,
-    val pinned: Boolean = false,
-    val archived: Boolean = false,
+    val preview: String = "",
 )
 
 data class RemoteFileEntryDto(
@@ -103,6 +110,7 @@ data class RemoteFileEntryDto(
     val size: Long,
     val modifiedAt: Long,
     val mimeType: String? = null,
+    val sha256: String? = null,
 )
 
 data class RelaySyncEvent(
@@ -115,6 +123,8 @@ data class RelaySyncEvent(
     val provider: String? = null,
     val modelId: String? = null,
     val thinkingLevel: String? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
     val ts: Long = System.currentTimeMillis(),
 )
 
@@ -124,6 +134,10 @@ data class RemoteHistoryDto(
     val busy: Boolean,
     val messages: List<JsonObject>,
     val seq: Long?,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
+    val usage: io.github.sadami3066.sora.runtime.SessionUsage? = null,
 )
 
 sealed interface RelayServerFrame {
@@ -134,6 +148,7 @@ sealed interface RelayServerFrame {
         val capabilities: List<String> = emptyList(),
         val superHost: RelaySuperHostInfo? = null,
         val profile: RelayUserProfile? = null,
+        val groups: List<ProjectGroup>? = null,
     ) : RelayServerFrame
 
     data class Presence(
@@ -143,6 +158,7 @@ sealed interface RelayServerFrame {
         val bots: List<RelayBot>?,
         val capabilities: List<String>? = null,
         val name: String? = null,
+        val reconnected: Boolean = false,
     ) : RelayServerFrame
 
     data class Route(
@@ -180,6 +196,21 @@ sealed interface RelayServerFrame {
         val profile: RelayUserProfile,
     ) : RelayServerFrame
 
+    data class GroupsChanged(
+        val groups: List<ProjectGroup>,
+    ) : RelayServerFrame
+
+    data class GroupMessageChanged(
+        val groupId: String,
+        val message: GroupMessage,
+    ) : RelayServerFrame
+
+    data class GroupReplyChanged(
+        val groupId: String,
+        val messageId: String,
+        val reply: GroupReply,
+    ) : RelayServerFrame
+
     data class SyncEvent(
         val deviceId: String,
         val kind: String,
@@ -190,6 +221,8 @@ sealed interface RelayServerFrame {
         val provider: String? = null,
         val modelId: String? = null,
         val thinkingLevel: String? = null,
+        val lastMessagePreview: String? = null,
+        val lastMessageAt: Long? = null,
         val ts: Long = 0L,
     ) : RelayServerFrame {
         fun toEvent(): RelaySyncEvent = RelaySyncEvent(
@@ -202,6 +235,8 @@ sealed interface RelayServerFrame {
             provider = provider,
             modelId = modelId,
             thinkingLevel = thinkingLevel,
+            lastMessagePreview = lastMessagePreview,
+            lastMessageAt = lastMessageAt,
             ts = ts,
         )
     }
@@ -217,6 +252,7 @@ object RelayFrames {
     const val MAX_IMAGE_BASE64_CHARS = 2_000_000
     const val MAX_IMAGES_TOTAL_BASE64_CHARS = 2_900_000
     const val MAX_RELATIVE_PATH_LENGTH = 512
+    const val MAX_DEVICE_PATH_LENGTH = 4096
     const val MAX_FILE_CHUNK_BYTES = 256 * 1024
     const val MAX_FILE_CHUNK_BASE64_CHARS = 360_000
     const val MAX_FILE_TRANSFER_BYTES = 50L * 1024L * 1024L
@@ -276,6 +312,17 @@ object RelayFrames {
         put("event", event)
     }
 
+    fun dispatchEvent(
+        dispatchId: String,
+        kind: String,
+        payload: JsonObject? = null,
+    ): JsonObject = buildJsonObject {
+        put("type", "dispatch_event")
+        put("dispatchId", dispatchId)
+        put("kind", kind)
+        payload?.let { put("payload", it) }
+    }
+
     fun ping(): JsonObject = buildJsonObject { put("type", "ping") }
 
     fun syncEvent(
@@ -287,6 +334,8 @@ object RelayFrames {
         provider: String? = null,
         modelId: String? = null,
         thinkingLevel: String? = null,
+        lastMessagePreview: String? = null,
+        lastMessageAt: Long? = null,
         ts: Long = System.currentTimeMillis(),
     ): JsonObject = buildJsonObject {
         put("type", "sync_event")
@@ -298,6 +347,8 @@ object RelayFrames {
         provider?.takeIf { it.isNotBlank() }?.let { put("provider", it) }
         modelId?.takeIf { it.isNotBlank() }?.let { put("modelId", it) }
         thinkingLevel?.takeIf { it.isNotBlank() }?.let { put("thinkingLevel", it) }
+        lastMessagePreview?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { put("lastMessagePreview", it) }
+        lastMessageAt?.takeIf { it > 0L }?.let { put("lastMessageAt", it) }
         put("ts", ts)
     }
 
@@ -329,6 +380,44 @@ object RelayFrames {
         return raw
     }
 
+    fun validateAbsoluteDevicePath(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("path must not be empty")
+        }
+        if (trimmed.length > MAX_DEVICE_PATH_LENGTH) {
+            throw IllegalArgumentException("path exceeds maximum length")
+        }
+        if ('\u0000' in trimmed) {
+            throw IllegalArgumentException("path contains null byte")
+        }
+        val slashNormalized = trimmed.replace('\\', '/')
+        val winDriveMatch = WINDOWS_DRIVE_PATH_REGEX.matchEntire(slashNormalized)
+        if (winDriveMatch != null) {
+            val drive = winDriveMatch.groupValues[1].uppercase()
+            val rest = winDriveMatch.groupValues[2]
+            val segments = rest.split('/').filter { it.isNotEmpty() }
+            for (segment in segments) {
+                if (segment == "." || segment == "..") {
+                    throw IllegalArgumentException("path traversal is not allowed")
+                }
+            }
+            return if (segments.isEmpty()) "$drive:/" else "$drive:/${segments.joinToString("/")}"
+        }
+        if (!slashNormalized.startsWith('/')) {
+            throw IllegalArgumentException("path must be absolute")
+        }
+        val segments = slashNormalized.split('/').filter { it.isNotEmpty() }
+        for (segment in segments) {
+            if (segment == "." || segment == "..") {
+                throw IllegalArgumentException("path traversal is not allowed")
+            }
+        }
+        return if (segments.isEmpty()) "/" else "/${segments.joinToString("/")}"
+    }
+
+    private val WINDOWS_DRIVE_PATH_REGEX = Regex("^([A-Za-z]):(?:/(.*))?$")
+
     fun detectImageMime(bytes: ByteArray): String? {
         if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
             return "image/jpeg"
@@ -357,6 +446,7 @@ object RelayFrames {
                 capabilities = parseStrings(json["capabilities"]),
                 superHost = parseSuperHostInfo(json["superHost"]),
                 profile = parseUserProfile(json["profile"]),
+                groups = (json["groups"] as? JsonArray)?.let(::parseGroupsArray),
             )
 
             "presence" -> RelayServerFrame.Presence(
@@ -366,6 +456,7 @@ object RelayFrames {
                 bots = json["bots"]?.let(::parseBots),
                 capabilities = json["capabilities"]?.let(::parseStrings),
                 name = json.string("name")?.trim()?.takeIf { it.isNotEmpty() },
+                reconnected = json["reconnected"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
 
             "route" -> RelayServerFrame.Route(
@@ -406,6 +497,26 @@ object RelayFrames {
                 RelayServerFrame.ProfileChanged(profile = parsed)
             }
 
+            "groups_changed" -> {
+                val arr = json["groups"] as? JsonArray ?: return null
+                RelayServerFrame.GroupsChanged(groups = parseGroupsArray(arr))
+            }
+
+            "group_message_changed" -> {
+                val groupId = json.string("groupId") ?: return null
+                val msgObj = json["message"] as? JsonObject ?: return null
+                val msg = GroupStore.decodeMessage(msgObj) ?: return null
+                RelayServerFrame.GroupMessageChanged(groupId = groupId, message = msg)
+            }
+
+            "group_reply_changed" -> {
+                val groupId = json.string("groupId") ?: return null
+                val messageId = json.string("messageId") ?: return null
+                val replyObj = json["reply"] as? JsonObject ?: return null
+                val reply = GroupStore.decodeReply(replyObj) ?: return null
+                RelayServerFrame.GroupReplyChanged(groupId = groupId, messageId = messageId, reply = reply)
+            }
+
             "sync_event" -> {
                 val deviceId = json.string("deviceId") ?: return null
                 val kind = json.string("kind")?.takeIf { it in SYNC_EVENT_KINDS } ?: return null
@@ -420,6 +531,8 @@ object RelayFrames {
                     provider = json.string("provider"),
                     modelId = json.string("modelId"),
                     thinkingLevel = json.string("thinkingLevel"),
+                    lastMessagePreview = json.string("lastMessagePreview")?.take(120),
+                    lastMessageAt = json["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
                     ts = json["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
                 )
             }
@@ -442,6 +555,9 @@ object RelayFrames {
             snapshotUpdatedAt = obj["snapshotUpdatedAt"]?.jsonPrimitive?.longOrNull,
         )
     }
+
+    fun parseGroupsArray(array: JsonArray): List<ProjectGroup> =
+        array.mapNotNull { el -> (el as? JsonObject)?.let(GroupStore::decodeGroup) }
 
     fun parseUserProfile(element: JsonElement?): RelayUserProfile? {
         val obj = element as? JsonObject ?: return null
@@ -489,19 +605,16 @@ object RelayFrames {
         values.mapNotNull { value -> value.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) },
     )
 
-    fun parseRemoteSessions(result: JsonObject?): List<RemoteSessionSummaryDto> {
-        val array = result?.get("sessions") as? JsonArray ?: return emptyList()
+    fun parseArchivedSessions(result: JsonObject?): List<ArchivedSessionSummaryDto> {
+        val array = result?.get("archives") as? JsonArray ?: return emptyList()
         return array.mapNotNull { item ->
             val json = item as? JsonObject ?: return@mapNotNull null
-            val id = json.string("id") ?: return@mapNotNull null
-            RemoteSessionSummaryDto(
-                id = id,
-                title = json.string("title") ?: "Untitled",
-                updatedAt = json["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            val id = json.string("archiveId") ?: json.string("id") ?: return@mapNotNull null
+            ArchivedSessionSummaryDto(
+                archiveId = id,
+                archivedAt = json["archivedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                 messageCount = json["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
-                busy = json["busy"]?.jsonPrimitive?.booleanOrNull ?: false,
-                pinned = json["pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
-                archived = json["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
+                preview = json.string("preview").orEmpty(),
             )
         }
     }
@@ -540,12 +653,23 @@ object RelayFrames {
         val messages = (json["messages"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             .orEmpty()
+        val modelObj = json["model"] as? JsonObject
+        val providerId = modelObj?.string("provider")
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        val modelId = (modelObj?.string("id") ?: modelObj?.string("modelId"))
+            ?.takeIf { it.isNotBlank() && !it.equals("remote", ignoreCase = true) }
+        val thinkingLevel = json.string("thinkingLevel")?.takeIf { it.isNotBlank() }
+        val usage = io.github.sadami3066.sora.remote.RemoteBotControlClient.parseUsage(json["usage"] as? JsonObject)
         return RemoteHistoryDto(
             sessionId = sessionId,
             title = json.string("title"),
             busy = json["busy"]?.jsonPrimitive?.booleanOrNull ?: false,
             messages = messages,
             seq = json["seq"]?.jsonPrimitive?.longOrNull,
+            providerId = providerId,
+            modelId = modelId,
+            thinkingLevel = thinkingLevel,
+            usage = usage,
         )
     }
 
@@ -678,7 +802,12 @@ object RelayFrames {
             name = json.string("name") ?: id,
             avatar = json.string("avatar")?.takeIf { it.isNotBlank() },
             intro = json.string("intro")?.trim()?.take(MAX_BOT_INTRO_LENGTH).orEmpty(),
+            enabledInSuper = json["enabledInSuper"]?.jsonPrimitive?.booleanOrNull,
+            busy = json["busy"]?.jsonPrimitive?.booleanOrNull,
+            lastMessagePreview = json.string("lastMessagePreview")?.take(120),
+            lastMessageAt = json["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
             capabilities = parseBotCapabilities(json["capabilities"]),
+            customCwd = json.string("customCwd")?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -706,8 +835,15 @@ object RelayFrames {
             buildJsonObject {
                 put("id", bot.id)
                 put("name", bot.name)
+                bot.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customCwd", it) }
                 bot.avatar?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
                 bot.intro.trim().take(MAX_BOT_INTRO_LENGTH).takeIf { it.isNotEmpty() }?.let { put("intro", it) }
+                bot.enabledInSuper?.let { put("enabledInSuper", it) }
+                bot.busy?.let { put("busy", it) }
+                bot.lastMessagePreview?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let {
+                    put("lastMessagePreview", it)
+                }
+                bot.lastMessageAt?.takeIf { it > 0L }?.let { put("lastMessageAt", it) }
                 bot.capabilities?.let { cap ->
                     put(
                         "capabilities",

@@ -107,7 +107,9 @@ class FakeSessionHandle(
 
     override suspend fun retryLastAssistant() = Unit
 
-    override fun lastAssistantText(): String? = null
+    var lastAssistantTextValue: String? = null
+
+    override fun lastAssistantText(): String? = lastAssistantTextValue
 
     override suspend fun setModel(model: Model, thinkingLevel: String?) {
         this.model = model

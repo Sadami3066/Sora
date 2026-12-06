@@ -23,7 +23,6 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
-import java.io.File
 
 internal fun Route.installBotRoutes(controller: SoraController) {
     get("/v1/bots") {
@@ -52,20 +51,38 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                     name = cleanName,
                     avatarDataUrl = req.avatar,
                     intro = req.intro,
+                    enabledInSuper = req.enabledInSuper,
+                    customCwd = req.customCwd,
                 )
             ) {
                 is RemoteAdminResult.Ok -> {
                     val dev = controller.relayLive.devices.value.firstOrNull { it.deviceId == targetDeviceId }
                     val createdId = "remote:$targetDeviceId:${res.value.id}"
+                    controller.registerCreatedRemoteBot(
+                        RemoteBot(
+                            deviceId = targetDeviceId,
+                            deviceName = dev?.name ?: targetDeviceId,
+                            botId = res.value.id,
+                            botName = res.value.name,
+                            online = dev?.online ?: true,
+                            avatar = res.value.avatar,
+                            capabilities = dev?.capabilities.orEmpty(),
+                            intro = req.intro?.trim().orEmpty(),
+                            platform = dev?.platform.orEmpty(),
+                            customCwd = res.value.customCwd,
+                        ),
+                    )
                     call.respond(
                         HttpStatusCode.Created,
                         BotDto(
                             id = createdId,
                             name = res.value.name,
-                            cwd = "",
+                            cwd = res.value.customCwd.orEmpty(),
+                            customCwd = res.value.customCwd,
                             isHome = res.value.id == "home",
                             avatar = res.value.avatar,
                             intro = req.intro?.trim()?.takeIf { it.isNotEmpty() },
+                            enabledInSuper = req.enabledInSuper,
                             isRemote = true,
                             deviceId = targetDeviceId,
                             deviceName = dev?.name ?: targetDeviceId,
@@ -96,15 +113,28 @@ internal fun Route.installBotRoutes(controller: SoraController) {
         } else {
             null
         }
-        val dirFile = req.dir?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
         try {
+            val cleanName = req.name?.trim().orEmpty()
+            if (cleanName.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Bot name is required"))
+                return@post
+            }
             val added = controller.botRegistry.addBot(
-                directory = dirFile,
-                name = req.name,
+                name = cleanName,
                 defaultModel = parsedModel,
                 intro = req.intro,
                 avatar = req.avatar,
+                enabledInSuper = req.enabledInSuper,
+                customCwd = req.customCwd,
             )
+            if (!req.enabledInSuper) {
+                val selfId = controller.currentSelfDeviceId()
+                val canonicalRef = SuperRuntime.canonicalBotRef(selfId, added.id)
+                runCatching {
+                    controller.botDispatchTracker.ensure()
+                    controller.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId)
+                }
+            }
             if (controller.isRelayLiveInitialized) controller.relayLive.refreshBots()
             if (controller.isSuperOrchestratorInitialized) runCatching { controller.superOrchestrator.refreshBlueprints() }
             controller.notifyBotsChanged("created:${added.id}")
@@ -129,9 +159,19 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                     clearAvatar = req.clearAvatar,
                     intro = req.intro,
                     clearIntro = req.clearIntro,
+                    enabledInSuper = req.enabledInSuper,
+                    customCwd = req.customCwd,
+                    clearCustomCwd = req.clearCustomCwd,
                 )
             ) {
                 is RemoteAdminResult.Ok -> {
+                    if (req.enabledInSuper != null) {
+                        val canonicalRef = SuperRuntime.canonicalBotRef(remote.deviceId, remote.botId)
+                        runCatching {
+                            controller.superOrchestrator.ensureStarted()
+                            controller.superOrchestrator.setBotEnabledInSuper(canonicalRef, req.enabledInSuper)
+                        }
+                    }
                     call.respond(
                         toRemoteBotDto(
                             controller,
@@ -139,7 +179,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                                 botName = res.value.name,
                                 avatar = if (req.clearAvatar) null else (res.value.avatar ?: remote.avatar),
                                 intro = if (req.clearIntro) "" else (req.intro?.trim() ?: remote.intro),
+                                customCwd = if (req.clearCustomCwd) null else (res.value.customCwd ?: remote.customCwd),
                             ),
+                            enabledInSuperOverride = req.enabledInSuper,
                         ),
                     )
                 }
@@ -169,6 +211,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             null
         }
         try {
+            val previousBot = controller.botRegistry.findBotById(id)
             val updated = controller.botRegistry.updateBot(
                 idOrName = id,
                 name = req.name,
@@ -178,11 +221,25 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                 clearAvatar = req.clearAvatar,
                 defaultModel = parsedModel,
                 updateDefaultModel = req.updateDefaultModel,
+                enabledInSuper = req.enabledInSuper,
+                customCwd = req.customCwd,
+                clearCustomCwd = req.clearCustomCwd,
                 byIdOnly = true,
             )
             if (updated == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $id"))
                 return@patch
+            }
+            if (previousBot?.customCwd != updated.customCwd) {
+                runCatching { controller.runtimeHost.reconfigureBotSession(updated.id, forceReattach = true) }
+            }
+            if (req.enabledInSuper != null) {
+                val selfId = controller.currentSelfDeviceId()
+                val canonicalRef = SuperRuntime.canonicalBotRef(selfId, updated.id)
+                runCatching {
+                    controller.botDispatchTracker.ensure()
+                    controller.botDispatchTracker.setBotEnabled(canonicalRef, req.enabledInSuper, selfId)
+                }
             }
             if (controller.isRelayLiveInitialized) controller.relayLive.refreshBots()
             if (controller.isSuperOrchestratorInitialized) runCatching { controller.superOrchestrator.refreshBlueprints() }
@@ -198,7 +255,11 @@ internal fun Route.installBotRoutes(controller: SoraController) {
         val remote = controller.findRemoteBotByWorkspaceId(id)
         if (remote != null) {
             when (val res = controller.remoteBotAdminClient.deleteBot(remote.deviceId, remote.botId)) {
-                is RemoteAdminResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteAdminResult.Ok -> {
+                    val canonicalRef = SuperRuntime.canonicalBotRef(remote.deviceId, remote.botId)
+                    runCatching { controller.groupCoordinator.removeBotReferences(canonicalRef) }
+                    call.respond(HealthResponse(ok = true))
+                }
                 is RemoteAdminResult.Error -> call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(res.message))
             }
             return@delete
@@ -210,42 +271,25 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                 return@delete
             }
             require(!targetBot.isHome) { "Cannot remove the default Home bot." }
-            // Snapshot and clean up all sessions, timers, goals, worktrees, workers, and permissions
-            // BEFORE removing the bot from BotRegistry (otherwise visibleCwds() hides its sessions).
-            val botCwds = controller.cwdsForLocalBot(targetBot)
-            runCatching {
-                controller.runtimeHost.allSessions()
-                    .filter { s -> runCatching { controller.paths.normalizePath(s.cwd) }.getOrNull() in botCwds }
-                    .forEach { s ->
-                        controller.autoRetryController.cancel(s.id)
-                        runCatching { controller.runtimeHost.stop(s.id) }
-                        runCatching { controller.runtimeHost.deleteSession(s.id) }
-                    }
+            controller.runtimeHost.stopBot(targetBot.id, cancelQueuedDispatches = true).forEach { stoppedSessionId ->
+                controller.autoRetryController.cancel(stoppedSessionId)
             }
-            if (controller.isLocalWorkerPoolInitialized) {
-                runCatching { controller.localWorkerPool.removeAllForBot(targetBot.id) }
+            controller.runtimeHost.botSessionId(targetBot.id)?.let { sid ->
+                controller.autoRetryController.cancel(sid)
             }
-            runCatching { controller.worktreeManager.removeAllForBot(targetBot.id) }
-            runCatching {
-                controller.settingsStore.update { cur ->
-                    if (targetBot.id in cur.botPermissionModes) {
-                        cur.copy(botPermissionModes = cur.botPermissionModes - targetBot.id)
-                    } else {
-                        cur
-                    }
-                }
-            }
+            runCatching { controller.timerService.deleteByTarget(targetBot.id) }
             val removed = controller.botRegistry.removeBot(id, byIdOnly = true)
             if (removed == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $id"))
             } else {
+                val selfId = controller.currentSelfDeviceId()
+                val canonicalRef = SuperRuntime.canonicalBotRef(selfId, removed.id)
+                runCatching { controller.groupCoordinator.removeBotReferences(canonicalRef) }
+                runCatching {
+                    controller.botDispatchTracker.ensure()
+                    controller.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId)
+                }
                 if (controller.isSuperOrchestratorInitialized) {
-                    runCatching {
-                        controller.superOrchestrator.setBotEnabledInSuper(
-                            SuperRuntime.canonicalBotRef(controller.currentSelfDeviceId(), removed.id),
-                            false,
-                        )
-                    }
                     runCatching { controller.superOrchestrator.refreshBlueprints() }
                 }
                 if (controller.isRelayLiveInitialized) controller.relayLive.refreshBots()
@@ -377,9 +421,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                     } else {
                         null
                     } ?: runCatching {
-                        controller.superTaskStore.ensure()
-                        controller.superTaskStore.isBotEnabled(canonicalRef, controller.currentSelfDeviceId())
-                    }.getOrDefault(false)
+                        controller.botDispatchTracker.ensure()
+                        controller.botDispatchTracker.isBotEnabled(canonicalRef, controller.currentSelfDeviceId())
+                    }.getOrDefault(true)
                     call.respond(
                         BotPolicyDto(
                             allCapabilities = if (snap.isHome) true else snap.policy.allCapabilities,
@@ -387,6 +431,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             plugins = snap.policy.plugins.sorted(),
                             mcpServers = snap.policy.mcpServers.sorted(),
                             availableSkills = snap.skills.sorted(),
+                            availableSkillItems = snap.skillItems
+                                .sortedBy { it.name }
+                                .map { SkillSummaryDto(name = it.name, description = it.description) },
                             availablePlugins = snap.plugins.map { BotCapabilityPluginDto(id = it.id, name = it.name) },
                             availableMcpServers = snap.mcpServers.sorted(),
                             screenTools = snap.policy.screenTools,
@@ -464,9 +511,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                         ?: controller.superOrchestrator.blueprints.value
                             .firstOrNull { it.ref == canonicalRef }?.enabledInSuper
                         ?: runCatching {
-                            controller.superTaskStore.ensure()
-                            controller.superTaskStore.isBotEnabled(canonicalRef, controller.currentSelfDeviceId())
-                        }.getOrDefault(false)
+                            controller.botDispatchTracker.ensure()
+                            controller.botDispatchTracker.isBotEnabled(canonicalRef, controller.currentSelfDeviceId())
+                        }.getOrDefault(true)
                     call.respond(
                         BotPolicyDto(
                             allCapabilities = if (updated.isHome) true else updated.policy.allCapabilities,
@@ -474,6 +521,9 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             plugins = updated.policy.plugins.sorted(),
                             mcpServers = updated.policy.mcpServers.sorted(),
                             availableSkills = updated.skills.sorted(),
+                            availableSkillItems = updated.skillItems
+                                .sortedBy { it.name }
+                                .map { SkillSummaryDto(name = it.name, description = it.description) },
                             availablePlugins = updated.plugins.map { BotCapabilityPluginDto(id = it.id, name = it.name) },
                             availableMcpServers = updated.mcpServers.sorted(),
                             screenTools = updated.policy.screenTools,
@@ -529,10 +579,15 @@ internal fun Route.installBotRoutes(controller: SoraController) {
         )
         controller.botRegistry.policyStore.update(bot.cwd, updatedPolicy, emitCwdChange = false)
         if (req.superEnabled != null) {
-            val canonicalRef = SuperRuntime.canonicalBotRef(controller.currentSelfDeviceId(), bot.id)
+            controller.botRegistry.updateBot(bot.id, enabledInSuper = req.superEnabled, byIdOnly = true)
+            val selfId = controller.currentSelfDeviceId()
+            val canonicalRef = SuperRuntime.canonicalBotRef(selfId, bot.id)
             runCatching {
-                controller.superOrchestrator.ensureStarted()
-                controller.superOrchestrator.setBotEnabledInSuper(canonicalRef, req.superEnabled)
+                controller.botDispatchTracker.ensure()
+                controller.botDispatchTracker.setBotEnabled(canonicalRef, req.superEnabled, selfId)
+            }
+            if (controller.isSuperOrchestratorInitialized) {
+                runCatching { controller.superOrchestrator.refreshBlueprints() }
             }
         }
         controller.applyPolicyChangeForCwd(bot.cwd, emitRelaySync = true)
@@ -542,12 +597,21 @@ internal fun Route.installBotRoutes(controller: SoraController) {
     get("/v1/bots/{id}/models") {
         val id = call.parameters["id"].orEmpty()
         val sessionId = call.request.queryParameters["sessionId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: controller.runtimeHost.botSessionId(id)
         val remote = controller.findRemoteBotByWorkspaceId(id)
         if (remote != null) {
             val peerSessionId = sessionId?.let { RemoteSessionRegistry.peerSessionId(it) }
             when (val res = controller.remoteBotControlClient.fetchModels(remote.deviceId, remote.botId, peerSessionId)) {
                 is RemoteControlResult.Ok -> {
                     val snap = res.value
+                    if (sessionId != null) {
+                        RemoteSessionRegistry.updateRemoteModel(
+                            sessionId = sessionId,
+                            providerId = snap.currentModel?.providerId,
+                            modelId = snap.currentModel?.modelId,
+                            thinkingLevel = snap.currentThinkingLevel,
+                        )
+                    }
                     val modelsByProvider = snap.models.groupBy { it.providerId }
                     val providers = snap.providers.map { summary ->
                         ProviderDto(
@@ -667,10 +731,26 @@ internal fun Route.installBotRoutes(controller: SoraController) {
 
 private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspace): BotDto {
     val policy = controller.botRegistry.policyForCwd(ws.cwd)
+    val selfId = controller.currentSelfDeviceId()
+    val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
+    val enabledInSuper = ws.enabledInSuper && if (controller.isBotDispatchTrackerInitialized) {
+        controller.botDispatchTracker.isBotEnabled(canonicalRef, selfId)
+    } else {
+        true
+    }
+    val activeSessionId = controller.runtimeHost.botSessionId(ws.id)
+    val busy = (activeSessionId != null && activeSessionId in controller.runtimeHost.busySessionIds.value) ||
+        (controller.isBotDispatchTrackerInitialized &&
+            controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null)
+    val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
+    val effectiveCwd = group?.workingDir?.takeIf { it.deviceId == selfId || it.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        ?.path?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ws.defaultWorkingDir()
     return BotDto(
         id = ws.id,
         name = ws.name,
-        cwd = ws.cwd,
+        cwd = effectiveCwd,
+        customCwd = ws.customCwd,
         isHome = ws.isHome,
         avatar = AvatarCodec.normalizeToDataUrl(ws.avatar),
         intro = ws.intro,
@@ -679,32 +759,69 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
         hasAgentsDoc = controller.botRegistry.agentDocStore.read(ws.cwd) != null,
         memoryScope = policy.effectiveMemoryScope().wire.lowercase(),
         memoryDispatch = policy.effectiveMemoryDispatch(ws.isHome),
+        enabledInSuper = enabledInSuper,
+        busy = busy,
         isRemote = false,
+        deviceId = selfId,
         deviceName = controller.settingsStore.current().deviceName,
         online = true,
-        permissionMode = controller.permissionModeForBot(ws.id).wire,
+        capabilities = controller.localPlatformCapabilities(),
+        groupId = group?.id,
+        groupName = group?.name,
+        lastMessagePreview = ws.lastMessagePreview,
+        lastMessageAt = ws.lastMessageAt,
     )
 }
 
-private fun toRemoteBotDto(controller: SoraController, rb: RemoteBot): BotDto {
+private fun toRemoteBotDto(
+    controller: SoraController,
+    rb: RemoteBot,
+    enabledInSuperOverride: Boolean? = null,
+): BotDto {
+    val workspaceId = RemoteWorkspaces.workspaceId(rb)
     val dir = RemoteWorkspaces.directory(controller.remoteWorkspaceRoot, rb)
     val caps = rb.botCapabilities
+    val canonicalRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId)
+    val enabledInSuper = enabledInSuperOverride ?: if (controller.isBotDispatchTrackerInitialized) {
+        controller.botDispatchTracker.isBotEnabled(canonicalRef, controller.currentSelfDeviceId())
+    } else {
+        true
+    }
+    val activeMirrorSid = controller.runtimeHost.botSessionId(workspaceId)
+    val busy = (controller.isBotDispatchTrackerInitialized &&
+        controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null) ||
+        (rb.busy == true) ||
+        (activeMirrorSid != null && (
+            activeMirrorSid in controller.runtimeHost.busySessionIds.value ||
+                RemoteSessionRegistry.isPassiveStreaming(activeMirrorSid)
+            ))
+    val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
+    val effectiveRemoteCwd = group?.workingDir?.takeIf { it.deviceId == rb.deviceId }?.path?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rb.customCwd?.trim()?.takeIf { it.isNotEmpty() }
+        ?: dir.absolutePath
     return BotDto(
-        id = RemoteWorkspaces.workspaceId(rb),
+        id = workspaceId,
         name = rb.botName,
-        cwd = dir.absolutePath,
+        cwd = effectiveRemoteCwd,
+        customCwd = rb.customCwd,
         isHome = rb.botId == "home",
         avatar = AvatarCodec.normalizeToDataUrl(rb.avatar),
         intro = rb.intro.takeIf { it.isNotBlank() },
         hasAgentsDoc = false,
         memoryScope = caps?.memoryScope?.lowercase() ?: "personal",
         memoryDispatch = caps?.memoryDispatch ?: false,
+        enabledInSuper = enabledInSuper,
+        busy = busy,
         isRemote = true,
         deviceId = rb.deviceId,
         deviceName = rb.deviceName,
         remoteBotId = rb.botId,
         online = rb.online,
         capabilities = rb.capabilities,
+        groupId = group?.id,
+        groupName = group?.name,
+        lastMessagePreview = rb.lastMessagePreview,
+        lastMessageAt = rb.lastMessageAt,
     )
 }
 
@@ -712,7 +829,9 @@ private suspend fun buildBotPolicyDto(controller: SoraController, bot: RuntimeWo
     val stored = controller.botRegistry.policyStore.policyForCwd(bot.cwd)
     val effectiveAll = if (bot.isHome) true else stored.allCapabilities
     val ext = controller.extensionRegistry.snapshot(bot.cwd)
-    val availableSkills = ext.skills.map { it.name }.sorted()
+    val sortedSkills = ext.skills.sortedBy { it.name }
+    val availableSkills = sortedSkills.map { it.name }
+    val availableSkillItems = sortedSkills.map { SkillSummaryDto(name = it.name, description = it.description) }
     val availableMcp = ext.mcp.servers.keys.sorted()
     val selfId = controller.currentSelfDeviceId()
     val canonicalRef = SuperRuntime.canonicalBotRef(selfId, bot.id)
@@ -720,15 +839,18 @@ private suspend fun buildBotPolicyDto(controller: SoraController, bot: RuntimeWo
         controller.superOrchestrator.blueprints.value.firstOrNull { it.ref == canonicalRef }?.enabledInSuper
     } else {
         null
-    } ?: runCatching {
-        controller.superTaskStore.ensure()
-        controller.superTaskStore.isBotEnabled(canonicalRef, selfId)
-    }.getOrDefault(bot.isHome)
+    } ?: (
+        bot.enabledInSuper && runCatching {
+            controller.botDispatchTracker.ensure()
+            controller.botDispatchTracker.isBotEnabled(canonicalRef, selfId)
+        }.getOrDefault(true)
+    )
     return BotPolicyDto(
         allCapabilities = effectiveAll,
         skills = stored.skills.sorted(),
         mcpServers = stored.mcpServers.sorted(),
         availableSkills = availableSkills,
+        availableSkillItems = availableSkillItems,
         availableMcpServers = availableMcp,
         screenTools = false,
         screenToolsSupported = false,

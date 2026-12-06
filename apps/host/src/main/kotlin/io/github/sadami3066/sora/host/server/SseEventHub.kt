@@ -2,12 +2,12 @@ package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.runtime.BackgroundTurnStarted
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.runtime.NoticeEvent
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.UsageChanged
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,23 +15,28 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal val LOW_PRIORITY_SSE_EVENTS = setOf(
     "text_delta",
     "reasoning_delta",
     "activity_changed",
     "usage_changed",
-    "worker_progress",
+    "dispatch_progress",
     "super_text_delta",
     "super_reasoning_delta",
     "super_activity_changed",
     "super_usage_changed",
+    "group_reply_delta",
+    "group_attachment_progress",
 )
 
 internal data class SseReplayFrame(
@@ -196,8 +201,8 @@ internal class SseEventHub(
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            controller.workerProgressFlow.collect { evt ->
-                val mapped = mapWorkerProgressEventToSse(evt)
+            controller.dispatchProgressFlow.collect { evt ->
+                val mapped = mapDispatchProgressEventToSse(evt)
                 publish(mapped.type, mapped)
             }
         }
@@ -206,20 +211,6 @@ internal class SseEventHub(
                 publish(
                     "questions_changed",
                     SseEventPayload(type = "questions_changed", status = list.size.toString()),
-                )
-            }
-        }
-        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(
-                controller.toolApprovalCenter.pending,
-                controller.toolApprovalCenter.interrupted,
-                controller.superApprovalsFlow,
-            ) { local, interrupted, remote ->
-                (local + interrupted + remote).distinctBy { it.id }
-            }.drop(1).collect { list ->
-                publish(
-                    "approvals_changed",
-                    SseEventPayload(type = "approvals_changed", status = list.size.toString()),
                 )
             }
         }
@@ -237,6 +228,26 @@ internal class SseEventHub(
                     "devices_changed",
                     SseEventPayload(type = "devices_changed", status = tag),
                 )
+            }
+        }
+        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.relaySyncEventsFlow.collect { evt ->
+                if (evt.kind == "model_changed" || evt.kind == "capabilities_changed") {
+                    val botWorkspaceId = "remote:${evt.deviceId}:${evt.botId}"
+                    val mirrorSessionId = controller.runtimeHost.botSessionId(botWorkspaceId)
+                    publish(
+                        "sync:${evt.kind}",
+                        SseEventPayload(
+                            type = "sync:${evt.kind}",
+                            sessionId = mirrorSessionId,
+                            botId = botWorkspaceId,
+                            deviceId = evt.deviceId,
+                            providerId = evt.provider,
+                            modelId = evt.modelId,
+                            thinkingLevel = evt.thinkingLevel,
+                        ),
+                    )
+                }
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -300,6 +311,84 @@ internal class SseEventHub(
             }
         }
         serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.groupCoordinator.events.collect { evt ->
+                when (evt) {
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged -> publish(
+                        "groups_changed",
+                        SseEventPayload(
+                            type = "groups_changed",
+                            payload = json.encodeToString(
+                                kotlinx.serialization.builtins.ListSerializer(ProjectGroupDto.serializer()),
+                                evt.groups.map { it.toDto() },
+                            ),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupPreviewUpdated -> publish(
+                        "group_preview_updated",
+                        SseEventPayload(
+                            type = "group_preview_updated",
+                            groupId = evt.groupId,
+                            payload = buildJsonObject {
+                                put("groupId", evt.groupId)
+                                put("lastMessagePreview", evt.lastMessagePreview?.let(::JsonPrimitive) ?: JsonNull)
+                                put("lastMessageAt", evt.lastMessageAt?.let(::JsonPrimitive) ?: JsonNull)
+                            }.toString(),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.MessageAdded -> publish(
+                        "group_message_added",
+                        SseEventPayload(
+                            type = "group_message_added",
+                            groupId = evt.groupId,
+                            messageId = evt.message.id,
+                            payload = json.encodeToString(GroupMessageDto.serializer(), evt.message.toDto()),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.ReplyUpdated -> publish(
+                        "group_reply_updated",
+                        SseEventPayload(
+                            type = "group_reply_updated",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            botRef = evt.reply.botRef,
+                            payload = json.encodeToString(GroupReplyDto.serializer(), evt.reply.toDto()),
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.ReplyTextDelta -> publish(
+                        "group_reply_delta",
+                        SseEventPayload(
+                            type = "group_reply_delta",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            botRef = evt.botRef,
+                            runId = evt.runId,
+                            delta = evt.delta,
+                        ),
+                    )
+                    is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.AttachmentTransferProgress -> publish(
+                        "group_attachment_progress",
+                        SseEventPayload(
+                            type = "group_attachment_progress",
+                            groupId = evt.groupId,
+                            messageId = evt.messageId,
+                            deviceId = evt.targetDeviceId,
+                            status = evt.status,
+                            payload = buildJsonObject {
+                                put("groupId", evt.groupId)
+                                put("messageId", evt.messageId)
+                                put("attachmentId", evt.attachmentId)
+                                put("targetDeviceId", evt.targetDeviceId)
+                                put("transferred", evt.transferred)
+                                put("total", evt.total)
+                                put("status", evt.status)
+                                evt.error?.let { put("error", it) }
+                            }.toString(),
+                        ),
+                    )
+                }
+            }
+        }
+        serverScope.launch(start = CoroutineStart.UNDISPATCHED) {
             controller.sessionUpdatedFlow.collect { sid ->
                 publish(
                     "session_updated",
@@ -318,32 +407,26 @@ internal class SseEventHub(
     }
 }
 
-internal fun mapWorkerProgressEventToSse(event: WorkerProgressEvent): SseEventPayload = when (event) {
-    is WorkerProgressEvent.StatusChanged -> SseEventPayload(
-        type = "worker_progress",
-        workerId = event.workerId,
+internal fun mapDispatchProgressEventToSse(event: BotDispatchProgressEvent): SseEventPayload = when (event) {
+    is BotDispatchProgressEvent.StatusChanged -> SseEventPayload(
+        type = "dispatch_progress",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         status = event.status.name.lowercase(),
         text = event.activeStepText,
     )
-    is WorkerProgressEvent.StepUpdated -> SseEventPayload(
-        type = "worker_progress",
-        workerId = event.workerId,
-        callId = event.step.callId,
-        toolName = event.step.toolName,
-        status = event.step.status.name.lowercase(),
-        output = event.step.outputPreview,
-        isError = event.step.isError,
-    )
-    is WorkerProgressEvent.ApprovalRequested -> SseEventPayload(
-        type = "worker_approval",
-        workerId = event.workerId,
+    is BotDispatchProgressEvent.ApprovalRequested -> SseEventPayload(
+        type = "dispatch_question",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         sessionId = event.question.sessionId,
         status = "requested",
         text = event.question.requestId,
     )
-    is WorkerProgressEvent.ApprovalResolved -> SseEventPayload(
-        type = "worker_approval",
-        workerId = event.workerId,
+    is BotDispatchProgressEvent.ApprovalResolved -> SseEventPayload(
+        type = "dispatch_question",
+        botRef = event.botRef,
+        dispatchId = event.dispatchId,
         status = "resolved",
         text = event.requestId,
     )
@@ -455,10 +538,10 @@ internal fun mapRuntimeEventToSse(
         type = "${prefix}session_removed",
         sessionId = sessionId,
     )
-    is RuntimeEvent.SessionArchived -> SseEventPayload(
-        type = "${prefix}session_archived",
-        sessionId = sessionId,
-        archived = event.archived,
+    is RuntimeEvent.BotSessionReset -> SseEventPayload(
+        type = "${prefix}bot_session_reset",
+        sessionId = event.newSessionId,
+        botId = event.botId,
     )
     is RuntimeEvent.SessionListChanged -> SseEventPayload(
         type = "${prefix}session_list_changed",

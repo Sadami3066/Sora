@@ -23,11 +23,11 @@ class WorkspaceRowMetaTest {
     )
 
     @Test
-    fun localWorkspaceIsSelectableAndCreatable() {
+    fun localWorkspaceIsSelectableAndResettable() {
         val meta = workspaceRowMeta(local)
 
         assertEquals(true, meta.selectable)
-        assertEquals(true, meta.canCreateSession)
+        assertEquals(true, meta.canResetSession)
         assertEquals(true, meta.manageable)
         assertEquals(false, meta.offline)
         assertNull(meta.sourceDevice)
@@ -38,18 +38,18 @@ class WorkspaceRowMetaTest {
         val meta = workspaceRowMeta(remote(online = true))
 
         assertEquals(true, meta.selectable)
-        assertEquals(true, meta.canCreateSession)
+        assertEquals(true, meta.canResetSession)
         assertEquals(false, meta.manageable)
         assertEquals(false, meta.offline)
         assertEquals("Backup Phone", meta.sourceDevice)
     }
 
     @Test
-    fun offlineRemoteWorkspaceStaysSelectableButCannotCreateSessions() {
+    fun offlineRemoteWorkspaceStaysSelectableButCannotResetSessions() {
         val meta = workspaceRowMeta(remote(online = false))
 
         assertEquals(true, meta.selectable)
-        assertEquals(false, meta.canCreateSession)
+        assertEquals(false, meta.canResetSession)
         assertEquals(false, meta.manageable)
         assertEquals(true, meta.offline)
         assertEquals("Backup Phone", meta.sourceDevice)
@@ -61,7 +61,8 @@ class WorkspaceRowMetaTest {
 
         assertEquals(
             listOf(
-                WorkspaceMenuAction.NEW_SESSION,
+                WorkspaceMenuAction.RESET_SESSION,
+                WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.RENAME,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
@@ -71,7 +72,8 @@ class WorkspaceRowMetaTest {
         )
         assertEquals(
             listOf(
-                WorkspaceMenuAction.NEW_SESSION,
+                WorkspaceMenuAction.RESET_SESSION,
+                WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.RENAME,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
@@ -79,7 +81,7 @@ class WorkspaceRowMetaTest {
             workspaceMenuActions(localHome),
         )
         assertEquals(
-            listOf(WorkspaceMenuAction.NEW_SESSION, WorkspaceMenuAction.PIN),
+            listOf(WorkspaceMenuAction.RESET_SESSION, WorkspaceMenuAction.PIN),
             workspaceMenuActions(remote(online = true)),
         )
         assertEquals(listOf(WorkspaceMenuAction.PIN), workspaceMenuActions(remote(online = false)))
@@ -97,7 +99,7 @@ class WorkspaceRowMetaTest {
 
         assertEquals(
             listOf(
-                WorkspaceMenuAction.NEW_SESSION,
+                WorkspaceMenuAction.RESET_SESSION,
                 WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
@@ -111,7 +113,7 @@ class WorkspaceRowMetaTest {
         )
         assertEquals(
             listOf(
-                WorkspaceMenuAction.NEW_SESSION,
+                WorkspaceMenuAction.RESET_SESSION,
                 WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
@@ -127,7 +129,7 @@ class WorkspaceRowMetaTest {
         )
         assertEquals(
             listOf(
-                WorkspaceMenuAction.NEW_SESSION,
+                WorkspaceMenuAction.RESET_SESSION,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
             ),
@@ -146,18 +148,5 @@ class WorkspaceRowMetaTest {
                 supportsBotCapabilities = true,
             ),
         )
-    }
-
-    @Test
-    fun newChatTargetSkipsOfflineRemoteWorkspace() {
-        val home = RuntimeWorkspace(id = "home", name = "PI", cwd = "/home", isHome = true)
-        val remoteOnline = remote(online = true)
-        val remoteOffline = remote(online = false)
-
-        assertEquals(home.id, preferredNewChatWorkspaceId(listOf(home, remoteOffline), remoteOffline.id))
-        assertEquals(remoteOnline.id, preferredNewChatWorkspaceId(listOf(home, remoteOnline), remoteOnline.id))
-        assertEquals(home.id, preferredNewChatWorkspaceId(listOf(remoteOffline, home), home.id))
-        assertNull(preferredNewChatWorkspaceId(listOf(remoteOffline), remoteOffline.id))
-        assertNull(preferredNewChatWorkspaceId(emptyList(), "home"))
     }
 }

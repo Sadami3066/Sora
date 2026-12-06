@@ -16,7 +16,7 @@ internal fun buildPathsSection(
 ): String = buildString {
     if (!readOnly) {
         appendLine("Skills: $skillsDir.")
-        appendLine("App data: $appDataDir. Bash and file tools use these real paths.")
+        appendLine("App data: $appDataDir. Shell and file tools use these real paths.")
     } else {
         appendLine("App data: $appDataDir. Read-only query tools (read, ls, grep, find) use explicit absolute paths.")
     }

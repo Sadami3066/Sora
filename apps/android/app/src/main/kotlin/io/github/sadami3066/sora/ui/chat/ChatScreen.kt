@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.ui.common.chat.commandQuery
 
 import io.github.sadami3066.sora.ui.common.chat.ChatErrorNoticeBar
 import io.github.sadami3066.sora.ui.common.chat.ChatTurn
+import io.github.sadami3066.sora.ui.common.chat.JumpToBottomChip
 import io.github.sadami3066.sora.ui.common.chat.LoadEarlierPill
 import io.github.sadami3066.sora.ui.common.chat.QueuedUserBubble
 import io.github.sadami3066.sora.ui.common.chat.expandVisibleMessages
@@ -221,7 +222,9 @@ data class ChatScreenActions(
     val onDismissError: () -> Unit = {},
     val onRetryLoad: () -> Unit = {},
     val onRewindMessage: ((Long) -> Unit)? = null,
-    val onForkMessage: ((Long) -> Unit)? = null,
+    val onOpenArchives: () -> Unit = {},
+    val onArchiveAndReset: () -> Unit = {},
+    val onCloseArchive: () -> Unit = {},
     val onResumeInterruptedRun: (() -> Unit)? = null,
     val onDismissInterruptedRun: (() -> Unit)? = null,
     val onFollowUp: (() -> Unit)? = null,
@@ -262,6 +265,8 @@ fun ChatScreen(
     remoteModelsLoading: Boolean = false,
     remoteThinkingLevels: List<ThinkingLevel> = emptyList(),
     remotePresentContext: RemotePresentContext? = null,
+    localDeviceName: String = "",
+    onBack: (() -> Unit)? = null,
 ) {
     val (
         onInputChange, onSend, onStop, onOpenDrawer, onManageProviders, onReload,
@@ -324,7 +329,8 @@ fun ChatScreen(
     val remoteBot = remoteControls.remote
     val remoteOnline = remoteControls.inputEnabled
     val modelControlsVisible = remoteControls.modelControlsVisible
-    val messages = state.messages
+    val isViewingArchive = state.viewingArchive != null
+    val messages = if (isViewingArchive) state.viewingArchiveMessages else state.messages
     val presentedCards = remember(messages) { presentedCardLookup(messages) }
     val streamMessages = remember(messages) {
         messages.filterNot { it.customType == TodoWriteCustomType && parseTodos(it.customPayload).isEmpty() }
@@ -509,6 +515,9 @@ fun ChatScreen(
     }
 
 
+    var archiveConfirmOpen by rememberSaveable { mutableStateOf(false) }
+    var rewindConfirmMessageId by rememberSaveable { mutableStateOf<Long?>(null) }
+
     SoraAtmosphereSurface(modifier = modifier.fillMaxSize()) {
     Column(
         Modifier
@@ -532,6 +541,8 @@ fun ChatScreen(
         }
         ChatTopBar(
             activeBot = activeBot,
+            localDeviceName = localDeviceName,
+            onBack = onBack,
             state = ChatTopBarState(
                 reminderCount = reminderCount,
                 reloading = reloading,
@@ -572,6 +583,14 @@ fun ChatScreen(
                     onExportSession()
                 },
                 onOpenBotSettings = onOpenBotSettings,
+                onOpenArchives = {
+                    keyboard?.hide()
+                    actions.onOpenArchives()
+                },
+                onRequestArchiveAndReset = {
+                    keyboard?.hide()
+                    archiveConfirmOpen = true
+                },
                 onToggleMemoryExcluded = {
                     keyboard?.hide()
                     actions.onToggleMemoryExcluded()
@@ -579,6 +598,30 @@ fun ChatScreen(
             ),
             modifier = Modifier.padding(top = with(density) { stableStatusTopPx.toDp() }),
         )
+        if (isViewingArchive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Sm)
+                    .testTag("chat_archive_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
+            ) {
+                Text(
+                    text = stringResource(R.string.bot_archive_viewer_banner),
+                    style = DdType.bodySmall,
+                    color = colors.inkSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                DdTextAction(
+                    text = stringResource(R.string.bot_archive_viewer_exit),
+                    onClick = actions.onCloseArchive,
+                    color = colors.accent,
+                    modifier = Modifier.testTag("chat_archive_banner_exit"),
+                )
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.switchingConversation) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -650,7 +693,8 @@ fun ChatScreen(
                                 contentAlignment = Alignment.TopCenter,
                             ) {
                                 Box(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-                                    val localHistoryActionsAllowed = remoteBot == null &&
+                                    val localHistoryActionsAllowed = !isViewingArchive &&
+                                        remoteBot == null &&
                                         !state.sending &&
                                         !state.reloading &&
                                         !state.switchingConversation
@@ -676,8 +720,9 @@ fun ChatScreen(
                                         } else {
                                             null
                                         },
-                                        onRewind = actions.onRewindMessage?.takeIf { localHistoryActionsAllowed },
-                                        onFork = actions.onForkMessage?.takeIf { localHistoryActionsAllowed },
+                                        onRewind = actions.onRewindMessage
+                                            ?.takeIf { localHistoryActionsAllowed }
+                                            ?.let { { msgId -> rewindConfirmMessageId = msgId } },
                                         onResumeInterruptedRun = actions.onResumeInterruptedRun?.takeIf { localHistoryActionsAllowed },
                                         onDismissInterruptedRun = actions.onDismissInterruptedRun?.takeIf { localHistoryActionsAllowed },
                                     )
@@ -846,63 +891,65 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
                     )
                 }
-                ChatComposer(
-                    state = ChatComposerState(
-                        value = state.input,
-                        ready = state.ready && state.historyLoaded && !state.switchingConversation,
-                        sending = state.sending,
-                        configured = configured || remoteBot != null,
-                        modelLabel = if (configured || remoteBot != null) state.modelLabel else "",
-                        modelId = state.modelId,
-                        models = state.models,
-                        providerId = state.providerId,
-                        providers = providers,
-                        thinkingLevel = state.thinkingLevel,
-                        thinkingLevels = thinkingLevels,
-                        quote = state.quote,
-                        attachments = attachments,
-                        attachmentRoot = attachmentRoot,
-                        queuedInputs = queuedInputs,
-                        importingAttachment = importingAttachment,
-                        modelsOpen = modelsOpen,
-                        inputEnabled = remoteOnline,
-                        modelControlsVisible = modelControlsVisible,
-                        manageProvidersVisible = remoteBot == null,
-                        modelsLoading = remoteBot != null && remoteModelsLoading,
-                        blockedReason = if (remoteOnline) {
-                            null
-                        } else {
-                            stringResource(R.string.assistant_remote_offline)
-                        },
-                    ),
-                    actions = ChatComposerActions(
-                        onValueChange = onInputChange,
-                        onSend = {
-                            if (!state.sending) {
-                                keyboard?.hide()
-                                focusManager.clearFocus()
-                                pendingLocalSend = true
-                            }
-                            onSend()
-                        },
-                        onStop = onStop,
-                        onModelChange = onModelChange,
-                        onProviderChange = onProviderChange,
-                        onThinkingLevelChange = onThinkingLevelChange,
-                        onClearQuote = onClearQuote,
-                        onPickAttachment = onPickAttachment,
-                        onRemoveAttachment = onRemoveAttachment,
-                        onOpenAttachment = onOpenAttachment,
-                        onManageProviders = onManageProviders,
-                        onRemoveQueued = onRemoveQueued,
-                        onSendQueued = onSendQueued,
-                        onModelsOpenChange = onModelsOpenChange,
-                        onOpenPluginPage = onOpenPluginPage,
-                        onSendFollowUp = actions.onFollowUp,
-                    ),
-                    voiceLanguage = voiceLanguage,
-                    modifier = Modifier.padding(top = 6.dp, bottom = DdSpacing.Sm),
-                )
+                if (!isViewingArchive) {
+                    ChatComposer(
+                        state = ChatComposerState(
+                            value = state.input,
+                            ready = state.ready && state.historyLoaded && !state.switchingConversation,
+                            sending = state.sending,
+                            configured = configured || remoteBot != null,
+                            modelLabel = if (configured || remoteBot != null) state.modelLabel else "",
+                            modelId = state.modelId,
+                            models = state.models,
+                            providerId = state.providerId,
+                            providers = providers,
+                            thinkingLevel = state.thinkingLevel,
+                            thinkingLevels = thinkingLevels,
+                            quote = state.quote,
+                            attachments = attachments,
+                            attachmentRoot = attachmentRoot,
+                            queuedInputs = queuedInputs,
+                            importingAttachment = importingAttachment,
+                            modelsOpen = modelsOpen,
+                            inputEnabled = remoteOnline,
+                            modelControlsVisible = modelControlsVisible,
+                            manageProvidersVisible = remoteBot == null,
+                            modelsLoading = remoteBot != null && remoteModelsLoading,
+                            blockedReason = if (remoteOnline) {
+                                null
+                            } else {
+                                stringResource(R.string.assistant_remote_offline)
+                            },
+                        ),
+                        actions = ChatComposerActions(
+                            onValueChange = onInputChange,
+                            onSend = {
+                                if (!state.sending) {
+                                    keyboard?.hide()
+                                    focusManager.clearFocus()
+                                    pendingLocalSend = true
+                                }
+                                onSend()
+                            },
+                            onStop = onStop,
+                            onModelChange = onModelChange,
+                            onProviderChange = onProviderChange,
+                            onThinkingLevelChange = onThinkingLevelChange,
+                            onClearQuote = onClearQuote,
+                            onPickAttachment = onPickAttachment,
+                            onRemoveAttachment = onRemoveAttachment,
+                            onOpenAttachment = onOpenAttachment,
+                            onManageProviders = onManageProviders,
+                            onRemoveQueued = onRemoveQueued,
+                            onSendQueued = onSendQueued,
+                            onModelsOpenChange = onModelsOpenChange,
+                            onOpenPluginPage = onOpenPluginPage,
+                            onSendFollowUp = actions.onFollowUp,
+                        ),
+                        voiceLanguage = voiceLanguage,
+                        modifier = Modifier.padding(top = 6.dp, bottom = DdSpacing.Sm),
+                    )
+                }
                 }
                 }
             }
@@ -925,6 +972,47 @@ fun ChatScreen(
         }
         }
     }
+    }
+
+    if (archiveConfirmOpen) {
+        io.github.sadami3066.sora.ui.workspaces.ArchiveAndResetBotDialog(
+            botName = state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }?.name.orEmpty(),
+            onConfirm = {
+                archiveConfirmOpen = false
+                actions.onArchiveAndReset()
+            },
+            onDismiss = { archiveConfirmOpen = false },
+        )
+    }
+
+    val pendingRewindId = rewindConfirmMessageId
+    if (pendingRewindId != null) {
+        io.github.sadami3066.sora.design.DdDialog(
+            onDismissRequest = { rewindConfirmMessageId = null },
+            title = stringResource(R.string.bot_rewind_confirm_title),
+            content = {
+                Text(
+                    text = stringResource(R.string.bot_rewind_confirm_body),
+                    style = DdType.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            actions = {
+                DdTextAction(
+                    text = stringResource(R.string.drawer_cancel),
+                    onClick = { rewindConfirmMessageId = null },
+                    color = colors.inkSecondary,
+                )
+                DdTextAction(
+                    text = stringResource(R.string.bot_rewind_confirm_action),
+                    onClick = {
+                        rewindConfirmMessageId = null
+                        actions.onRewindMessage?.invoke(pendingRewindId)
+                    },
+                    color = colors.danger,
+                )
+            },
+        )
     }
 }
 
@@ -1093,62 +1181,6 @@ private fun EmptyState(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun JumpToBottomChip(
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val colors = soraColors()
-    val motionEnabled = LocalDdMotionEnabled.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val feedbackColor = if (colors.surface.luminance() < 0.45f) Color.White else colors.ink
-    val wash by animateFloatAsState(
-        targetValue = if (pressed) DdAlpha.Press else 0f,
-        animationSpec = if (!motionEnabled || pressed) snap() else tween(DdMotion.PRESS_OUT, easing = DdMotion.EaseOut),
-        label = "jump-bottom-wash",
-    )
-    val label = stringResource(R.string.assistant_jump_bottom)
-    Box(
-        modifier = modifier
-            .heightIn(min = 44.dp)
-            .semantics { contentDescription = label }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .testTag("jump_to_bottom"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .height(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, colors.hairline.copy(alpha = 0.65f), CircleShape)
-                .indication(interaction, ripple(color = feedbackColor.copy(alpha = DdAlpha.Ripple)))
-                .drawWithContent {
-                    drawContent()
-                    if (wash > 0f) drawRect(feedbackColor.copy(alpha = wash))
-                }
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            DdIcon(icon = DdIcons.ChevronDown, tint = colors.inkSecondary, size = 13.dp)
-            Text(
-                text = label,
-                style = DdType.chip,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }

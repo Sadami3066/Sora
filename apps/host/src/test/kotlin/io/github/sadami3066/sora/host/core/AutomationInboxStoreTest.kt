@@ -19,7 +19,7 @@ class AutomationInboxStoreTest {
             assertEquals(0, store.unreadCount())
 
             val a = store.record(source = "timer", title = "Daily Digest", summary = "All tests green", sessionId = "s-1")
-            val b = store.record(source = "worker", title = "Refactor API", summary = "Done cleanly", workerId = "w-1")
+            val b = store.record(source = "dispatch", title = "Refactor API", summary = "Done cleanly", dispatchId = "d-1")
             assertEquals(2, store.unreadCount())
 
             assertNotNull(store.updateStatus(a.id, "approved"))

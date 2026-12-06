@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.map
 private val Context.personalizationDataStore by preferencesDataStore(name = "personalization")
 
 data class PersonalizationUi(
-    val nickname: String = "Milous",
+    val nickname: String = "",
     val instruction: String = "",
     val profileUpdatedAt: Long = 0L,
 ) {
@@ -34,7 +34,7 @@ class PersonalizationStore(context: Context) {
     val personalization: Flow<PersonalizationUi> = store.data
         .map { values ->
             PersonalizationUi(
-                nickname = values[nicknameKey] ?: "Milous",
+                nickname = values[nicknameKey].orEmpty(),
                 instruction = values[instructionKey].orEmpty(),
                 profileUpdatedAt = values[profileUpdatedAtKey] ?: 0L,
             )

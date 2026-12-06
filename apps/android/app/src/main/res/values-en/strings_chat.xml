@@ -220,4 +220,9 @@
     <string name="chat_structured_goal_round">Goal round</string>
     <string name="chat_structured_reminder">Scheduled reminder</string>
     <string name="chat_structured_job">Background task update</string>
+    <string name="bot_archive_viewer_banner">Viewing archived session (read-only)</string>
+    <string name="bot_archive_viewer_exit">Back to current</string>
+    <string name="bot_rewind_confirm_title">Rewind to this message</string>
+    <string name="bot_rewind_confirm_body">Messages from this turn onward will be removed and your prompt will be restored to the input box. This cannot be undone.</string>
+    <string name="bot_rewind_confirm_action">Rewind</string>
 </resources>

@@ -42,48 +42,54 @@ class RemoteBotAdminClientTest {
     }
 
     @Test
-    fun managesSessionsAndPropagatesRemoteErrors() = runTest {
+    fun managesArchivesAndRewindAndPropagatesRemoteErrors() = runTest {
         val transport = FakeRemoteTransport(online = true)
         val client = RemoteBotAdminClient(transport)
 
         transport.result = { call ->
             when (call.method) {
-                "session.create" -> buildJsonObject {
+                "bot.archives" -> buildJsonObject {
                     put(
-                        "session",
-                        buildJsonObject {
-                            put("id", "s-1")
-                            put("title", "Draft")
-                            put("updatedAt", 10L)
+                        "archives",
+                        kotlinx.serialization.json.buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("archiveId", "arch-1")
+                                    put("archivedAt", 100L)
+                                    put("messageCount", 2)
+                                    put("preview", "Draft")
+                                },
+                            )
                         },
                     )
                 }
-                "session.rename" -> buildJsonObject {
-                    put("sessionId", "s-1")
-                    put("title", "Renamed")
+                "bot.archive_reset" -> buildJsonObject {
+                    put("botId", "home")
+                    put("newSessionId", "s-2")
+                    put("archivedId", "arch-2")
                 }
-                "session.update_meta" -> buildJsonObject {
-                    put("sessionId", "s-1")
-                    put("pinned", true)
-                    put("archived", false)
+                "bot.archive_history" -> buildJsonObject {
+                    put("archiveId", "arch-1")
+                    put("messages", kotlinx.serialization.json.buildJsonArray {})
                 }
-                else -> buildJsonObject { put("deleted", true) }
+                else -> buildJsonObject { put("ok", true) }
             }
         }
 
-        val created = client.createSession(FakeRemoteTransport.DEVICE_ID, "home", "Draft") as RemoteAdminResult.Ok
-        assertEquals("s-1", created.value.id)
+        val archives = client.listArchives(FakeRemoteTransport.DEVICE_ID, "home") as RemoteAdminResult.Ok
+        assertEquals("arch-1", archives.value.single().archiveId)
 
-        val renamed = client.renameSession(FakeRemoteTransport.DEVICE_ID, "home", "s-1", "Renamed") as RemoteAdminResult.Ok
-        assertEquals("Renamed", renamed.value)
+        val reset = client.archiveAndReset(FakeRemoteTransport.DEVICE_ID, "home") as RemoteAdminResult.Ok
+        assertEquals("s-2", reset.value.newSessionId)
+        assertEquals("arch-2", reset.value.archivedId)
 
-        val meta = client.updateSessionMeta(FakeRemoteTransport.DEVICE_ID, "home", "s-1", pinned = true) as RemoteAdminResult.Ok
-        assertTrue(meta.value.pinned)
+        val hist = client.readArchiveHistory(FakeRemoteTransport.DEVICE_ID, "home", "arch-1") as RemoteAdminResult.Ok
+        assertTrue(hist.value.isEmpty())
 
         transport.failNext = RemoteCallError("conflict", "busy")
-        val conflict = client.deleteSession(FakeRemoteTransport.DEVICE_ID, "home", "s-1") as RemoteAdminResult.Error
+        val conflict = client.rewind(FakeRemoteTransport.DEVICE_ID, "home", 1) as RemoteAdminResult.Error
         assertEquals("conflict", conflict.code)
-        assertEquals("session.delete", transport.calls.last().method)
-        assertEquals("s-1", transport.calls.last().params.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("bot.rewind", transport.calls.last().method)
+        assertEquals(1, transport.calls.last().params.getValue("beforeUserTurnIndex").jsonPrimitive.content.toInt())
     }
 }

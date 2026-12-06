@@ -4,11 +4,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import io.github.sadami3066.sora.conversation.ConversationStrings
 import io.github.sadami3066.sora.core.AppDependencies
 import io.github.sadami3066.sora.data.AppLanguage
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_DEFAULT
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.design.DdFontStyle
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
@@ -16,9 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 
 internal data class ChatRouteData(
     val conversationId: String?,
+    val currentWorkspaceId: String,
     val workspaces: List<RuntimeWorkspace>,
-    val archived: List<ConversationSummary>,
-    val archivedCount: Int,
 )
 
 internal data class ShellRouteUi(
@@ -34,9 +31,8 @@ internal data class ShellRouteUi(
     val processDetail: ProcessDetail = ProcessDetail.COMPACT,
     val chatFontScale: Float = 1f,
     val voiceLanguage: AppLanguage = AppLanguage.SYSTEM,
-    val appMode: AppMode = AppMode.NORMAL,
+    val isSoraActive: Boolean = false,
     val compactionTriggerPercent: Int = COMPACTION_TRIGGER_DEFAULT,
-    val workerCompactionTriggerPercent: Int = COMPACTION_TRIGGER_DEFAULT,
     val conversationStrings: ConversationStrings = ConversationStrings.fallback(),
 )
 
@@ -48,11 +44,17 @@ internal class AppRouteHost(
     val chat: ChatRouteData,
     val ui: ShellRouteUi,
     val onOpenChat: () -> Unit,
+    val onSelectSora: () -> Unit,
+    val onSelectBot: (String) -> Unit,
     val onOpenMiniappCreate: () -> Unit,
     val onOpenFile: (String) -> Unit,
     val onOpenAssistantSettings: () -> Unit,
     val pluginImportUri: String? = null,
     val onPluginImportHandled: () -> Unit = {},
+    val onSelectGroup: (String) -> Unit = {},
+    val onOpenBotFromGroup: (botId: String, groupId: String) -> Unit = { botId, _ -> onSelectBot(botId) },
+    val selfDeviceId: String = io.github.sadami3066.sora.runtime.SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    val localDeviceName: String = "",
 ) {
     fun back() {
         navigator.pop()

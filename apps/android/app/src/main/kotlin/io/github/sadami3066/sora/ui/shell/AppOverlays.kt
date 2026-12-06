@@ -1,24 +1,22 @@
 package io.github.sadami3066.sora.ui.shell
 
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.core.AppDependencies
 import io.github.sadami3066.sora.data.AttachmentExport
-import io.github.sadami3066.sora.data.BotAvatarStore
 import io.github.sadami3066.sora.data.AttachmentRef
+import io.github.sadami3066.sora.data.BotAvatarStore
 import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_DEFAULT
 import io.github.sadami3066.sora.data.exportShareIntent
 import io.github.sadami3066.sora.plugin.host.services.PluginPageRequest
@@ -32,16 +30,12 @@ import io.github.sadami3066.sora.ui.common.chat.AttachmentSourceSheet
 import io.github.sadami3066.sora.ui.common.chat.CameraCaptureSheet
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
-import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
 import io.github.sadami3066.sora.ui.common.shareChooser
-import io.github.sadami3066.sora.ui.workspaces.RemoteHostTarget
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-
 
 internal class AppOverlaysState {
     var attachmentSheetOpen by mutableStateOf(false)
@@ -53,11 +47,9 @@ internal class AppOverlaysState {
     var jobsSheetOpen by mutableStateOf(false)
     var selectedJobId by mutableStateOf<String?>(null)
     var jobOutput by mutableStateOf<String?>(null)
-    var workspaceCreateOpen by mutableStateOf(false)
-    var workspaceCreateDeviceId by mutableStateOf<String?>(null)
     var workspaceRenameId by mutableStateOf<String?>(null)
     var workspaceDeleteTarget by mutableStateOf<RuntimeWorkspace?>(null)
-    var workspaceDeleteCount by mutableIntStateOf(0)
+    var botResetTarget by mutableStateOf<RuntimeWorkspace?>(null)
     var remoteOpSubmitting by mutableStateOf(false)
     var remoteOpError by mutableStateOf<String?>(null)
 
@@ -68,9 +60,9 @@ internal class AppOverlaysState {
             previewAttachment != null ||
             usageSheetOpen ||
             jobsSheetOpen ||
-            workspaceCreateOpen ||
             workspaceRenameId != null ||
-            workspaceDeleteTarget != null
+            workspaceDeleteTarget != null ||
+            botResetTarget != null
 
     companion object {
         val Saver: Saver<AppOverlaysState, Any> = listSaver(
@@ -78,7 +70,6 @@ internal class AppOverlaysState {
                 listOf(
                     it.attachmentSheetOpen,
                     it.cameraSheetOpen,
-                    it.workspaceCreateOpen,
                     it.workspaceRenameId ?: "",
                     it.usageSheetOpen,
                 )
@@ -87,9 +78,8 @@ internal class AppOverlaysState {
                 AppOverlaysState().apply {
                     attachmentSheetOpen = saved[0] as Boolean
                     cameraSheetOpen = saved[1] as Boolean
-                    workspaceCreateOpen = saved[2] as Boolean
-                    workspaceRenameId = (saved[3] as String).ifBlank { null }
-                    usageSheetOpen = saved[4] as Boolean
+                    workspaceRenameId = (saved[2] as String).ifBlank { null }
+                    usageSheetOpen = saved[3] as Boolean
                 }
             },
         )
@@ -106,16 +96,12 @@ internal fun AppOverlays(
     drawer: ShellDrawerState,
     drawerActions: ShellDrawerActions,
     overlays: AppOverlaysState,
-    remoteTargets: List<RemoteHostTarget> = emptyList(),
-    remoteBotNamesByDevice: Map<String, List<String>> = emptyMap(),
     drawerController: ShellDrawerController? = null,
     compactionTriggerPercent: Int = COMPACTION_TRIGGER_DEFAULT,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val privateWorkspacesDir = remember(context) { File(context.filesDir, "workspaces").absolutePath }
     val shareChooserTitle = stringResource(R.string.assistant_attach_share)
-    val exportDone = stringResource(R.string.files_export_done)
     val exportDonePathFormat = stringResource(R.string.files_export_done_path)
     val remoteOfflineText = stringResource(R.string.drawer_remote_device_offline)
     val remoteUpgradeText = stringResource(R.string.drawer_remote_peer_upgrade)
@@ -147,15 +133,6 @@ internal fun AppOverlays(
     OverlayHost(
         overlays = ShellOverlayState(
             pluginPage = overlays.pluginPage,
-            workspaceCreate = ShellOverlay.WorkspaceCreate(
-                existingNames = state.workspaces.filter { it.remote == null }.map { it.name },
-                privateDirectory = privateWorkspacesDir,
-                remoteTargets = remoteTargets,
-                remoteBotNamesByDevice = remoteBotNamesByDevice,
-                initialTargetDeviceId = overlays.workspaceCreateDeviceId,
-                submitting = overlays.remoteOpSubmitting,
-                remoteError = overlays.remoteOpError,
-            ).takeIf { overlays.workspaceCreateOpen },
             workspaceRename = overlays.workspaceRenameId
                 ?.let { id -> state.workspaces.firstOrNull { it.id == id } }
                 ?.let { target ->
@@ -169,7 +146,15 @@ internal fun AppOverlays(
                 ShellOverlay.WorkspaceDelete(
                     workspaceId = it.id,
                     name = it.name,
-                    sessionCount = overlays.workspaceDeleteCount,
+                    isRemote = it.remote != null,
+                    submitting = overlays.remoteOpSubmitting,
+                    errorMessage = overlays.remoteOpError,
+                )
+            },
+            botReset = overlays.botResetTarget?.let {
+                ShellOverlay.BotReset(
+                    botId = it.id,
+                    botName = it.name,
                     isRemote = it.remote != null,
                     submitting = overlays.remoteOpSubmitting,
                     errorMessage = overlays.remoteOpError,
@@ -186,6 +171,7 @@ internal fun AppOverlays(
                     !state.sending &&
                     !state.switchingConversation &&
                     !state.compacting &&
+                    state.viewingArchive == null &&
                     state.messages.isNotEmpty() &&
                     activeWorkspace?.remote?.online != false
                 ShellOverlay.Usage(
@@ -198,42 +184,6 @@ internal fun AppOverlays(
         ),
         overlayActions = ShellOverlayActions(
             onDismissPluginPage = { overlays.pluginPage = null },
-            onConfirmWorkspaceCreate = { name, directory, avatar, intro ->
-                overlays.workspaceCreateOpen = false
-                overlays.workspaceCreateDeviceId = null
-                scope.launch {
-                    val avatarPath = avatar?.let { botAvatarStore.save(it) }
-                    chatViewModel.createWorkspace(name, directory, avatarPath, intro) {
-                        Toast.makeText(context, R.string.bot_created_toast, Toast.LENGTH_LONG).show()
-                    }
-                }
-            },
-            onDismissWorkspaceCreate = {
-                overlays.workspaceCreateOpen = false
-                overlays.workspaceCreateDeviceId = null
-                overlays.remoteOpSubmitting = false
-                overlays.remoteOpError = null
-            },
-            onConfirmWorkspaceCreateRemote = { target, name, avatar, intro ->
-                overlays.remoteOpSubmitting = true
-                overlays.remoteOpError = null
-                scope.launch {
-                    val dataUrl = avatar?.let { withContext(Dispatchers.IO) { encodeAvatarBitmapDataUrl(it) } }
-                    when (val res = graph.remoteBotAdminClient.createBot(target.deviceId, name, dataUrl, intro)) {
-                        is RemoteAdminResult.Ok -> {
-                            overlays.remoteOpSubmitting = false
-                            overlays.remoteOpError = null
-                            overlays.workspaceCreateOpen = false
-                            overlays.workspaceCreateDeviceId = null
-                            Toast.makeText(context, R.string.bot_created_toast, Toast.LENGTH_SHORT).show()
-                        }
-                        is RemoteAdminResult.Error -> {
-                            overlays.remoteOpSubmitting = false
-                            overlays.remoteOpError = localizeAdminError(res.code, res.message)
-                        }
-                    }
-                }
-            },
             onConfirmWorkspaceRename = { name ->
                 val id = overlays.workspaceRenameId
                 overlays.workspaceRenameId = null
@@ -271,6 +221,38 @@ internal fun AppOverlays(
             },
             onDismissWorkspaceDelete = {
                 overlays.workspaceDeleteTarget = null
+                overlays.remoteOpSubmitting = false
+                overlays.remoteOpError = null
+            },
+            onConfirmBotReset = {
+                val target = overlays.botResetTarget
+                val remote = target?.remote
+                if (target != null && remote != null) {
+                    overlays.remoteOpSubmitting = true
+                    overlays.remoteOpError = null
+                    scope.launch {
+                        when (val res = graph.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
+                            is RemoteAdminResult.Ok -> {
+                                overlays.remoteOpSubmitting = false
+                                overlays.remoteOpError = null
+                                overlays.botResetTarget = null
+                                chatViewModel.resetRemoteBotMirror(target.id, res.value.newSessionId)
+                            }
+                            is RemoteAdminResult.Error -> {
+                                overlays.remoteOpSubmitting = false
+                                overlays.remoteOpError = localizeAdminError(res.code, res.message)
+                            }
+                        }
+                    }
+                } else {
+                    overlays.botResetTarget = null
+                    target?.let { workspace ->
+                        chatViewModel.archiveAndResetBot(workspace.id)
+                    }
+                }
+            },
+            onDismissBotReset = {
+                overlays.botResetTarget = null
                 overlays.remoteOpSubmitting = false
                 overlays.remoteOpError = null
             },

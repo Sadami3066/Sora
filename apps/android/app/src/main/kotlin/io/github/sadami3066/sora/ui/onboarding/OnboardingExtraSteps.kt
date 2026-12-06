@@ -44,7 +44,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
-import io.github.sadami3066.sora.data.AppMode
 import io.github.sadami3066.sora.data.CHAT_FONT_SCALE_MAX
 import io.github.sadami3066.sora.data.CHAT_FONT_SCALE_MIN
 import io.github.sadami3066.sora.data.OverlayEntryMode
@@ -297,11 +296,9 @@ internal fun AppearanceStep(
 
 @Composable
 internal fun ModeStep(
-    appMode: AppMode,
     processDetail: ProcessDetail,
     sendWhileRunning: SendWhileRunning,
     chatFontScale: Float,
-    onSelectAppMode: (AppMode) -> Unit,
     onSelectProcessDetail: (ProcessDetail) -> Unit,
     onSelectSendWhileRunning: (SendWhileRunning) -> Unit,
     onChatFontScaleChange: (Float) -> Unit,
@@ -327,38 +324,10 @@ internal fun ModeStep(
     ) {
         Spacer(Modifier.height(DdSpacing.Sm))
         StepHeading(
-            title = stringResource(R.string.onboarding_mode_title),
+            title = stringResource(R.string.onboarding_chat_prefs_section),
             subtitle = stringResource(R.string.onboarding_mode_subtitle),
         )
         Spacer(Modifier.height(DdSpacing.Xxl))
-        FieldLabel(text = stringResource(R.string.onboarding_mode_section))
-        Spacer(Modifier.height(DdSpacing.Sm))
-        OnboardingCard {
-            val normalSelected = appMode == AppMode.NORMAL
-            DdListRow(
-                title = stringResource(R.string.onboarding_mode_normal_title),
-                subtitle = stringResource(R.string.onboarding_mode_normal_body),
-                subtitleMaxLines = 2,
-                onClick = { onSelectAppMode(AppMode.NORMAL) },
-                modifier = Modifier
-                    .testTag("onboarding_mode_normal")
-                    .semantics { selected = normalSelected },
-                trailing = { RadioMark(checked = normalSelected) },
-            )
-            DdHairline()
-            val superSelected = appMode == AppMode.SUPER
-            DdListRow(
-                title = stringResource(R.string.onboarding_mode_super_title),
-                subtitle = stringResource(R.string.onboarding_mode_super_body),
-                subtitleMaxLines = 2,
-                onClick = { onSelectAppMode(AppMode.SUPER) },
-                modifier = Modifier
-                    .testTag("onboarding_mode_super")
-                    .semantics { selected = superSelected },
-                trailing = { RadioMark(checked = superSelected) },
-            )
-        }
-        Spacer(Modifier.height(DdSpacing.Xl))
         FieldLabel(text = stringResource(R.string.onboarding_chat_prefs_section))
         Spacer(Modifier.height(DdSpacing.Sm))
         OnboardingCard {
@@ -586,13 +555,57 @@ internal fun OverlayPreferencesSection(
                 style = DdType.bodySmall,
                 color = colors.inkSecondary,
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.usage_habits_entry_mode_subtitle),
+                style = DdType.bodySmall,
+                color = colors.inkTertiary,
+            )
             Spacer(Modifier.height(DdSpacing.Sm))
-            DdSegmentedControl(
-                options = OverlayEntryMode.entries,
-                selected = overlayEntryMode,
-                onSelect = onOverlayEntryModeChange,
-            ) { mode ->
-                overlayEntryModeLabel(mode)
+            Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm)) {
+                OverlayEntryMode.entries.chunked(2).forEach { rowModes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
+                    ) {
+                        rowModes.forEach { mode ->
+                            val isSelected = mode == overlayEntryMode
+                            val pillShape = RoundedCornerShape(10.dp)
+                            DdPressable(
+                                onClick = { if (!isSelected) onOverlayEntryModeChange(mode) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { selected = isSelected }
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.accent else colors.hairline,
+                                        shape = pillShape,
+                                    )
+                                    .testTag("onboarding_entry_mode_${mode.name.lowercase()}"),
+                                shape = pillShape,
+                                background = if (isSelected) colors.accent.copy(alpha = 0.12f) else colors.surface,
+                                contentDescription = overlayEntryModeLabel(mode),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = DdSpacing.Sm, vertical = DdSpacing.Xs),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = overlayEntryModeLabel(mode),
+                                        style = DdType.bodySmall,
+                                        color = if (isSelected) colors.accent else colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

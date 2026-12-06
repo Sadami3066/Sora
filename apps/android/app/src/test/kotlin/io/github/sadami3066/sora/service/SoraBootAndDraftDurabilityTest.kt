@@ -40,14 +40,12 @@ class SoraBootAndDraftDurabilityTest {
             SoraBootReceiver.shouldStartOnBoot(
                 hasEnabledTimers = false,
                 hasActiveGoals = false,
-                hasRecoverableWorkers = false,
                 hasPairedRelay = false,
             ),
         )
-        assertTrue(SoraBootReceiver.shouldStartOnBoot(true, false, false, false))
-        assertTrue(SoraBootReceiver.shouldStartOnBoot(false, true, false, false))
-        assertTrue(SoraBootReceiver.shouldStartOnBoot(false, false, true, false))
-        assertTrue(SoraBootReceiver.shouldStartOnBoot(false, false, false, true))
+        assertTrue(SoraBootReceiver.shouldStartOnBoot(true, false, false))
+        assertTrue(SoraBootReceiver.shouldStartOnBoot(false, true, false))
+        assertTrue(SoraBootReceiver.shouldStartOnBoot(false, false, true))
     }
 
     @Test
@@ -133,9 +131,7 @@ class SoraBootAndDraftDurabilityTest {
         prompt = "ping",
         trigger = TimerTrigger.Cron("0 * * * *"),
         enabled = enabled,
-        sessionId = "s-1",
-        sessionFile = "/tmp/s1.jsonl",
-        cwd = "/tmp",
+        targetBotId = "home",
         nextRunAt = nextRunAt,
         createdAt = 1_000L,
         updatedAt = 1_000L,

@@ -1,9 +1,9 @@
 package io.github.sadami3066.sora.floating
 
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
 import io.github.sadami3066.sora.runtime.RuntimeEvent
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.ui.chat.testing.FakeAgentRuntime
@@ -29,20 +29,20 @@ class FloatingFeedTest {
     @Test
     fun finishedRunEntersCompletedWithReplyText() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", "会话"))
+            extraProjects += bot("bot-1", "会话")
         }
         val feed = feed(runtime)
         feed.start()
         runCurrent()
 
         runtime.emitFor(
-            "session-1",
+            "bot:bot-1",
             RuntimeEvent.RunFinished("run-1", "答复内容", RunStatus.DONE, 100L),
         )
         runCurrent()
 
         val entry = feed.state.value.completed.single()
-        assertEquals("session-1", entry.sessionId)
+        assertEquals("bot:bot-1", entry.sessionId)
         assertEquals("会话", entry.title)
         assertEquals("答复内容", entry.text)
         assertFalse(entry.hasDelivery)
@@ -52,13 +52,13 @@ class FloatingFeedTest {
     @Test
     fun failedRunEntersCompletedWithError() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", "会话"))
+            extraProjects += bot("bot-1", "会话")
         }
         val feed = feed(runtime)
         feed.start()
         runCurrent()
 
-        runtime.emitFor("session-1", RuntimeEvent.RunFailed("run-1", "网络错误"))
+        runtime.emitFor("bot:bot-1", RuntimeEvent.RunFailed("run-1", "网络错误"))
         runCurrent()
 
         val entry = feed.state.value.completed.single()
@@ -70,14 +70,14 @@ class FloatingFeedTest {
     @Test
     fun presentBeforeFinishAttachesDelivery() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", "会话"))
+            extraProjects += bot("bot-1", "会话")
         }
         val feed = feed(runtime)
         feed.start()
         runCurrent()
 
         runtime.emitFor(
-            "session-1",
+            "bot:bot-1",
             RuntimeEvent.ToolFinished(
                 "run-1",
                 "call-1",
@@ -90,7 +90,7 @@ class FloatingFeedTest {
         runCurrent()
         assertTrue(feed.state.value.completed.isEmpty())
 
-        runtime.emitFor("session-1", RuntimeEvent.RunFinished("run-1", "已交付", RunStatus.DONE, 200L))
+        runtime.emitFor("bot:bot-1", RuntimeEvent.RunFinished("run-1", "已交付", RunStatus.DONE, 200L))
         runCurrent()
 
         val entry = feed.state.value.completed.single()
@@ -103,7 +103,7 @@ class FloatingFeedTest {
     @Test
     fun runningSessionIsListedAndItsCompletionHidden() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", "会话"))
+            extraProjects += bot("bot-1", "会话")
         }
         val runs = MutableStateFlow<Map<String, ActiveRunView>>(emptyMap())
         val feed = FloatingFeed(
@@ -115,10 +115,10 @@ class FloatingFeedTest {
         feed.start()
         runCurrent()
 
-        runtime.emitFor("session-1", RuntimeEvent.RunFinished("run-1", "答复", RunStatus.DONE, 100L))
+        runtime.emitFor("bot:bot-1", RuntimeEvent.RunFinished("run-1", "答复", RunStatus.DONE, 100L))
         runCurrent()
         runs.value = mapOf(
-            "session-1" to ActiveRunView("session-1", "会话", null, 300L),
+            "bot:bot-1" to ActiveRunView("bot:bot-1", "会话", null, 300L),
         )
         runCurrent()
 
@@ -130,21 +130,21 @@ class FloatingFeedTest {
     }
 
     @Test
-    fun foregroundCompletionKeepsPanelEntryWithoutCard() = runTest(dispatcher) {
+    fun foregroundCompletionDoesNotRecordCompletedOrBumpBadge() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
-            sessions = listOf(session("session-1", "会话"))
+            extraProjects += bot("bot-1", "会话")
         }
         val feed = feed(runtime) { true }
         feed.start()
         runCurrent()
 
-        runtime.emitFor("session-1", RuntimeEvent.RunFinished("run-1", "答复内容", RunStatus.DONE, 100L))
+        runtime.emitFor("bot:bot-1", RuntimeEvent.RunFinished("run-1", "答复内容", RunStatus.DONE, 100L))
         runCurrent()
 
         val state = feed.state.value
-        assertEquals("答复内容", state.completed.single().text)
+        assertTrue(state.completed.isEmpty())
         assertNull(floatingEventCard(state))
-        assertEquals(1, floatingPendingCount(state))
+        assertEquals(0, floatingPendingCount(state))
         feed.stop()
     }
 
@@ -506,11 +506,9 @@ class FloatingFeedTest {
         scope = kotlinx.coroutines.CoroutineScope(dispatcher),
     )
 
-    private fun session(id: String, title: String): ConversationSummary = ConversationSummary(
+    private fun bot(id: String, name: String): RuntimeWorkspace = RuntimeWorkspace(
         id = id,
-        title = title,
-        updatedAt = 1L,
-        filePath = "$id.jsonl",
+        name = name,
         cwd = HOME_CWD,
     )
 }

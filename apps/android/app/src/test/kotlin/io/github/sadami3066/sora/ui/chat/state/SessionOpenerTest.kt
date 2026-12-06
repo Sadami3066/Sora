@@ -1,21 +1,19 @@
 package io.github.sadami3066.sora.ui.chat.state
 
-import io.github.sadami3066.sora.ui.common.chat.state.SessionDraft
-
 import io.github.sadami3066.sora.conversation.ConversationState
 import io.github.sadami3066.sora.conversation.ConversationStore
 import io.github.sadami3066.sora.conversation.ConversationStrings
 import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.InputQueueKind
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.OpenedSession
 import io.github.sadami3066.sora.runtime.QueuedInput
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.chat.testing.FakeAgentRuntime
-import io.github.sadami3066.sora.ui.chat.testing.HOME_CWD
 import io.github.sadami3066.sora.ui.common.chat.ChatUiState
+import io.github.sadami3066.sora.ui.common.chat.state.SessionDraft
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -29,16 +27,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-
-
 class SessionOpenerTest {
     private var state = ChatUiState(ready = true)
     private var store: ConversationStore? = null
     private val decorated = mutableListOf<String>()
     private val drafts = mutableMapOf<String, SessionDraft>()
 
-    private fun summary(id: String, updatedAt: Long = 1L): ConversationSummary =
-        ConversationSummary(id, id, updatedAt, "$id.jsonl", HOME_CWD)
+    private fun bot(id: String): RuntimeWorkspace =
+        RuntimeWorkspace(id = id, name = "Bot $id", cwd = "/bots/$id")
 
     private fun message(text: String): AssistantMessage =
         AssistantMessage(0, AssistantRole.USER, text)
@@ -71,11 +67,9 @@ class SessionOpenerTest {
             draftFor = { drafts[it] },
             moveDraft = { from, to -> drafts.remove(from)?.let { drafts[to] = it } },
             applySessionModel = {},
-            localizeTitle = { it },
-            refreshSessions = {},
+            refreshWorkspaces = {},
             userFacingError = { it },
             openFailedText = { "open failed" },
-            newChatFailedText = { "new failed" },
             startupFailedText = { "startup failed" },
             reloadBusyText = { "busy" },
             sessionNotReadyText = { "not ready" },
@@ -84,20 +78,21 @@ class SessionOpenerTest {
     }
 
     @Test
-    fun switchingToSameSessionWhileLoadingStillCompletes() = runTest {
+    fun switchingToSameBotWhileLoadingStillCompletes() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = FakeAgentRuntime().apply {
-            histories = mapOf("session-1" to listOf(message("hi")))
+            extraProjects += bot("b1")
+            histories = mapOf("bot:b1" to listOf(message("hi")))
             historyDelay = 100
         }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         runCurrent()
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         advanceUntilIdle()
 
-        assertEquals("session-1", state.conversationId)
+        assertEquals("bot:b1", state.conversationId)
         assertFalse(state.switchingConversation)
         assertTrue(state.historyLoaded)
         assertEquals(1, state.messages.size)
@@ -107,11 +102,11 @@ class SessionOpenerTest {
     fun cachedSessionRendersBeforeHistoryLands() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val opener = opener(this, dispatcher)
-        store!!.put("session-1", ConversationState(messages = listOf(message("cached")), title = "cached", loaded = true))
+        store!!.put("bot:b1", ConversationState(messages = listOf(message("cached")), title = "Bot b1", loaded = true))
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
 
-        assertEquals("session-1", state.conversationId)
+        assertEquals("bot:b1", state.conversationId)
         assertEquals("cached", state.messages.single().text)
         assertFalse(state.switchingConversation)
         assertTrue(state.historyLoaded)
@@ -121,12 +116,13 @@ class SessionOpenerTest {
     fun historyLandsWithQueuedInputs() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = FakeAgentRuntime().apply {
-            histories = mapOf("session-1" to listOf(message("from history")))
+            extraProjects += bot("b1")
+            histories = mapOf("bot:b1" to listOf(message("from history")))
             queued = listOf(QueuedInput(InputQueueKind.STEER, "queued"))
         }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         assertTrue(state.switchingConversation)
 
         advanceUntilIdle()
@@ -135,39 +131,44 @@ class SessionOpenerTest {
         assertTrue(state.historyLoaded)
         assertFalse(state.switchingConversation)
         assertEquals(1, state.queuedInputs.size)
-        assertTrue(store!!.peek("session-1")!!.loaded)
-        assertEquals(listOf("session-1"), decorated.distinct())
+        assertTrue(store!!.peek("bot:b1")!!.loaded)
+        assertEquals(listOf("bot:b1"), decorated.distinct())
     }
 
     @Test
     fun staleOpenDiscardsLandingAfterSwitch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = FakeAgentRuntime().apply {
-            histories = mapOf("session-1" to listOf(message("first")), "session-2" to listOf(message("second")))
+            extraProjects += listOf(bot("b1"), bot("b2"))
+            histories = mapOf("bot:b1" to listOf(message("first")), "bot:b2" to listOf(message("second")))
         }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.switchToSummary(summary("session-1"))
-        opener.switchToSummary(summary("session-2"))
+        opener.switchToBot(bot("b1"))
+        opener.switchToBot(bot("b2"))
         advanceUntilIdle()
 
-        assertEquals("session-2", state.conversationId)
+        assertEquals("bot:b2", state.conversationId)
         assertEquals("second", state.messages.single().text)
-        assertNull(store!!.peek("session-1"))
-        assertNotNull(store!!.peek("session-2"))
+        assertNull(store!!.peek("bot:b1"))
+        assertNotNull(store!!.peek("bot:b2"))
     }
 
     @Test
-    fun duplicateOpenForSameSessionRunsOnce() = runTest {
+    fun selectingAlreadyLoadedBotSkipsRedundantOpen() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val runtime = FakeAgentRuntime().apply { histories = mapOf("session-1" to emptyList()) }
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("b1")
+            histories = mapOf("bot:b1" to emptyList())
+        }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.openSession(summary("session-1"))
-        opener.openSession(summary("session-1"))
+        opener.switchToBot(bot("b1"))
+        advanceUntilIdle()
+        opener.openBotBySessionId("bot:b1")
         advanceUntilIdle()
 
-        assertEquals(1, runtime.openCalls.size)
+        assertEquals(listOf("b1"), runtime.openCalls)
     }
 
     @Test
@@ -176,8 +177,9 @@ class SessionOpenerTest {
         val strings = ConversationStrings.fallback()
         val raw = "413 Request Entity Too Large"
         val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("b1")
             histories = mapOf(
-                "session-1" to listOf(
+                "bot:b1" to listOf(
                     AssistantMessage(0, AssistantRole.USER, "看图"),
                     AssistantMessage(
                         id = 1,
@@ -193,7 +195,7 @@ class SessionOpenerTest {
         }
         val opener = opener(this, dispatcher, runtime, localizeError = strings::runError)
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         advanceUntilIdle()
 
         val failed = state.messages.last()
@@ -206,15 +208,15 @@ class SessionOpenerTest {
     fun openFailureLeavesConversationWithError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val runtime = object : AgentRuntime by FakeAgentRuntime() {
-            override suspend fun openSession(filePath: String, cwd: String): OpenedSession =
+            override suspend fun openBotSession(botId: String): OpenedSession =
                 throw IllegalStateException("boom")
         }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         advanceUntilIdle()
 
-        assertEquals("session-1", state.conversationId)
+        assertEquals("bot:b1", state.conversationId)
         assertFalse(state.switchingConversation)
         assertEquals("boom", state.error)
     }
@@ -222,18 +224,20 @@ class SessionOpenerTest {
     @Test
     fun emptyCacheSessionReloadsHistory() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val runtime = FakeAgentRuntime().apply { histories = mapOf("session-1" to listOf(message("reloaded"))) }
+        val runtime = FakeAgentRuntime().apply {
+            extraProjects += bot("b1")
+            histories = mapOf("bot:b1" to listOf(message("reloaded")))
+        }
         val opener = opener(this, dispatcher, runtime)
 
-        opener.switchToSummary(summary("session-1"))
+        opener.switchToBot(bot("b1"))
         assertTrue(state.switchingConversation)
         assertFalse(state.historyLoaded)
 
         advanceUntilIdle()
 
         assertEquals("reloaded", state.messages.single().text)
-        assertNotNull(store!!.peek("session-1"))
-        assertEquals("session-1", decorated.last())
+        assertNotNull(store!!.peek("bot:b1"))
+        assertEquals("bot:b1", decorated.last())
     }
-
 }

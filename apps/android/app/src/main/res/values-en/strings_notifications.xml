@@ -32,11 +32,6 @@
     <string name="notification_question_action">Answer</string>
     <string name="notification_question_reply_action">Reply</string>
     <string name="notification_question_reply_hint">Type your answer…</string>
-    <string name="notification_channel_approvals">Approvals</string>
-    <string name="notification_channel_approvals_desc">Alerts when a background task needs your approval</string>
-    <string name="notification_approval_title">%1$s · approval needed</string>
-    <string name="notification_approval_allow">Allow once</string>
-    <string name="notification_approval_deny">Deny</string>
     <string name="notification_group_summary_title">%1$d notifications from Sora</string>
     <string name="notification_wake_fallback_title">Scheduled task waiting</string>
     <string name="notification_wake_fallback_text">Background start was restricted by the system. Tap to open Sora and resume.</string>

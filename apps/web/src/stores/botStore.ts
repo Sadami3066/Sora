@@ -6,36 +6,44 @@ import type {
   HostBotPolicyDto,
   HostProviderDto,
   HostSlashCommandDto,
-  PermissionMode,
 } from "../api/types";
 
-const COLLAPSED_BOTS_KEY = "sora:collapsedBots";
-
-function loadCollapsedBots(): Record<string, boolean> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(COLLAPSED_BOTS_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-  } catch {
-    return {};
-  }
+export interface RemoteBotModelState {
+  currentProviderId?: string | null;
+  currentModelId?: string | null;
+  currentThinkingLevel?: string | null;
+  loading: boolean;
+  error: string | null;
 }
 
 export interface BotStoreState {
   bots: HostBotDto[];
-  collapsedBotIds: Record<string, boolean>;
   commandsByBot: Record<string, HostSlashCommandDto[]>;
   remoteProvidersByBot: Record<string, HostProviderDto[]>;
+  remoteModelStateByBot: Record<string, RemoteBotModelState>;
 
   setBots: (bots: HostBotDto[]) => void;
   refreshBots: (client: HostClient) => Promise<HostBotDto[]>;
-  toggleBotCollapse: (botId: string) => void;
-  setBotCollapsed: (botId: string, collapsed: boolean) => void;
   loadBotCommands: (client: HostClient, botId: string) => Promise<void>;
   loadRemoteBotModels: (client: HostClient, botId: string, sessionId?: string) => Promise<void>;
+  setRemoteModelSelection: (
+    botId: string,
+    providerId?: string | null,
+    modelId?: string | null,
+    thinkingLevel?: string | null,
+  ) => void;
   createBot: (
     client: HostClient,
-    input: { dir?: string; name?: string; intro?: string; avatar?: string; targetDeviceId?: string },
+    input: {
+      name?: string;
+      intro?: string;
+      avatar?: string;
+      targetDeviceId?: string;
+      model?: string;
+      thinkingLevel?: string;
+      enabledInSuper?: boolean;
+      customCwd?: string;
+    },
   ) => Promise<HostBotDto>;
   updateBotProfile: (
     client: HostClient,
@@ -49,10 +57,12 @@ export interface BotStoreState {
       defaultModel?: string;
       defaultThinkingLevel?: string;
       updateDefaultModel?: boolean;
+      enabledInSuper?: boolean;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ) => Promise<void>;
   deleteBot: (client: HostClient, botId: string) => Promise<void>;
-  setPermissionMode: (client: HostClient, botId: string, mode: PermissionMode) => Promise<void>;
   loadBotDetails: (
     client: HostClient,
     botId: string,
@@ -80,9 +90,9 @@ export interface BotStoreState {
 
 export const useBotStore = create<BotStoreState>((set, get) => ({
   bots: [],
-  collapsedBotIds: loadCollapsedBots(),
   commandsByBot: {},
   remoteProvidersByBot: {},
+  remoteModelStateByBot: {},
 
   setBots: (bots) => set({ bots }),
 
@@ -90,35 +100,6 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
     const bots = await client.listBots();
     set({ bots });
     return bots;
-  },
-
-  toggleBotCollapse: (botId) => {
-    set((s) => {
-      const next = { ...s.collapsedBotIds, [botId]: !s.collapsedBotIds[botId] };
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(COLLAPSED_BOTS_KEY, JSON.stringify(next));
-        } catch {
-          return { collapsedBotIds: next };
-        }
-      }
-      return { collapsedBotIds: next };
-    });
-  },
-
-  setBotCollapsed: (botId, collapsed) => {
-    set((s) => {
-      if (Boolean(s.collapsedBotIds[botId]) === collapsed) return s;
-      const next = { ...s.collapsedBotIds, [botId]: collapsed };
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(COLLAPSED_BOTS_KEY, JSON.stringify(next));
-        } catch {
-          return { collapsedBotIds: next };
-        }
-      }
-      return { collapsedBotIds: next };
-    });
   },
 
   loadBotCommands: async (client, botId) => {
@@ -129,16 +110,84 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   },
 
   loadRemoteBotModels: async (client, botId, sessionId) => {
-    const res = await client.getBotModels(botId, sessionId).catch(() => null);
-    if (!res) return;
     set((s) => ({
-      remoteProvidersByBot: { ...s.remoteProvidersByBot, [botId]: res.providers },
+      remoteModelStateByBot: {
+        ...s.remoteModelStateByBot,
+        [botId]: {
+          ...(s.remoteModelStateByBot[botId] ?? {}),
+          loading: true,
+          error: null,
+        },
+      },
     }));
+    try {
+      const res = await client.getBotModels(botId, sessionId);
+      const cleanProvider =
+        res.currentProviderId && res.currentProviderId.toLowerCase() !== "remote"
+          ? res.currentProviderId
+          : null;
+      const cleanModel =
+        res.currentModelId && res.currentModelId.toLowerCase() !== "remote"
+          ? res.currentModelId
+          : null;
+      set((s) => ({
+        remoteProvidersByBot: { ...s.remoteProvidersByBot, [botId]: res.providers },
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            currentProviderId: cleanProvider,
+            currentModelId: cleanModel,
+            currentThinkingLevel: res.currentThinkingLevel ?? null,
+            loading: false,
+            error: null,
+          },
+        },
+      }));
+    } catch (err) {
+      set((s) => ({
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            ...(s.remoteModelStateByBot[botId] ?? {}),
+            loading: false,
+            error: err instanceof Error ? err.message : "Failed to load models",
+          },
+        },
+      }));
+    }
+  },
+
+  setRemoteModelSelection: (botId, providerId, modelId, thinkingLevel) => {
+    set((s) => {
+      const prev = s.remoteModelStateByBot[botId] ?? { loading: false, error: null };
+      const cleanProvider =
+        providerId && providerId.trim() && providerId.trim().toLowerCase() !== "remote"
+          ? providerId.trim()
+          : prev.currentProviderId ?? null;
+      const cleanModel =
+        modelId && modelId.trim() && modelId.trim().toLowerCase() !== "remote"
+          ? modelId.trim()
+          : prev.currentModelId ?? null;
+      return {
+        remoteModelStateByBot: {
+          ...s.remoteModelStateByBot,
+          [botId]: {
+            ...prev,
+            currentProviderId: cleanProvider,
+            currentModelId: cleanModel,
+            currentThinkingLevel: thinkingLevel ?? prev.currentThinkingLevel ?? null,
+          },
+        },
+      };
+    });
   },
 
   createBot: async (client, input) => {
     const created = await client.createBot(input);
     await get().refreshBots(client);
+    if (!get().bots.some((b) => b.id === created.id)) {
+      set((s) => ({ bots: [...s.bots, created] }));
+    }
     return created;
   },
 
@@ -152,13 +201,6 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   deleteBot: async (client, botId) => {
     await client.deleteBot(botId);
     await get().refreshBots(client);
-  },
-
-  setPermissionMode: async (client, botId, mode) => {
-    await client.setBotPermission(botId, mode);
-    set((s) => ({
-      bots: s.bots.map((b) => (b.id === botId ? { ...b, permissionMode: mode } : b)),
-    }));
   },
 
   loadBotDetails: async (client, botId) => {
@@ -180,5 +222,5 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
     return updated;
   },
 
-  reset: () => set({ bots: [], commandsByBot: {}, remoteProvidersByBot: {} }),
+  reset: () => set({ bots: [], commandsByBot: {}, remoteProvidersByBot: {}, remoteModelStateByBot: {} }),
 }));

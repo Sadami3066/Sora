@@ -69,4 +69,11 @@
     <string name="files_remote_op_failed">操作失败，请重试</string>
     <string name="files_name_error_empty">名称不能为空</string>
     <string name="files_name_error_invalid">名称不能包含 / 或 ..</string>
+    <string name="files_device_local">本机</string>
+    <string name="files_choose_folder_title">选择目录</string>
+    <string name="files_choose_current_folder">选择当前文件夹</string>
+    <string name="files_empty_folders">当前目录下没有子文件夹</string>
+    <string name="files_default_folder">默认目录</string>
+    <string name="files_switch_folder">选择目录</string>
+    <string name="files_clear_folder">清除</string>
 </resources>

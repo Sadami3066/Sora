@@ -30,6 +30,4 @@ class FakeSessionEngine(
     }
 
     override suspend fun loadMcpServers(): Map<String, McpServerConfig> = mcpServers
-
-    override fun titleFor(text: String): String = text.take(12)
 }

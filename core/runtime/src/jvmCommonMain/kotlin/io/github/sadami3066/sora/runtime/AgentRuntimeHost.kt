@@ -9,56 +9,56 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okio.FileSystem
-import okio.Path.Companion.toPath
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okio.FileSystem
+import okio.Path.Companion.toPath
 
 class AgentRuntimeHost internal constructor(
     private val homeDir: File,
-    private val workspacesDir: File,
-    private val engineFactory: suspend (File) -> SessionEngine,
+    private val botsDir: File,
+    private val engineFactory: suspend (File, String?) -> SessionEngine,
     private val modelSettings: ModelSettings,
-    private val catalog: SessionDirectory,
     private val workspaces: WorkspaceDirectory,
     private val providers: ProviderDirectory,
     private val backgroundScope: CoroutineScope,
     private val goalDriver: GoalDriver?,
-    private val titleNamer: SessionTitleNamer? = null,
     private val sessionCleaner: ((String) -> Unit)?,
     private val sessionArchived: ((String) -> Unit)?,
     private val runLedger: RunLedger = RunLedger(null),
     private val keepHandleAlive: (String) -> Boolean = { true },
     private val clock: () -> Long = System::currentTimeMillis,
     private val sessionMemoryExclusionChanged: ((String, Boolean) -> Unit)? = null,
-    private val extraVisibleCwds: suspend () -> List<String> = { emptyList() },
     private val hasRunningWakeableJobs: (String) -> Boolean = { false },
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
+    private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val configuredProviderIds: (() -> Set<String>)? = null,
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
+    private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
+    private val groupTurnLabelProvider: (String) -> String? = { null },
 ) : AgentRuntime {
     constructor(
         homeDir: File,
-        workspacesDir: File,
-        engineFactory: suspend (File) -> SessionEngine,
+        botsDir: File,
+        engineFactory: suspend (File, String?) -> SessionEngine,
         modelConfigStore: ModelSettings,
-        catalog: SessionCatalog,
         workspaceStore: WorkspaceStore,
         providers: ProviderCatalog,
         backgroundScope: CoroutineScope,
         goalDriver: GoalDriver? = null,
-        titleNamer: SessionTitleNamer? = null,
         sessionCleaner: ((String) -> Unit)? = null,
         sessionArchived: ((String) -> Unit)? = null,
         runLedger: RunLedger = RunLedger(null),
@@ -66,15 +66,35 @@ class AgentRuntimeHost internal constructor(
         clock: () -> Long = System::currentTimeMillis,
         remoteWorkspaces: suspend () -> List<RuntimeWorkspace> = { emptyList() },
         sessionMemoryExclusionChanged: ((String, Boolean) -> Unit)? = null,
-        extraVisibleCwds: suspend () -> List<String> = { emptyList() },
         hasRunningWakeableJobs: (String) -> Boolean = { false },
         willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
+        selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+        configuredProviderIds: (() -> Set<String>)? = null,
+        resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
+        drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
+        groupTurnLabelProvider: (String) -> String? = { null },
     ) : this(
-        homeDir, workspacesDir, { cwd -> engineFactory(cwd) }, modelConfigStore,
-        CatalogSessionDirectory(catalog),
-        MergedWorkspaceDirectory(WorkspaceStoreDirectory(workspaceStore), remoteWorkspaces),
-        providers, backgroundScope, goalDriver, titleNamer, sessionCleaner, sessionArchived, runLedger, keepHandleAlive,
-        clock, sessionMemoryExclusionChanged, extraVisibleCwds, hasRunningWakeableJobs, willAutoRetryFailure,
+        homeDir = homeDir,
+        botsDir = botsDir,
+        engineFactory = engineFactory,
+        modelSettings = modelConfigStore,
+        workspaces = MergedWorkspaceDirectory(WorkspaceStoreDirectory(workspaceStore), remoteWorkspaces),
+        providers = providers,
+        backgroundScope = backgroundScope,
+        goalDriver = goalDriver,
+        sessionCleaner = sessionCleaner,
+        sessionArchived = sessionArchived,
+        runLedger = runLedger,
+        keepHandleAlive = keepHandleAlive,
+        clock = clock,
+        sessionMemoryExclusionChanged = sessionMemoryExclusionChanged,
+        hasRunningWakeableJobs = hasRunningWakeableJobs,
+        willAutoRetryFailure = willAutoRetryFailure,
+        selfDeviceIdProvider = selfDeviceIdProvider,
+        configuredProviderIds = configuredProviderIds,
+        resolveWorkingDir = resolveWorkingDir,
+        drainPendingGroupNotices = drainPendingGroupNotices,
+        groupTurnLabelProvider = groupTurnLabelProvider,
     )
 
     private val eventsBuffer = MutableSharedFlow<SessionRuntimeEvent>(
@@ -82,6 +102,18 @@ class AgentRuntimeHost internal constructor(
         onBufferOverflow = BufferOverflow.SUSPEND,
     )
     override val events: SharedFlow<SessionRuntimeEvent> = eventsBuffer.asSharedFlow()
+
+    private val dispatchResultsBuffer = MutableSharedFlow<BotDispatchTurnResult>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    override val dispatchResults: SharedFlow<BotDispatchTurnResult> = dispatchResultsBuffer.asSharedFlow()
+
+    private val dispatchStartedBuffer = MutableSharedFlow<BotDispatchStarted>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    override val dispatchStarted: SharedFlow<BotDispatchStarted> = dispatchStartedBuffer.asSharedFlow()
 
     private val sdkEventsBuffer = MutableSharedFlow<SessionSdkEvent>(
         extraBufferCapacity = 256,
@@ -98,25 +130,46 @@ class AgentRuntimeHost internal constructor(
     private val activeRunState = MutableStateFlow<Map<String, ActiveRunSnapshot>>(emptyMap())
     override val activeRuns: StateFlow<Map<String, ActiveRunSnapshot>> = activeRunState.asStateFlow()
 
+    private val botPreviewState = MutableStateFlow<Map<String, BotMessagePreview>>(emptyMap())
+    override val botPreviews: StateFlow<Map<String, BotMessagePreview>> = botPreviewState.asStateFlow()
+
     override val interruptedRuns: StateFlow<List<InterruptedRun>> = runLedger.interruptedRuns
 
     private val mutex = Mutex()
     private val commands = SessionCommandPlane()
     private val handles = ConcurrentHashMap<String, RuntimeHandle>()
+    private val botSessionIds = ConcurrentHashMap<String, String>()
     private val pendingInputsStore = PendingInputsStore(File(homeDir, "state"))
     private val mcp = RuntimeMcp(mutex, handles)
+
+    private val workspaceAdmin = RuntimeWorkspaces(
+        mutex = mutex,
+        botsDir = botsDir,
+        directories = workspaces,
+        emitListChanged = { runs.emitListChanged() },
+        emitRemoved = { sid -> runs.emitSessionRemoved(sid) },
+        stopBot = { botId, cancelQueued -> runs.stopBot(botId, cancelQueued) },
+        detachBot = { botId -> pool.detachBot(botId) },
+        sessionCleaner = sessionCleaner,
+    )
+
     private val runs: RuntimeRuns = RuntimeRuns(
         mutex = mutex,
         handles = handles,
         commands = commands,
         eventsBuffer = eventsBuffer,
+        dispatchResultsBuffer = dispatchResultsBuffer,
+        dispatchStartedBuffer = dispatchStartedBuffer,
         busyState = busyState,
         activeRunState = activeRunState,
         backgroundScope = backgroundScope,
-        titleNamer = titleNamer,
         runLedger = runLedger,
         goalDriver = goalDriver,
         handleFor = ::handleFor,
+        openBotSession = ::openBotSession,
+        botSessionId = ::botSessionId,
+        botArtifactsDir = workspaceAdmin::botArtifactsDir,
+        selfDeviceIdProvider = selfDeviceIdProvider,
         awaitSessionReady = ::awaitSessionReady,
         isCurrentHandle = ::isCurrentHandle,
         sweepIdleHandles = ::sweepIdleHandles,
@@ -124,7 +177,14 @@ class AgentRuntimeHost internal constructor(
         pendingInputsStore = pendingInputsStore,
         hasRunningWakeableJobs = hasRunningWakeableJobs,
         willAutoRetryFailure = willAutoRetryFailure,
+        clock = clock,
+        ensureHandleModelConfigured = { handle -> pool.syncHandleModel(handle, forceDefaultForDraft = false) },
+        updateBotPreview = ::setBotPreview,
+        refreshBotPreviewFromDisk = ::refreshBotPreviewAsync,
+        drainPendingGroupNotices = drainPendingGroupNotices,
+        groupTurnLabelProvider = groupTurnLabelProvider,
     )
+
     private val translator: RuntimeEventTranslator = RuntimeEventTranslator(
         sdkEvents = sdkEventsBuffer,
         emit = runs::emit,
@@ -133,13 +193,17 @@ class AgentRuntimeHost internal constructor(
         emitUsage = runs::emitUsage,
         admitQueuedInput = runs::admitQueuedInput,
         onRunProgress = runs::recordRunProgress,
+        onToolFinished = runs::recordDispatchToolFinished,
     )
+
     private val pool: RuntimePool = RuntimePool(
         mutex = mutex,
         handles = handles,
+        botSessionIds = botSessionIds,
         commands = commands,
-        catalog = catalog,
-        visibleCwds = ::visibleCwds,
+        workspaceOrNull = workspaceAdmin::findOrNull,
+        botSessionFileFor = workspaceAdmin::botSessionFile,
+        botArchiveDirFor = workspaceAdmin::botArchiveDir,
         engineFactory = engineFactory,
         modelSettings = modelSettings,
         keepHandleAlive = keepHandleAlive,
@@ -149,13 +213,21 @@ class AgentRuntimeHost internal constructor(
         publishActiveRun = runs::publishActiveRun,
         clearActiveRun = runs::clearActiveRun,
         emitListChanged = runs::emitListChanged,
+        emitBotReset = runs::emitBotReset,
         onSessionClosed = { sessionId, reason ->
             sessionClosureBuffer.tryEmit(SessionClosure(sessionId, reason))
         },
+        onSessionArchived = sessionArchived,
+        onBeforeRewind = sessionCleaner,
         clock = clock,
-        resolveDefaultModel = { cwd -> workspaceAdmin.defaultModelForCwd(cwd, modelSettings.read()) },
+        resolveDefaultModel = { botId, cwd -> workspaceAdmin.defaultModelForBot(botId, cwd, modelSettings.read()) },
         pendingInputsStore = pendingInputsStore,
+        providers = providers,
+        configuredProviderIds = configuredProviderIds,
+        resolveWorkingDir = resolveWorkingDir,
+        onBotPreviewDirty = ::refreshBotPreviewAsync,
     )
+
     init {
         backgroundScope.launch {
             while (isActive) {
@@ -189,18 +261,7 @@ class AgentRuntimeHost internal constructor(
             }
         }
     }
-    private val workspaceAdmin = RuntimeWorkspaces(
-        mutex = mutex,
-        homeDir = homeDir,
-        workspacesDir = workspacesDir,
-        directories = workspaces,
-        catalog = catalog,
-        emitListChanged = runs::emitListChanged,
-        emitRemoved = runs::emitSessionRemoved,
-        stopTurn = runs::stop,
-        detachForget = pool::detachForget,
-        sessionCleaner = sessionCleaner,
-    )
+
     private val models = RuntimeModels(
         mutex = mutex,
         handles = handles,
@@ -208,27 +269,25 @@ class AgentRuntimeHost internal constructor(
         providers = providers,
         emit = runs::emit,
     )
+
     private val sessionsAdmin = RuntimeSessions(
         mutex = mutex,
         handles = handles,
-        catalog = catalog,
-        visibleCwds = ::visibleCwds,
-        workspaceFor = ::workspaceFor,
-        cwdsForWorkspace = workspaceAdmin::cwdsFor,
+        directories = workspaces,
+        archiveDirForBot = workspaceAdmin::botArchiveDir,
+        botIdForSession = pool::botIdForSession,
+        botSessionFileFor = workspaceAdmin::botSessionFile,
+        workspaceOrNull = workspaceAdmin::findOrNull,
         emitListChanged = runs::emitListChanged,
-        emitSessionRemoved = runs::emitSessionRemoved,
-        emitSessionArchived = runs::emitSessionArchived,
-        closeSession = pool::close,
-        detachForget = pool::detachForget,
-        sessionCleaner = sessionCleaner,
-        sessionArchived = sessionArchived,
     )
+
     private var started = false
 
     override suspend fun start() = mutex.withLock {
         if (started) return@withLock
         homeDir.mkdirs()
-        workspacesDir.mkdirs()
+        botsDir.mkdirs()
+        workspaceAdmin.botWorkspaceDir(HOME_ID).mkdirs()
         if (handles.isEmpty()) {
             try {
                 runLedger.loadLeftovers()
@@ -239,7 +298,45 @@ class AgentRuntimeHost internal constructor(
             }
         }
         started = true
+        backgroundScope.launch(Dispatchers.IO) { seedLocalBotPreviews() }
         scheduleArmedGoalRecovery()
+    }
+
+    private fun setBotPreview(botId: String, preview: BotMessagePreview?) {
+        val current = botPreviewState.value
+        botPreviewState.value = if (preview == null) {
+            current - botId
+        } else {
+            current + (botId to preview)
+        }
+    }
+
+    private fun refreshBotPreviewAsync(botId: String) {
+        backgroundScope.launch(Dispatchers.IO) {
+            val preview = SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(botId))
+            setBotPreview(botId, preview)
+        }
+    }
+
+    private suspend fun seedLocalBotPreviews() {
+        val list = runCatching { workspaceAdmin.list() }.getOrDefault(emptyList())
+        val current = botPreviewState.value.toMutableMap()
+        var changed = false
+        for (ws in list) {
+            if (ws.remote != null || current.containsKey(ws.id)) continue
+            val parsed = SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(ws.id))
+            if (parsed != null) {
+                current[ws.id] = parsed
+                changed = true
+            }
+        }
+        if (changed) {
+            botPreviewState.value = current
+        }
+    }
+
+    override suspend fun ensureStarted() {
+        if (!started) start()
     }
 
     override suspend fun dismissInterruptedRun(sessionId: String) {
@@ -284,18 +381,56 @@ class AgentRuntimeHost internal constructor(
         }
     }
 
-    override suspend fun ensureStarted() {
-        if (!started) start()
+    override suspend fun workspaces(): List<RuntimeWorkspace> {
+        val list = workspaceAdmin.list()
+        val cached = botPreviewState.value
+        val missingLocal = list.filter { it.remote == null && !cached.containsKey(it.id) }
+        val resolved = if (missingLocal.isNotEmpty()) {
+            val loaded = withContext(Dispatchers.IO) {
+                missingLocal.mapNotNull { ws ->
+                    SessionJsonlHistoryOps.readLastMessagePreview(botSessionFile(ws.id))?.let { ws.id to it }
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                val merged = cached + loaded
+                botPreviewState.value = merged
+                merged
+            } else {
+                cached
+            }
+        } else {
+            cached
+        }
+        return list.map { ws ->
+            if (ws.remote != null) {
+                ws
+            } else {
+                val p = resolved[ws.id]
+                if (p == null) ws else ws.copy(lastMessagePreview = p.text, lastMessageAt = p.timestamp)
+            }
+        }
     }
 
-    override suspend fun workspaces(): List<RuntimeWorkspace> = workspaceAdmin.list()
+    fun botRootDir(botId: String): File = workspaceAdmin.botRootDir(botId)
+
+    fun botWorkspaceDir(botId: String): File = workspaceAdmin.botWorkspaceDir(botId)
+
+    fun botSessionFile(botId: String): File = workspaceAdmin.botSessionFile(botId)
+
+    fun botArtifactsDir(botId: String): File = workspaceAdmin.botArtifactsDir(botId)
 
     override suspend fun createWorkspace(
         name: String,
-        directory: String?,
         avatar: String?,
         intro: String?,
-    ): RuntimeWorkspace = workspaceAdmin.create(name, directory, avatar, intro)
+    ): RuntimeWorkspace = workspaceAdmin.create(name, avatar, intro)
+
+    override suspend fun createWorkspaceWithCustomCwd(
+        name: String,
+        avatar: String?,
+        intro: String?,
+        customCwd: String?,
+    ): RuntimeWorkspace = workspaceAdmin.create(name, avatar, intro, customCwd)
 
     override suspend fun renameWorkspace(id: String, name: String) = workspaceAdmin.rename(id, name)
 
@@ -307,26 +442,56 @@ class AgentRuntimeHost internal constructor(
         workspaceAdmin.updateDefaultModel(id, model)
     }
 
-    override suspend fun deleteWorkspace(id: String) = workspaceAdmin.delete(id)
-
-    override suspend fun allSessions(): List<ConversationSummary> = sessionsAdmin.all()
-
-    suspend fun refreshSessions() {
-        allSessions()
-        runs.emitListChanged()
+    override suspend fun updateWorkspaceSuperEnabled(id: String, enabled: Boolean) {
+        workspaceAdmin.updateSuperEnabled(id, enabled)
     }
 
-    override suspend fun workspaceSessionCount(workspaceId: String): Int =
-        sessionsAdmin.workspaceCount(workspaceId)
+    override suspend fun updateWorkspaceCustomCwd(id: String, customCwd: String?): RuntimeWorkspace? {
+        val updated = workspaceAdmin.updateCustomCwd(id, customCwd) ?: return null
+        reconfigureBotSession(updated.id, forceReattach = true)
+        return updated
+    }
 
-    override suspend fun newSession(workspaceId: String): OpenedSession =
-        pool.newSession(workspaceFor(workspaceId).cwd)
+    override suspend fun deleteWorkspace(id: String) = workspaceAdmin.delete(id)
 
-    suspend fun newSessionInDirectory(cwd: String): OpenedSession =
-        pool.newSession(cwd)
+    override suspend fun openBotSession(botId: String): OpenedSession = pool.openBotSession(botId)
 
-    override suspend fun openSession(filePath: String, cwd: String): OpenedSession =
-        pool.openSession(filePath, cwd)
+    suspend fun openAdhocDirectorySession(cwd: File, sessionFile: File? = null): OpenedSession =
+        pool.openAdhocDirectorySession(cwd, sessionFile)
+
+    override suspend fun archiveAndResetBot(botId: String): OpenedSession =
+        pool.archiveAndResetBot(botId)
+
+    override suspend fun resetRemoteMirror(botId: String): OpenedSession =
+        pool.resetRemoteMirror(botId)
+
+    override suspend fun rewindBotSession(botId: String, beforeUserTurnIndex: Int) =
+        pool.rewindBotSession(botId, beforeUserTurnIndex)
+
+    override suspend fun dispatchToBot(
+        botId: String,
+        dispatchId: String,
+        text: String,
+        images: List<ImagePart>,
+        source: TurnSource,
+        frontOfQueue: Boolean,
+    ): DispatchAccepted = runs.dispatchToBot(botId, dispatchId, text, images, source, frontOfQueue)
+
+    override fun cancelQueuedDispatch(botId: String, dispatchId: String): Boolean =
+        runs.cancelQueuedDispatch(botId, dispatchId)
+
+    override fun promoteQueuedDispatch(botId: String, dispatchId: String): Boolean =
+        runs.promoteQueuedDispatch(botId, dispatchId)
+
+    override fun botSessionId(botId: String): String? = pool.botSessionId(botId)
+
+    override fun botIdForSession(sessionId: String): String? = pool.botIdForSession(sessionId)
+
+    override suspend fun archivedBotSessions(botId: String): List<ArchivedSessionSummary> =
+        sessionsAdmin.archivedBotSessions(botId)
+
+    override suspend fun readArchivedHistory(botId: String, archiveId: String): List<AssistantMessage> =
+        sessionsAdmin.readArchivedHistory(botId, archiveId)
 
     override suspend fun closeSession(sessionId: String) = pool.close(sessionId)
 
@@ -340,6 +505,11 @@ class AgentRuntimeHost internal constructor(
     }
 
     override suspend fun reloadSession(sessionId: String): String = pool.reload(sessionId)
+
+    override suspend fun reconfigureBotSession(botId: String, forceReattach: Boolean) {
+        val sid = pool.botSessionId(botId) ?: return
+        pool.reconfigureSession(sid, forceReattach = forceReattach)
+    }
 
     suspend fun reloadMcp() {
         val needsReconfigure = mcp.reload()
@@ -372,6 +542,9 @@ class AgentRuntimeHost internal constructor(
     override suspend fun deliverReminder(sessionId: String, text: String, reminder: String?) =
         runs.deliverReminder(sessionId, text, reminder)
 
+    override suspend fun deliverReminderForBot(botId: String, text: String, reminder: String?) =
+        runs.deliverReminderForBot(botId, text, reminder)
+
     override suspend fun deliverPluginTurn(sessionId: String, text: String, followUp: Boolean): PluginTurnResult =
         runs.deliverPluginTurn(sessionId, text, followUp)
 
@@ -388,24 +561,13 @@ class AgentRuntimeHost internal constructor(
 
     override fun stop(sessionId: String): List<String> = runs.stop(sessionId)
 
+    override fun stopBot(botId: String, cancelQueuedDispatches: Boolean): List<String> =
+        runs.stopBot(botId, cancelQueuedDispatches)
+
     override suspend fun history(sessionId: String): List<AssistantMessage> = models.history(sessionId)
 
     override suspend fun historySnapshot(sessionId: String): List<AssistantMessage> =
         models.historySnapshot(sessionId)
-
-    override suspend fun sessionTitle(sessionId: String): String? = sessionsAdmin.title(sessionId)
-
-    override suspend fun sessions(workspaceId: String): List<ConversationSummary> =
-        sessionsAdmin.list(workspaceId)
-
-    override suspend fun archivedSessions(): List<ConversationSummary> = sessionsAdmin.archived()
-
-    override suspend fun renameSession(id: String, title: String) = sessionsAdmin.rename(id, title)
-
-    override suspend fun setSessionPinned(id: String, pinned: Boolean) = sessionsAdmin.setPinned(id, pinned)
-
-    override suspend fun setSessionArchived(id: String, archived: Boolean) =
-        sessionsAdmin.setArchived(id, archived)
 
     override suspend fun setSessionMemoryExcluded(id: String, excluded: Boolean) {
         sessionsAdmin.setMemoryExcluded(id, excluded)
@@ -438,8 +600,6 @@ class AgentRuntimeHost internal constructor(
         return filePath to entries
     }
 
-    override suspend fun deleteSession(id: String) = sessionsAdmin.delete(id)
-
     override suspend fun sessionModel(sessionId: String): SessionModelSnapshot? = models.session(sessionId)
 
     override suspend fun setSessionModel(
@@ -460,7 +620,7 @@ class AgentRuntimeHost internal constructor(
 
     suspend fun reconfigure() = pool.reconfigureAll()
 
-    suspend fun reconfigureWorkspace(cwds: Set<String>) = pool.reconfigureWorkspace(cwds)
+    suspend fun reconfigureBot(botId: String) = pool.reconfigureBot(botId)
 
     suspend fun syncCustomProviders(providers: List<Provider>) = pool.syncCustomProviders(providers)
 
@@ -482,11 +642,6 @@ class AgentRuntimeHost internal constructor(
     private suspend fun sweepIdleHandles() = pool.sweepIdleHandles()
 
     private suspend fun reconfigureSession(sessionId: String) = pool.reconfigureSession(sessionId)
-
-    private suspend fun workspaceFor(workspaceId: String): RuntimeWorkspace = workspaceAdmin.find(workspaceId)
-
-    private suspend fun visibleCwds(): List<String> =
-        (workspaceAdmin.visibleCwds() + extraVisibleCwds()).distinct()
 
     companion object {
         const val HOME_ID = "home"

@@ -672,11 +672,11 @@ class HistoryMapperTest {
     )
 
     @Test
-    fun skipsInternalWorkerUpdateUserMessagesWhilePreservingAssistantReply() {
+    fun skipsInternalBotUpdateUserMessagesWhilePreservingAssistantReply() {
         val entries = listOf(
             user("帮我看一下文件", 10L),
             assistant(listOf(TextContent("已安排处理。")), timestamp = 20L),
-            user("  [Worker update] wrk-1 finished", 30L),
+            user("  [Bot update] disp-1 finished", 30L),
             assistant(listOf(TextContent("结果已整理完毕。")), timestamp = 40L),
         )
 
@@ -688,6 +688,20 @@ class HistoryMapperTest {
         assertEquals("已安排处理。", mapped[1].text)
         assertEquals(AssistantRole.ASSISTANT, mapped[2].role)
         assertEquals("结果已整理完毕。", mapped[2].text)
+    }
+
+    @Test
+    fun mapsFromSoraWirePrefixToSoraDispatchTurnSource() {
+        val entries = listOf(
+            user("[From Sora]\nRun build and test", 10L),
+            assistant(listOf(TextContent("All green.")), timestamp = 20L),
+        )
+
+        val mapped = HistoryMapper.mapEntries(entries)
+        assertEquals(2, mapped.size)
+        assertEquals(AssistantRole.USER, mapped[0].role)
+        assertEquals("Run build and test", mapped[0].text)
+        assertEquals(TurnSource.SORA_DISPATCH, mapped[0].injectedSource)
     }
 
     @Test
@@ -713,6 +727,33 @@ class HistoryMapperTest {
         assertEquals(AssistantRole.USER, mapped[1].role)
         assertEquals("[Image]", mapped[1].text)
         assertEquals(1_700_000_123_456L, mapped[1].startedAt)
+    }
+
+    @Test
+    fun mapsGroupDispatchPrefixToGroupTurnSourceAndFormatsLifecycleUpdates() {
+        val entries = listOf(
+            user("[Group Message] (CoreTeam)\nCheck logs", 10L),
+            assistant(listOf(TextContent("Checked.")), timestamp = 20L),
+        )
+        val mapped = HistoryMapper.mapEntries(entries)
+        assertEquals(2, mapped.size)
+        assertEquals("Check logs", mapped[0].text)
+        assertEquals(TurnSource.GROUP, mapped[0].injectedSource)
+
+        val formatted = GroupLifecycleNotices.formatNoticeMessage(
+            listOf(
+                GroupLifecycleNotice(
+                    kind = GroupLifecycleEventKind.JOINED,
+                    groupId = "g-1",
+                    groupName = "CoreTeam",
+                    summary = "Joined group.",
+                    timestamp = 1L,
+                ),
+            ),
+        )
+        assertTrue(formatted.startsWith("<group_lifecycle_updates>"))
+        assertTrue(formatted.endsWith("</group_lifecycle_updates>"))
+        assertTrue(formatted.contains("[joined] CoreTeam (g-1): Joined group."))
     }
 
     private companion object {

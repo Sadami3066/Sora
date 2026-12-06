@@ -1,6 +1,5 @@
 package io.github.sadami3066.sora.host.server
 
-import io.github.sadami3066.sora.host.core.PermissionMode
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.host.core.TerminalEvent
 import io.github.sadami3066.sora.host.core.TerminalInfo
@@ -22,7 +21,6 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
-import io.ktor.server.routing.put
 import io.ktor.utils.io.ClosedWriteChannelException
 import io.ktor.utils.io.writeStringUtf8
 import java.io.File
@@ -44,20 +42,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
-data class SetBotPermissionRequest(
-    val mode: String,
-)
-
-@Serializable
 data class CreateTerminalRequest(
-    val worktreeId: String? = null,
+    val cwd: String? = null,
     val fresh: Boolean = false,
 )
 
 @Serializable
 data class TerminalInfoDto(
     val id: String,
-    val botId: String,
+    val botId: String = "",
     val cwd: String,
     val shell: String,
     val alive: Boolean,
@@ -102,86 +95,23 @@ internal fun Route.installTerminalAndMiniappRoutes(
     controller: SoraController,
     serverScope: CoroutineScope,
 ) {
-    // ── Bot 4-Tier Permission Policy ─────────────────────────────────────────
-    put("/v1/bots/{id}/permission") {
-        val botId = call.parameters["id"].orEmpty().trim()
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@put
-        }
-        val req = call.receive<SetBotPermissionRequest>()
-        val mode = PermissionMode.parseWireOrNull(req.mode)
-        if (mode == null) {
-            call.respond(
-                HttpStatusCode.BadRequest,
-                ApiErrorResponse("Invalid permission mode: ${req.mode}. Expected one of: read_only, ask_commands, workspace_auto, full_auto"),
-            )
-            return@put
-        }
-        val previousMode = controller.permissionModeForBot(bot.id)
-        controller.settingsStore.update { cur ->
-            val nextMap = cur.botPermissionModes.toMutableMap()
-            nextMap[bot.id] = mode.wire
-            cur.copy(botPermissionModes = nextMap)
-        }
-        if (mode.ordinal < previousMode.ordinal) {
-            runCatching {
-                val botCwds = controller.cwdsForLocalBot(bot)
-                controller.runtimeHost.allSessions()
-                    .filter { s -> runCatching { controller.paths.normalizePath(s.cwd) }.getOrNull() in botCwds }
-                    .forEach { s ->
-                        controller.toolApprovalCenter.clearSessionGrants(s.id)
-                        controller.toolApprovalCenter.cancelForSession(s.id)
-                    }
-            }
-            if (controller.isLocalWorkerPoolInitialized) {
-                runCatching {
-                    controller.localWorkerPool.list(bot.id).forEach { w ->
-                        controller.toolApprovalCenter.cancelForWorker(w.workerId)
-                        controller.toolApprovalCenter.clearSessionGrants(
-                            io.github.sadami3066.sora.runtime.SuperRuntime.workerSessionId(w.workerId),
-                        )
-                    }
-                }
-            }
-        }
-        controller.notifyBotsChanged("permission:${bot.id}:${mode.wire}")
-        call.respond(HealthResponse(ok = true))
+    // ── Independent Workbench Terminals ──────────────────────────────────────
+    get("/v1/terminals") {
+        val cwdFilter = call.request.queryParameters["cwd"]?.trim()?.takeIf { it.isNotEmpty() }
+        call.respond(controller.ptySessionManager.listAll(cwdFilter = cwdFilter).map { it.toDto() })
     }
 
-    // ── Embedded Interactive Terminal ────────────────────────────────────────
-    get("/v1/bots/{id}/terminals") {
-        val botId = call.parameters["id"].orEmpty().trim()
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@get
-        }
-        call.respond(controller.ptySessionManager.listForBot(bot.id).map { it.toDto() })
-    }
-
-    post("/v1/bots/{id}/terminals") {
-        val botId = call.parameters["id"].orEmpty().trim()
-        val bot = controller.botRegistry.findBotById(botId)
-        if (bot == null) {
-            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
-            return@post
-        }
+    post("/v1/terminals") {
         val req = runCatching { call.receive<CreateTerminalRequest>() }.getOrDefault(CreateTerminalRequest())
-        val targetDir = if (!req.worktreeId.isNullOrBlank()) {
-            val wt = controller.worktreeManager.findById(req.worktreeId.trim())
-            if (wt == null || wt.botId != bot.id) {
-                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Worktree not found"))
-                return@post
-            }
-            File(wt.worktreePath)
-        } else {
-            File(bot.cwd)
+        val targetDir = req.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
+            ?: controller.paths.defaultWorkspaceDir
+        if (!targetDir.isDirectory) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Directory does not exist: ${targetDir.path}"))
+            return@post
         }
         try {
             val created = withContext(Dispatchers.IO) {
-                controller.ptySessionManager.createOrReuse(bot.id, targetDir, fresh = req.fresh)
+                controller.ptySessionManager.createOrReuse(cwd = targetDir, fresh = req.fresh)
             }
             call.respond(HttpStatusCode.Created, created.toDto())
         } catch (err: Exception) {

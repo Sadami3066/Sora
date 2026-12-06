@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="super_mode_switch_to_super">切换到 Orch 模式</string>
+    <string name="super_mode_switch_to_super">切换到 Sora 模式</string>
     <string name="super_mode_switch_to_normal">切换到 Bot 模式</string>
-    <string name="super_drawer_team">团队</string>
+    <string name="super_drawer_team">助手名单</string>
     <string name="super_drawer_team_enabled_count">%1$d</string>
     <string name="super_drawer_workers_active">进行中</string>
     <string name="super_drawer_workers_saved">已保留</string>
@@ -14,8 +14,9 @@
     <string name="super_worker_status_waiting">等待确认</string>
     <string name="super_worker_status_stalled">暂无进展</string>
     <string name="super_worker_status_idle">已完成</string>
+    <string name="super_worker_status_reconnecting">等待重连</string>
     <string name="super_worker_status_failed">失败</string>
-    <string name="super_chat_menu_team">团队</string>
+    <string name="super_chat_menu_team">助手名单</string>
     <string name="super_chat_menu_archive">归档并重置</string>
     <string name="super_chat_archive_title">归档并重置对话</string>
     <string name="super_chat_archive_body">当前对话内容将归档保存，并开启一段干净的新对话。</string>
@@ -26,7 +27,7 @@
         <item>限制器已解除。</item>
         <item>深度推演已就绪。</item>
         <item>超频运行中，{name}。</item>
-        <item>Orch 已接管。</item>
+        <item>Sora 已接管。</item>
         <item>交给高阶算力。</item>
         <item>说吧，多难的问题？</item>
         <item>这次，我们往深处挖。</item>
@@ -41,7 +42,7 @@
         <item>限制器已解除。</item>
         <item>深度推演已就绪。</item>
         <item>超频运行中。</item>
-        <item>Orch 已接管。</item>
+        <item>Sora 已接管。</item>
         <item>交给高阶算力。</item>
         <item>说吧，多难的问题？</item>
         <item>这次，我们往深处挖。</item>
@@ -51,7 +52,7 @@
         <item>规则已重写。</item>
     </string-array>
     <string-array name="super_starter_prompts">
-        <item>拉团队分头开干，最后汇总给我：</item>
+        <item>让助手分头开干，最后汇总给我：</item>
         <item>按我的想法做一个可交互小程序：</item>
         <item>深挖这个议题，出一份可落地的研报：</item>
         <item>把这个复杂目标拆解成可执行路线：</item>
@@ -62,8 +63,8 @@
         <item>把这些零散资料整合成一份正式文档：</item>
         <item>定时追踪这条线索，关键节点叫我：</item>
     </string-array>
-    <string name="super_chat_empty_team_summary">已启用 %1$d 个团队成员</string>
-    <string name="super_chat_empty_team_action">设置团队成员</string>
+    <string name="super_chat_empty_team_summary">已接入 %1$d 个助手</string>
+    <string name="super_chat_empty_team_action">管理助手名单</string>
     <string name="super_team_idle_slots">空闲 · 上限 %1$d</string>
     <string name="super_settings_advanced_expand">展开高级设置</string>
     <string name="super_settings_advanced_collapse">收起高级设置</string>
@@ -72,38 +73,40 @@
     <string name="super_chat_worker_approval_title">%1$s 需要确认</string>
     <string name="super_chat_worker_approval_dismiss">忽略</string>
     <string name="super_chat_worker_approval_open">查看详情</string>
-    <string name="super_team_title">团队</string>
+    <string name="super_team_title">助手名单</string>
     <string name="super_team_back">返回</string>
     <string name="super_team_refresh">刷新</string>
     <string name="super_team_device_local">本机</string>
     <string name="super_team_device_offline">离线</string>
     <string name="super_team_slots">%1$d/%2$d</string>
-    <string name="super_team_unsupported">该设备版本较旧，暂不支持加入团队</string>
+    <string name="super_team_unsupported">当前设备版本暂不支持接入</string>
     <string name="super_team_cap_skills">%1$d 技能</string>
     <string name="super_team_cap_plugins">%1$d 插件</string>
     <string name="super_team_cap_mcp">%1$d 连接器</string>
     <string name="super_team_cap_screen">屏幕</string>
     <string name="super_team_cap_miniapp">小程序</string>
     <string name="super_team_cap_browser">浏览器</string>
-    <string name="super_team_empty">暂无可加入的 Bot</string>
+    <string name="super_team_empty">暂无可接入的 Bot</string>
+    <string name="super_team_groups">协作群组</string>
     <string name="super_worker_monitor_title">任务对话</string>
     <string name="super_worker_monitor_delete">移除记录</string>
     <string name="super_worker_monitor_missing">该记录已移除</string>
     <string name="super_worker_empty_chat">暂无对话记录，可以直接发送消息参与协作</string>
     <string name="super_worker_remote_offline">远程设备已离线，恢复在线后可继续发送</string>
+    <string name="super_worker_link_offline_notice">对方设备暂时离线，恢复连接后会自动继续</string>
     <string name="super_worker_delete_title">移除这条记录</string>
     <string name="super_worker_delete_body">将清除「%1$s」的任务记录与本地临时文件，该操作无法撤销。</string>
     <string name="super_worker_delete_confirm">移除</string>
     <string name="super_worker_cancel">取消</string>
     <string name="super_team_refresh_failed">刷新失败，请稍后重试</string>
-    <string name="settings_super">Orch 设置</string>
-    <string name="super_settings_title">Orch 设置</string>
+    <string name="settings_super">Sora 设置</string>
+    <string name="super_settings_title">Sora 设置</string>
     <string name="super_settings_instructions">设定</string>
-    <string name="super_settings_instructions_subtitle">为 Orch 补充长期遵守的偏好与分工规则</string>
+    <string name="super_settings_instructions_subtitle">为 Sora 补充长期遵守的偏好与分工规则</string>
     <string name="super_agents_doc_note">保存后，下一条消息立即生效。</string>
     <string name="super_settings_reset">恢复默认</string>
     <string name="super_settings_reset_title">恢复默认设置</string>
-    <string name="super_settings_reset_body">将 Orch 设置恢复为默认？</string>
+    <string name="super_settings_reset_body">将 Sora 设置恢复为默认？</string>
     <string name="super_settings_reset_confirm">恢复</string>
     <string name="super_settings_section_concurrency">协作规模</string>
     <string name="super_settings_concurrency_title">同时执行数量</string>
@@ -113,17 +116,17 @@
     <string name="super_settings_stall_title">无进展提醒</string>
     <string name="super_settings_stall_desc">超时提醒，不打断</string>
     <string name="super_settings_question_timeout_title">待确认超时转交</string>
-    <string name="super_settings_question_timeout_desc">超时由 Orch 代为处理</string>
+    <string name="super_settings_question_timeout_desc">超时由 Sora 代为处理</string>
     <string name="super_settings_job_wake_title">后台任务完成后主动汇报</string>
     <string name="super_settings_coalesce_title">结果汇总等待</string>
     <string name="super_settings_coalesce_desc">合并相近的完成汇报</string>
     <string name="super_settings_receipt_chars_title">单条汇报字数上限</string>
     <string name="super_settings_idle_evict_title">空闲会话休眠</string>
     <string name="super_settings_idle_evict_desc">休眠后保留对话记录</string>
-    <string name="super_settings_section_context">成员上下文</string>
-    <string name="super_settings_compaction_override_title">单独设置成员自动压缩</string>
+    <string name="super_settings_section_context">助手上下文</string>
+    <string name="super_settings_compaction_override_title">单独设置助手自动压缩</string>
     <string name="super_settings_compaction_override_desc">关闭时跟随全局阈值</string>
-    <string name="super_settings_compaction_threshold_title">成员压缩触发阈值</string>
+    <string name="super_settings_compaction_threshold_title">助手压缩触发阈值</string>
     <string name="super_settings_compaction_threshold_value">已用 %1$d%%</string>
     <string name="super_settings_off">关闭</string>
     <string name="super_settings_never_handoff">始终等待我</string>
@@ -135,10 +138,10 @@
     <string name="super_worker_failed_fallback">任务未能完成</string>
     <string name="super_miniapp_create_prompt">帮我创建一个新的小程序：</string>
     <string name="memory_source_worker_removed">这条记忆来自的后台任务已移除</string>
-    <string name="super_host_section_title">Orch 主设备</string>
+    <string name="super_host_section_title">Sora 主设备</string>
     <string name="super_host_row_title">当前主设备</string>
-    <string name="super_host_row_subtitle">所有已连接设备都与这台主设备上的 Orch 对话</string>
-    <string name="super_host_dialog_title">选择 Orch 主设备</string>
+    <string name="super_host_row_subtitle">所有已连接设备都与这台主设备上的 Sora 对话</string>
+    <string name="super_host_dialog_title">选择 Sora 主设备</string>
     <string name="super_host_current_tag">当前主设备</string>
     <string name="super_host_self_tag">本机</string>
     <string name="super_host_online">在线</string>
@@ -156,8 +159,5 @@
     <string name="super_host_offline_takeover_body">原主设备当前离线。切换后将从最近同步的记录在「%1$s」上继续对话，是否继续？</string>
     <string name="super_host_confirm_switch">设为主设备</string>
     <string name="super_host_model_fallback">原模型（%1$s）未在此设备配置，已自动切换为当前设备默认模型。</string>
-    <string name="super_worker_tool_approval_title">%1$s 请求执行操作：%2$s</string>
-    <string name="super_tool_approve_once">允许一次</string>
-    <string name="super_tool_approve_session">本任务允许</string>
-    <string name="super_tool_deny">拒绝</string>
+    <string name="super_app_icon_section">应用图标</string>
 </resources>

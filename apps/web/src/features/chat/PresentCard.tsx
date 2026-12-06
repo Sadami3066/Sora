@@ -32,12 +32,48 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
+export interface PresentGroupContext {
+  groupId: string;
+  botRef: string;
+}
+
+function openPresentedPreview(
+  sessionId: string,
+  item: PresentedItem,
+  groupContext?: PresentGroupContext,
+): void {
+  if (!item.path && !item.artifactId) return;
+  if (groupContext) {
+    useWorkbenchStore.getState().openFileInPreview({
+      source: "group-artifact",
+      groupId: groupContext.groupId,
+      botRef: groupContext.botRef,
+      artifactId: item.artifactId,
+      path: item.path ?? "",
+      name: item.name || item.title || "artifact",
+      mime: item.mime,
+    });
+    return;
+  }
+  useWorkbenchStore.getState().openFileInPreview({
+    source: "artifact",
+    sessionId,
+    path: item.path ?? "",
+    name: item.name || item.title || "artifact",
+    mime: item.mime,
+  });
+}
+
 function ImageArtifactCard({
   sessionId,
   item,
+  fetchArtifact,
+  groupContext,
 }: {
   sessionId: string;
   item: PresentedItem;
+  fetchArtifact?: (item: PresentedItem, download: boolean) => Promise<Blob>;
+  groupContext?: PresentGroupContext;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
@@ -45,11 +81,13 @@ function ImageArtifactCard({
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    if (!client || !item.path) return;
+    if ((!client && !fetchArtifact) || (!item.path && !item.artifactId)) return;
     let revoked = false;
     let createdUrl: string | null = null;
-    void client
-      .fetchSessionArtifact(sessionId, item.path, false)
+    const loader = fetchArtifact
+      ? fetchArtifact(item, false)
+      : client!.fetchSessionArtifact(sessionId, item.path ?? "", false, item.artifactId);
+    void loader
       .then((blob) => {
         if (revoked) return;
         createdUrl = URL.createObjectURL(blob);
@@ -63,12 +101,14 @@ function ImageArtifactCard({
       revoked = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [client, item.path, sessionId]);
+  }, [client, fetchArtifact, item, sessionId]);
 
   const handleDownload = async () => {
-    if (!client || !item.path) return;
+    if ((!client && !fetchArtifact) || (!item.path && !item.artifactId)) return;
     try {
-      const blob = await client.fetchSessionArtifact(sessionId, item.path, true);
+      const blob = fetchArtifact
+        ? await fetchArtifact(item, true)
+        : await client!.fetchSessionArtifact(sessionId, item.path ?? "", true, item.artifactId);
       triggerBlobDownload(blob, item.name);
     } catch (err) {
       useSessionStore.setState({
@@ -78,14 +118,7 @@ function ImageArtifactCard({
   };
 
   const handleOpenPreview = () => {
-    if (!item.path) return;
-    useWorkbenchStore.getState().openFileInPreview({
-      source: "artifact",
-      sessionId,
-      path: item.path,
-      name: item.name,
-      mime: item.mime,
-    });
+    openPresentedPreview(sessionId, item, groupContext);
   };
 
   return (
@@ -121,7 +154,7 @@ function ImageArtifactCard({
         <span className="truncate text-[12.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
           {item.title || item.name}
         </span>
-        {item.path && (
+        {(item.path || item.artifactId) && (
           <Button variant="ghost" size="sm" onClick={() => void handleDownload()}>
             <BrandIcon name="action/download" size={14} />
             <span>{t("present.download")}</span>
@@ -135,17 +168,23 @@ function ImageArtifactCard({
 export function PresentCard({
   sessionId,
   items,
+  fetchArtifact,
+  groupContext,
 }: {
   sessionId: string;
   items: PresentedItem[];
+  fetchArtifact?: (item: PresentedItem, download: boolean) => Promise<Blob>;
+  groupContext?: PresentGroupContext;
 }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
 
   const handleDownload = async (item: PresentedItem) => {
-    if (!client || !item.path) return;
+    if ((!client && !fetchArtifact) || (!item.path && !item.artifactId)) return;
     try {
-      const blob = await client.fetchSessionArtifact(sessionId, item.path, true);
+      const blob = fetchArtifact
+        ? await fetchArtifact(item, true)
+        : await client!.fetchSessionArtifact(sessionId, item.path ?? "", true, item.artifactId);
       triggerBlobDownload(blob, item.name);
     } catch (err) {
       useSessionStore.setState({
@@ -155,33 +194,29 @@ export function PresentCard({
   };
 
   const handleOpenPreview = (item: PresentedItem) => {
-    if (!item.path) return;
-    useWorkbenchStore.getState().openFileInPreview({
-      source: "artifact",
-      sessionId,
-      path: item.path,
-      name: item.name,
-      mime: item.mime,
-    });
+    openPresentedPreview(sessionId, item, groupContext);
   };
 
   return (
     <div className="my-2.5 space-y-2">
       {items.map((item, idx) => {
-        if (item.type === "image" && item.path) {
+        const hasTarget = Boolean(item.path || item.artifactId);
+        if (item.type === "image" && hasTarget) {
           return (
             <ImageArtifactCard
-              key={`${item.path}-${idx}`}
+              key={`${item.path || item.artifactId}-${idx}`}
               sessionId={sessionId}
               item={item}
+              fetchArtifact={fetchArtifact}
+              groupContext={groupContext}
             />
           );
         }
-        const isHtml = Boolean(item.path) && isHtmlDeliverable(item);
-        const isVideo = Boolean(item.path) && !isHtml && isVideoDeliverable(item);
+        const isHtml = hasTarget && isHtmlDeliverable(item);
+        const isVideo = hasTarget && !isHtml && isVideoDeliverable(item);
         return (
           <div
-            key={`${item.path || item.id || item.name}-${idx}`}
+            key={`${item.path || item.artifactId || item.id || item.name}-${idx}`}
             className="flex items-center justify-between gap-3 rounded-[14px] px-3.5 py-2.5 transition-[background-color,border-color] duration-150"
             style={{
               background: "var(--pi-chrome)",
@@ -190,14 +225,13 @@ export function PresentCard({
           >
             <button
               type="button"
-              disabled={!item.path}
+              disabled={!hasTarget}
               onClick={() => handleOpenPreview(item)}
               className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
             >
               <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
+                className="flex h-6 w-6 shrink-0 items-center justify-center"
                 style={{
-                  background: isHtml || isVideo ? "var(--pi-accent-soft)" : "var(--pi-wash)",
                   color: isHtml || isVideo ? "var(--pi-accent)" : "var(--pi-ink-secondary)",
                 }}
               >
@@ -229,7 +263,7 @@ export function PresentCard({
                 )}
               </div>
             </button>
-            {item.path && (
+            {hasTarget && (
               <div className="flex shrink-0 items-center gap-1">
                 <Button variant={isHtml || isVideo ? "primary" : "secondary"} size="sm" onClick={() => handleOpenPreview(item)}>
                   <BrandIcon name="navigation/external_link" size={13.5} />

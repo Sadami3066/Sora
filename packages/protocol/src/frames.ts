@@ -2,22 +2,21 @@ export const PROTOCOL_VERSION = 1
 
 export const RELAY_CAPABILITIES = [
   'remote-bot',
-  'bot-sessions',
   'bot-images',
   'bot-approval',
   'bot-live-sync',
   'bot-manage',
-  'session-manage',
   'workspace-files',
   'sync-events',
   'bot-controls',
-  'session-controls',
   'bot-capabilities',
+  'bot-timers',
   'present-artifacts',
+  'groups-v1',
   'memory-v3',
-  'super-worker',
   'super-host',
   'mesh-v2',
+  'device-fs',
 ] as const
 export type RelayCapability = (typeof RELAY_CAPABILITIES)[number]
 
@@ -45,14 +44,24 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
 
 export const ROUTE_METHODS = [
   'bot.prompt',
+  'group.prompt',
+  'group.stop',
+  'group.queue.cancel',
+  'group.queue.promote',
+  'bot.dispatch',
   'bot.steer',
   'bot.follow_up',
   'bot.abort',
   'bot.state',
   'bot.resume',
   'bot.approval',
-  'bot.sessions',
   'bot.history',
+  'bot.archive_reset',
+  'bot.archives',
+  'bot.archive_history',
+  'bot.rewind',
+  'bot.compact',
+  'bot.retry',
   'bot.create',
   'bot.update',
   'bot.delete',
@@ -65,32 +74,29 @@ export const ROUTE_METHODS = [
   'bot.reload',
   'bot.capabilities.get',
   'bot.capabilities.set',
-  'session.create',
-  'session.rename',
-  'session.delete',
-  'session.update_meta',
-  'session.compact',
-  'session.retry',
+  'bot.timers.list',
+  'bot.timers.save',
+  'bot.timers.toggle',
+  'bot.timers.delete',
+  'bot.timers.run_now',
   'file.list',
   'file.stat',
   'file.read_chunk',
   'file.write_chunk',
+  'file.write_cancel',
   'file.mkdir',
   'file.rename',
   'file.delete',
+  'fs.roots',
+  'fs.list',
+  'fs.stat',
+  'fs.read_chunk',
+  'fs.write_chunk',
+  'fs.write_cancel',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'artifact.read_chunk',
-  'worker.list',
-  'worker.start',
-  'worker.continue',
-  'worker.resume',
-  'worker.steer',
-  'worker.abort',
-  'worker.approval',
-  'worker.inspect',
-  'worker.delete',
-  'worker.compact',
-  'worker.set_model',
-  'worker.tool_approval',
   'super.state',
   'super.subscribe',
   'super.prompt',
@@ -115,16 +121,9 @@ export const ROUTE_METHODS = [
   'super.timers.delete',
   'super.timers.toggle',
   'super.timers.run_now',
-  'super.worker.snapshot',
-  'super.worker.subscribe',
-  'super.worker.prompt',
-  'super.worker.stop',
-  'super.worker.delete',
-  'super.worker.compact',
-  'super.worker.set_model',
-  'super.worker.set_thinking',
-  'super.worker.question',
-  'super.worker.tool_approval',
+  'super.bot.stop',
+  'super.bot.question',
+  'super.bot.inspect',
 ] as const
 
 export type RouteMethod = (typeof ROUTE_METHODS)[number]
@@ -143,11 +142,18 @@ export interface BotCapabilitiesSummary {
   disabledBaseTools?: string[]
 }
 
+export const MAX_PREVIEW_TEXT_LENGTH = 120
+
 export interface BotInfo {
   id: string
   name: string
+  customCwd?: string | null
   avatar?: string
   intro?: string
+  enabledInSuper?: boolean
+  busy?: boolean
+  lastMessagePreview?: string
+  lastMessageAt?: number
   capabilities?: BotCapabilitiesSummary
 }
 
@@ -168,6 +174,15 @@ export interface RemoteFileEntry {
   size: number
   modifiedAt: number
   mimeType?: string
+}
+
+export type DeviceFsRootKind = 'home' | 'sora' | 'shared' | 'root' | 'drive' | 'mount'
+
+export interface DeviceFsRoot {
+  id: string
+  label: string
+  path: string
+  kind: DeviceFsRootKind
 }
 
 export const SYNC_EVENT_KINDS = [
@@ -191,6 +206,8 @@ export interface SyncEventFrame {
   provider?: string
   modelId?: string
   thinkingLevel?: string
+  lastMessagePreview?: string
+  lastMessageAt?: number
   ts: number
 }
 
@@ -277,6 +294,7 @@ export type BotEvent =
   | { type: 'retry_start' }
   | { type: 'retry_end' }
   | { type: 'super_event'; kind: string; payload?: unknown }
+  | { type: 'dispatch_event'; dispatchId: string; kind: string; payload?: unknown }
 
 export interface HelloFrame {
   type: 'hello'
@@ -357,6 +375,100 @@ export interface ProfileChangedFrame {
   profile: UserProfileDto
 }
 
+export interface GroupWorkingDirWire {
+  deviceId: string
+  path: string
+}
+
+export interface GroupRecordWire {
+  id: string
+  name: string
+  projectBrief: string
+  workingDir?: GroupWorkingDirWire | null
+  memberBotRefs: string[]
+  enabledInSuper?: boolean
+  version: number
+  createdAt: number
+  updatedAt: number
+  lastMessagePreview?: string | null
+  lastMessageAt?: number | null
+}
+
+export const GROUP_REPLY_STATUSES = [
+  'pending',
+  'queued',
+  'running',
+  'done',
+  'offline',
+  'error',
+  'aborted',
+] as const
+export type GroupReplyStatusWire = (typeof GROUP_REPLY_STATUSES)[number]
+
+export interface GroupReplyWire {
+  messageId: string
+  groupId: string
+  botRef: string
+  botName: string
+  botAvatar?: string | null
+  deviceId: string
+  sessionId?: string | null
+  runId?: string | null
+  status: GroupReplyStatusWire
+  text: string
+  cards?: unknown[]
+  pendingQuestion?: unknown | null
+  error?: string | null
+  updatedAt: number
+  attempt?: number
+  revision?: number
+  stage?: string | null
+}
+
+export interface GroupAttachmentMetaWire {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  sha256: string
+  sourceDeviceId: string
+  sourcePath: string
+  kind?: string
+  stagedDevices?: Record<string, string>
+}
+
+export interface GroupMessageWire {
+  id: string
+  groupId: string
+  seq: number
+  senderDeviceId: string
+  text: string
+  images?: unknown[]
+  attachments?: GroupAttachmentMetaWire[]
+  targetBotRefs: string[]
+  isBroadcast: boolean
+  createdAt: number
+  replies: GroupReplyWire[]
+}
+
+export interface GroupsChangedFrame {
+  type: 'groups_changed'
+  groups: GroupRecordWire[]
+}
+
+export interface GroupMessageChangedFrame {
+  type: 'group_message_changed'
+  groupId: string
+  message: GroupMessageWire
+}
+
+export interface GroupReplyChangedFrame {
+  type: 'group_reply_changed'
+  groupId: string
+  messageId: string
+  reply: GroupReplyWire
+}
+
 export interface HelloOkFrame {
   type: 'hello_ok'
   accountId: string
@@ -365,6 +477,7 @@ export interface HelloOkFrame {
   capabilities?: string[]
   superHost?: SuperHostInfo | null
   profile?: UserProfileDto | null
+  groups?: GroupRecordWire[]
 }
 
 export interface PresenceFrame {
@@ -373,6 +486,7 @@ export interface PresenceFrame {
   name?: string
   online: boolean
   lastSeen: number
+  reconnected?: boolean
   bots?: BotInfo[]
   capabilities?: string[]
 }
@@ -401,6 +515,9 @@ export type ServerFrame =
   | MemoryChangedFrame
   | SuperHostChangedFrame
   | ProfileChangedFrame
+  | GroupsChangedFrame
+  | GroupMessageChangedFrame
+  | GroupReplyChangedFrame
   | PongFrame
 
 export class ProtocolError extends Error {
@@ -504,6 +621,13 @@ export function isBotEvent(value: unknown): value is BotEvent {
       return true
     case 'super_event':
       return isNonEmptyString(value.kind) && value.kind.length <= 64
+    case 'dispatch_event':
+      return (
+        isNonEmptyString(value.dispatchId) &&
+        value.dispatchId.length <= MAX_IDENTIFIER_LENGTH &&
+        isNonEmptyString(value.kind) &&
+        value.kind.length <= 64
+      )
     default:
       return false
   }
@@ -554,6 +678,10 @@ export function parseServerFrame(value: unknown): ServerFrame {
       if (value.profile !== undefined) {
         frame.profile = value.profile === null ? null : parseUserProfile(value.profile)
       }
+      if (value.groups !== undefined) {
+        if (!Array.isArray(value.groups)) throw new ProtocolError('hello_ok.groups must be an array')
+        frame.groups = value.groups.map((item) => parseGroupRecord(item))
+      }
       return frame
     }
     case 'presence': {
@@ -567,6 +695,9 @@ export function parseServerFrame(value: unknown): ServerFrame {
       }
       if (value.name !== undefined) {
         frame.name = requireBoundedString(value, 'name', 128, true)
+      }
+      if (value.reconnected !== undefined) {
+        frame.reconnected = requireBoolean(value, 'reconnected')
       }
       if (bots) frame.bots = bots
       if (capabilities) frame.capabilities = capabilities
@@ -605,6 +736,31 @@ export function parseServerFrame(value: unknown): ServerFrame {
         type: 'profile_changed',
         profile: parseUserProfile(value.profile),
       }
+    case 'groups_changed': {
+      if (!Array.isArray(value.groups)) throw new ProtocolError('groups_changed.groups must be an array')
+      return {
+        type: 'groups_changed',
+        groups: value.groups.map((item) => parseGroupRecord(item)),
+      }
+    }
+    case 'group_message_changed': {
+      const groupId = requireIdentifier(value, 'groupId')
+      return {
+        type: 'group_message_changed',
+        groupId,
+        message: parseGroupMessage(value.message),
+      }
+    }
+    case 'group_reply_changed': {
+      const groupId = requireIdentifier(value, 'groupId')
+      const messageId = requireIdentifier(value, 'messageId')
+      return {
+        type: 'group_reply_changed',
+        groupId,
+        messageId,
+        reply: parseGroupReply(value.reply),
+      }
+    }
     case 'pong':
       return { type: 'pong' }
     default:
@@ -696,6 +852,13 @@ function parseSyncEvent(value: Record<string, unknown>, requireDeviceId: boolean
   if (value.thinkingLevel !== undefined) {
     frame.thinkingLevel = requireBoundedString(value, 'thinkingLevel', 32, true)
   }
+  if (typeof value.lastMessagePreview === 'string') {
+    const clean = value.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+    if (clean !== '') frame.lastMessagePreview = clean
+  }
+  if (typeof value.lastMessageAt === 'number' && Number.isFinite(value.lastMessageAt) && value.lastMessageAt >= 0) {
+    frame.lastMessageAt = value.lastMessageAt
+  }
   return frame
 }
 
@@ -747,6 +910,7 @@ export const MAX_FILE_CHUNK_BYTES = 256 * 1024
 export const MAX_FILE_CHUNK_BASE64_CHARS = 360_000
 export const MAX_FILE_TRANSFER_BYTES = 50 * 1024 * 1024
 export const MAX_RELATIVE_PATH_LENGTH = 512
+export const MAX_DEVICE_PATH_LENGTH = 4096
 
 const MAX_BOTS_PER_DEVICE = 64
 const MAX_BOT_ID_LENGTH = 128
@@ -881,6 +1045,32 @@ function requireBots(value: unknown, tolerantAvatars: boolean): BotInfo[] {
       if (summary) {
         bot.capabilities = summary
       }
+    }
+    if (typeof entry.enabledInSuper === 'boolean') {
+      bot.enabledInSuper = entry.enabledInSuper
+    } else if (entry.enabledInSuper !== undefined && entry.enabledInSuper !== null && !tolerantAvatars) {
+      throw new ProtocolError('bot.enabledInSuper must be a boolean')
+    }
+    if (typeof entry.busy === 'boolean') {
+      bot.busy = entry.busy
+    } else if (entry.busy !== undefined && entry.busy !== null && !tolerantAvatars) {
+      throw new ProtocolError('bot.busy must be a boolean')
+    }
+    if (typeof entry.lastMessagePreview === 'string') {
+      const clean = entry.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+      if (clean !== '') bot.lastMessagePreview = clean
+    }
+    if (typeof entry.lastMessageAt === 'number' && Number.isFinite(entry.lastMessageAt) && entry.lastMessageAt >= 0) {
+      bot.lastMessageAt = entry.lastMessageAt
+    }
+    if (typeof entry.customCwd === 'string' && entry.customCwd.trim() !== '') {
+      try {
+        bot.customCwd = validateAbsoluteDevicePath(entry.customCwd)
+      } catch (err) {
+        if (!tolerantAvatars) throw err
+      }
+    } else if (entry.customCwd !== undefined && entry.customCwd !== null && entry.customCwd !== '' && !tolerantAvatars) {
+      throw new ProtocolError('bot.customCwd must be a valid absolute path')
     }
     return bot
   })
@@ -1083,7 +1273,11 @@ function validateBotApprovalParams(params: Record<string, unknown>, routeId: str
       throw new RouteValidationError(routeId, 'invalid approval answers')
     }
   }
+  if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
+    throw new RouteValidationError(routeId, 'dismissed must be a boolean')
+  }
   const hasResolution =
+    params.dismissed === true ||
     params.cancelled === true ||
     typeof params.confirmed === 'boolean' ||
     typeof params.value === 'string' ||
@@ -1119,6 +1313,45 @@ export function validateRelativeWorkspacePath(raw: string, allowEmpty = false): 
   return segments.join('/')
 }
 
+export function validateAbsoluteDevicePath(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new ProtocolError('path must be a string')
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new ProtocolError('path must not be empty')
+  }
+  if (trimmed.length > MAX_DEVICE_PATH_LENGTH) {
+    throw new ProtocolError('path exceeds maximum length')
+  }
+  if (trimmed.includes('\u0000')) {
+    throw new ProtocolError('path contains null byte')
+  }
+  const slashNormalized = trimmed.replace(/\\/g, '/')
+  const winDriveMatch = /^([A-Za-z]):(?:\/(.*))?$/.exec(slashNormalized)
+  if (winDriveMatch) {
+    const drive = winDriveMatch[1]!.toUpperCase()
+    const rest = winDriveMatch[2] ?? ''
+    const segments = rest.split('/').filter((segment) => segment !== '')
+    for (const segment of segments) {
+      if (segment === '.' || segment === '..') {
+        throw new ProtocolError('path traversal is not allowed')
+      }
+    }
+    return segments.length === 0 ? `${drive}:/` : `${drive}:/${segments.join('/')}`
+  }
+  if (!slashNormalized.startsWith('/')) {
+    throw new ProtocolError('path must be absolute')
+  }
+  const segments = slashNormalized.split('/').filter((segment) => segment !== '')
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') {
+      throw new ProtocolError('path traversal is not allowed')
+    }
+  }
+  return segments.length === 0 ? '/' : `/${segments.join('/')}`
+}
+
 function validateRouteParams(
   method: RouteMethod,
   params: Record<string, unknown>,
@@ -1140,8 +1373,77 @@ function validateRouteParams(
       if (params.thinkingLevel !== undefined && params.thinkingLevel !== null) {
         requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
       }
+      if (params.groupId !== undefined && params.groupId !== null) {
+        requireRouteIdentifier(params, 'groupId', routeId)
+      }
+      if (params.groupMessageId !== undefined && params.groupMessageId !== null) {
+        requireRouteIdentifier(params, 'groupMessageId', routeId)
+      }
       return params
     }
+    case 'group.prompt': {
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'groupId', routeId)
+      requireRouteIdentifier(params, 'groupMessageId', routeId)
+      if (params.attempt !== undefined && params.attempt !== null) {
+        if (typeof params.attempt !== 'number' || !Number.isInteger(params.attempt) || params.attempt < 1) {
+          throw new RouteValidationError(routeId, 'attempt must be a positive integer')
+        }
+      }
+      if (params.mode !== undefined && params.mode !== null) {
+        if (params.mode !== 'queue' && params.mode !== 'steer') {
+          throw new RouteValidationError(routeId, 'mode must be queue or steer')
+        }
+      }
+      return requireRouteBoundedTextOrImages(params, 'text', 64_000, routeId)
+    }
+    case 'group.stop': {
+      requireRouteIdentifier(params, 'groupId', routeId)
+      if (params.botId !== undefined && params.botId !== null) {
+        requireRouteBotId(params, routeId)
+      }
+      if (params.messageId !== undefined && params.messageId !== null) {
+        requireRouteIdentifier(params, 'messageId', routeId)
+      }
+      if (params.cancelQueued !== undefined && typeof params.cancelQueued !== 'boolean') {
+        throw new RouteValidationError(routeId, 'cancelQueued must be a boolean')
+      }
+      return params
+    }
+    case 'group.queue.cancel':
+    case 'group.queue.promote': {
+      requireRouteIdentifier(params, 'groupId', routeId)
+      requireRouteIdentifier(params, 'groupMessageId', routeId)
+      requireRouteBotId(params, routeId)
+      if (params.attempt !== undefined && params.attempt !== null) {
+        if (typeof params.attempt !== 'number' || !Number.isInteger(params.attempt) || params.attempt < 1) {
+          throw new RouteValidationError(routeId, 'attempt must be a positive integer')
+        }
+      }
+      return params
+    }
+    case 'bot.follow_up': {
+      if (params.groupId !== undefined && params.groupId !== null) {
+        requireRouteIdentifier(params, 'groupId', routeId)
+      }
+      if (params.groupMessageId !== undefined && params.groupMessageId !== null) {
+        requireRouteIdentifier(params, 'groupMessageId', routeId)
+      }
+      return params
+    }
+    case 'bot.dispatch': {
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'dispatchId', routeId)
+      return requireRouteBoundedTextOrImages(params, 'text', 32_768, routeId)
+    }
+    case 'bot.abort':
+      if (params.botId !== undefined) {
+        requireRouteBotId(params, routeId)
+      }
+      if (params.cancelQueuedDispatches !== undefined && typeof params.cancelQueuedDispatches !== 'boolean') {
+        throw new RouteValidationError(routeId, 'cancelQueuedDispatches must be a boolean')
+      }
+      return params
     case 'bot.approval':
       validateBotApprovalParams(params, routeId)
       return params
@@ -1153,7 +1455,36 @@ function validateRouteParams(
     case 'bot.commands':
     case 'bot.instructions.get':
     case 'bot.capabilities.get':
+    case 'bot.archive_reset':
+    case 'bot.archives':
+    case 'bot.retry':
       requireRouteBotId(params, routeId)
+      return params
+    case 'bot.archive_history':
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'archiveId', routeId)
+      return params
+    case 'bot.rewind':
+      requireRouteBotId(params, routeId)
+      if (
+        typeof params.beforeUserTurnIndex !== 'number' ||
+        !Number.isInteger(params.beforeUserTurnIndex) ||
+        params.beforeUserTurnIndex < 0
+      ) {
+        throw new RouteValidationError(routeId, 'beforeUserTurnIndex must be a non-negative integer')
+      }
+      return params
+    case 'bot.history':
+      requireRouteBotId(params, routeId)
+      if (params.sessionId !== undefined) {
+        requireRouteIdentifier(params, 'sessionId', routeId)
+      }
+      if (
+        params.tail !== undefined &&
+        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 500)
+      ) {
+        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 500')
+      }
       return params
     case 'bot.capabilities.set':
       return validateBotCapabilitiesSetParams(params, routeId)
@@ -1191,23 +1522,7 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'instructions exceed 64 KiB limit', 'payload_too_large')
       }
       return params
-    case 'session.create':
-      requireRouteBotId(params, routeId)
-      if (params.title !== undefined && (typeof params.title !== 'string' || params.title.length > 128)) {
-        throw new RouteValidationError(routeId, 'title must be a string within 128 characters')
-      }
-      return params
-    case 'session.rename':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      requireRouteBoundedNonEmpty(params, 'title', 128, routeId)
-      return params
-    case 'session.delete':
-    case 'session.retry':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      return params
-    case 'session.compact':
+    case 'bot.compact':
       requireRouteBotId(params, routeId)
       if (params.sessionId !== undefined) {
         requireRouteIdentifier(params, 'sessionId', routeId)
@@ -1219,28 +1534,22 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'customInstructions must be a string within 2000 characters')
       }
       return params
-    case 'session.update_meta':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'sessionId', routeId)
-      if (params.pinned !== undefined && typeof params.pinned !== 'boolean') {
-        throw new RouteValidationError(routeId, 'pinned must be a boolean')
-      }
-      if (params.archived !== undefined && typeof params.archived !== 'boolean') {
-        throw new RouteValidationError(routeId, 'archived must be a boolean')
-      }
-      if (typeof params.pinned !== 'boolean' && typeof params.archived !== 'boolean') {
-        throw new RouteValidationError(routeId, 'pinned or archived is required')
-      }
-      return params
     case 'file.list':
       return validateFileListParams(params, routeId)
     case 'file.stat':
       requireRouteBotId(params, routeId)
+      if (params.includeSha256 !== undefined && typeof params.includeSha256 !== 'boolean') {
+        throw new RouteValidationError(routeId, 'includeSha256 must be a boolean')
+      }
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
     case 'file.read_chunk':
       return validateFileReadChunkParams(params, routeId)
     case 'file.write_chunk':
       return validateFileWriteChunkParams(params, routeId)
+    case 'file.write_cancel':
+      requireRouteBotId(params, routeId)
+      requireRouteIdentifier(params, 'transferId', routeId)
+      return params
     case 'file.mkdir':
       requireRouteBotId(params, routeId)
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
@@ -1257,97 +1566,37 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'recursive must be a boolean')
       }
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
+    case 'fs.roots':
+      return params
+    case 'fs.list':
+      return validateDeviceFsListParams(params, routeId)
+    case 'fs.stat':
+      if (params.includeSha256 !== undefined && typeof params.includeSha256 !== 'boolean') {
+        throw new RouteValidationError(routeId, 'includeSha256 must be a boolean')
+      }
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+    case 'fs.read_chunk':
+      return validateFileReadChunkParams(params, routeId, { deviceScope: true })
+    case 'fs.write_chunk':
+      return validateFileWriteChunkParams(params, routeId, { deviceScope: true })
+    case 'fs.write_cancel':
+      requireRouteIdentifier(params, 'transferId', routeId)
+      return params
+    case 'fs.mkdir':
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+    case 'fs.rename':
+      return {
+        ...params,
+        from: requireDeviceRoutePath(params.from, routeId),
+        to: requireDeviceRoutePath(params.to, routeId),
+      }
+    case 'fs.delete':
+      if (params.recursive !== undefined && typeof params.recursive !== 'boolean') {
+        throw new RouteValidationError(routeId, 'recursive must be a boolean')
+      }
+      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
     case 'artifact.read_chunk':
       return validateArtifactReadChunkParams(params, routeId)
-    case 'worker.list':
-      if (params.botId !== undefined) {
-        requireRouteBotId(params, routeId)
-      }
-      return params
-    case 'worker.start': {
-      requireRouteBotId(params, routeId)
-      const next = requireRouteBoundedTextOrImages(params, 'task', 32_768, routeId)
-      if (next.workerId !== undefined) {
-        requireRouteIdentifier(next, 'workerId', routeId)
-      }
-      if (next.callerDeviceId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'callerDeviceId', 128, routeId)
-      }
-      if (next.providerId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'providerId', 128, routeId)
-      }
-      if (next.modelId !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'modelId', 256, routeId)
-      }
-      if (next.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(next, 'thinkingLevel', 32, routeId)
-      }
-      if (next.title !== undefined && next.title !== null && (typeof next.title !== 'string' || next.title.length > 256)) {
-        throw new RouteValidationError(routeId, 'title must be a string within 256 characters')
-      }
-      if (next.name !== undefined && next.name !== null && (typeof next.name !== 'string' || next.name.length > 256)) {
-        throw new RouteValidationError(routeId, 'name must be a string within 256 characters')
-      }
-      return next
-    }
-    case 'worker.continue':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'message', 32_768, routeId)
-    case 'worker.resume':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (
-        params.afterSeq !== undefined &&
-        (typeof params.afterSeq !== 'number' || !Number.isInteger(params.afterSeq) || params.afterSeq < 0)
-      ) {
-        throw new RouteValidationError(routeId, 'afterSeq must be a non-negative integer')
-      }
-      return params
-    case 'worker.steer':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'message', 16_384, routeId)
-    case 'worker.abort':
-    case 'worker.delete':
-    case 'worker.compact':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return params
-    case 'worker.set_model':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (params.providerId !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'providerId', 128, routeId)
-      }
-      if (params.modelId !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'modelId', 256, routeId)
-      }
-      if (params.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      }
-      if (
-        (params.providerId !== undefined && params.modelId === undefined) ||
-        (params.providerId === undefined && params.modelId !== undefined)
-      ) {
-        throw new RouteValidationError(routeId, 'providerId and modelId must both be specified')
-      }
-      if (params.providerId === undefined && params.thinkingLevel === undefined) {
-        throw new RouteValidationError(routeId, 'providerId/modelId or thinkingLevel is required')
-      }
-      return params
-    case 'worker.approval':
-      return validateWorkerApprovalParams(params, routeId)
-    case 'worker.inspect':
-      requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      if (
-        params.tail !== undefined &&
-        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 200)
-      ) {
-        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 200')
-      }
-      return params
     case 'super.state':
     case 'super.abort':
     case 'super.compact':
@@ -1445,48 +1694,27 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'abortIfBusy must be a boolean')
       }
       return params
-    case 'super.worker.snapshot':
-    case 'super.worker.stop':
-    case 'super.worker.delete':
-    case 'super.worker.compact':
+    case 'super.bot.stop':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       return params
-    case 'super.worker.subscribe':
+    case 'super.bot.inspect':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       if (
-        params.afterSeq !== undefined &&
-        (typeof params.afterSeq !== 'number' || !Number.isInteger(params.afterSeq) || params.afterSeq < 0)
+        params.tail !== undefined &&
+        (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 200)
       ) {
-        throw new RouteValidationError(routeId, 'afterSeq must be a non-negative integer')
+        throw new RouteValidationError(routeId, 'tail must be an integer between 1 and 200')
       }
       return params
-    case 'super.worker.prompt':
+    case 'super.bot.question':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      return requireRouteBoundedTextOrImages(params, 'text', 32_768, routeId)
-    case 'super.worker.set_model':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      requireRouteBoundedNonEmpty(params, 'providerId', 128, routeId)
-      requireRouteBoundedNonEmpty(params, 'modelId', 256, routeId)
-      if (params.thinkingLevel !== undefined) {
-        requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      }
-      return params
-    case 'super.worker.set_thinking':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
-      requireRouteBoundedNonEmpty(params, 'thinkingLevel', 32, routeId)
-      return params
-    case 'super.worker.question':
-      validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'workerId', routeId)
+      requireRouteIdentifier(params, 'botRef', routeId)
       requireRouteIdentifier(params, 'requestId', routeId)
       if (params.answers !== undefined) {
         if (!Array.isArray(params.answers) || params.answers.length > 16 || !params.answers.every(isBotQuestionAnswer)) {
-          throw new RouteValidationError(routeId, 'invalid worker question answers')
+          throw new RouteValidationError(routeId, 'invalid bot question answers')
         }
       }
       if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
@@ -1496,33 +1724,29 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'answers or dismissed=true is required')
       }
       return params
+    case 'bot.timers.list':
+      return params
+    case 'bot.timers.save':
+      if (!isRecord(params.timer)) {
+        throw new RouteValidationError(routeId, 'timer must be an object')
+      }
+      if (params.id !== undefined) {
+        requireRouteIdentifier(params, 'id', routeId)
+      }
+      return params
+    case 'bot.timers.toggle':
+      requireRouteIdentifier(params, 'id', routeId)
+      if (typeof params.enabled !== 'boolean') {
+        throw new RouteValidationError(routeId, 'enabled must be a boolean')
+      }
+      return params
+    case 'bot.timers.delete':
+    case 'bot.timers.run_now':
+      requireRouteIdentifier(params, 'id', routeId)
+      return params
     default:
       return params
   }
-}
-
-function validateWorkerApprovalParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  requireRouteIdentifier(params, 'workerId', routeId)
-  requireRouteIdentifier(params, 'requestId', routeId)
-  if (params.answers !== undefined) {
-    if (!Array.isArray(params.answers) || params.answers.length > 16 || !params.answers.every(isBotQuestionAnswer)) {
-      throw new RouteValidationError(routeId, 'invalid approval answers')
-    }
-  }
-  if (params.dismissed !== undefined && typeof params.dismissed !== 'boolean') {
-    throw new RouteValidationError(routeId, 'dismissed must be a boolean')
-  }
-  const hasResolution =
-    params.dismissed === true ||
-    params.cancelled === true ||
-    typeof params.confirmed === 'boolean' ||
-    typeof params.value === 'string' ||
-    params.answers !== undefined
-  if (!hasResolution) {
-    throw new RouteValidationError(routeId, 'approval response payload is required')
-  }
-  return params
 }
 
 function validateBotCapabilitiesSetParams(
@@ -1595,52 +1819,74 @@ function validateArtifactReadChunkParams(
 
 function validateBotCreateParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   requireRouteBoundedNonEmpty(params, 'name', MAX_BOT_NAME_LENGTH, routeId)
-  if (params.cwd !== undefined) {
-    throw new RouteValidationError(routeId, 'cwd is not supported')
+  let next = params
+  if (params.cwd !== undefined && params.cwd !== null) {
+    if (typeof params.cwd !== 'string') {
+      throw new RouteValidationError(routeId, 'cwd must be a string or null')
+    }
+    if (params.cwd.trim() === '') {
+      next = { ...next, cwd: null }
+    } else {
+      next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+    }
   }
   if (
-    params.intro !== undefined &&
-    params.intro !== null &&
-    (typeof params.intro !== 'string' || params.intro.length > 256)
+    next.intro !== undefined &&
+    next.intro !== null &&
+    (typeof next.intro !== 'string' || next.intro.length > 256)
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
   }
-  if (params.avatar !== undefined && params.avatar !== null) {
-    if (typeof params.avatar !== 'string') {
+  if (next.enabledInSuper !== undefined && typeof next.enabledInSuper !== 'boolean') {
+    throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
+  }
+  if (next.avatar !== undefined && next.avatar !== null) {
+    if (typeof next.avatar !== 'string') {
       throw new RouteValidationError(routeId, 'avatar must be a valid data URL')
     }
-    const normalized = normalizeBotAvatar(params.avatar)
+    const normalized = normalizeBotAvatar(next.avatar)
     if (!normalized) {
       throw new RouteValidationError(routeId, 'avatar image format or size is invalid')
     }
-    return { ...params, avatar: normalized }
+    return { ...next, avatar: normalized }
   }
-  return params
+  return next
 }
 
 function validateBotUpdateParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   requireRouteBotId(params, routeId)
+  let next = params
   if (params.name !== undefined) {
     requireRouteBoundedNonEmpty(params, 'name', MAX_BOT_NAME_LENGTH, routeId)
   }
+  if (params.cwd !== undefined) {
+    if (params.cwd === null || (typeof params.cwd === 'string' && params.cwd.trim() === '')) {
+      next = { ...next, cwd: null }
+    } else {
+      next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+    }
+  }
   if (
-    params.intro !== undefined &&
-    params.intro !== null &&
-    (typeof params.intro !== 'string' || params.intro.length > 256)
+    next.intro !== undefined &&
+    next.intro !== null &&
+    (typeof next.intro !== 'string' || next.intro.length > 256)
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
   }
-  if (params.avatar !== undefined && params.avatar !== null) {
-    if (typeof params.avatar !== 'string') {
+  if (next.enabledInSuper !== undefined && typeof next.enabledInSuper !== 'boolean') {
+    throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
+  }
+  if (next.avatar !== undefined && next.avatar !== null) {
+    if (typeof next.avatar !== 'string') {
       throw new RouteValidationError(routeId, 'avatar must be a valid data URL or null')
     }
-    const normalized = normalizeBotAvatar(params.avatar)
+    const normalized = normalizeBotAvatar(next.avatar)
     if (!normalized) {
       throw new RouteValidationError(routeId, 'avatar image format or size is invalid')
     }
-    return { ...params, avatar: normalized }
+    return { ...next, avatar: normalized }
   }
-  return params
+  return next
 }
 
 function validateFileListParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
@@ -1649,6 +1895,18 @@ function validateFileListParams(params: Record<string, unknown>, routeId: string
   if (params.path !== undefined) {
     next = { ...next, path: requireRoutePath(params.path, true, routeId) }
   }
+  return validateListQueryAndLimit(next, routeId)
+}
+
+function validateDeviceFsListParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
+  let next = params
+  if (params.path !== undefined) {
+    next = { ...next, path: requireDeviceRoutePath(params.path, routeId) }
+  }
+  return validateListQueryAndLimit(next, routeId)
+}
+
+function validateListQueryAndLimit(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   if (params.query !== undefined && (typeof params.query !== 'string' || params.query.length > 256)) {
     throw new RouteValidationError(routeId, 'query must be a string within 256 characters')
   }
@@ -1657,12 +1915,20 @@ function validateFileListParams(params: Record<string, unknown>, routeId: string
       throw new RouteValidationError(routeId, 'limit must be an integer between 1 and 500')
     }
   }
-  return next
+  return params
 }
 
-function validateFileReadChunkParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  const safePath = requireRoutePath(params.path, false, routeId)
+function validateFileReadChunkParams(
+  params: Record<string, unknown>,
+  routeId: string,
+  opts: { deviceScope?: boolean } = {},
+): Record<string, unknown> {
+  if (!opts.deviceScope) {
+    requireRouteBotId(params, routeId)
+  }
+  const safePath = opts.deviceScope
+    ? requireDeviceRoutePath(params.path, routeId)
+    : requireRoutePath(params.path, false, routeId)
   const offset = params.offset
   if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
     throw new RouteValidationError(routeId, 'offset must be a non-negative integer')
@@ -1675,9 +1941,17 @@ function validateFileReadChunkParams(params: Record<string, unknown>, routeId: s
   return { ...params, path: safePath }
 }
 
-function validateFileWriteChunkParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
-  requireRouteBotId(params, routeId)
-  const safePath = requireRoutePath(params.path, false, routeId)
+function validateFileWriteChunkParams(
+  params: Record<string, unknown>,
+  routeId: string,
+  opts: { deviceScope?: boolean } = {},
+): Record<string, unknown> {
+  if (!opts.deviceScope) {
+    requireRouteBotId(params, routeId)
+  }
+  const safePath = opts.deviceScope
+    ? requireDeviceRoutePath(params.path, routeId)
+    : requireRoutePath(params.path, false, routeId)
   if (params.transferId !== undefined) {
     requireRouteIdentifier(params, 'transferId', routeId)
   }
@@ -1716,6 +1990,15 @@ function validateFileWriteChunkParams(params: Record<string, unknown>, routeId: 
   }
   if (params.overwrite !== undefined && typeof params.overwrite !== 'boolean') {
     throw new RouteValidationError(routeId, 'overwrite must be a boolean')
+  }
+  if (params.createOnly !== undefined && typeof params.createOnly !== 'boolean') {
+    throw new RouteValidationError(routeId, 'createOnly must be a boolean')
+  }
+  if (
+    params.expectedBaseSha256 !== undefined &&
+    (typeof params.expectedBaseSha256 !== 'string' || !SHA256_HEX_PATTERN.test(params.expectedBaseSha256))
+  ) {
+    throw new RouteValidationError(routeId, 'expectedBaseSha256 must be a 64-character hex digest')
   }
   if (
     params.expectedSha256 !== undefined &&
@@ -1794,6 +2077,17 @@ function requireRoutePath(value: unknown, allowEmpty: boolean, routeId: string):
     return validateRelativeWorkspacePath(value, allowEmpty)
   } catch (error) {
     throw new RouteValidationError(routeId, error instanceof Error ? error.message : 'invalid workspace path')
+  }
+}
+
+function requireDeviceRoutePath(value: unknown, routeId: string): string {
+  if (typeof value !== 'string') {
+    throw new RouteValidationError(routeId, 'path must be a string')
+  }
+  try {
+    return validateAbsoluteDevicePath(value)
+  } catch (error) {
+    throw new RouteValidationError(routeId, error instanceof Error ? error.message : 'invalid device path')
   }
 }
 
@@ -1886,6 +2180,196 @@ function parseUserProfile(value: unknown): UserProfileDto {
   }
   const updatedAt = requireNumber(value, 'updatedAt')
   return { nickname, avatarDataUrl, updatedAt }
+}
+
+function parseGroupWorkingDir(value: unknown): GroupWorkingDirWire {
+  if (!isRecord(value)) throw new ProtocolError('workingDir must be an object')
+  return {
+    deviceId: requireIdentifier(value, 'deviceId'),
+    path: requireBoundedString(value, 'path', 4096),
+  }
+}
+
+export function parseGroupRecord(value: unknown): GroupRecordWire {
+  if (!isRecord(value)) throw new ProtocolError('group must be an object')
+  const id = requireIdentifier(value, 'id')
+  const name = requireBoundedString(value, 'name', 64)
+  const projectBrief =
+    typeof value.projectBrief === 'string'
+      ? value.projectBrief.slice(0, 32 * 1024)
+      : ''
+  let workingDir: GroupWorkingDirWire | null = null
+  if (value.workingDir !== undefined && value.workingDir !== null) {
+    workingDir = parseGroupWorkingDir(value.workingDir)
+  }
+  if (!Array.isArray(value.memberBotRefs)) {
+    throw new ProtocolError('group.memberBotRefs must be an array')
+  }
+  const memberBotRefs = value.memberBotRefs.map((ref, idx) => {
+    if (typeof ref !== 'string' || ref.trim() === '' || ref.length > 256) {
+      throw new ProtocolError(`group.memberBotRefs[${idx}] must be a non-empty string`)
+    }
+    return ref.trim()
+  })
+  let enabledInSuper = true
+  if (value.enabledInSuper !== undefined && value.enabledInSuper !== null) {
+    if (typeof value.enabledInSuper !== 'boolean') {
+      throw new ProtocolError('group.enabledInSuper must be a boolean')
+    }
+    enabledInSuper = value.enabledInSuper
+  }
+  const version = requireNumber(value, 'version')
+  const createdAt = requireNumber(value, 'createdAt')
+  const updatedAt = requireNumber(value, 'updatedAt')
+  const out: GroupRecordWire = {
+    id,
+    name,
+    projectBrief,
+    workingDir,
+    memberBotRefs,
+    enabledInSuper,
+    version,
+    createdAt,
+    updatedAt,
+  }
+  if (typeof value.lastMessagePreview === 'string' && value.lastMessagePreview.trim() !== '') {
+    out.lastMessagePreview = value.lastMessagePreview.trim().slice(0, MAX_PREVIEW_TEXT_LENGTH)
+  }
+  if (typeof value.lastMessageAt === 'number' && Number.isFinite(value.lastMessageAt) && value.lastMessageAt >= 0) {
+    out.lastMessageAt = value.lastMessageAt
+  }
+  return out
+}
+
+export function parseGroupReply(value: unknown): GroupReplyWire {
+  if (!isRecord(value)) throw new ProtocolError('groupReply must be an object')
+  const messageId = requireIdentifier(value, 'messageId')
+  const groupId = requireIdentifier(value, 'groupId')
+  const botRef = requireBoundedString(value, 'botRef', 256)
+  const botName = requireBoundedString(value, 'botName', 128, true)
+  const deviceId = requireIdentifier(value, 'deviceId')
+  const status = value.status
+  if (typeof status !== 'string' || !(GROUP_REPLY_STATUSES as readonly string[]).includes(status)) {
+    throw new ProtocolError('groupReply.status is invalid')
+  }
+  const text = typeof value.text === 'string' ? value.text.slice(0, 2_000_000) : ''
+  const updatedAt = requireNumber(value, 'updatedAt')
+  const reply: GroupReplyWire = {
+    messageId,
+    groupId,
+    botRef,
+    botName,
+    deviceId,
+    status: status as GroupReplyStatusWire,
+    text,
+    updatedAt,
+  }
+  if (value.botAvatar !== undefined) {
+    reply.botAvatar = typeof value.botAvatar === 'string' && value.botAvatar.length <= 512 ? value.botAvatar : null
+  }
+  if (value.sessionId !== undefined) {
+    reply.sessionId = typeof value.sessionId === 'string' ? value.sessionId.slice(0, 128) : null
+  }
+  if (value.runId !== undefined) {
+    reply.runId = typeof value.runId === 'string' ? value.runId.slice(0, 128) : null
+  }
+  if (Array.isArray(value.cards)) {
+    reply.cards = value.cards
+  }
+  if (value.pendingQuestion !== undefined) {
+    reply.pendingQuestion = value.pendingQuestion
+  }
+  if (value.error !== undefined) {
+    reply.error = typeof value.error === 'string' ? value.error.slice(0, 4096) : null
+  }
+  if (typeof value.attempt === 'number' && Number.isInteger(value.attempt) && value.attempt >= 1) {
+    reply.attempt = value.attempt
+  }
+  if (typeof value.revision === 'number' && Number.isInteger(value.revision) && value.revision >= 0) {
+    reply.revision = value.revision
+  }
+  if (value.stage !== undefined) {
+    reply.stage = typeof value.stage === 'string' && value.stage.trim() !== '' ? value.stage.trim().slice(0, 32) : null
+  }
+  return reply
+}
+
+export function parseGroupAttachmentMeta(value: unknown): GroupAttachmentMetaWire {
+  if (!isRecord(value)) throw new ProtocolError('groupAttachment must be an object')
+  const id = requireIdentifier(value, 'id')
+  const name = requireBoundedString(value, 'name', 256, true)
+  const mimeType = typeof value.mimeType === 'string' && value.mimeType.trim() !== ''
+    ? value.mimeType.trim().slice(0, 128)
+    : 'application/octet-stream'
+  const size = requireNumber(value, 'size')
+  const sha256 = typeof value.sha256 === 'string' && SHA256_HEX_PATTERN.test(value.sha256.trim())
+    ? value.sha256.trim().toLowerCase()
+    : (() => { throw new ProtocolError('groupAttachment.sha256 must be a 64-char hex digest') })()
+  const sourceDeviceId = requireIdentifier(value, 'sourceDeviceId')
+  const sourcePath = requireBoundedString(value, 'sourcePath', 2048, true)
+  const out: GroupAttachmentMetaWire = {
+    id,
+    name,
+    mimeType,
+    size,
+    sha256,
+    sourceDeviceId,
+    sourcePath,
+  }
+  if (typeof value.kind === 'string' && value.kind.trim() !== '') {
+    out.kind = value.kind.trim().slice(0, 32)
+  }
+  if (isRecord(value.stagedDevices)) {
+    const staged: Record<string, string> = {}
+    for (const [k, v] of Object.entries(value.stagedDevices)) {
+      if (typeof v === 'string' && k.trim() !== '' && v.trim() !== '') {
+        staged[k.trim()] = v
+      }
+    }
+    if (Object.keys(staged).length > 0) {
+      out.stagedDevices = staged
+    }
+  }
+  return out
+}
+
+export function parseGroupMessage(value: unknown): GroupMessageWire {
+  if (!isRecord(value)) throw new ProtocolError('groupMessage must be an object')
+  const id = requireIdentifier(value, 'id')
+  const groupId = requireIdentifier(value, 'groupId')
+  const seq = requireNumber(value, 'seq')
+  const senderDeviceId = requireIdentifier(value, 'senderDeviceId')
+  const text = typeof value.text === 'string' ? value.text : ''
+  if (!Array.isArray(value.targetBotRefs)) {
+    throw new ProtocolError('groupMessage.targetBotRefs must be an array')
+  }
+  const targetBotRefs = value.targetBotRefs.map((ref, idx) => {
+    if (typeof ref !== 'string' || ref.trim() === '' || ref.length > 256) {
+      throw new ProtocolError(`groupMessage.targetBotRefs[${idx}] must be a non-empty string`)
+    }
+    return ref.trim()
+  })
+  const isBroadcast = requireBoolean(value, 'isBroadcast')
+  const createdAt = requireNumber(value, 'createdAt')
+  const replies = Array.isArray(value.replies) ? value.replies.map((r) => parseGroupReply(r)) : []
+  const msg: GroupMessageWire = {
+    id,
+    groupId,
+    seq,
+    senderDeviceId,
+    text,
+    targetBotRefs,
+    isBroadcast,
+    createdAt,
+    replies,
+  }
+  if (Array.isArray(value.images)) {
+    msg.images = value.images
+  }
+  if (Array.isArray(value.attachments)) {
+    msg.attachments = value.attachments.map((att) => parseGroupAttachmentMeta(att))
+  }
+  return msg
 }
 
 function validateOptionalExpectedEpoch(params: Record<string, unknown>, routeId: string): void {

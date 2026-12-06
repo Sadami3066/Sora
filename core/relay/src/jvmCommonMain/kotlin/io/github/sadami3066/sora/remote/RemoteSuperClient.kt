@@ -8,10 +8,13 @@ import io.github.sadami3066.sora.data.relay.SuperWireCodec
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotInspectResult
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeEvent
@@ -25,12 +28,6 @@ import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
-import io.github.sadami3066.sora.runtime.WorkerCardRef
-import io.github.sadami3066.sora.runtime.WorkerInspectResult
-import io.github.sadami3066.sora.runtime.WorkerProgressEvent
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerSessionSnapshot
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.superagent.SuperThreadEngine
 import java.io.File
@@ -84,22 +81,17 @@ class RemoteSuperClient(
     private val _threadState = MutableStateFlow(SuperThreadState())
     override val threadState: StateFlow<SuperThreadState> = _threadState.asStateFlow()
 
-    private val _workers = MutableStateFlow<List<WorkerRunRecord>>(emptyList())
-    override val workers: StateFlow<List<WorkerRunRecord>> = _workers.asStateFlow()
+    private val _activeDispatches = MutableStateFlow<List<BotDispatchRecord>>(emptyList())
+    override val activeDispatches: StateFlow<List<BotDispatchRecord>> = _activeDispatches.asStateFlow()
 
     private val _blueprints = MutableStateFlow<List<BotBlueprint>>(emptyList())
     override val blueprints: StateFlow<List<BotBlueprint>> = _blueprints.asStateFlow()
 
-    override val pendingWorkerQuestions: StateFlow<List<PendingQuestion>> = _workers
-        .map { list -> list.mapNotNull { it.pendingQuestion } }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    private val _pendingBotQuestions = MutableStateFlow<List<PendingQuestion>>(emptyList())
+    override val pendingBotQuestions: StateFlow<List<PendingQuestion>> = _pendingBotQuestions.asStateFlow()
 
-    private val _pendingWorkerToolApprovals = MutableStateFlow<List<PendingToolApproval>>(emptyList())
-    override val pendingWorkerToolApprovals: StateFlow<List<PendingToolApproval>> =
-        _pendingWorkerToolApprovals.asStateFlow()
-
-    private val _workerProgress = MutableSharedFlow<WorkerProgressEvent>(extraBufferCapacity = 128)
-    override val workerProgress: SharedFlow<WorkerProgressEvent> = _workerProgress.asSharedFlow()
+    private val _dispatchProgress = MutableSharedFlow<BotDispatchProgressEvent>(extraBufferCapacity = 128)
+    override val dispatchProgress: SharedFlow<BotDispatchProgressEvent> = _dispatchProgress.asSharedFlow()
 
     private val _superThreadEvents = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 128)
     override val superThreadEvents: SharedFlow<RuntimeEvent> = _superThreadEvents.asSharedFlow()
@@ -107,9 +99,7 @@ class RemoteSuperClient(
     private val _lastSyncedAt = MutableStateFlow<Long?>(null)
     val lastSyncedAt: StateFlow<Long?> = _lastSyncedAt.asStateFlow()
 
-    private val workerSessionFlows = ConcurrentHashMap<String, MutableStateFlow<WorkerSessionSnapshot>>()
-    private val workerRouteIds = ConcurrentHashMap<String, String>()
-    private val routeToWorkerId = ConcurrentHashMap<String, String>()
+    private val cardCache = ConcurrentHashMap<String, DispatchedCardRef>()
     private val connectMutex = Mutex()
     private val cacheSaveMutex = Mutex()
 
@@ -137,14 +127,17 @@ class RemoteSuperClient(
                 when (closed) {
                     RemoteStreamClosed.TransportDisconnected -> {
                         mainSubscribeRouteId = null
-                        workerRouteIds.clear()
-                        routeToWorkerId.clear()
                     }
                     is RemoteStreamClosed.PeerOffline -> {
                         if (closed.deviceId == activeHostDeviceId) {
                             mainSubscribeRouteId = null
-                            workerRouteIds.clear()
-                            routeToWorkerId.clear()
+                        }
+                    }
+                    is RemoteStreamClosed.PeerReconnected -> {
+                        if (closed.deviceId == activeHostDeviceId) {
+                            mainSubscribeRouteId = null
+                            val epoch = activeEpoch
+                            scope.launch { runCatching { connect(closed.deviceId, epoch) } }
                         }
                     }
                     is RemoteStreamClosed.RouteRejected -> {
@@ -152,8 +145,6 @@ class RemoteSuperClient(
                             mainSubscribeRouteId = null
                             if (closed.code == "conflict") onHostConflict()
                         }
-                        val wid = routeToWorkerId.remove(closed.routeId)
-                        if (wid != null) workerRouteIds.remove(wid, closed.routeId)
                     }
                 }
             }
@@ -166,8 +157,6 @@ class RemoteSuperClient(
         activeEpoch = epoch
         if (switchingHost) {
             mainSubscribeRouteId = null
-            workerRouteIds.clear()
-            routeToWorkerId.clear()
             cachedModels = null
         }
         val params = buildJsonObject {
@@ -199,14 +188,11 @@ class RemoteSuperClient(
 
     fun disconnectLiveOnly() {
         mainSubscribeRouteId = null
-        workerRouteIds.clear()
-        routeToWorkerId.clear()
     }
 
     fun clearHostBinding() {
         activeHostDeviceId = null
         activeEpoch = 0L
-        _pendingWorkerToolApprovals.value = emptyList()
         disconnectLiveOnly()
     }
 
@@ -229,7 +215,6 @@ class RemoteSuperClient(
                 error = null,
             )
         }
-        _workers.value = snapshot.canonicalWorkers
         if (snapshot.blueprints.isNotEmpty()) {
             _blueprints.value = snapshot.blueprints
         }
@@ -328,134 +313,42 @@ class RemoteSuperClient(
         )
     }
 
-    override suspend fun answerWorkerQuestion(workerId: String, requestId: String, answers: List<QuestionAnswer>) {
+    override suspend fun answerBotQuestion(botRef: String, requestId: String, answers: List<QuestionAnswer>) {
         callHost(
-            "super.worker.question",
+            "super.bot.question",
             buildJsonObject {
-                put("workerId", workerId)
+                put("botRef", botRef)
                 put("requestId", requestId)
                 put("answers", SuperWireCodec.encodeAnswers(answers))
             },
         )
     }
 
-    override suspend fun dismissWorkerQuestion(workerId: String, requestId: String) {
+    override suspend fun dismissBotQuestion(botRef: String, requestId: String) {
         callHost(
-            "super.worker.question",
+            "super.bot.question",
             buildJsonObject {
-                put("workerId", workerId)
+                put("botRef", botRef)
                 put("requestId", requestId)
                 put("dismissed", true)
             },
         )
     }
 
-    override suspend fun stopWorker(workerId: String) {
-        callHost("super.worker.stop", buildJsonObject { put("workerId", workerId) })
+    override suspend fun stopDispatchedBot(botRef: String) {
+        callHost("super.bot.stop", buildJsonObject { put("botRef", botRef) })
     }
 
-    override suspend fun deleteWorker(workerId: String) {
-        callHost("super.worker.delete", buildJsonObject { put("workerId", workerId) })
-        workerSessionFlows.remove(workerId)
-        workerRouteIds.remove(workerId)?.let { routeToWorkerId.remove(it) }
-    }
-
-    override suspend fun compactWorker(workerId: String) {
-        callHost("super.worker.compact", buildJsonObject { put("workerId", workerId) }, timeoutMs = 120_000L)
-    }
-
-    override suspend fun inspectWorker(workerId: String, tail: Int): WorkerInspectResult? {
-        loadWorkerSession(workerId)
-        val record = _workers.value.firstOrNull { it.workerId == workerId } ?: return null
-        val snap = observeWorkerSession(workerId).value
-        return WorkerInspectResult(
-            record = record,
-            recentSteps = record.steps.takeLast(tail),
-            historyMessages = snap.messages,
-            usage = snap.usage,
-        )
-    }
-
-    override fun observeWorkerSession(workerId: String): StateFlow<WorkerSessionSnapshot> =
-        workerSessionFlows.computeIfAbsent(workerId) {
-            MutableStateFlow(WorkerSessionSnapshot(workerId = workerId))
-        }.asStateFlow()
-
-    override suspend fun loadWorkerSession(workerId: String) {
-        val hostId = activeHostDeviceId ?: return
-        var assignedRouteId: String? = null
-        val outcome = transport.callWithOutcome(
-            to = hostId,
-            method = "super.worker.subscribe",
-            params = buildJsonObject {
-                put("workerId", workerId)
-                put("afterSeq", 0L)
-                if (activeEpoch > 0L) put("expectedEpoch", activeEpoch)
-            },
-            timeoutMillis = CALL_TIMEOUT_MS,
-            onRouteId = { rid -> assignedRouteId = rid },
-        )
-        when (outcome) {
-            is RemoteCallOutcome.Ok -> {
-                val rid = assignedRouteId
-                if (rid != null) {
-                    workerRouteIds.put(workerId, rid)?.let { old -> routeToWorkerId.remove(old) }
-                    routeToWorkerId[rid] = workerId
-                }
-                outcome.result?.let(SuperWireCodec::decodeWorkerSessionSnapshot)?.let { snap ->
-                    workerSessionFlows.computeIfAbsent(workerId) { MutableStateFlow(snap) }.value = snap
-                }
-            }
-            is RemoteCallOutcome.Failed -> {
-                if (outcome.error.code == "conflict") onHostConflict()
-                workerSessionFlows.computeIfAbsent(workerId) {
-                    MutableStateFlow(WorkerSessionSnapshot(workerId = workerId))
-                }.update { it.copy(loaded = true, error = outcome.error.message) }
-            }
-        }
-    }
-
-    override suspend fun sendToWorker(workerId: String, text: String, images: List<ImagePart>) {
-        callHost(
-            "super.worker.prompt",
+    override suspend fun inspectBot(botRef: String, tail: Int): BotInspectResult? {
+        val res = callHost(
+            "super.bot.inspect",
             buildJsonObject {
-                put("workerId", workerId)
-                put("text", text)
-                if (images.isNotEmpty()) {
-                    put("images", RelayFrames.imagesArray(images.map { RouteImagePart(it.data, it.mimeType) }))
-                }
+                put("botRef", botRef)
+                put("tail", tail.coerceIn(1, 200))
             },
-        )
+        ) ?: return null
+        return SuperWireCodec.decodeBotInspectResult(res)
     }
-
-    override suspend fun changeWorkerModel(
-        workerId: String,
-        providerId: String,
-        modelId: String,
-        thinkingLevel: ThinkingLevel,
-    ) {
-        callHost(
-            "super.worker.set_model",
-            buildJsonObject {
-                put("workerId", workerId)
-                put("providerId", providerId)
-                put("modelId", modelId)
-                put("thinkingLevel", thinkingLevel.name)
-            },
-        )
-    }
-
-    override suspend fun changeWorkerThinking(workerId: String, thinkingLevel: ThinkingLevel) {
-        callHost(
-            "super.worker.set_thinking",
-            buildJsonObject {
-                put("workerId", workerId)
-                put("thinkingLevel", thinkingLevel.name)
-            },
-        )
-    }
-
-    override fun workerWorkspaceDir(workerId: String): File? = null
 
     override suspend fun setBotEnabledInSuper(botRef: String, enabled: Boolean) {
         val res = callHost(
@@ -526,24 +419,6 @@ class RemoteSuperClient(
         ) ?: return null
         val obj = res["settings"] as? JsonObject ?: return null
         return SuperWireCodec.decodeSettings(obj)
-    }
-
-    override suspend fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String?,
-    ): Boolean {
-        callHost(
-            "super.worker.tool_approval",
-            buildJsonObject {
-                put("workerId", workerId)
-                put("approvalId", approvalId)
-                put("decision", decision.wire)
-                note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
-            },
-        )
-        return true
     }
 
     override suspend fun listSuperTimers(): List<SuperTimerItem> {
@@ -652,7 +527,7 @@ class RemoteSuperClient(
         val clean = refOrPath.trim().trim('<', '>', '"', '\'')
         if (clean.isEmpty()) return null
         val localDirect = File(clean)
-        if (!clean.startsWith(SuperRuntime.WORKER_ARTIFACT_SCHEME) && localDirect.isFile) {
+        if (!clean.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME) && localDirect.isFile) {
             return localDirect
         }
         val key = sha256Short(clean)
@@ -714,19 +589,10 @@ class RemoteSuperClient(
         }
     }
 
-    override fun cardById(cardId: String): WorkerCardRef? {
-        for (worker in _workers.value) {
-            worker.cards.firstOrNull { it.cardId == cardId }?.let { return it }
-        }
-        return null
-    }
+    override fun cardById(cardId: String): DispatchedCardRef? = cardCache[cardId]
 
     override fun dismissError() {
         _threadState.update { it.copy(error = null) }
-    }
-
-    override fun dismissWorkerError(workerId: String) {
-        workerSessionFlows[workerId]?.update { it.copy(error = null) }
     }
 
     private suspend fun callHost(
@@ -755,80 +621,64 @@ class RemoteSuperClient(
         if (type != "super_event") return
         val kind = (event["kind"] as? JsonPrimitive)?.contentOrNull ?: return
         val payload = event["payload"] as? JsonObject ?: JsonObject(emptyMap())
-        if (routeId == mainSubscribeRouteId) {
-            when (kind) {
-                "thread_state" -> {
-                    val prev = _threadState.value
-                    val next = SuperWireCodec.decodeThreadState(payload)
-                    _threadState.value = next
-                    emitThreadTransitionEvents(prev, next)
-                    _lastSyncedAt.value = System.currentTimeMillis()
-                    scheduleDiskCachePersist()
-                }
-                "workers" -> {
-                    val prev = _workers.value
-                    val list = (payload["workers"] as? JsonArray)
-                        ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeWorkerRecord) }
-                        .orEmpty()
-                    _workers.value = list
-                    emitWorkerDiffEvents(prev, list)
-                    _lastSyncedAt.value = System.currentTimeMillis()
-                    scheduleDiskCachePersist()
-                }
-                "blueprints" -> {
-                    val list = (payload["blueprints"] as? JsonArray)
-                        ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
-                        .orEmpty()
-                    _blueprints.value = list
-                    scheduleDiskCachePersist()
-                }
-                "worker_tool_approvals" -> {
-                    val list = (payload["approvals"] as? JsonArray)
-                        ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval) }
-                        .orEmpty()
-                    _pendingWorkerToolApprovals.value = list
-                }
-                "host_demoted" -> {
-                    mainSubscribeRouteId = null
-                    onHostConflict()
-                }
-            }
-            return
-        }
-        val wid = routeToWorkerId[routeId] ?: return
+        if (routeId != mainSubscribeRouteId) return
         when (kind) {
-            "worker_snapshot" -> {
-                val snap = SuperWireCodec.decodeWorkerSessionSnapshot(payload) ?: return
-                workerSessionFlows.computeIfAbsent(wid) { MutableStateFlow(snap) }.value = snap
+            "thread_state" -> {
+                val prev = _threadState.value
+                val next = SuperWireCodec.decodeThreadState(payload)
+                _threadState.value = next
+                emitThreadTransitionEvents(prev, next)
+                _lastSyncedAt.value = System.currentTimeMillis()
+                scheduleDiskCachePersist()
             }
-            "worker_deleted" -> {
-                workerSessionFlows.remove(wid)
-                workerRouteIds.remove(wid)
-                routeToWorkerId.remove(routeId)
+            "active_dispatches" -> {
+                val list = (payload["dispatches"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBotDispatchRecord) }
+                    .orEmpty()
+                _activeDispatches.value = list
+                _lastSyncedAt.value = System.currentTimeMillis()
+                scheduleDiskCachePersist()
+            }
+            "pending_bot_questions" -> {
+                val list = (payload["questions"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodePendingQuestion) }
+                    .orEmpty()
+                _pendingBotQuestions.value = list
+            }
+            "dispatch_progress" -> {
+                SuperWireCodec.decodeDispatchProgressEvent(payload)?.let { progress ->
+                    _dispatchProgress.tryEmit(progress)
+                }
+            }
+            "blueprints" -> {
+                val list = (payload["blueprints"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
+                    .orEmpty()
+                _blueprints.value = list
+                scheduleDiskCachePersist()
+            }
+            "host_demoted" -> {
+                mainSubscribeRouteId = null
+                onHostConflict()
             }
         }
     }
 
     private fun applyFullStatePayload(result: JsonObject) {
         val prevThread = _threadState.value
-        val prevWorkers = _workers.value
         (result["threadState"] as? JsonObject)?.let {
             val nextThread = SuperWireCodec.decodeThreadState(it)
             _threadState.value = nextThread
             emitThreadTransitionEvents(prevThread, nextThread)
         }
-        (result["workers"] as? JsonArray)?.let { arr ->
-            val nextWorkers = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeWorkerRecord) }
-            _workers.value = nextWorkers
-            emitWorkerDiffEvents(prevWorkers, nextWorkers)
+        (result["activeDispatches"] as? JsonArray)?.let { arr ->
+            _activeDispatches.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBotDispatchRecord) }
+        }
+        (result["pendingBotQuestions"] as? JsonArray)?.let { arr ->
+            _pendingBotQuestions.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodePendingQuestion) }
         }
         (result["blueprints"] as? JsonArray)?.let { arr ->
             _blueprints.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
-        }
-        (result["workerToolApprovals"] as? JsonArray)?.let { arr ->
-            _pendingWorkerToolApprovals.value = arr.mapNotNull {
-                (it as? JsonObject)?.let(SuperWireCodec::decodePendingToolApproval)
-            }
         }
         _lastSyncedAt.value = System.currentTimeMillis()
         scheduleDiskCachePersist()
@@ -877,34 +727,6 @@ class RemoteSuperClient(
         }
     }
 
-    private fun emitWorkerDiffEvents(prev: List<WorkerRunRecord>, next: List<WorkerRunRecord>) {
-        val prevById = prev.associateBy { it.workerId }
-        for (item in next) {
-            val old = prevById[item.workerId]
-            if (old == null || old.status != item.status || old.activeStepText != item.activeStepText) {
-                _workerProgress.tryEmit(
-                    WorkerProgressEvent.StatusChanged(
-                        workerId = item.workerId,
-                        status = item.status,
-                        activeStepText = item.activeStepText,
-                    ),
-                )
-            }
-            val oldQ = old?.pendingQuestion
-            val newQ = item.pendingQuestion
-            if (oldQ != null && (newQ == null || newQ.requestId != oldQ.requestId)) {
-                _workerProgress.tryEmit(
-                    WorkerProgressEvent.ApprovalResolved(workerId = item.workerId, requestId = oldQ.requestId),
-                )
-            }
-            if (newQ != null && newQ.requestId != oldQ?.requestId) {
-                _workerProgress.tryEmit(
-                    WorkerProgressEvent.ApprovalRequested(workerId = item.workerId, question = newQ),
-                )
-            }
-        }
-    }
-
     private fun loadDiskCacheAsync() {
         scope.launch(Dispatchers.IO) {
             if (!cacheFile.isFile) return@launch
@@ -915,8 +737,8 @@ class RemoteSuperClient(
                         val decoded = SuperWireCodec.decodeThreadState(it)
                         _threadState.value = decoded.copy(busy = false, streamingText = "", streamingReasoning = "")
                     }
-                    (obj["workers"] as? JsonArray)?.let { arr ->
-                        _workers.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeWorkerRecord) }
+                    (obj["activeDispatches"] as? JsonArray)?.let { arr ->
+                        _activeDispatches.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBotDispatchRecord) }
                     }
                     (obj["blueprints"] as? JsonArray)?.let { arr ->
                         _blueprints.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
@@ -939,7 +761,10 @@ class RemoteSuperClient(
                     val payload = buildJsonObject {
                         put("savedAt", _lastSyncedAt.value ?: System.currentTimeMillis())
                         put("threadState", SuperWireCodec.encodeThreadState(_threadState.value))
-                        put("workers", buildJsonArray { _workers.value.forEach { add(SuperWireCodec.encodeWorkerRecord(it)) } })
+                        put(
+                            "activeDispatches",
+                            buildJsonArray { _activeDispatches.value.forEach { add(SuperWireCodec.encodeBotDispatchRecord(it)) } },
+                        )
                         put("blueprints", buildJsonArray { _blueprints.value.forEach { add(SuperWireCodec.encodeBlueprint(it)) } })
                     }
                     val tmp = File(cacheDir, "remote_cache.json.tmp")

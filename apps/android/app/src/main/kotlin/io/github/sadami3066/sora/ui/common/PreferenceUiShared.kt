@@ -115,6 +115,7 @@ internal fun overlayEntryModeLabel(mode: OverlayEntryMode): String = stringResou
     when (mode) {
         OverlayEntryMode.VOICE -> R.string.usage_habits_mode_voice
         OverlayEntryMode.CAMERA -> R.string.usage_habits_mode_camera
+        OverlayEntryMode.SCREEN_CONTEXT -> R.string.usage_habits_mode_screen_context
         OverlayEntryMode.NONE -> R.string.usage_habits_mode_none
     },
 )

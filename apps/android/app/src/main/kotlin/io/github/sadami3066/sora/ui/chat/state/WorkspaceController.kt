@@ -10,8 +10,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-
-
 internal class WorkspaceController(
     private val runtime: WorkspaceAdmin,
     private val queries: ConversationQueries,
@@ -20,21 +18,26 @@ internal class WorkspaceController(
     private val state: () -> ChatUiState,
     private val update: ((ChatUiState) -> ChatUiState) -> Unit,
     private val selectWorkspace: (String) -> Unit,
-    private val refreshSessions: suspend () -> Unit,
+    private val refreshWorkspaces: suspend () -> Unit,
     private val userFacingError: (String) -> String,
     private val createWorkspaceFailedText: () -> String,
 ) {
     fun create(
         name: String,
-        directory: String? = null,
         avatar: String? = null,
         intro: String? = null,
+        enabledInSuper: Boolean = true,
+        customCwd: String? = null,
         onCreated: () -> Unit = {},
     ) {
         scope.launch {
             try {
                 val workspace = withContext(ioDispatcher) {
-                    runtime.createWorkspace(name, directory, avatar, intro)
+                    runtime.createWorkspaceWithCustomCwd(name, avatar, intro, customCwd).also { created ->
+                        if (!enabledInSuper) {
+                            runtime.updateWorkspaceSuperEnabled(created.id, false)
+                        }
+                    }
                 }
                 val workspaces = withContext(ioDispatcher) { queries.workspaces() }
                 update { it.copy(workspaces = workspaces) }
@@ -52,7 +55,7 @@ internal class WorkspaceController(
         scope.launch {
             try {
                 withContext(ioDispatcher) { runtime.updateWorkspaceProfile(workspaceId, avatar, intro) }
-                refreshSessions()
+                refreshWorkspaces()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -65,7 +68,33 @@ internal class WorkspaceController(
         scope.launch {
             try {
                 withContext(ioDispatcher) { runtime.updateWorkspaceDefaultModel(workspaceId, model) }
-                refreshSessions()
+                refreshWorkspaces()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                update { it.copy(error = userFacingError(error.message ?: createWorkspaceFailedText())) }
+            }
+        }
+    }
+
+    fun updateSuperEnabled(workspaceId: String, enabled: Boolean) {
+        scope.launch {
+            try {
+                withContext(ioDispatcher) { runtime.updateWorkspaceSuperEnabled(workspaceId, enabled) }
+                refreshWorkspaces()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                update { it.copy(error = userFacingError(error.message ?: createWorkspaceFailedText())) }
+            }
+        }
+    }
+
+    fun updateCustomCwd(workspaceId: String, customCwd: String?) {
+        scope.launch {
+            try {
+                withContext(ioDispatcher) { runtime.updateWorkspaceCustomCwd(workspaceId, customCwd) }
+                refreshWorkspaces()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -79,8 +108,8 @@ internal class WorkspaceController(
         if (trimmed.isEmpty()) return
         scope.launch {
             try {
-                runtime.renameWorkspace(workspaceId, trimmed)
-                refreshSessions()
+                withContext(ioDispatcher) { runtime.renameWorkspace(workspaceId, trimmed) }
+                refreshWorkspaces()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -93,14 +122,14 @@ internal class WorkspaceController(
         if (workspaceId == HOME_ID) return
         scope.launch {
             try {
-                runtime.deleteWorkspace(workspaceId)
+                withContext(ioDispatcher) { runtime.deleteWorkspace(workspaceId) }
                 onDeleted()
                 if (state().currentWorkspaceId == workspaceId) {
                     val workspaces = withContext(ioDispatcher) { queries.workspaces() }
                     val home = workspaces.firstOrNull { it.isHome } ?: workspaces.firstOrNull()
-                    if (home != null) selectWorkspace(home.id) else refreshSessions()
+                    if (home != null) selectWorkspace(home.id) else refreshWorkspaces()
                 } else {
-                    refreshSessions()
+                    refreshWorkspaces()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

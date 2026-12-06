@@ -1,233 +1,125 @@
 package io.github.sadami3066.sora.ui
 
-import io.github.sadami3066.sora.data.relay.RemoteSessionSummaryDto
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SoraDrawerEntriesTest {
-    private val workspace = RuntimeWorkspace(id = "ws-1", name = "Work", cwd = "/work", isHome = true)
+    private val localHome = RuntimeWorkspace(id = "home", name = "Sora", cwd = "/bots/home", isHome = true)
+    private val localCustom = RuntimeWorkspace(id = "bot-1", name = "Research", cwd = "/bots/bot-1")
 
-    private fun session(
-        id: String,
-        updatedAt: Long,
-        pinned: Boolean = false,
-        archived: Boolean = false,
-        cwd: String = "/work",
-    ) = ConversationSummary(
-        id = id,
-        title = "Session $id",
-        updatedAt = updatedAt,
-        filePath = "$cwd/$id.jsonl",
-        cwd = cwd,
-        pinned = pinned,
-        archived = archived,
-    )
-
-    private fun remoteWorkspace(online: Boolean) = RuntimeWorkspace(
-        id = "remote:phone-b:home",
-        name = "PI",
-        cwd = "/remote/phone-b/home",
+    private fun remoteWorkspace(
+        deviceId: String = "phone-b",
+        deviceName: String = "Backup Phone",
+        botId: String = "home",
+        botName: String = "Helper",
+        online: Boolean = true,
+        devicePlatform: String = "",
+    ) = RuntimeWorkspace(
+        id = "remote:$deviceId:$botId",
+        name = botName,
+        cwd = "/remote/$deviceId/$botId",
         remote = RemoteBotRef(
-            deviceId = "phone-b",
-            deviceName = "Backup Phone",
-            botId = "home",
-            botName = "PI",
+            deviceId = deviceId,
+            deviceName = deviceName,
+            devicePlatform = devicePlatform,
+            botId = botId,
+            botName = botName,
             online = online,
         ),
     )
 
-    private fun entries(
-        sessions: List<ConversationSummary>,
-        workspaceExpanded: Boolean = true,
-        sessionsExpanded: Boolean = false,
-    ): List<DrawerEntry> = buildDrawerEntries(
-        workspaces = listOf(workspace),
-        sessionsByCwd = mapOf("/work" to sessions),
-        expandedWorkspaceIds = if (workspaceExpanded) setOf(workspace.id) else emptySet(),
-        expandedSessionWorkspaceIds = if (sessionsExpanded) setOf(workspace.id) else emptySet(),
-    )
-
     @Test
-    fun collapsesToFiveWithMoreRow() {
-        val sessions = (1..7).map { session("s$it", it.toLong()) }
-        val result = entries(sessions)
-        val visible = result.filterIsInstance<DrawerEntry.Session>()
-        assertEquals(5, visible.size)
-        assertEquals(listOf("s7", "s6", "s5", "s4", "s3"), visible.map { it.conversation.id })
-        val more = result.filterIsInstance<DrawerEntry.SessionMore>().single()
-        assertEquals(workspace.id, more.workspaceId)
-        assertEquals(2, more.remaining)
-        assertTrue(result.filterIsInstance<DrawerEntry.SessionLess>().isEmpty())
-    }
+    fun emitsEmptyGroupActionBeforeWorkspacesHeaderWhenNoGroups() {
+        val result = buildDrawerEntries(workspaces = listOf(localHome, localCustom))
 
-    @Test
-    fun showsAllAndLessRowWhenSessionsExpanded() {
-        val sessions = (1..7).map { session("s$it", it.toLong()) }
-        val result = entries(sessions, sessionsExpanded = true)
-        assertEquals(7, result.filterIsInstance<DrawerEntry.Session>().size)
-        val less = result.filterIsInstance<DrawerEntry.SessionLess>().single()
-        assertEquals(workspace.id, less.workspaceId)
-        assertTrue(result.filterIsInstance<DrawerEntry.SessionMore>().isEmpty())
-    }
-
-    @Test
-    fun keepsTopFiveOrderedByPinnedThenUpdatedAt() {
-        val sessions = listOf(
-            session("a", 5),
-            session("pin", 1, pinned = true),
-            session("b", 4),
-            session("c", 3),
-            session("d", 2),
-            session("e", 6),
+        assertEquals(
+            listOf(
+                DrawerEntry.GroupsHeader,
+                DrawerEntry.EmptyGroupAction,
+                DrawerEntry.WorkspacesHeader,
+            ),
+            result.take(3),
         )
-        val result = entries(sessions)
-        val visible = result.filterIsInstance<DrawerEntry.Session>().map { it.conversation.id }
-        assertEquals(listOf("pin", "e", "a", "b", "c"), visible)
-        assertEquals(1, result.filterIsInstance<DrawerEntry.SessionMore>().single().remaining)
+        val entries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf("home", "bot-1"), entries.map { it.workspace.id })
+        assertEquals(listOf(true, false), entries.map { it.first })
     }
 
     @Test
-    fun skipsToggleRowsWhenFiveOrFewer() {
-        val result = entries((1..3).map { session("s$it", it.toLong()) })
-        assertEquals(3, result.filterIsInstance<DrawerEntry.Session>().size)
-        assertTrue(result.filterIsInstance<DrawerEntry.SessionMore>().isEmpty())
-        assertTrue(result.filterIsInstance<DrawerEntry.SessionLess>().isEmpty())
+    fun remoteAndLocalBotsAppearInOneFlatListWithoutDeviceHeaders() {
+        val remote = remoteWorkspace(online = true, botId = "ops", botName = "Ops")
+        val result = buildDrawerEntries(workspaces = listOf(localCustom, remote))
+
+        assertEquals(DrawerEntry.GroupsHeader, result.first())
+        val entries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf(localCustom.id, remote.id), entries.map { it.workspace.id })
+        assertEquals(listOf(true, false), entries.map { it.first })
+        assertEquals(result.size, result.map { it.key }.toSet().size)
     }
 
     @Test
-    fun collapsedWorkspaceRendersNoSessions() {
-        val result = entries((1..7).map { session("s$it", it.toLong()) }, workspaceExpanded = false)
-        assertTrue(result.filterIsInstance<DrawerEntry.Session>().isEmpty())
-        assertTrue(result.filterIsInstance<DrawerEntry.SessionMore>().isEmpty())
-        assertTrue(result.any { it.key == "workspace_${workspace.id}" })
-    }
-
-    @Test
-    fun remoteWorkspacesUseTheSameEntriesAsLocalBots() {
-        val local = RuntimeWorkspace(id = "ws-1", name = "Work", cwd = "/work")
-        val remote = remoteWorkspace(online = true)
+    fun ordersPinnedOnlineAndMostRecentBotsAndFormatsTimestamps() {
+        val offlinePhone = remoteWorkspace("dev-off", "Aaron Tablet", online = false)
+        val zetaPhone = remoteWorkspace("dev-zeta", "Zeta Phone", online = true)
+            .copy(lastMessagePreview = "Recent reply", lastMessageAt = 2_000L)
+        val alphaPhone = remoteWorkspace("dev-alpha", "Alpha Phone", online = true)
+            .copy(lastMessageAt = 1_000L)
+        val pinnedOffline = remoteWorkspace("dev-pin", "Pinned Offline", online = false)
         val result = buildDrawerEntries(
-            workspaces = listOf(local, remote),
-            sessionsByCwd = mapOf(
-                local.cwd to listOf(session("s1", 1)),
-            ),
-            expandedWorkspaceIds = setOf(local.id, remote.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            remoteDrawerStates = mapOf(
-                remote.id to RemoteDrawerState(
-                    sessions = listOf(RemoteSessionSummaryDto(id = "remote-s1", title = "Remote chat", updatedAt = 2L)),
-                ),
-            ),
+            workspaces = listOf(localHome, offlinePhone, alphaPhone, zetaPhone, pinnedOffline),
+            pinnedWorkspaceIds = setOf(pinnedOffline.id),
         )
 
         assertEquals(
-            listOf(local.id, remote.id),
+            listOf(
+                pinnedOffline.id,
+                zetaPhone.id,
+                alphaPhone.id,
+                localHome.id,
+                offlinePhone.id,
+            ),
             result.filterIsInstance<DrawerEntry.WorkspaceEntry>().map { it.workspace.id },
         )
-        assertEquals(listOf("phone-b"), result.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().map { it.deviceId })
-        assertEquals(listOf(local.id), result.filterIsInstance<DrawerEntry.Session>().map { it.workspaceId })
-        assertEquals(listOf("remote-s1"), result.filterIsInstance<DrawerEntry.RemoteSession>().map { it.session.id })
         assertEquals(result.size, result.map { it.key }.toSet().size)
-    }
-
-    @Test
-    fun offlineRemoteWorkspaceCollapsesByDefaultAndExpandsSessionsWhenDeviceExpanded() {
-        val remote = remoteWorkspace(online = false)
-        val collapsedResult = buildDrawerEntries(
-            workspaces = listOf(remote),
-            sessionsByCwd = mapOf(remote.cwd to listOf(session("remote-s1", 1, cwd = remote.cwd))),
-            expandedWorkspaceIds = setOf(remote.id),
-            expandedSessionWorkspaceIds = emptySet(),
-        )
-        val header = collapsedResult.filterIsInstance<DrawerEntry.RemoteDeviceHeader>().single()
-        assertEquals(false, header.online)
-        assertEquals(false, header.expanded)
-        assertTrue(collapsedResult.filterIsInstance<DrawerEntry.WorkspaceEntry>().isEmpty())
-
-        val expandedResult = buildDrawerEntries(
-            workspaces = listOf(remote),
-            sessionsByCwd = mapOf(remote.cwd to listOf(session("remote-s1", 1, cwd = remote.cwd))),
-            expandedWorkspaceIds = setOf(remote.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            expandedOfflineRemoteDeviceIds = setOf("phone-b"),
-        )
-
-        assertEquals(listOf(remote.id), expandedResult.filterIsInstance<DrawerEntry.WorkspaceEntry>().map { it.workspace.id })
-        assertEquals(listOf(remote.id), expandedResult.filterIsInstance<DrawerEntry.Session>().map { it.workspaceId })
-    }
-
-    @Test
-    fun groupsThreePhonesOnlineFirstAlphabeticallyWithQuickCreateAndUniqueKeys() {
-        val local = RuntimeWorkspace(id = "home", name = "PI", cwd = "/home", isHome = true)
-        fun phoneBot(deviceId: String, deviceName: String, online: Boolean) = RuntimeWorkspace(
-            id = "remote:$deviceId:home",
-            name = "PI",
-            cwd = "/remote/$deviceId/home",
-            remote = RemoteBotRef(
-                deviceId = deviceId,
-                deviceName = deviceName,
-                botId = "home",
-                botName = "PI",
-                online = online,
-            ),
-        )
-        val offlinePhone = phoneBot("dev-off", "Aaron Tablet", online = false)
-        val zetaPhone = phoneBot("dev-zeta", "Zeta Phone", online = true)
-        val alphaPhone = phoneBot("dev-alpha", "Alpha Phone", online = true)
-        val result = buildDrawerEntries(
-            workspaces = listOf(local, offlinePhone, zetaPhone, alphaPhone),
-            sessionsByCwd = mapOf(local.cwd to listOf(session("s1", 1))),
-            expandedWorkspaceIds = setOf(local.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            collapsedOnlineRemoteDeviceIds = setOf("dev-zeta"),
-            canCreateRemoteBotDeviceIds = setOf("dev-alpha", "dev-zeta", "dev-off"),
-        )
-
-        val headers = result.filterIsInstance<DrawerEntry.RemoteDeviceHeader>()
-        assertEquals(listOf("dev-alpha", "dev-zeta", "dev-off"), headers.map { it.deviceId })
-        assertEquals(listOf(true, false, false), headers.map { it.expanded })
-        assertEquals(listOf(true, true, false), headers.map { it.canCreateBot })
+        val nowMs = 1_764_800_000_000L
         assertEquals(
-            listOf("home", "remote:dev-alpha:home"),
-            result.filterIsInstance<DrawerEntry.WorkspaceEntry>().map { it.workspace.id },
-        )
-        assertEquals(result.size, result.map { it.key }.toSet().size)
-    }
-
-    @Test
-    fun uniqueKeysForAllEntries() {
-        val result = entries((1..7).map { session("s$it", it.toLong()) })
-        assertEquals(result.size, result.map { it.key }.toSet().size)
-    }
-
-    @Test
-    fun remoteSessionsSortPinnedFirstAndRenderArchivedToggleWhenManageable() {
-        val remote = remoteWorkspace(online = true)
-        val state = RemoteDrawerState(
-            sessions = listOf(
-                RemoteSessionSummaryDto(id = "r1", title = "Recent", updatedAt = 50L, pinned = false),
-                RemoteSessionSummaryDto(id = "r2", title = "Pinned old", updatedAt = 10L, pinned = true),
-                RemoteSessionSummaryDto(id = "r3", title = "Archived", updatedAt = 99L, pinned = false, archived = true),
+            "Yesterday",
+            formatCompactRelativeTimestamp(
+                timestamp = nowMs - 86_400_000L,
+                yesterdayLabel = "Yesterday",
+                nowMs = nowMs,
+                zoneId = java.time.ZoneOffset.UTC,
             ),
-            status = null,
+        )
+    }
+
+    @Test
+    fun hidesGroupedBotsOutsideKeepsHomeAndShowsGroupEntries() {
+        val remoteOps = remoteWorkspace("pc-1", "Desktop", botId = "ops", botName = "Ops")
+        val group = ProjectGroup(
+            id = "grp-1",
+            name = "Backend",
+            memberBotRefs = listOf(
+                SuperRuntime.canonicalBotRef("local", "bot-1"),
+                SuperRuntime.canonicalBotRef("pc-1", "ops"),
+                SuperRuntime.canonicalBotRef("local", "home"),
+            ),
         )
         val result = buildDrawerEntries(
-            workspaces = listOf(remote),
-            sessionsByCwd = emptyMap(),
-            expandedWorkspaceIds = setOf(remote.id),
-            expandedSessionWorkspaceIds = emptySet(),
-            remoteDrawerStates = mapOf(remote.id to state),
-            relayOnline = true,
-            remoteSessionManageWorkspaceIds = setOf(remote.id),
-            remoteShowArchivedWorkspaceIds = setOf(remote.id),
+            workspaces = listOf(localHome, localCustom, remoteOps),
+            groups = listOf(group),
+            selfDeviceId = "local",
         )
 
-        val rows = result.filterIsInstance<DrawerEntry.RemoteSession>()
-        assertEquals(listOf("r2", "r1"), rows.map { it.session.id })
-        assertTrue(result.filterIsInstance<DrawerEntry.RemoteArchivedToggle>().isEmpty())
+        assertEquals(DrawerEntry.GroupsHeader, result.first())
+        val groupEntries = result.filterIsInstance<DrawerEntry.GroupEntry>()
+        assertEquals(listOf("grp-1"), groupEntries.map { it.group.id })
+        val workspaceEntries = result.filterIsInstance<DrawerEntry.WorkspaceEntry>()
+        assertEquals(listOf("home"), workspaceEntries.map { it.workspace.id })
+        assertEquals(result.size, result.map { it.key }.toSet().size)
     }
 }

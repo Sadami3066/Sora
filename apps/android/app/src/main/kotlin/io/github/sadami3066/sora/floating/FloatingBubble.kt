@@ -1,10 +1,8 @@
 package io.github.sadami3066.sora.floating
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -14,9 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,20 +25,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.design.DdType
-import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 
 internal enum class FloatingBubbleRing {
     NONE,
@@ -54,6 +58,12 @@ internal fun FloatingBubble(
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    val context = LocalContext.current
+    val presetId = BotAvatarPresets.normalizeSoraPresetId(LocalSoraAvatarPresetId.current)
+    val bubbleBitmap by produceState<ImageBitmap?>(initialValue = null, presetId, colors.dark) {
+        value = BotAvatarPresets.loadAssetImageBitmap(context, presetId, colors.dark)
+    }
+    val bubbleShape = RoundedCornerShape(13.dp)
     val description = if (pending > 0) {
         stringResource(R.string.floating_bubble_pending, pending)
     } else {
@@ -67,26 +77,34 @@ internal fun FloatingBubble(
         contentAlignment = Alignment.Center,
     ) {
         FloatingLongPressRing(ring)
-        val motionEnabled = LocalDdMotionEnabled.current
-        Crossfade(
-            targetState = mood,
-            modifier = Modifier.size(FloatingBubbleSize),
-            animationSpec = if (motionEnabled) tween(160) else snap(),
-            label = "floating-bubble-mood",
-        ) { currentMood ->
+        val bitmap = bubbleBitmap
+        if (bitmap != null) {
             Image(
-                painter = painterResource(currentMood.drawable()),
+                bitmap = bitmap,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(FloatingBubbleSize)
+                    .floatingLift(bubbleShape, colors)
+                    .clip(bubbleShape),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Image(
+                painter = painterResource(mood.drawable()),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(FloatingBubbleSize)
+                    .floatingLift(bubbleShape, colors)
+                    .clip(bubbleShape),
+                contentScale = ContentScale.Crop,
             )
         }
         if (pending > 0) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = (-2).dp, y = 2.dp)
-                    .size(20.dp)
+                    .offset(x = (-1).dp, y = 1.dp)
+                    .size(16.dp)
                     .floatingLift(CircleShape, colors)
                     .clip(CircleShape)
                     .background(colors.accent),
@@ -94,7 +112,7 @@ internal fun FloatingBubble(
             ) {
                 Text(
                     text = if (pending > 99) "99+" else pending.toString(),
-                    style = DdType.numeric,
+                    style = DdType.numeric.copy(fontSize = 10.sp, lineHeight = 12.sp),
                     color = colors.onAccent,
                     maxLines = 1,
                 )
@@ -150,12 +168,4 @@ private fun FloatingLongPressRing(ring: FloatingBubbleRing) {
 }
 
 @DrawableRes
-internal fun FloatingBubbleMood.drawable(): Int = when (this) {
-    FloatingBubbleMood.IDLE -> R.drawable.v2_wave
-    FloatingBubbleMood.THINKING -> R.drawable.v2_thinking
-    FloatingBubbleMood.WORKING -> R.drawable.v2_working
-    FloatingBubbleMood.SLEEPY -> R.drawable.v2_waiting
-    FloatingBubbleMood.WAITING -> R.drawable.v2_confused
-    FloatingBubbleMood.DONE -> R.drawable.v2_done
-    FloatingBubbleMood.ALERT -> R.drawable.v2_alert
-}
+internal fun FloatingBubbleMood.drawable(): Int = R.drawable.floating_bubble_icon

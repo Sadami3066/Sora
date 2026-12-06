@@ -45,8 +45,6 @@ import io.github.sadami3066.sora.runtime.ProviderOAuthService
 import io.github.sadami3066.sora.runtime.QuestionCenter
 import io.github.sadami3066.sora.runtime.QuestionPersistence
 import io.github.sadami3066.sora.runtime.SdkCredentialStore
-import io.github.sadami3066.sora.runtime.SessionCatalog
-import io.github.sadami3066.sora.runtime.SessionMetaStore
 import io.github.sadami3066.sora.runtime.SkillCatalog
 import io.github.sadami3066.sora.runtime.TimerStore
 import io.github.sadami3066.sora.runtime.MiniappStore
@@ -60,7 +58,8 @@ import okio.Path.Companion.toPath
 
 internal class DataGraph(private val deps: DataGraphDeps) {
     val homeDir: File = appHomeDirectory(deps.appContext).apply { mkdirs() }
-    val workspacesDir: File = File(deps.appContext.filesDir, "workspaces").apply { mkdirs() }
+    val botsDir: File = File(deps.appContext.filesDir, "bots").apply { mkdirs() }
+    val workspacesDir: File get() = botsDir
     val agentDir: File = File(deps.appContext.filesDir, "agent").apply { mkdirs() }
 
     val jobWake = MutableStateFlow(true)
@@ -114,14 +113,12 @@ internal class DataGraph(private val deps: DataGraphDeps) {
     val mcpServerProbe = McpServerProbe(httpTransport, mcpTokenStore)
     val mcpOAuthService = McpOAuthService(httpTransport, mcpTokenStore)
 
-    val sessionMetaStore = SessionMetaStore(deps.appContext)
-    val sessionCatalog = SessionCatalog(agentDir, sessionMetaStore)
     val workspaceStore = WorkspaceStore(deps.appContext)
     val skillRepository = SkillRepository(
         repoDir = File(deps.appContext.filesDir, "skills"),
         agentDir = agentDir,
         homeDir = homeDir,
-        workspacesDir = workspacesDir,
+        workspacesDir = botsDir,
     )
     val agentDocStore = AgentDocStore()
     val webSearchSettings = WebSearchSettingsStore(secretStore)

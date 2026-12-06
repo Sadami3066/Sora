@@ -1,5 +1,5 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { IconKeyboard, IconPlugConnected, IconTopologyStar3, IconUserCircle, IconWorld } from "@tabler/icons-react";
+import { type ReactNode, useEffect, useMemo } from "react";
+import { IconKeyboard, IconTopologyStar3, IconUserCircle } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -73,38 +73,31 @@ interface ManagementNavItem {
 
 export function ManagementWorkspace({
   section,
-  appMode,
   presentation = "canvas",
   autoCheckUpdateTick = 0,
   onSelectSection,
   onBack,
-  onOpenSession,
+  onOpenBot,
+  onOpenGroup,
   onOpenSuperMain,
-  onOpenSuperWorker,
 }: {
   section: ManagementSectionId;
-  appMode: "pi" | "super";
   presentation?: "canvas" | "modal";
   autoCheckUpdateTick?: number;
   onSelectSection: (section: ManagementSectionId) => void;
   onBack: () => void;
-  onOpenSession: (sessionId?: string) => void;
+  onOpenBot: (botId: string) => void;
+  onOpenGroup?: (groupId: string) => void;
   onOpenSuperMain: () => void;
-  onOpenSuperWorker: (workerId: string) => void;
 }) {
   const { t } = useI18n();
   const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
   const settingsError = useSettingsStore((s) => s.settingsError);
   const clearSettingsError = useSettingsStore((s) => s.clearSettingsError);
-  const [automationScope, setAutomationScope] = useState<"pi" | "super">(appMode);
 
   useEffect(() => {
     clearSettingsError();
   }, [clearSettingsError, section]);
-
-  useEffect(() => {
-    setAutomationScope(appMode);
-  }, [appMode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -175,7 +168,7 @@ export function ManagementWorkspace({
         group: "capabilities",
         label: t("settings.navMcp"),
         desc: t("management.mcpDesc"),
-        icon: <IconPlugConnected size={15} stroke={1.65} />,
+        icon: <BrandIcon name="ai/connectors" size={15} />,
       },
       {
         id: "providers",
@@ -213,7 +206,7 @@ export function ManagementWorkspace({
         group: "preferences",
         label: t("settings.navBrowser"),
         desc: t("settings.browserDesc"),
-        icon: <IconWorld size={15.5} stroke={1.65} />,
+        icon: <BrandIcon name="system/language" size={15.5} />,
       });
     }
 
@@ -403,41 +396,11 @@ export function ManagementWorkspace({
                 <SuperManagementPanel onOpenSection={onSelectSection} />
               )}
               {activeItem.id === "automations" && (
-                <div className="space-y-4">
-                  <div
-                    className="inline-flex rounded-[7px] p-0.5"
-                    style={{
-                      background: "var(--pi-chrome)",
-                      border: "1px solid var(--pi-canvas-border)",
-                    }}
-                  >
-                    {(["pi", "super"] as const).map((scopeItem) => {
-                      const active = automationScope === scopeItem;
-                      return (
-                        <button
-                          key={scopeItem}
-                          type="button"
-                          onClick={() => setAutomationScope(scopeItem)}
-                          className="rounded-[5px] px-3 py-1 text-[12px] font-medium transition-colors"
-                          style={{
-                            background: active ? "var(--pi-canvas)" : "transparent",
-                            color: active ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
-                          }}
-                        >
-                          {scopeItem === "pi"
-                            ? t("management.scopePi")
-                            : t("management.scopeSuper")}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <AutomationsSettings
-                    scope={automationScope}
-                    onOpenSession={(sid) => onOpenSession(sid)}
-                    onOpenSuperMain={onOpenSuperMain}
-                    onOpenSuperWorker={onOpenSuperWorker}
-                  />
-                </div>
+                <AutomationsSettings
+                  onOpenBot={(botId) => onOpenBot(botId)}
+                  onOpenGroup={onOpenGroup}
+                  onOpenSuperMain={onOpenSuperMain}
+                />
               )}
               {activeItem.id === "memory" && <MemorySettings />}
               {activeItem.id === "skills" && <SkillsSettings />}
@@ -449,7 +412,7 @@ export function ManagementWorkspace({
               {activeItem.id === "browser" && <BrowserSettings />}
               {activeItem.id === "shortcuts" && <ShortcutsSettings />}
               {activeItem.id === "archived" && (
-                <ArchivedSettings onOpenSession={() => onOpenSession()} />
+                <ArchivedSettings onOpenBot={(botId) => onOpenBot(botId)} />
               )}
               {activeItem.id === "diagnostics" && (
                 <DiagnosticsSettings autoCheckUpdateTick={autoCheckUpdateTick} />

@@ -152,7 +152,9 @@ export interface BrowserStorageSummary {
 export type DesktopFeatureView = "timers" | "inbox" | "memory" | "skills" | "mcp";
 
 export type DesktopNavigateCommand =
+  | { kind: "bot"; botId: string }
   | { kind: "chat"; sessionId: string }
+  | { kind: "group"; groupId: string }
   | { kind: "super" }
   | { kind: "new_chat" }
   | { kind: "settings"; tab: string; autoCheckUpdate?: boolean }
@@ -203,6 +205,7 @@ export interface DesktopBridge {
   revealInFileManager(absPath: string): Promise<void>;
   setLanguage(locale: "zh-CN" | "en"): Promise<void>;
   setThemeAppearance(dark: boolean, surfaceColor: string, inkColor: string): Promise<void>;
+  setAppIcon(presetId: string): Promise<void>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<boolean>;
   windowClose(): Promise<void>;
@@ -278,6 +281,7 @@ export const DESKTOP_IPC_CHANNELS = {
   revealInFileManager: "sora:reveal-in-file-manager",
   setLanguage: "sora:set-language",
   setThemeAppearance: "sora:set-theme-appearance",
+  setAppIcon: "sora:set-app-icon",
   windowMinimize: "sora:window-minimize",
   windowToggleMaximize: "sora:window-toggle-maximize",
   windowClose: "sora:window-close",

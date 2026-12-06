@@ -26,7 +26,7 @@ data class TerminalEvent(
 
 data class TerminalInfo(
     val id: String,
-    val botId: String,
+    val botId: String = "",
     val cwd: String,
     val shell: String,
     val alive: Boolean,
@@ -36,7 +36,7 @@ data class TerminalInfo(
 )
 
 /**
- * Manages interactive shell sessions scoped to Bot / Worktree directories.
+ * Manages interactive shell sessions scoped to arbitrary Workbench directories.
  * Uses `ProcessBuilder` argument arrays (zero shell string concatenation), keeps a 128 KB ring buffer
  * for reconnect continuity, streams output over bounded SharedFlow, and reaps entire process trees cleanly.
  */
@@ -45,7 +45,7 @@ class PtySessionManager(
 ) {
     private class ManagedTerminal(
         val id: String,
-        val botId: String,
+        val botId: String = "",
         val cwd: String,
         val shell: String,
         val process: Process,
@@ -91,6 +91,16 @@ class PtySessionManager(
     private val sessions = ConcurrentHashMap<String, ManagedTerminal>()
     private val createLock = Any()
 
+    fun listAll(cwdFilter: String? = null): List<TerminalInfo> {
+        val cleanFilter = cwdFilter?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { File(raw).toPath().toRealPath().toString() }.getOrElse { File(raw).absolutePath }
+        }
+        return sessions.values
+            .filter { cleanFilter == null || it.cwd == cleanFilter }
+            .sortedByDescending { it.createdAt }
+            .map { it.toInfo() }
+    }
+
     fun listForBot(botId: String): List<TerminalInfo> {
         return sessions.values
             .filter { it.botId == botId }
@@ -124,13 +134,13 @@ class PtySessionManager(
         return true
     }
 
-    fun createOrReuse(botId: String, cwd: File, fresh: Boolean = false): TerminalInfo = synchronized(createLock) {
+    fun createOrReuse(cwd: File, fresh: Boolean = false, botId: String = ""): TerminalInfo = synchronized(createLock) {
         require(cwd.isDirectory) { "Workspace directory does not exist: ${cwd.absolutePath}" }
         pruneIdleAndDead()
         val canonicalCwd = cwd.toPath().toRealPath().toString()
         if (!fresh) {
             val existing = sessions.values.firstOrNull {
-                it.botId == botId && it.cwd == canonicalCwd && it.process.isAlive && !it.closed.get()
+                (botId.isEmpty() || it.botId == botId) && it.cwd == canonicalCwd && it.process.isAlive && !it.closed.get()
             }
             if (existing != null) return existing.toInfo()
         }

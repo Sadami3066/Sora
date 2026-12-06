@@ -18,6 +18,7 @@ import io.github.sadami3066.sora.data.WorkspaceToolPolicyStore
 import io.github.sadami3066.sora.data.VoicePreferences
 import io.github.sadami3066.sora.data.WebSearchSettingsStore
 import io.github.sadami3066.sora.data.update.UpdateManager
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.market.MarketRepository
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
@@ -40,6 +41,7 @@ import io.github.sadami3066.sora.runtime.MiniappStore
 import io.github.sadami3066.sora.runtime.memory.MemoryAgentService
 import io.github.sadami3066.sora.runtime.memory.MemoryPreferencesStore
 import io.github.sadami3066.sora.runtime.memory.MemoryStore
+import io.github.sadami3066.sora.screen.MainScreenCaptureService
 import io.github.sadami3066.sora.service.ProcessRuntime
 import io.github.sadami3066.sora.shell.LinuxEnvironment
 import io.github.sadami3066.sora.shell.RootfsBootstrap
@@ -80,6 +82,10 @@ internal class FakeAppDependencies(
     override val remoteBotAdminClient: io.github.sadami3066.sora.remote.RemoteBotAdminClient get() = unavailable("remoteBotAdminClient")
 
     override val remoteBotControlClient: io.github.sadami3066.sora.remote.RemoteBotControlClient get() = unavailable("remoteBotControlClient")
+
+    override val remoteBotTimerClient: io.github.sadami3066.sora.remote.RemoteBotTimerClient get() = unavailable("remoteBotTimerClient")
+
+    override val federatedTimerGateway: io.github.sadami3066.sora.remote.RelayFederatedTimerGateway get() = unavailable("federatedTimerGateway")
 
     override val remoteFileClient: io.github.sadami3066.sora.remote.RemoteFileClient get() = unavailable("remoteFileClient")
 
@@ -138,6 +144,12 @@ internal class FakeAppDependencies(
     override val questionCenter: QuestionCenter get() = unavailable("questionCenter")
 
     override val goalService: GoalService get() = unavailable("goalService")
+
+    override val floatingWindowCaptureGate: FloatingWindowCaptureGate
+        get() = unavailable("floatingWindowCaptureGate")
+
+    override val mainScreenCaptureService: MainScreenCaptureService
+        get() = unavailable("mainScreenCaptureService")
 
     override val jobRegistry: JobRegistry get() = unavailable("jobRegistry")
 

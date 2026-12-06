@@ -22,7 +22,4 @@ object HandleBudget {
         .filter { now - it.lastActiveAt > ttlMs }
         .sortedWith(compareBy({ it.lastActiveAt }, { it.sessionId }))
         .map { it.sessionId }
-
-    fun reconnectTarget(sessions: List<ConversationSummary>, sessionId: String): ConversationSummary? =
-        sessions.firstOrNull { it.id == sessionId }
 }

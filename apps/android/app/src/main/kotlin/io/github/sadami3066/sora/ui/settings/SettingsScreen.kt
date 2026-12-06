@@ -65,14 +65,13 @@ import io.github.sadami3066.sora.design.DdMenuItem
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdPressable
 import io.github.sadami3066.sora.design.DdSegmentedControl
-import io.github.sadami3066.sora.design.DdSheet
-import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.ui.common.AvatarBadge
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.rememberRelativeTime
 import io.github.sadami3066.sora.ui.common.shareChooser
 import kotlinx.coroutines.Dispatchers
@@ -109,8 +108,6 @@ fun SettingsScreen(
     onOpenPersonalization: () -> Unit,
     onOpenFonts: () -> Unit,
     onOpenPrivacy: () -> Unit,
-    archivedCount: Int = 0,
-    onOpenArchived: () -> Unit = {},
     onLanguageChange: () -> Unit = {},
     updateVersion: String? = null,
     onOpenUpdate: () -> Unit = {},
@@ -200,7 +197,7 @@ fun SettingsScreen(
                 )
                 DdRowDivider(leadingInset = SettingsDividerInset)
                 DdListRow(
-                    icon = DdIcon(R.drawable.ic_orch_constellation),
+                    icon = DdIcon(R.drawable.ic_sora_constellation),
                     title = stringResource(R.string.settings_super),
                     onClick = onOpenSuperSettings,
                     showChevron = true,
@@ -282,19 +279,6 @@ fun SettingsScreen(
             SettingsSectionLabel(stringResource(R.string.settings_group_support))
             DdGroupCard {
                 NotificationRow()
-                DdRowDivider(leadingInset = SettingsDividerInset)
-                DdListRow(
-                    icon = DdIcons.Archive,
-                    title = stringResource(R.string.settings_archived),
-                    value = if (archivedCount > 0) {
-                        stringResource(R.string.settings_archived_count, archivedCount)
-                    } else {
-                        null
-                    },
-                    onClick = onOpenArchived,
-                    showChevron = true,
-                    modifier = Modifier.testTag("settings_archived"),
-                )
                 DdRowDivider(leadingInset = SettingsDividerInset)
                 DdListRow(
                     icon = DdIcons.Download,
@@ -398,42 +382,14 @@ private fun CrashLogSheet(
         text = withContext(Dispatchers.IO) { store.read(entry) }
         loading = false
     }
-    DdSheet(onDismiss = onClose) {
-        DdSheetHeader(stringResource(R.string.settings_crash_log_title), onClose)
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-            Text(
-                text = stringResource(R.string.settings_crash_log_subtitle, relativeTime),
-                style = DdType.bodySmall,
-                color = colors.inkTertiary,
-            )
-            Spacer(Modifier.height(12.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 340.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.codeBackground)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-            ) {
-                if (loading) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = DdSpacing.Xl),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        DdSpinner(size = 20.dp, strokeWidth = 2.dp)
-                    }
-                } else {
-                    Text(
-                        text = text.ifBlank { stringResource(R.string.settings_crash_log_empty) },
-                        style = DdType.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
+    DdSubPageHost(
+        title = stringResource(R.string.settings_crash_log_title),
+        subtitle = stringResource(R.string.settings_crash_log_subtitle, relativeTime),
+        onDismiss = onClose,
+        backContentDescription = stringResource(R.string.settings_back),
+        bottomBar = {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 DdTextAction(
@@ -465,7 +421,32 @@ private fun CrashLogSheet(
                     },
                 )
             }
-            Spacer(Modifier.height(24.dp))
+        },
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.codeBackground)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            if (loading) {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = DdSpacing.Xl),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DdSpinner(size = 20.dp, strokeWidth = 2.dp)
+                }
+            } else {
+                Text(
+                    text = text.ifBlank { stringResource(R.string.settings_crash_log_empty) },
+                    style = DdType.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.inkSecondary,
+                )
+            }
         }
     }
 }
@@ -658,11 +639,15 @@ private fun Context.findActivity(): Activity? {
 @Composable
 private fun LicenseSheet(onClose: () -> Unit) {
     val uriHandler = LocalUriHandler.current
-    DdSheet(onDismiss = onClose) {
-        DdSheetHeader(stringResource(R.string.settings_license_title), onClose)
+    DdSubPageHost(
+        title = stringResource(R.string.settings_license_title),
+        onDismiss = onClose,
+        backContentDescription = stringResource(R.string.settings_back),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = DdSpacing.Xxl),
         ) {

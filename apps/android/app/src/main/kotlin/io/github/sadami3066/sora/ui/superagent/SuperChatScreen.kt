@@ -118,9 +118,12 @@ import io.github.sadami3066.sora.ui.common.chat.LoadEarlierPill
 import io.github.sadami3066.sora.ui.common.chat.rememberChatHistoryWindow
 import io.github.sadami3066.sora.ui.common.chat.ChatTurn
 import io.github.sadami3066.sora.ui.common.chat.copyToClipboard
+import io.github.sadami3066.sora.ui.common.chat.exportResolvedAttachment
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
 import io.github.sadami3066.sora.ui.common.chat.rememberChatScrollController
 import io.github.sadami3066.sora.ui.common.chat.rememberSuperEmptyCopy
+import io.github.sadami3066.sora.ui.common.chat.rememberSuperWindowInsets
+import io.github.sadami3066.sora.ui.common.chat.shareResolvedAttachment
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -138,7 +141,7 @@ internal fun SuperChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenTeam: () -> Unit,
     onOpenSettings: () -> Unit = {},
-    onOpenWorkerMonitor: (String) -> Unit,
+    onOpenBot: (botId: String, deviceId: String) -> Unit,
     onManageProviders: () -> Unit,
     onOpenMiniapp: (String) -> Unit,
     onOpenPluginPage: (String, String) -> Unit,
@@ -375,6 +378,11 @@ internal fun SuperChatScreen(
                 )
             }
         }
+        ActiveDispatchesStrip(
+            dispatches = ui.activeDispatches,
+            selfDeviceId = ui.hostStatus.selfDeviceId,
+            onOpenBot = onOpenBot,
+        )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!ui.thread.ready && ui.messages.isEmpty() && ui.error == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -546,44 +554,29 @@ internal fun SuperChatScreen(
                                 onDismiss = viewModel::dismissError,
                             )
                         }
-                        ui.pendingWorkerToolApprovals.firstOrNull()?.let { (worker, approval) ->
-                            val targetWorkerId = approval.workerId ?: worker?.workerId
-                            if (targetWorkerId != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    WorkerToolApprovalBanner(
-                                        worker = worker,
-                                        approval = approval,
-                                        selfDeviceId = ui.hostStatus.selfDeviceId,
-                                        onOpenWorkerMonitor = onOpenWorkerMonitor,
-                                        onResolve = { decision ->
-                                            viewModel.resolveWorkerToolApproval(targetWorkerId, approval.id, decision)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        ui.pendingWorkerApprovals.firstOrNull()?.let { (worker, question) ->
+                        ui.pendingBotQuestions.firstOrNull()?.let { pendingItem ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                WorkerApprovalBanner(
-                                    worker = worker,
-                                    question = question,
+                                PendingBotQuestionBanner(
+                                    item = pendingItem,
                                     selfDeviceId = ui.hostStatus.selfDeviceId,
-                                    onOpenWorkerMonitor = onOpenWorkerMonitor,
+                                    onOpenBot = onOpenBot,
                                     onAnswer = { answers ->
-                                        viewModel.answerWorkerQuestion(worker.workerId, question.requestId, answers)
+                                        viewModel.answerBotQuestion(
+                                            pendingItem.botRef,
+                                            pendingItem.question.requestId,
+                                            answers,
+                                        )
                                     },
                                     onDismiss = {
-                                        viewModel.dismissWorkerQuestion(worker.workerId, question.requestId)
+                                        viewModel.dismissBotQuestion(
+                                            pendingItem.botRef,
+                                            pendingItem.question.requestId,
+                                        )
                                     },
                                 )
                             }
@@ -772,7 +765,7 @@ private fun SuperEmptyState(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 BotAvatar(
-                    name = "Orch",
+                    name = "Sora",
                     avatar = "preset:02-star",
                     size = 76.dp,
                     modifier = Modifier.testTag("super_home_avatar"),
@@ -829,43 +822,6 @@ internal fun SuperJumpToBottomChip(
             )
         }
     }
-}
-
-internal data class SuperWindowInsetsState(
-    val statusTopPx: Int,
-    val bottomInset: Modifier,
-)
-
-@Composable
-internal fun rememberSuperWindowInsets(): SuperWindowInsetsState {
-    val density = LocalDensity.current
-    val imeInsets = WindowInsets.ime
-    val navigationBottomPx = with(density) { WindowInsets.navigationBars.getBottom(density) }
-    val statusTopPx = with(density) { WindowInsets.statusBars.getTop(density) }
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
-    var stableStatusTopPx by remember { mutableIntStateOf(statusTopPx) }
-    var stableNavigationBottomPx by remember { mutableIntStateOf(navigationBottomPx) }
-    SideEffect {
-        if (windowFocused) {
-            stableStatusTopPx = statusTopPx
-            stableNavigationBottomPx = navigationBottomPx
-        }
-    }
-    val bottomInset = Modifier.layout { measurable, constraints ->
-        val inset = maxOf(imeInsets.getBottom(this), stableNavigationBottomPx).coerceAtLeast(0)
-        val available = constraints.maxHeight
-        if (available == androidx.compose.ui.unit.Constraints.Infinity) {
-            val placeable = measurable.measure(constraints)
-            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        } else {
-            val contentHeight = (available - inset).coerceAtLeast(0)
-            val placeable = measurable.measure(
-                constraints.copy(minHeight = 0, maxHeight = contentHeight),
-            )
-            layout(placeable.width, placeable.height + inset) { placeable.place(0, 0) }
-        }
-    }
-    return SuperWindowInsetsState(statusTopPx = stableStatusTopPx, bottomInset = bottomInset)
 }
 
 @Composable
@@ -1007,57 +963,4 @@ internal suspend fun handleShareSuperFileRef(
         exportDone = exportDone,
         exportDonePathFormat = exportDonePathFormat,
     )
-}
-
-internal suspend fun shareResolvedAttachment(
-    context: Context,
-    attachmentStore: AttachmentStore,
-    ref: AttachmentRef,
-    root: File,
-    shareTitle: String,
-    shareFailedMessage: String,
-    exportDone: String,
-    exportDonePathFormat: String,
-) {
-    val intent = attachmentStore.shareIntent(ref, root)
-    if (intent != null) {
-        context.startActivity(shareChooser(context, intent, shareTitle))
-        return
-    }
-    val export = attachmentStore.export(ref, root)
-    val exportIntent = export?.let { exportShareIntent(context, it, ref.name, ref.mime) }
-    if (export != null && exportIntent != null) {
-        val message = if (export is AttachmentExport.SharedStorage) {
-            String.format(exportDonePathFormat, export.file.absolutePath)
-        } else {
-            exportDone
-        }
-        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-        context.startActivity(shareChooser(context, exportIntent, shareTitle))
-    } else {
-        Toast.makeText(context, shareFailedMessage, Toast.LENGTH_SHORT).show()
-    }
-}
-
-internal suspend fun exportResolvedAttachment(
-    context: Context,
-    attachmentStore: AttachmentStore,
-    ref: AttachmentRef,
-    root: File,
-    shareTitle: String,
-    exportDonePathFormat: String,
-) {
-    when (val export = attachmentStore.export(ref, root)) {
-        null -> Toast.makeText(context, R.string.files_export_failed, Toast.LENGTH_SHORT).show()
-        is AttachmentExport.SharedStorage -> {
-            Toast.makeText(
-                context,
-                String.format(exportDonePathFormat, export.file.absolutePath),
-                Toast.LENGTH_LONG,
-            ).show()
-            exportShareIntent(context, export, ref.name, ref.mime)
-                ?.let { context.startActivity(shareChooser(context, it, shareTitle)) }
-        }
-        is AttachmentExport.Download -> Toast.makeText(context, R.string.files_export_done, Toast.LENGTH_SHORT).show()
-    }
 }

@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.ui.timers
 
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.Timer
 import io.github.sadami3066.sora.runtime.TimerTrigger
 import io.github.sadami3066.sora.runtime.nextRun
@@ -20,7 +21,7 @@ enum class DraftError {
     EMPTY_PROMPT,
     PAST_TIME,
     INVALID_CRON,
-    NO_CONVERSATION,
+    NO_TARGET,
 }
 
 data class TimerDraft(
@@ -31,11 +32,10 @@ data class TimerDraft(
     val date: LocalDate = LocalDate.now(),
     val time: LocalTime = DEFAULT_TIME,
     val cronExpression: String = DEFAULT_CRON_EXPRESSION,
-    val sessionId: String = "",
-    val sessionFile: String = "",
-    val cwd: String = "",
-    val conversationTitle: String = "",
+    val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetLabel: String = "",
     val enabled: Boolean = true,
+    val targetMemberBotRefs: List<String> = emptyList(),
 ) {
     fun toTrigger(): TimerTrigger = if (repeat) {
         TimerTrigger.Cron(cronExpression.trim())
@@ -48,7 +48,7 @@ data class TimerDraft(
         prompt.isBlank() -> DraftError.EMPTY_PROMPT
         !repeat && nextRunPreview(now) == null -> DraftError.PAST_TIME
         repeat && TimerTrigger.Cron(cronExpression).validationError(now) != null -> DraftError.INVALID_CRON
-        sessionId.isBlank() -> DraftError.NO_CONVERSATION
+        targetBotId.isBlank() -> DraftError.NO_TARGET
         else -> null
     }
 
@@ -57,7 +57,7 @@ data class TimerDraft(
     companion object {
         private const val NAME_PREVIEW_LIMIT = 28
 
-        fun from(timer: Timer, conversationTitle: String): TimerDraft {
+        fun from(timer: Timer, targetLabel: String): TimerDraft {
             val trigger = timer.trigger
             return TimerDraft(
                 id = timer.id,
@@ -77,11 +77,10 @@ data class TimerDraft(
                     is TimerTrigger.Weekly -> weeklyCronExpression(trigger.days, trigger.time)
                     is TimerTrigger.Cron -> trigger.expression
                 },
-                sessionId = timer.sessionId,
-                sessionFile = timer.sessionFile,
-                cwd = timer.cwd,
-                conversationTitle = conversationTitle,
+                targetBotId = timer.targetBotId,
+                targetLabel = targetLabel,
                 enabled = timer.enabled,
+                targetMemberBotRefs = timer.targetMemberBotRefs,
             )
         }
 
@@ -112,11 +111,10 @@ internal val TimerDraftSaver: Saver<TimerDraft, Any> = listSaver<TimerDraft, Any
             draft.date.toString(),
             draft.time.toString(),
             draft.cronExpression,
-            draft.sessionId,
-            draft.sessionFile,
-            draft.cwd,
-            draft.conversationTitle,
+            draft.targetBotId,
+            draft.targetLabel,
             draft.enabled,
+            draft.targetMemberBotRefs.joinToString("\n"),
         )
     },
     restore = { values ->
@@ -128,11 +126,14 @@ internal val TimerDraftSaver: Saver<TimerDraft, Any> = listSaver<TimerDraft, Any
             date = LocalDate.parse(values[4] as String),
             time = LocalTime.parse(values[5] as String),
             cronExpression = values[6] as String,
-            sessionId = values[7] as String,
-            sessionFile = values[8] as String,
-            cwd = values[9] as String,
-            conversationTitle = values[10] as String,
-            enabled = values[11] as Boolean,
+            targetBotId = values[7] as String,
+            targetLabel = values[8] as String,
+            enabled = values[9] as Boolean,
+            targetMemberBotRefs = (values.getOrNull(10) as? String)
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty(),
         )
     },
 )

@@ -48,15 +48,17 @@ class BotRegistryTest {
     @Test
     fun resolvesRegisteredBotAndNestedSubdirWithoutPollutingUnregisteredDirs() = runBlocking {
         registry.ensureDefaultHomeBot()
-        val project = File(tempDir, "repo").apply { mkdirs() }
-        val nested = File(project, "sub/deep").apply { mkdirs() }
+        val added = registry.addBot(name = "MyRepo")
+        val workspaceDir = File(added.cwd)
+        val nested = File(workspaceDir, "sub/deep").apply { mkdirs() }
         val ephemeral = File(tempDir, "ephemeral").apply { mkdirs() }
-        File(project, "AGENTS.md").writeText("Project root rules", Charsets.UTF_8)
+        File(workspaceDir, "AGENTS.md").writeText("Project root rules", Charsets.UTF_8)
         File(ephemeral, "AGENTS.md").writeText("Base doc", Charsets.UTF_8)
         File(ephemeral, "AGENTS.override.md").writeText("Override doc", Charsets.UTF_8)
 
-        val added = registry.addBot(project, name = "MyRepo")
-        val exactMatch = registry.resolveForCwd(project)
+        assertTrue(workspaceDir.toPath().startsWith(paths.botsDir.toPath()))
+
+        val exactMatch = registry.resolveForCwd(workspaceDir)
         assertTrue(exactMatch.isRegisteredBot)
         assertEquals(added.id, exactMatch.workspace?.id)
         assertEquals("Project root rules", exactMatch.agentDoc?.content)
@@ -78,10 +80,9 @@ class BotRegistryTest {
     @Test
     fun syncPolicyResolutionReflectsUpdatedWorkspaceToolPolicy() = runBlocking {
         registry.ensureDefaultHomeBot()
-        val project = File(tempDir, "work").apply { mkdirs() }
-        registry.addBot(project, name = "WorkBot")
+        val added = registry.addBot(name = "WorkBot")
 
-        val canonical = paths.normalizePath(project.absolutePath)
+        val canonical = paths.normalizePath(added.cwd)
         registry.policyStore.update(
             canonical,
             WorkspaceToolPolicy(
@@ -92,11 +93,50 @@ class BotRegistryTest {
             ),
         )
 
-        val (policy, isHome) = registry.resolvePolicySync(project.absolutePath)
+        val (policy, isHome) = registry.resolvePolicySync(added.cwd)
         assertFalse(isHome)
         assertEquals(MemoryAccessScope.WORK_ONLY, policy.effectiveMemoryScope())
         assertFalse(policy.effectiveMemoryDispatch(isHome))
         assertTrue("blocked-mcp" in policy.mcpServers)
         assertNotNull(registry.findBot("WorkBot"))
+    }
+
+    @Test
+    fun customCwdOverridesWorkingDirWithoutAffectingPolicyOrSafeDelete() = runBlocking {
+        registry.ensureDefaultHomeBot()
+        val projectDir = File(tempDir, "user-project").apply { mkdirs() }
+        val sentinelFile = File(projectDir, "keep-me.txt").apply { writeText("important") }
+
+        val bot = registry.addBot(name = "ProjectBot", customCwd = projectDir.absolutePath)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), bot.customCwd)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), bot.defaultWorkingDir())
+        assertTrue(File(bot.cwd).toPath().startsWith(paths.botsDir.toPath()))
+
+        registry.policyStore.update(
+            paths.normalizePath(bot.cwd),
+            WorkspaceToolPolicy(
+                allCapabilities = false,
+                skills = setOf("my-skill"),
+                memoryScope = MemoryAccessScope.WORK_ONLY,
+            ),
+        )
+        val (policyFromCustom, _) = registry.resolvePolicySync(projectDir.absolutePath)
+        assertEquals(MemoryAccessScope.WORK_ONLY, policyFromCustom.effectiveMemoryScope())
+        assertTrue("my-skill" in policyFromCustom.skills)
+
+        val homeUpdated = registry.updateBot(registry.homeBot().id, customCwd = projectDir.absolutePath)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), homeUpdated?.customCwd)
+        val homeReset = registry.updateBot(registry.homeBot().id, clearCustomCwd = true)
+        assertNull(homeReset?.customCwd)
+
+        val clearedBot = registry.updateBot(bot.id, clearCustomCwd = true)
+        assertNull(clearedBot?.customCwd)
+        assertEquals(clearedBot?.cwd, clearedBot?.defaultWorkingDir())
+
+        registry.updateBot(bot.id, customCwd = projectDir.absolutePath)
+        registry.removeBot(bot.id, byIdOnly = true)
+        assertFalse(File(paths.botsDir, bot.id).exists())
+        assertTrue(projectDir.isDirectory)
+        assertEquals("important", sentinelFile.readText())
     }
 }

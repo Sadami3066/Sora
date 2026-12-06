@@ -1,15 +1,10 @@
 import { Suspense, useEffect, useRef, useState } from "react";
-import {
-  IconLayoutGrid,
-  IconLayoutSidebarRightCollapse,
-  IconPlus,
-  IconSearch,
-  IconX,
-} from "@tabler/icons-react";
+import { IconLayoutSidebarRightCollapse } from "@tabler/icons-react";
 import { useI18n } from "../i18n";
 import { browserHide, subscribeBrowserOpenTabRequest } from "../platform/bridge";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
+import { useGroupStore } from "../stores/groupStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 import { IconButton, Input, SplitHandle } from "../ui";
@@ -24,6 +19,7 @@ const TAB_BRAND_ICONS: Record<string, string> = {
   files: "file/folder_closed",
   diff: "system/git_branch",
   terminal: "system/terminal",
+  browser: "system/language",
 };
 
 function NewTabLauncher({
@@ -62,9 +58,9 @@ function NewTabLauncher({
       <div className="w-full max-w-[380px] space-y-6">
         {isElectron && (
           <form onSubmit={handleSubmit} className="relative">
-            <IconSearch
+            <BrandIcon
+              name="action/search"
               size={15}
-              stroke={1.7}
               className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
               style={{ color: "var(--pi-ink-tertiary)" }}
             />
@@ -144,10 +140,11 @@ export function WorkbenchDock({
   const pushOverlay = useWorkbenchStore((s) => s.pushOverlay);
   const popOverlay = useWorkbenchStore((s) => s.popOverlay);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const activeSummary = useSessionStore((s) => s.summariesById[s.activeSessionId]);
-  const draftBotId = useSessionStore((s) => s.draftBotId);
+  const activeBotId = useSessionStore((s) => s.activeBotId);
+  const sessionIdByBot = useSessionStore((s) => s.sessionIdByBot);
   const bots = useBotStore((s) => s.bots);
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const isElectron = Boolean(desktopEnv?.isElectron);
 
@@ -183,12 +180,52 @@ export function WorkbenchDock({
     });
   }, [isElectron]);
 
-  const botId = activeSummary?.botId ?? draftBotId ?? bots[0]?.id ?? "home";
+  const activeGroup =
+    activeView === "group" && selectedGroupId
+      ? groups.find((g) => g.id === selectedGroupId) ?? null
+      : null;
+  const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? null;
+  const useGroupWorkspace = Boolean(activeGroup && activeGroup.workingDir);
+  const groupWdDevice = activeGroup?.workingDir?.deviceId ?? "";
+  const groupWdPath = activeGroup?.workingDir?.path ?? "";
+  const groupIdKey = activeGroup?.id ?? "";
+  const lastSyncedGroupRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!useGroupWorkspace || !groupIdKey || !groupWdPath) {
+      lastSyncedGroupRef.current = "";
+      return;
+    }
+    const syncKey = `${groupIdKey}:${groupWdDevice}:${groupWdPath}`;
+    if (lastSyncedGroupRef.current === syncKey) return;
+    lastSyncedGroupRef.current = syncKey;
+    const apiDev =
+      groupWdDevice && groupWdDevice !== "local" && groupWdDevice !== localDeviceId
+        ? groupWdDevice
+        : "";
+    useWorkbenchStore.getState().setWorkbenchTarget(apiDev, groupWdPath);
+  }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace]);
+
+  const botId =
+    activeView === "group" && activeGroup
+      ? `group:${activeGroup.id}`
+      : activeView === "super"
+        ? "home"
+        : activeBotId || bots[0]?.id || "home";
+  const activeSessionId = activeView === "group" && activeGroup ? null : (sessionIdByBot[botId] ?? null);
   const activeBot = bots.find((b) => b.id === botId);
   const baseCtx = {
     botId,
-    sessionId: activeSessionId || null,
-    isRemote: Boolean(activeBot?.isRemote),
+    sessionId: activeSessionId,
+    isRemote:
+      activeView === "group" && activeGroup
+        ? Boolean(
+            activeGroup.workingDir &&
+              localDeviceId &&
+              activeGroup.workingDir.deviceId !== "local" &&
+              activeGroup.workingDir.deviceId !== localDeviceId,
+          )
+        : Boolean(activeBot?.isRemote),
     activeView,
   };
   const available = getAvailableWorkbenchPanels(baseCtx, isElectron);
@@ -346,7 +383,7 @@ export function WorkbenchDock({
                     className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap"
                   >
                     {isNewTab ? (
-                      <IconLayoutGrid size={13} stroke={1.7} className="shrink-0 opacity-75" />
+                      <BrandIcon name="ai/mini_apps" size={13} className="shrink-0 opacity-75" />
                     ) : brandIcon ? (
                       <BrandIcon name={brandIcon} size={13.5} className="shrink-0" />
                     ) : (
@@ -366,7 +403,7 @@ export function WorkbenchDock({
                         active ? "opacity-65 hover:opacity-100" : "pi-hover-reveal"
                       }`}
                     >
-                      <IconX size={11} stroke={1.8} />
+                      <BrandIcon name="navigation/close" size={11} />
                     </button>
                   )}
                 </div>
@@ -379,7 +416,7 @@ export function WorkbenchDock({
               className="shrink-0"
               onClick={() => addTab("new-tab")}
             >
-              <IconPlus size={14} stroke={1.8} />
+              <BrandIcon name="action/add" size={14} />
             </IconButton>
           </div>
 

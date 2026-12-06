@@ -158,7 +158,63 @@ let shutdownStarted = false;
 let quitConfirmationInFlight = false;
 let quitConfirmed = false;
 let currentLocale: "zh-CN" | "en" = "zh-CN";
+let activeAppIconPresetId = "01-star";
 let pendingNavigateCommand: DesktopNavigateCommand | null = null;
+const ALLOWED_APP_ICON_PRESETS = new Set([
+  "01-star",
+  "02-cloud",
+  "03-star2",
+  "04-cute",
+  "05-terminal",
+  "06-bird",
+  "07-balloon",
+  "08-evil",
+  "09-leaf",
+  "10-lunar",
+  "11-solar",
+  "12-aurora",
+  "13-lightning",
+  "14-meteor",
+  "15-rainbow",
+  "16-snow",
+]);
+
+function resolvePresetWindowIconPath(presetId: string): string | null {
+  const safeId = ALLOWED_APP_ICON_PRESETS.has(presetId) ? presetId : "01-star";
+  return (
+    resolveIconPath(repoRoot, path.join("presets", `${safeId}.png`)) ??
+    resolveIconPath(repoRoot, "icon.png")
+  );
+}
+
+function resolvePresetTrayIconPath(presetId: string): string | null {
+  const safeId = ALLOWED_APP_ICON_PRESETS.has(presetId) ? presetId : "01-star";
+  return (
+    resolveIconPath(repoRoot, path.join("presets", `${safeId}-tray.png`)) ??
+    resolveIconPath(repoRoot, "tray.png") ??
+    resolveIconPath(repoRoot, "32x32.png") ??
+    resolveIconPath(repoRoot, "icon.png")
+  );
+}
+
+function applyDesktopAppIcon(presetId: string): void {
+  const safeId = ALLOWED_APP_ICON_PRESETS.has(presetId) ? presetId : "01-star";
+  activeAppIconPresetId = safeId;
+  const winIconPath = resolvePresetWindowIconPath(safeId);
+  if (winIconPath && mainWindow && !mainWindow.isDestroyed()) {
+    const img = nativeImage.createFromPath(winIconPath);
+    if (!img.isEmpty()) {
+      mainWindow.setIcon(img);
+    }
+  }
+  const trayIconPath = resolvePresetTrayIconPath(safeId);
+  if (trayIconPath && tray) {
+    const img = nativeImage.createFromPath(trayIconPath);
+    if (!img.isEmpty()) {
+      tray.setImage(img);
+    }
+  }
+}
 let trayState: DesktopTrayStatePayload = { activeRunsCount: 0, recentSessions: [] };
 const activeNotifications = new Map<string, Notification>();
 const recentCrashTimes: number[] = [];
@@ -333,7 +389,7 @@ function buildTrayMenu(): Menu {
     for (const sess of trayState.recentSessions.slice(0, 5)) {
       template.push({
         label: formatTraySessionLabel(sess.title, isEn),
-        click: () => dispatchNavigateCommand({ kind: "chat", sessionId: sess.id }),
+        click: () => dispatchNavigateCommand({ kind: "bot", botId: sess.id }),
       });
     }
   }
@@ -361,10 +417,7 @@ function buildTrayMenu(): Menu {
 }
 
 function createTray(): void {
-  const iconPath =
-    resolveIconPath(repoRoot, "tray.png") ??
-    resolveIconPath(repoRoot, "32x32.png") ??
-    resolveIconPath(repoRoot, "icon.png");
+  const iconPath = resolvePresetTrayIconPath(activeAppIconPresetId);
   if (!iconPath) return;
   const img = nativeImage.createFromPath(iconPath);
   if (img.isEmpty()) return;
@@ -410,7 +463,7 @@ function configureApplicationMenu(): void {
 function createMainWindow(): void {
   const devUrl = readEnv("SORA_DEV_URL");
   const bounds = loadWindowState(hostManager.homeDir);
-  const appIconPath = resolveIconPath(repoRoot, "icon.png");
+  const appIconPath = resolvePresetWindowIconPath(activeAppIconPresetId);
   const isMac = process.platform === "darwin";
   const initialBg =
     bounds.backgroundColor || (nativeTheme.shouldUseDarkColors ? "#161614" : "#f7f6f2");
@@ -458,6 +511,16 @@ function createMainWindow(): void {
 
   win.on("resize", scheduleSave);
   win.on("move", scheduleSave);
+  win.on("focus", () => {
+    for (const notification of activeNotifications.values()) {
+      try {
+        notification.close();
+      } catch {
+        // Ignore stale OS notification handles on cleanup.
+      }
+    }
+    activeNotifications.clear();
+  });
   win.on("maximize", () => {
     if (!win.isDestroyed()) {
       win.webContents.send(DESKTOP_IPC_CHANNELS.windowMaximizedChanged, true);
@@ -677,6 +740,10 @@ function registerIpcHandlers(): void {
     },
   );
 
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.setAppIcon, async (_event, presetId: string) => {
+    applyDesktopAppIcon(typeof presetId === "string" ? presetId : "01-star");
+  });
+
   ipcMain.handle(DESKTOP_IPC_CHANNELS.windowMinimize, async () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.minimize();
@@ -742,7 +809,7 @@ function registerIpcHandlers(): void {
         prev.close();
         activeNotifications.delete(tag);
       }
-      const iconPath = resolveIconPath(repoRoot, "icon.png");
+      const iconPath = resolvePresetWindowIconPath(activeAppIconPresetId);
       const notification = new Notification({
         title: String(payload?.title || "Sora"),
         body: String(payload?.body || ""),

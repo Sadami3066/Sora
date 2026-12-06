@@ -27,7 +27,6 @@ export interface SuperStoreState {
   superSettings: HostSuperSettingsDto | null;
   inbox: HostInboxItemDto[];
   unreadInboxCount: number;
-  selectedWorkerId: string | null;
   composerText: string;
   goalVersion: number;
   jobsVersion: number;
@@ -73,9 +72,14 @@ export interface SuperStoreState {
     answers: QuestionAnswerInput[],
   ) => Promise<void>;
   dismissQuestion: (client: HostClient, requestId: string) => Promise<void>;
-  stopWorker: (client: HostClient, workerId: string) => Promise<void>;
-  deleteWorker: (client: HostClient, workerId: string) => Promise<void>;
-  setSelectedWorkerId: (workerId: string | null) => void;
+  stopDispatchedBot: (client: HostClient, botRef: string) => Promise<void>;
+  answerBotQuestion: (
+    client: HostClient,
+    botRef: string,
+    requestId: string,
+    answers: QuestionAnswerInput[],
+  ) => Promise<void>;
+  dismissBotQuestion: (client: HostClient, botRef: string, requestId: string) => Promise<void>;
   setComposerText: (text: string) => void;
   refreshInbox: (client: HostClient) => Promise<void>;
   setInboxItems: (items: HostInboxItemDto[]) => void;
@@ -93,7 +97,6 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
   superSettings: null,
   inbox: [],
   unreadInboxCount: 0,
-  selectedWorkerId: null,
   composerText: "",
   goalVersion: 0,
   jobsVersion: 0,
@@ -108,16 +111,11 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
     const task = (async () => {
       try {
         const next = await client.getSuperState();
-        set((s) => ({
+        set({
           state: next,
           loading: false,
           error: null,
-          selectedWorkerId:
-            s.selectedWorkerId &&
-            next.workers.some((w) => w.workerId === s.selectedWorkerId)
-              ? s.selectedWorkerId
-              : null,
-        }));
+        });
       } catch (err) {
         set({
           loading: false,
@@ -267,20 +265,20 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
     await get().refreshState(client);
   },
 
-  stopWorker: async (client, workerId) => {
-    await client.stopSuperWorker(workerId);
+  stopDispatchedBot: async (client, botRef) => {
+    await client.stopSuperBot(botRef);
     await get().refreshState(client);
   },
 
-  deleteWorker: async (client, workerId) => {
-    await client.deleteSuperWorker(workerId);
-    if (get().selectedWorkerId === workerId) {
-      set({ selectedWorkerId: null });
-    }
+  answerBotQuestion: async (client, botRef, requestId, answers) => {
+    await client.answerSuperBotQuestion(botRef, requestId, answers);
     await get().refreshState(client);
   },
 
-  setSelectedWorkerId: (workerId) => set({ selectedWorkerId: workerId }),
+  dismissBotQuestion: async (client, botRef, requestId) => {
+    await client.dismissSuperBotQuestion(botRef, requestId);
+    await get().refreshState(client);
+  },
 
   setComposerText: (composerText) => set({ composerText }),
 
@@ -325,7 +323,6 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
       superSettings: null,
       inbox: [],
       unreadInboxCount: 0,
-      selectedWorkerId: null,
       composerText: "",
       goalVersion: 0,
       jobsVersion: 0,

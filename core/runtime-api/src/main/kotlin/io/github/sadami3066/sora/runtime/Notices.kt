@@ -20,6 +20,8 @@ enum class TurnSource {
     GOAL,
     JOB,
     PLUGIN,
+    SORA_DISPATCH,
+    GROUP,
 }
 
 sealed interface TurnNotice {

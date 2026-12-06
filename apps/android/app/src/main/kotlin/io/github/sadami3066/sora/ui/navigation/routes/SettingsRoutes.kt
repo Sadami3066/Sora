@@ -59,7 +59,6 @@ internal fun SettingsRoute(
     navigator: AppNavigator,
     scope: CoroutineScope,
     ui: ShellRouteUi,
-    archivedCount: Int,
     onBack: () -> Unit,
 ) {
     val hostState by dependencies.hostAccess.state.collectAsStateWithLifecycle()
@@ -98,8 +97,6 @@ internal fun SettingsRoute(
         onOpenPersonalization = { navigator.push(AppDestination.Personalization) },
         onOpenFonts = { navigator.push(AppDestination.Fonts) },
         onOpenPrivacy = { navigator.push(AppDestination.Privacy) },
-        archivedCount = archivedCount,
-        onOpenArchived = { navigator.push(AppDestination.Archived) },
         onLanguageChange = {
             dependencies.pluginManager.refresh()
             dependencies.themeController.refresh()
@@ -132,7 +129,9 @@ internal fun SuperSettingsRoute(
     dependencies: AppDependencies,
     scope: CoroutineScope,
     onBack: () -> Unit,
+    onOpenTeam: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val preferences by dependencies.appPreferences.preferences.collectAsStateWithLifecycle(
         initialValue = UiPreferences(),
     )
@@ -156,12 +155,12 @@ internal fun SuperSettingsRoute(
                 onSuccess = { loaded ->
                     remoteSettings = loaded
                     if (loaded == null) {
-                        remoteSettingsError = "Failed to load Orch settings from host"
+                        remoteSettingsError = "Failed to load Sora settings from host"
                     }
                 },
                 onFailure = { err ->
                     remoteSettings = null
-                    remoteSettingsError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load Orch settings"
+                    remoteSettingsError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load Sora settings"
                 },
             )
         } else {
@@ -174,16 +173,10 @@ internal fun SuperSettingsRoute(
         val remote = remoteSettings
         if (hostStatus.mode == SuperHostMode.REMOTE_CLIENT && remote != null) {
             preferences.copy(
-                superMaxConcurrentWorkers = remote.maxConcurrentWorkers,
-                superMaxSlotsPerBot = remote.maxSlotsPerBot,
                 superStallTimeoutMinutes = (remote.stallTimeoutMs / 60_000L).toInt(),
                 superQuestionTimeoutMinutes = (remote.questionTimeoutMs / 60_000L).toInt(),
-                superWorkerJobWake = remote.workerJobWake,
                 superCoalesceWindowMs = remote.coalesceWindowMs,
                 superReceiptMaxChars = remote.receiptMaxChars,
-                superIdleEvictMinutes = (remote.idleEvictMs / 60_000L).toInt(),
-                superWorkerCompactionOverrideEnabled = remote.workerCompactionOverrideEnabled,
-                superWorkerCompactionPercent = remote.workerCompactionTriggerPercent,
             )
         } else {
             preferences
@@ -245,20 +238,6 @@ internal fun SuperSettingsRoute(
 
     SuperSettingsScreen(
         preferences = effectivePreferences,
-        onMaxConcurrentWorkersChange = { value ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperMaxConcurrentWorkers(value) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(maxConcurrentWorkers = value),
-                transform = { it.copy(maxConcurrentWorkers = value) },
-            )
-        },
-        onMaxSlotsPerBotChange = { value ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperMaxSlotsPerBot(value) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(maxSlotsPerBot = value),
-                transform = { it.copy(maxSlotsPerBot = value) },
-            )
-        },
         onStallTimeoutMinutesChange = { value ->
             applySuperPatch(
                 localUpdate = { dependencies.appPreferences.setSuperStallTimeoutMinutes(value) },
@@ -271,13 +250,6 @@ internal fun SuperSettingsRoute(
                 localUpdate = { dependencies.appPreferences.setSuperQuestionTimeoutMinutes(value) },
                 patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(questionTimeoutMs = value * 60_000L),
                 transform = { it.copy(questionTimeoutMs = value * 60_000L) },
-            )
-        },
-        onWorkerJobWakeChange = { enabled ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperWorkerJobWake(enabled) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(workerJobWake = enabled),
-                transform = { it.copy(workerJobWake = enabled) },
             )
         },
         onCoalesceWindowMsChange = { value ->
@@ -294,29 +266,18 @@ internal fun SuperSettingsRoute(
                 transform = { it.copy(receiptMaxChars = value) },
             )
         },
-        onIdleEvictMinutesChange = { value ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperIdleEvictMinutes(value) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(idleEvictMs = value * 60_000L),
-                transform = { it.copy(idleEvictMs = value * 60_000L) },
-            )
-        },
-        onWorkerCompactionOverrideChange = { enabled ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperWorkerCompactionOverrideEnabled(enabled) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(workerCompactionOverrideEnabled = enabled),
-                transform = { it.copy(workerCompactionOverrideEnabled = enabled) },
-            )
-        },
-        onWorkerCompactionPercentChange = { value ->
-            applySuperPatch(
-                localUpdate = { dependencies.appPreferences.setSuperWorkerCompactionPercent(value) },
-                patch = io.github.sadami3066.sora.runtime.SuperSettingsPatch(workerCompactionTriggerPercent = value),
-                transform = { it.copy(workerCompactionTriggerPercent = value) },
-            )
+        onSoraAvatarPresetChange = { presetId ->
+            scope.launch {
+                dependencies.appPreferences.setSoraAvatarPresetId(presetId)
+                io.github.sadami3066.sora.data.AppIconController.applyIcon(
+                    context,
+                    presetId,
+                )
+            }
         },
         onResetDefaults = ::resetSuperDefaults,
         onOpenInstructions = { showInstructions = true },
+        onOpenTeam = onOpenTeam,
         onBack = onBack,
         hostStatus = hostStatus,
         hostCandidates = hostCandidates,
@@ -362,12 +323,12 @@ internal fun SuperSettingsRoute(
     if (showInstructions) {
         if (hostStatus.mode == SuperHostMode.REMOTE_CLIENT) {
             RemoteAgentsDocSheet(
-                botName = "Orch",
-                deviceName = hostStatus.hostDeviceName.ifBlank { "Orch" },
+                botName = "Sora",
+                deviceName = hostStatus.hostDeviceName.ifBlank { "Sora" },
                 loadContent = {
                     runCatching {
                         dependencies.superRuntime.readSuperInstructions()
-                            ?: throw IllegalStateException("Failed to load Orch instructions")
+                            ?: throw IllegalStateException("Failed to load Sora instructions")
                     }
                 },
                 saveContent = { content ->
@@ -501,6 +462,7 @@ internal fun MemorySettingsRoute(
 
 @Composable
 internal fun ChatSettingsRoute(dependencies: AppDependencies, scope: CoroutineScope, onBack: () -> Unit) {
+    val context = LocalContext.current
     val preferences by dependencies.appPreferences.preferences.collectAsStateWithLifecycle(
         initialValue = UiPreferences(),
     )

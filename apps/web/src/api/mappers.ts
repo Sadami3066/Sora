@@ -360,6 +360,11 @@ export function parsePresentedItemsFromOutput(output?: string | null): Presented
         type: type as PresentedItem["type"],
         path: filePath,
         id,
+        artifactId:
+          typeof obj.artifactId === "string" && obj.artifactId.trim()
+            ? obj.artifactId.trim()
+            : undefined,
+        artifactSize: typeof obj.artifactSize === "number" ? obj.artifactSize : undefined,
         name,
         mime: typeof obj.mime === "string" ? obj.mime : undefined,
         title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined,

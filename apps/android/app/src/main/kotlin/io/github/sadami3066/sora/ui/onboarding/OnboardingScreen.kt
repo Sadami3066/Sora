@@ -557,11 +557,9 @@ fun OnboardingScreen(
                 )
 
                 STEP_MODE -> ModeStep(
-                    appMode = uiPreferences.appMode,
                     processDetail = uiPreferences.processDetail,
                     sendWhileRunning = uiPreferences.sendWhileRunning,
                     chatFontScale = uiPreferences.chatFontScale,
-                    onSelectAppMode = { mode -> scope.launch { graph.appPreferences.setAppMode(mode) } },
                     onSelectProcessDetail = { detail -> scope.launch { graph.appPreferences.setProcessDetail(detail) } },
                     onSelectSendWhileRunning = { mode ->
                         scope.launch { graph.appPreferences.setSendWhileRunning(mode) }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
+import { formatDispatchStatus } from "../../api/formatters";
 import {
   computeContextPercent,
   mapHostMessageToTurn,
@@ -7,31 +8,25 @@ import {
 } from "../../api/mappers";
 import type {
   ComposerAttachment,
-  HostWorkerDto,
+  HostBotDispatchDto,
+  HostPendingQuestionDto,
   QuestionAnswerInput,
 } from "../../api/types";
 import { useI18n } from "../../i18n";
+import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useStreamStore } from "../../stores/streamStore";
 import { SUPER_SESSION_ID, useSuperStore } from "../../stores/superStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import { Button, ConfirmDialog, IconButton, NoticeBar, Popover, Skeleton, StatusDot } from "../../ui";
+import { AskQuestionCard } from "../chat/AskQuestionCard";
 import { Composer } from "../chat/Composer";
 import { ContextMeter } from "../chat/ContextMeter";
 import { MessageList } from "../chat/MessageList";
 import { UsageSheet } from "../chat/UsageSheet";
 import type { ManagementSectionId } from "../management/ManagementWorkspace";
 import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
-
-function workerPriority(w: HostWorkerDto): number {
-  if (w.status === "waiting_input" || w.status === "waiting_approval" || w.status === "waiting") {
-    return 0;
-  }
-  if (w.status === "running" || w.status === "working") return 1;
-  if (w.status === "idle") return 2;
-  return 3;
-}
 
 const SUPER_PLAIN_GREETINGS = [
   "super.greeting1",
@@ -48,9 +43,11 @@ const SUPER_NAMED_GREETINGS = [
 ] as const;
 
 export function SuperWorkspace({
+  onOpenBot,
   onOpenManagement,
   onOpenProvidersSettings,
 }: {
+  onOpenBot: (botId: string) => void;
   onOpenManagement: (section: ManagementSectionId) => void;
   onOpenProvidersSettings: () => void;
 }) {
@@ -63,6 +60,7 @@ export function SuperWorkspace({
   const locale = useSettingsStore((s) => s.locale);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
   const providers = useSettingsStore((s) => s.providers);
+  const bots = useBotStore((s) => s.bots);
 
   const state = useSuperStore((s) => s.state);
   const hostInfo = useSuperStore((s) => s.hostInfo);
@@ -85,7 +83,9 @@ export function SuperWorkspace({
   const setModel = useSuperStore((s) => s.setModel);
   const answerQuestion = useSuperStore((s) => s.answerQuestion);
   const dismissQuestion = useSuperStore((s) => s.dismissQuestion);
-  const setSelectedWorkerId = useSuperStore((s) => s.setSelectedWorkerId);
+  const stopDispatchedBot = useSuperStore((s) => s.stopDispatchedBot);
+  const answerBotQuestion = useSuperStore((s) => s.answerBotQuestion);
+  const dismissBotQuestion = useSuperStore((s) => s.dismissBotQuestion);
 
   const hasLiveRun = useStreamStore((s) => Boolean(s.activeBySession[SUPER_SESSION_ID]));
   const isStreaming = useStreamStore((s) => Boolean(s.activeBySession[SUPER_SESSION_ID]?.streaming));
@@ -120,30 +120,53 @@ export function SuperWorkspace({
       .map((m) => mapHostMessageToTurn(m, locale));
   }, [locale, state]);
 
-  const workers = useMemo(() => {
-    const list = state?.workers ?? [];
-    return list.toSorted((a, b) => {
-      const pa = workerPriority(a);
-      const pb = workerPriority(b);
-      if (pa !== pb) return pa - pb;
-      return b.updatedAt - a.updatedAt;
-    });
-  }, [state?.workers]);
+  const activeDispatches = useMemo(() => {
+    const list = state?.activeDispatches ?? [];
+    return list.toSorted((a, b) => b.updatedAt - a.updatedAt);
+  }, [state?.activeDispatches]);
 
-  const waitingWorker = useMemo(
-    () =>
-      workers.find(
-        (w) =>
-          w.status === "waiting_input" ||
-          w.status === "waiting_approval" ||
-          w.status === "waiting" ||
-          Boolean(w.pendingQuestion) ||
-          Boolean(w.pendingApproval),
-      ) ?? null,
-    [workers],
+  const pendingBotQuestions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ botRef: string; dispatch?: HostBotDispatchDto; question: HostPendingQuestionDto }> = [];
+    for (const d of activeDispatches) {
+      if (d.pendingQuestion) {
+        seen.add(d.pendingQuestion.requestId);
+        list.push({ botRef: d.botRef, dispatch: d, question: d.pendingQuestion });
+      }
+    }
+    for (const q of state?.pendingBotQuestions ?? []) {
+      if (seen.has(q.requestId)) continue;
+      const matched = activeDispatches.find(
+        (d) => d.botId === q.sessionId || d.dispatchId === q.sessionId,
+      );
+      list.push({
+        botRef: matched?.botRef || q.sessionId,
+        dispatch: matched,
+        question: q,
+      });
+    }
+    return list;
+  }, [activeDispatches, state?.pendingBotQuestions]);
+
+  const resolveBotId = useCallback(
+    (d: HostBotDispatchDto): string | null => {
+      const matched = bots.find(
+        (b) =>
+          b.id === d.botId ||
+          (b.isRemote && b.deviceId === d.deviceId && b.remoteBotId === d.botId),
+      );
+      return matched?.id ?? null;
+    },
+    [bots],
   );
 
-  const effectiveProviders = superModels.length > 0 ? superModels : providers;
+  const hostStatus = state?.hostStatus ?? hostInfo?.status ?? null;
+  const isRemoteSuperHost = hostStatus?.mode === "remote_client";
+  const effectiveProviders = isRemoteSuperHost
+    ? superModels
+    : superModels.length > 0
+      ? superModels
+      : providers;
   const hasConfiguredSuperProvider = useMemo(
     () => effectiveProviders.some((p) => p.configured),
     [effectiveProviders],
@@ -154,14 +177,14 @@ export function SuperWorkspace({
       const configured = effectiveProviders.some((p) => p.id === state.providerId && p.configured);
       if (configured) return `${state.providerId}/${state.modelId}`;
     }
-    if (hostSettings) {
+    if (hostSettings && !isRemoteSuperHost) {
       const configured = effectiveProviders.some(
         (p) => p.id === hostSettings.defaultProvider && p.configured,
       );
       if (configured) return `${hostSettings.defaultProvider}/${hostSettings.defaultModel}`;
     }
     return "";
-  }, [effectiveProviders, hasConfiguredSuperProvider, hostSettings, state?.modelId, state?.providerId]);
+  }, [effectiveProviders, hasConfiguredSuperProvider, hostSettings, isRemoteSuperHost, state?.modelId, state?.providerId]);
   const currentThinking = normalizeThinkingLevel(
     state?.thinkingLevel || hostSettings?.defaultThinkingLevel,
   );
@@ -297,7 +320,6 @@ export function SuperWorkspace({
     [busy, client, compact, hostSettings?.sendWhileRunning, sendPrompt, setComposerText, t],
   );
 
-  const hostStatus = state?.hostStatus ?? hostInfo?.status ?? null;
   const selfCandidate = useMemo(
     () => hostInfo?.candidates.find((c) => c.isSelf && c.supportsSuperHost) ?? null,
     [hostInfo?.candidates],
@@ -306,7 +328,12 @@ export function SuperWorkspace({
   const hostSwitching = hostStatus?.mode === "handover_switching";
   const readOnlyHost = hostOffline || hostSwitching;
 
-  const isEmpty = turns.length === 0 && !hasLiveRun && !state?.pendingQuestion;
+  const isEmpty =
+    turns.length === 0 &&
+    !hasLiveRun &&
+    !state?.pendingQuestion &&
+    activeDispatches.length === 0 &&
+    pendingBotQuestions.length === 0;
 
   const composerElement = (variant: "hero" | "docked") => (
     <Composer
@@ -318,8 +345,11 @@ export function SuperWorkspace({
       providers={effectiveProviders}
       currentModel={currentModel}
       currentThinking={currentThinking}
-      showPermissions={false}
       allowFolderAttach={false}
+      isRemote={isRemoteSuperHost}
+      onRetryLoadModels={
+        isRemoteSuperHost && client ? () => void refreshSuperModels(client) : undefined
+      }
       isStreamingOverride={busy}
       remoteOffline={readOnlyHost}
       placeholderOverride={
@@ -621,23 +651,109 @@ export function SuperWorkspace({
               </div>
             )}
 
-            {waitingWorker && (
-              <div className="mx-auto mb-2 w-full max-w-[760px]">
-                <NoticeBar
-                  tone="warning"
-                  message={t("super.waitingApproval", {
-                    name: waitingWorker.title || waitingWorker.botName,
-                  })}
-                  action={
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setSelectedWorkerId(waitingWorker.workerId)}
+            {activeDispatches.length > 0 && (
+              <div className="mx-auto mb-2 w-full max-w-[760px] space-y-1.5">
+                {activeDispatches.map((d) => {
+                  const targetBotId = resolveBotId(d);
+                  return (
+                    <div
+                      key={d.dispatchId}
+                      className="flex items-center justify-between gap-2.5 rounded-[12px] px-3 py-2 text-[12.5px]"
+                      style={{
+                        background: "var(--pi-surface)",
+                        border: "0.5px solid var(--pi-hairline)",
+                      }}
                     >
-                      {t("super.openWorker")}
-                    </Button>
-                  }
-                />
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <BotAvatar
+                          avatar={d.botAvatar}
+                          name={d.botName}
+                          isRemote={d.isRemote}
+                          dark={dark}
+                          size={20}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium" style={{ color: "var(--pi-ink)" }}>
+                              {d.botName}
+                            </span>
+                            {d.isRemote && d.deviceName && (
+                              <span
+                                className="rounded px-1 py-0.2 text-[10.5px]"
+                                style={{
+                                  background: "var(--pi-wash)",
+                                  color: "var(--pi-ink-tertiary)",
+                                }}
+                              >
+                                {d.deviceName}
+                              </span>
+                            )}
+                            <span
+                              className="shrink-0 text-[11px]"
+                              style={{ color: "var(--pi-accent)" }}
+                            >
+                              {formatDispatchStatus(d.status, t)}
+                            </span>
+                          </div>
+                          {(d.activeStepText || d.promptPreview) && (
+                            <div
+                              className="truncate text-[11.5px]"
+                              style={{ color: "var(--pi-ink-tertiary)" }}
+                            >
+                              {d.activeStepText || d.promptPreview}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {targetBotId && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => onOpenBot(targetBotId)}
+                          >
+                            <BrandIcon name="navigation/external_link" size={13} />
+                            <span>{t("super.openBot")}</span>
+                          </Button>
+                        )}
+                        {client && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void stopDispatchedBot(client, d.botRef)}
+                          >
+                            <BrandIcon name="action/stop" size={13} />
+                            <span>{t("chat.stop")}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {pendingBotQuestions.length > 0 && client && (
+              <div className="mx-auto mb-2 w-full max-w-[760px] space-y-2">
+                {pendingBotQuestions.map(({ botRef, dispatch, question }) => (
+                  <div key={question.requestId} className="space-y-1">
+                    {dispatch && (
+                      <div
+                        className="px-1 text-[11.5px] font-medium"
+                        style={{ color: "var(--pi-ink-secondary)" }}
+                      >
+                        {dispatch.botName}
+                      </div>
+                    )}
+                    <AskQuestionCard
+                      question={question}
+                      onSubmit={(reqId, answers) =>
+                        answerBotQuestion(client, botRef, reqId, answers)
+                      }
+                      onDismiss={(reqId) => dismissBotQuestion(client, botRef, reqId)}
+                    />
+                  </div>
+                ))}
               </div>
             )}
           </div>

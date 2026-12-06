@@ -1,5 +1,5 @@
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 import { Button } from "./Button";
 
@@ -20,18 +20,34 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel: string;
   danger?: boolean;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }) {
+  const [pending, setPending] = useState(false);
+
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) {
+      setPending(false);
+      return undefined;
+    }
     useWorkbenchStore.getState().pushOverlay();
     return () => {
       useWorkbenchStore.getState().popOverlay();
     };
   }, [open]);
 
+  const handleConfirm = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await onConfirm();
+      onOpenChange(false);
+    } finally {
+      setPending(false);
+    }
+  };
+
   return (
-    <AlertDialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay
           className="pi-dialog-overlay fixed inset-0 z-50"
@@ -52,22 +68,18 @@ export function ConfirmDialog({
           </AlertDialogPrimitive.Description>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary" size="sm">
+              <Button variant="secondary" size="sm" disabled={pending}>
                 {cancelLabel}
               </Button>
             </AlertDialogPrimitive.Cancel>
-            <AlertDialogPrimitive.Action asChild>
-              <Button
-                variant={danger ? "danger" : "primary"}
-                size="sm"
-                onClick={() => {
-                  onConfirm();
-                  onOpenChange(false);
-                }}
-              >
-                {confirmLabel}
-              </Button>
-            </AlertDialogPrimitive.Action>
+            <Button
+              variant={danger ? "danger" : "primary"}
+              size="sm"
+              disabled={pending}
+              onClick={() => void handleConfirm()}
+            >
+              {confirmLabel}
+            </Button>
           </div>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

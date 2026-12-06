@@ -1,4 +1,7 @@
 import type {
+  HostArchivedSessionDetailDto,
+  HostArchivedSessionSummaryDto,
+  HostBotDispatchDto,
   HostBotDto,
   HostDoctorReportDto,
   HostInstalledSkillDto,
@@ -8,7 +11,6 @@ import type {
   HostRelayDeviceDto,
   HostRelayStatusDto,
   HostSessionDetailDto,
-  HostSessionSummaryDto,
   HostSettingsDto,
   HostSlashCommandDto,
   HostSuperHostResponseDto,
@@ -17,7 +19,6 @@ import type {
   HostSuperTeamBotDto,
   HostTimerDto,
   HostWebSearchProviderDto,
-  HostWorkerDetailDto,
 } from "../api/types";
 
 const NOW = Date.now();
@@ -43,14 +44,14 @@ export interface MockDataBundle {
   relayDevices: HostRelayDeviceDto[];
   bots: HostBotDto[];
   commandsByBot: Record<string, HostSlashCommandDto[]>;
-  sessionsByBot: Record<string, HostSessionSummaryDto[]>;
-  sessionDetails: Record<string, HostSessionDetailDto>;
+  botSessions: Record<string, HostSessionDetailDto>;
+  botArchives: Record<string, HostArchivedSessionSummaryDto[]>;
+  archiveDetails: Record<string, HostArchivedSessionDetailDto>;
   superState: HostSuperStateResponse;
   superHost: HostSuperHostResponseDto;
   superTeam: HostSuperTeamBotDto[];
   superSettings: HostSuperSettingsDto;
   superAgentsDoc: string;
-  workerDetails: Record<string, HostWorkerDetailDto>;
   skills: HostInstalledSkillDto[];
   mcpServers: HostMcpServerDto[];
   memory: HostMemoryFullSnapshotResponse;
@@ -182,12 +183,11 @@ export function createMockDataBundle(): MockDataBundle {
     {
       id: "home",
       name: "Orbit Bot",
-      cwd: "/workspace/sora",
+      cwd: "/home/sora/.sora/bots/home/workspace",
       isHome: true,
       intro: "主力开发与日常协作 Bot",
       defaultModel: "anthropic/claude-sonnet-4-5",
       defaultThinkingLevel: "MEDIUM",
-      permissionMode: "workspace_auto",
       isRemote: false,
       online: true,
       deviceId: MOCK_SELF_DEVICE_ID,
@@ -196,12 +196,11 @@ export function createMockDataBundle(): MockDataBundle {
     {
       id: "bot-arch",
       name: "前端架构师",
-      cwd: "/workspace/sora/apps/web",
+      cwd: "/home/sora/.sora/bots/bot-arch/workspace",
       isHome: false,
       intro: "专注桌面端信息架构、排印层次与无障碍审查",
       defaultModel: "openai/gpt-5.2",
       defaultThinkingLevel: "HIGH",
-      permissionMode: "read_only",
       isRemote: false,
       online: true,
       deviceId: MOCK_SELF_DEVICE_ID,
@@ -256,71 +255,60 @@ export function createMockDataBundle(): MockDataBundle {
   ];
 
   const richSessionId = "mock-sess-design-review";
-  const quickSessionId = "mock-sess-mesh-sync";
   const archSessionId = "mock-sess-type-scale";
   const phoneSessionId = "mock-sess-phone-notes";
 
-  const sessionsByBot: Record<string, HostSessionSummaryDto[]> = {
+  const botArchives: Record<string, HostArchivedSessionSummaryDto[]> = {
     home: [
       {
-        id: richSessionId,
-        title: "桌面端去 AI 味视觉方案对比",
-        updatedAt: NOW - 4 * MIN,
-        filePath: "/home/sora/.sora/sessions/mock-sess-design-review.jsonl",
-        cwd: "/workspace/sora",
-        pinned: true,
-        archived: false,
-        memoryExcluded: false,
-        busy: false,
-        worktreeBranch: "ui/redesign-preview",
-      },
-      {
-        id: quickSessionId,
-        title: "跨端 Super 主设备切换状态确认",
-        updatedAt: NOW - 48 * MIN,
-        filePath: "/home/sora/.sora/sessions/mock-sess-mesh-sync.jsonl",
-        cwd: "/workspace/sora",
-        pinned: false,
-        archived: false,
-        memoryExcluded: false,
-        busy: false,
+        archiveId: "arch-home-1",
+        botId: "home",
+        archivedAt: NOW - 48 * MIN,
+        messageCount: 2,
+        preview: "确认当前 Super 主设备切换状态与多节点同步",
       },
     ],
-    "bot-arch": [
-      {
-        id: archSessionId,
-        title: "排版行高与无边框层次审阅",
-        updatedAt: NOW - 2 * HOUR,
-        filePath: "/home/sora/.sora/sessions/mock-sess-type-scale.jsonl",
-        cwd: "/workspace/sora/apps/web",
-        pinned: false,
-        archived: false,
-        memoryExcluded: false,
-        busy: false,
-      },
-    ],
-    [`remote:${MOCK_PHONE_DEVICE_ID}:bot-anon`]: [
-      {
-        id: phoneSessionId,
-        title: "今晚会议要点与待办整理",
-        updatedAt: NOW - 19 * MIN,
-        filePath: "/storage/emulated/0/Sora/mock-phone-notes.jsonl",
-        cwd: "/storage/emulated/0/Sora",
-        pinned: false,
-        archived: false,
-        memoryExcluded: false,
-        busy: false,
-      },
-    ],
-    [`remote:${MOCK_ROOT_DEVICE_ID}:bot-nailong`]: [],
-    [`remote:${MOCK_ROOT_DEVICE_ID}:bot-naiwa`]: [],
   };
 
-  const sessionDetails: Record<string, HostSessionDetailDto> = {
-    [richSessionId]: {
+  const archiveDetails: Record<string, HostArchivedSessionDetailDto> = {
+    "arch-home-1": {
+      archiveId: "arch-home-1",
+      botId: "home",
+      messages: [
+        {
+          id: 1,
+          role: "user",
+          text: "确认一下当前 Super 主设备和多端节点状态。",
+          streaming: false,
+          status: "done",
+          startedAt: NOW - 50 * MIN,
+          finishedAt: NOW - 50 * MIN,
+          runId: "run-q-1",
+          retrying: false,
+          steps: [],
+        },
+        {
+          id: 2,
+          role: "assistant",
+          text: "当前 Super 主设备是 **Studio**（本机），`phone` 和 `root` 均在线并作为协作节点就绪。如需随时把主设备切到手机，打开「设备与互联」直接点击切换即可。",
+          streaming: false,
+          status: "done",
+          startedAt: NOW - 49 * MIN,
+          finishedAt: NOW - 48 * MIN,
+          runId: "run-q-2",
+          retrying: false,
+          steps: [],
+        },
+      ],
+    },
+  };
+
+  const botSessions: Record<string, HostSessionDetailDto> = {
+    home: {
       sessionId: richSessionId,
+      botId: "home",
       title: "桌面端去 AI 味视觉方案对比",
-      cwd: "/workspace/sora",
+      cwd: "/home/sora/.sora/bots/home/workspace",
       busy: false,
       model: {
         providerId: "anthropic",
@@ -338,7 +326,6 @@ export function createMockDataBundle(): MockDataBundle {
         compactionTriggerPercent: 75,
       },
       queuedInputs: [],
-      worktreeBranch: "ui/redesign-preview",
       messages: [
         {
           id: 1,
@@ -432,58 +419,11 @@ export function createMockDataBundle(): MockDataBundle {
         },
       ],
     },
-    [quickSessionId]: {
-      sessionId: quickSessionId,
-      title: "跨端 Super 主设备切换状态确认",
-      cwd: "/workspace/sora",
-      busy: false,
-      model: {
-        providerId: "anthropic",
-        modelId: "claude-sonnet-4-5",
-        thinkingLevel: "LOW",
-      },
-      usage: {
-        contextTokens: 6_200,
-        contextWindow: 200_000,
-        inputTokens: 4_800,
-        outputTokens: 1_400,
-        cacheReadTokens: 3_100,
-        cacheWriteTokens: 0,
-        cost: 0.008,
-        compactionTriggerPercent: 75,
-      },
-      queuedInputs: [],
-      messages: [
-        {
-          id: 1,
-          role: "user",
-          text: "现在三台设备（Studio、phone、root）都已经连上，帮我确认一下当前谁是主设备？",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 50 * MIN,
-          finishedAt: NOW - 50 * MIN,
-          runId: "run-q-1",
-          retrying: false,
-          steps: [],
-        },
-        {
-          id: 2,
-          role: "assistant",
-          text: "当前 Super 主设备是 **Studio**（本机），`phone` 和 `root` 均在线并作为协作节点就绪。如需随时把主设备切到手机，打开「设备与互联」直接点击切换即可。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 49 * MIN,
-          finishedAt: NOW - 48 * MIN,
-          runId: "run-q-2",
-          retrying: false,
-          steps: [],
-        },
-      ],
-    },
-    [archSessionId]: {
+    "bot-arch": {
       sessionId: archSessionId,
+      botId: "bot-arch",
       title: "排版行高与无边框层次审阅",
-      cwd: "/workspace/sora/apps/web",
+      cwd: "/home/sora/.sora/bots/bot-arch/workspace",
       busy: false,
       model: {
         providerId: "openai",
@@ -519,8 +459,9 @@ export function createMockDataBundle(): MockDataBundle {
         },
       ],
     },
-    [phoneSessionId]: {
+    [`remote:${MOCK_PHONE_DEVICE_ID}:bot-anon`]: {
       sessionId: phoneSessionId,
+      botId: `remote:${MOCK_PHONE_DEVICE_ID}:bot-anon`,
       title: "今晚会议要点与待办整理",
       cwd: "/storage/emulated/0/Sora",
       busy: false,
@@ -570,13 +511,16 @@ export function createMockDataBundle(): MockDataBundle {
       deviceId: MOCK_SELF_DEVICE_ID,
       deviceName: "Studio",
       isRemote: false,
+      isLocalDevice: true,
       online: true,
-      supportsSuperWorker: true,
       enabledInSuper: true,
-      usedWorkerSlots: 0,
-      maxWorkerSlots: 2,
+      busy: false,
       skills: ["modern-web-guidance", "code-review"],
+      plugins: [],
       mcpServers: ["github", "filesystem"],
+      screenTools: false,
+      miniappTools: false,
+      browserTools: true,
       memoryScope: "SHARED",
     },
     {
@@ -588,13 +532,16 @@ export function createMockDataBundle(): MockDataBundle {
       deviceId: MOCK_SELF_DEVICE_ID,
       deviceName: "Studio",
       isRemote: false,
+      isLocalDevice: true,
       online: true,
-      supportsSuperWorker: true,
       enabledInSuper: true,
-      usedWorkerSlots: 1,
-      maxWorkerSlots: 2,
+      busy: true,
       skills: ["modern-web-guidance"],
+      plugins: [],
       mcpServers: ["filesystem"],
+      screenTools: false,
+      miniappTools: false,
+      browserTools: true,
       memoryScope: "SHARED",
     },
     {
@@ -606,13 +553,16 @@ export function createMockDataBundle(): MockDataBundle {
       deviceId: MOCK_PHONE_DEVICE_ID,
       deviceName: "phone",
       isRemote: true,
+      isLocalDevice: false,
       online: true,
-      supportsSuperWorker: true,
       enabledInSuper: true,
-      usedWorkerSlots: 1,
-      maxWorkerSlots: 2,
+      busy: true,
       skills: ["calendar", "notes", "screen"],
+      plugins: ["notes", "weather"],
       mcpServers: ["notion"],
+      screenTools: true,
+      miniappTools: true,
+      browserTools: false,
       memoryScope: "SHARED",
     },
     {
@@ -624,13 +574,16 @@ export function createMockDataBundle(): MockDataBundle {
       deviceId: MOCK_ROOT_DEVICE_ID,
       deviceName: "root",
       isRemote: true,
+      isLocalDevice: false,
       online: true,
-      supportsSuperWorker: true,
       enabledInSuper: true,
-      usedWorkerSlots: 0,
-      maxWorkerSlots: 2,
+      busy: false,
       skills: ["android-shell", "screen", "diagnostics"],
+      plugins: [],
       mcpServers: [],
+      screenTools: true,
+      miniappTools: false,
+      browserTools: false,
       memoryScope: "SHARED",
     },
     {
@@ -642,112 +595,55 @@ export function createMockDataBundle(): MockDataBundle {
       deviceId: MOCK_ROOT_DEVICE_ID,
       deviceName: "root",
       isRemote: true,
+      isLocalDevice: false,
       online: true,
-      supportsSuperWorker: true,
       enabledInSuper: false,
-      usedWorkerSlots: 0,
-      maxWorkerSlots: 2,
+      busy: false,
       skills: ["wechat-archive"],
+      plugins: [],
       mcpServers: [],
+      screenTools: false,
+      miniappTools: false,
+      browserTools: false,
       memoryScope: "PRIVATE",
     },
   ];
 
-  const worker1Id = "wk-ui-audit";
-  const worker2Id = "wk-phone-capture";
-  const worker3Id = "wk-health-check";
-
-  const superWorkers = [
+  const activeDispatches: HostBotDispatchDto[] = [
     {
-      workerId: worker1Id,
+      dispatchId: "disp-ui-audit",
+      botRef: "bot-arch",
       botId: "bot-arch",
       botName: "前端架构师",
-      title: "审查桌面端胶囊与间距一致性",
-      status: "running",
-      lastOutcome: "",
-      turnCount: 2,
-      createdAt: NOW - 8 * MIN,
-      updatedAt: NOW - 12_000,
-      activeStepText: "正在检查 RelaySettings 与 GeneralSettings 的行内元信息排版…",
       deviceId: MOCK_SELF_DEVICE_ID,
       deviceName: "Studio",
       isRemote: false,
-      steps: [
-        {
-          label: "扫描 28 个功能模块的 Badge 数量",
-          status: "done",
-          outputPreview: "已标记 91 处胶囊与 42 处副标题",
-          isError: false,
-          updatedAt: NOW - 6 * MIN,
-        },
-        {
-          label: "校验深浅色 4.5:1 对比度基准",
-          status: "running",
-          outputPreview: "检查 18 套色板文本与边界对比度",
-          isError: false,
-          updatedAt: NOW - 15_000,
-        },
-      ],
+      isLocalDevice: true,
+      status: "running",
+      promptPreview: "审查桌面端胶囊与间距一致性",
+      activeStepText: "正在检查页面排版与行内元信息层次…",
+      startedAt: NOW - 8 * MIN,
+      updatedAt: NOW - 12_000,
+      lastProgressAt: NOW - 12_000,
+      linkOffline: false,
     },
     {
-      workerId: worker2Id,
+      dispatchId: "disp-phone-capture",
+      botRef: `remote:${MOCK_PHONE_DEVICE_ID}:bot-anon`,
       botId: "bot-anon",
       botName: "千早爱音",
-      title: "同步手机端相册最新设计草图",
-      status: "waiting_approval",
-      lastOutcome: "",
-      turnCount: 1,
-      createdAt: NOW - 15 * MIN,
-      updatedAt: NOW - 2 * MIN,
-      activeStepText: "等待确认访问相册目录",
+      botAvatar: ANON_AVATAR_SVG,
       deviceId: MOCK_PHONE_DEVICE_ID,
       deviceName: "phone",
       isRemote: true,
-      pendingApproval: {
-        id: "appr-mock-1",
-        sessionId: "super",
-        workerId: worker2Id,
-        toolCallId: "tc-phone-1",
-        toolName: "read_media_folder",
-        riskLevel: "outside_workspace" as const,
-        reason: "outside_workspace_write" as const,
-        path: "/DCIM/Screenshots",
-        detail: "读取最近 3 张设计参考截图并传回电脑",
-        createdAt: NOW - 2 * MIN,
-      },
-      steps: [
-        {
-          label: "检索最近 24 小时截图列表",
-          status: "done",
-          outputPreview: "找到 3 张设计参考图",
-          isError: false,
-          updatedAt: NOW - 3 * MIN,
-        },
-      ],
-    },
-    {
-      workerId: worker3Id,
-      botId: "bot-nailong",
-      botName: "奶隆",
-      title: "检查三端在线状态与延迟",
-      status: "done",
-      lastOutcome: "三台设备均在线，平均往返延迟 38ms。",
-      turnCount: 1,
-      createdAt: NOW - 40 * MIN,
-      updatedAt: NOW - 35 * MIN,
-      lastSummary: "Studio、phone、root 连接正常，主设备切换通道就绪。",
-      deviceId: MOCK_ROOT_DEVICE_ID,
-      deviceName: "root",
-      isRemote: true,
-      steps: [
-        {
-          label: "探测节点心跳",
-          status: "done",
-          outputPreview: "3/3 在线 · RTT 38ms",
-          isError: false,
-          updatedAt: NOW - 35 * MIN,
-        },
-      ],
+      isLocalDevice: false,
+      status: "running",
+      promptPreview: "同步手机端相册最新设计草图",
+      activeStepText: "正在检索最近 24 小时截图列表",
+      startedAt: NOW - 15 * MIN,
+      updatedAt: NOW - 2 * MIN,
+      lastProgressAt: NOW - 2 * MIN,
+      linkOffline: false,
     },
   ];
 
@@ -796,7 +692,8 @@ export function createMockDataBundle(): MockDataBundle {
     error: null,
     pendingQuestion: null,
     hostStatus: superHost.status,
-    workers: superWorkers,
+    activeDispatches,
+    pendingBotQuestions: [],
     messages: [
       {
         id: 1,
@@ -825,111 +722,6 @@ export function createMockDataBundle(): MockDataBundle {
     ],
   };
 
-  const workerDetails: Record<string, HostWorkerDetailDto> = {
-    [worker1Id]: {
-      worker: superWorkers[0],
-      messages: [
-        {
-          id: 1,
-          role: "user",
-          text: "审查桌面端胶囊、卡片套娃与冗余副标题清单。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 8 * MIN,
-          finishedAt: NOW - 8 * MIN,
-          runId: "w1-1",
-          retrying: false,
-          steps: [],
-        },
-        {
-          id: 2,
-          role: "assistant",
-          text: "已完成初轮排查，重点清理 `RelaySettings`、`GeneralSettings`、`SuperManagementPanel` 与 `ChatWorkspace` 欢迎区。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 6 * MIN,
-          finishedAt: NOW - 5.5 * MIN,
-          runId: "w1-2",
-          retrying: false,
-          steps: [],
-        },
-      ],
-      streaming: false,
-      activeToolText: superWorkers[0].activeStepText,
-      providerId: "openai",
-      modelId: "gpt-5.2",
-      modelLabel: "GPT-5.2",
-      thinkingLevel: "HIGH",
-      thinkingLevels: ["OFF", "LOW", "MEDIUM", "HIGH"],
-      usage: null,
-      loaded: true,
-    },
-    [worker2Id]: {
-      worker: superWorkers[1],
-      messages: [
-        {
-          id: 1,
-          role: "user",
-          text: "把手机里下午截的 3 张桌面 UI 参考图同步到电脑。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 15 * MIN,
-          finishedAt: NOW - 15 * MIN,
-          runId: "w2-1",
-          retrying: false,
-          steps: [],
-        },
-      ],
-      streaming: false,
-      activeToolText: null,
-      providerId: "anthropic",
-      modelId: "claude-sonnet-4-5",
-      modelLabel: "Claude Sonnet 4.5",
-      thinkingLevel: "LOW",
-      thinkingLevels: ["OFF", "LOW", "MEDIUM", "HIGH"],
-      usage: null,
-      loaded: true,
-    },
-    [worker3Id]: {
-      worker: superWorkers[2],
-      messages: [
-        {
-          id: 1,
-          role: "user",
-          text: "检测所有已配对设备的在线状态与延迟。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 40 * MIN,
-          finishedAt: NOW - 40 * MIN,
-          runId: "w3-1",
-          retrying: false,
-          steps: [],
-        },
-        {
-          id: 2,
-          role: "assistant",
-          text: "三台设备（Studio、phone、root）均在线，状态正常。",
-          streaming: false,
-          status: "done",
-          startedAt: NOW - 36 * MIN,
-          finishedAt: NOW - 35 * MIN,
-          runId: "w3-2",
-          retrying: false,
-          steps: [],
-        },
-      ],
-      streaming: false,
-      activeToolText: null,
-      providerId: "google",
-      modelId: "gemini-2.5-pro",
-      modelLabel: "Gemini 2.5 Pro",
-      thinkingLevel: "MEDIUM",
-      thinkingLevels: ["OFF", "LOW", "MEDIUM", "HIGH"],
-      usage: null,
-      loaded: true,
-    },
-  };
-
   return {
     settings: {
       deviceName: "Studio",
@@ -945,8 +737,6 @@ export function createMockDataBundle(): MockDataBundle {
       processDetail: "detailed",
       autoRetry: true,
       backgroundJobWake: true,
-      autoSessionTitle: true,
-      sessionTitleModel: "",
       userNickname: "Studio",
       userAvatar: "",
       customSystemInstruction: "回答直接给结论，避免多余寒暄与套话。",
@@ -980,26 +770,20 @@ export function createMockDataBundle(): MockDataBundle {
         { name: "compact", description: "整理当前对话上下文", source: "builtin" },
       ],
     },
-    sessionsByBot,
-    sessionDetails,
+    botSessions,
+    botArchives,
+    archiveDetails,
     superState,
     superHost,
     superTeam,
     superSettings: {
-      maxConcurrentWorkers: 3,
-      workerMaxSlotsPerBot: 2,
-      workerIdleCleanupMinutes: 60,
-      workerStallTimeoutMinutes: 10,
+      stallTimeoutMinutes: 10,
       questionTimeoutMinutes: 30,
       coalesceWindowMs: 1500,
       receiptMaxChars: 4000,
-      workerJobWake: true,
-      workerCompactionOverrideEnabled: false,
-      workerCompactionTriggerPercent: 75,
     },
     superAgentsDoc:
-      "# Orbit Orch 协作规则\n\n- 涉及代码改动与编译优先委派给 Studio 本机 Bot。\n- 涉及手机端应用或截屏操作委派给 phone / root 设备。\n",
-    workerDetails,
+      "# Sora 协作规则\n\n- 涉及代码改动与编译优先委派给 Studio 本机 Bot。\n- 涉及手机端应用或截屏操作委派给 phone / root 设备。\n",
     skills: [
       {
         id: "skill-modern-web",
@@ -1151,7 +935,7 @@ export function createMockDataBundle(): MockDataBundle {
         {
           id: "ev-2",
           eventKind: "FACT",
-          content: "多端统一接入同一个全局 Orbit Orch，不再按设备割裂。",
+          content: "多端统一接入同一个全局 Sora，不再按设备割裂。",
           tags: ["architecture"],
           entityNames: ["Orbit"],
           domain: "WORK",
@@ -1197,8 +981,7 @@ export function createMockDataBundle(): MockDataBundle {
         time: "09:00",
         days: [1, 2, 3, 4, 5],
         enabled: true,
-        sessionId: richSessionId,
-        cwd: "/workspace/sora",
+        targetBotId: "home",
         nextRunAt: NOW + 11 * HOUR,
         lastDeliveredAt: NOW - 13 * HOUR,
       },
@@ -1210,8 +993,7 @@ export function createMockDataBundle(): MockDataBundle {
         time: "10:30",
         days: [1],
         enabled: false,
-        sessionId: quickSessionId,
-        cwd: "/workspace/sora",
+        targetBotId: "bot-arch",
         nextRunAt: NOW + 3 * 24 * HOUR,
       },
     ],

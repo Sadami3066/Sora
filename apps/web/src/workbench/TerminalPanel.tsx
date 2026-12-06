@@ -5,9 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { HostTerminalInfoDto } from "../api/types";
 import { BrandIcon } from "../features/shared/BrandAssets";
 import { useI18n } from "../i18n";
-import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useSessionStore } from "../stores/sessionStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 import { Button, IconButton } from "../ui";
@@ -22,21 +20,9 @@ function readCssVar(name: string, fallback: string): string {
 export default function TerminalPanel({ context }: { context: WorkbenchPanelContext }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
-  const botId = useBotStore(
-    (s) => (s.bots.find((b) => b.id === context.botId) ?? s.bots[0])?.id ?? "",
-  );
-  const botIsRemote = useBotStore(
-    (s) => Boolean((s.bots.find((b) => b.id === context.botId) ?? s.bots[0])?.isRemote),
-  );
   const dark = useSettingsStore((s) => s.dark);
   const themePreset = useSettingsStore((s) => s.themePreset);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const summaryWorktreeId = useSessionStore(
-    (s) => s.summariesById[activeSessionId]?.worktreeId ?? null,
-  );
-  const activeWtId = useWorkbenchStore((s) => s.activeWorktreeByBot[botId] ?? null);
-
-  const worktreeId = activeWtId ?? summaryWorktreeId ?? null;
+  const workbenchRoot = useWorkbenchStore((s) => s.workbenchRoot);
   const initialFreshRef = useRef(Boolean(context.payload?.fresh));
 
   const [termInfo, setTermInfo] = useState<HostTerminalInfoDto | null>(null);
@@ -64,7 +50,7 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
 
   const attachTerminal = useCallback(
     async (fresh: boolean, isRetry = false) => {
-      if (!client || !botId || botIsRemote) return;
+      if (!client) return;
       clearReconnectTimer();
       if (!isRetry) {
         reconnectAttemptRef.current = 0;
@@ -78,7 +64,8 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
       if (!isRetry) setReconnecting(false);
 
       try {
-        const info = await client.createTerminal(botId, { worktreeId, fresh });
+        const cwd = workbenchRoot || undefined;
+        const info = await client.createTerminal({ cwd, fresh });
         if (!mountedRef.current || attachGenRef.current !== gen) {
           return;
         }
@@ -146,13 +133,13 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
         setError(err instanceof Error ? err.message : "Failed to start terminal");
       }
     },
-    [botId, botIsRemote, clearReconnectTimer, client, worktreeId],
+    [clearReconnectTimer, client, workbenchRoot],
   );
 
   useEffect(() => {
     mountedRef.current = true;
     const container = hostRef.current;
-    if (!container || !botId || botIsRemote) return undefined;
+    if (!container) return undefined;
 
     const term = new Terminal({
       cursorBlink: true,
@@ -218,7 +205,7 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
       xtermRef.current = null;
       fitRef.current = null;
     };
-  }, [attachTerminal, botId, botIsRemote, clearReconnectTimer, client]);
+  }, [attachTerminal, clearReconnectTimer, client]);
 
   useEffect(() => {
     if (context.isActiveTab) {
@@ -244,16 +231,6 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
     };
   }, [dark, themePreset]);
 
-  if (!botId) return null;
-
-  if (botIsRemote) {
-    return (
-      <div className="p-4 text-[13px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-        {t("term.remoteUnsupported")}
-      </div>
-    );
-  }
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div
@@ -267,11 +244,6 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
               style={{ fontFamily: "var(--pi-font-mono)", color: "var(--pi-ink-secondary)" }}
             >
               {termInfo.shell.split("/").pop()} · {termInfo.cwd}
-            </span>
-          )}
-          {worktreeId && (
-            <span className="text-[11px] font-medium" style={{ color: "var(--pi-accent)" }}>
-              · worktree
             </span>
           )}
         </div>

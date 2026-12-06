@@ -13,6 +13,9 @@ import {
   type BotInfo,
   type ClientFrame,
   type DeviceInfo,
+  type GroupMessageWire,
+  type GroupRecordWire,
+  type GroupReplyWire,
   type HelloFrame,
   type HelloOkFrame,
   type InboundRouteFrame,
@@ -36,6 +39,9 @@ export interface RealtimeHub {
   broadcastMemoryChanged(version: number, excludeDeviceId?: string): void
   broadcastSuperHostChanged(superHost: SuperHostInfo | null, reason: SuperHostChangeReason): void
   broadcastProfileChanged(profile: UserProfileDto): void
+  broadcastGroupsChanged(groups: GroupRecordWire[]): void
+  broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire, excludeDeviceId?: string): void
+  broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string): void
   disconnectDevice(deviceId: string): void
   notifyDeviceRenamed(deviceId: string, name: string): void
 }
@@ -75,6 +81,7 @@ const MAX_ROUTE_LIFETIME_MS = 2 * 60 * 60 * 1000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000
 const MAX_WS_PAYLOAD_BYTES = 8 * 1024 * 1024
+const MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024
 const MAX_ROUTE_RESULT_BYTES = 4 * 1024 * 1024
 const ALLOWED_ERROR_CODES = new Set<string>(ERROR_CODES)
 const MAX_PENDING_SOCKETS = 256
@@ -166,9 +173,17 @@ export function createRealtimeHub(
 
   function send(connection: Connection, frame: ServerFrame): void {
     if (connection.state === 'closed') return
-    if (connection.socket.readyState === WebSocket.OPEN) {
-      connection.socket.send(encodeFrame(frame))
+    if (connection.socket.readyState !== WebSocket.OPEN) return
+    if (connection.socket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+      connection.state = 'closed'
+      if (connections.get(connection.deviceId) === connection) {
+        connections.delete(connection.deviceId)
+        dropDevice(connection.deviceId, `device ${connection.deviceId} backpressure exceeded`)
+      }
+      safeClose(connection.socket, 1001, 'backpressure exceeded')
+      return
     }
+    connection.socket.send(encodeFrame(frame))
   }
 
   function dropDevice(deviceId: string, reason: string): void {
@@ -194,7 +209,13 @@ export function createRealtimeHub(
     }
   }
 
-  function broadcastPresence(deviceId: string, online: boolean, bots?: BotInfo[], capabilities?: string[]): void {
+  function broadcastPresence(
+    deviceId: string,
+    online: boolean,
+    bots?: BotInfo[],
+    capabilities?: string[],
+    reconnected?: boolean,
+  ): void {
     const device = store.listDevices().find((entry) => entry.id === deviceId)
     const frame: PresenceFrame = {
       type: 'presence',
@@ -203,6 +224,7 @@ export function createRealtimeHub(
       lastSeen: device?.lastSeen ?? now(),
     }
     if (device?.name) frame.name = device.name
+    if (reconnected) frame.reconnected = true
     if (bots) frame.bots = bots
     if (capabilities) frame.capabilities = capabilities
     for (const connection of connections.values()) {
@@ -238,6 +260,7 @@ export function createRealtimeHub(
     connection.lastActivityAt = seenAt
     connection.state = 'active'
     const previous = connections.get(connection.deviceId)
+    const replacedPrevious = Boolean(previous && previous !== connection)
     connections.set(connection.deviceId, connection)
     if (previous && previous !== connection) {
       previous.state = 'closed'
@@ -264,6 +287,7 @@ export function createRealtimeHub(
       capabilities: [...RELAY_CAPABILITIES],
       superHost: currentSuperHost,
       profile: store.getUserProfile(),
+      groups: store.listGroups(),
     }
     send(connection, body)
     if (assignedHost?.assigned) {
@@ -274,7 +298,7 @@ export function createRealtimeHub(
       }
     }
     if (shouldBroadcast) {
-      broadcastPresence(connection.deviceId, true, frame.bots, frame.capabilities)
+      broadcastPresence(connection.deviceId, true, frame.bots, frame.capabilities, replacedPrevious)
     }
   }
 
@@ -299,14 +323,10 @@ export function createRealtimeHub(
     }
     const sessionKey =
       frame.method === 'bot.resume'
-        ? `${typeof frame.params.botId === 'string' ? frame.params.botId : ''}:${typeof frame.params.sessionId === 'string' ? frame.params.sessionId : ''}`
-        : frame.method === 'worker.resume'
-          ? `worker:${typeof frame.params.botId === 'string' ? frame.params.botId : ''}:${typeof frame.params.workerId === 'string' ? frame.params.workerId : ''}`
-          : frame.method === 'super.subscribe'
-            ? 'super:thread'
-            : frame.method === 'super.worker.subscribe'
-              ? `super:worker:${typeof frame.params.workerId === 'string' ? frame.params.workerId : ''}`
-              : undefined
+        ? `${typeof frame.params.botId === 'string' ? frame.params.botId : ''}${typeof frame.params.sessionId === 'string' ? `:${frame.params.sessionId}` : ''}`
+        : frame.method === 'super.subscribe'
+          ? 'super:thread'
+          : undefined
     if (sessionKey !== undefined) {
       const resumeEntries: Array<[string, PendingRoute]> = []
       for (const [existingId, existingRoute] of pendingRoutes) {
@@ -363,13 +383,10 @@ export function createRealtimeHub(
     }
     const streaming =
       frame.method === 'bot.prompt' ||
+      frame.method === 'bot.dispatch' ||
       frame.method === 'bot.resume' ||
-      frame.method === 'session.retry' ||
-      frame.method === 'worker.start' ||
-      frame.method === 'worker.continue' ||
-      frame.method === 'worker.resume' ||
-      frame.method === 'super.subscribe' ||
-      frame.method === 'super.worker.subscribe'
+      frame.method === 'bot.retry' ||
+      frame.method === 'super.subscribe'
     const current = now()
     pendingRoutes.set(frame.id, {
       from: connection.deviceId,
@@ -498,6 +515,18 @@ export function createRealtimeHub(
     if (frame.provider !== undefined) outbound.provider = frame.provider
     if (frame.modelId !== undefined) outbound.modelId = frame.modelId
     if (frame.thinkingLevel !== undefined) outbound.thinkingLevel = frame.thinkingLevel
+    if (frame.lastMessagePreview !== undefined) outbound.lastMessagePreview = frame.lastMessagePreview
+    if (frame.lastMessageAt !== undefined) outbound.lastMessageAt = frame.lastMessageAt
+    if (frame.lastMessagePreview !== undefined || frame.lastMessageAt !== undefined) {
+      connection.bots = connection.bots.map((bot) => {
+        if (bot.id !== frame.botId) return bot
+        return {
+          ...bot,
+          ...(frame.lastMessagePreview !== undefined ? { lastMessagePreview: frame.lastMessagePreview } : {}),
+          ...(frame.lastMessageAt !== undefined ? { lastMessageAt: frame.lastMessageAt } : {}),
+        }
+      })
+    }
     for (const target of connections.values()) {
       if (
         target !== connection &&
@@ -717,6 +746,23 @@ export function createRealtimeHub(
         send(connection, { type: 'profile_changed', profile })
       }
     },
+    broadcastGroupsChanged(groups: GroupRecordWire[]) {
+      for (const connection of connections.values()) {
+        send(connection, { type: 'groups_changed', groups })
+      }
+    },
+    broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire, excludeDeviceId?: string) {
+      for (const connection of connections.values()) {
+        if (excludeDeviceId !== undefined && connection.deviceId === excludeDeviceId) continue
+        send(connection, { type: 'group_message_changed', groupId, message })
+      }
+    },
+    broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string) {
+      for (const connection of connections.values()) {
+        if (excludeDeviceId !== undefined && connection.deviceId === excludeDeviceId) continue
+        send(connection, { type: 'group_reply_changed', groupId, messageId, reply })
+      }
+    },
     disconnectDevice(deviceId: string) {
       for (const [socket, pendingDeviceId] of [...pendingSockets.entries()]) {
         if (pendingDeviceId !== deviceId) continue
@@ -800,10 +846,5 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
 }
 
 function isPersistentSubscriptionMethod(method: InboundRouteFrame['method']): boolean {
-  return (
-    method === 'bot.resume' ||
-    method === 'worker.resume' ||
-    method === 'super.subscribe' ||
-    method === 'super.worker.subscribe'
-  )
+  return method === 'bot.resume' || method === 'super.subscribe'
 }

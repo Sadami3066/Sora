@@ -87,6 +87,8 @@ class PiSessionEngine(
     private val toolInterceptor: ((CodingTool, SessionBinding) -> CodingTool)? = null,
     private val excludedSkillsProvider: (suspend () -> Set<String>)? = null,
     private val excludedMcpServersProvider: (suspend () -> Set<String>)? = null,
+    private val botId: String? = null,
+    private val extraToolsProvider: (() -> List<CodingTool>)? = null,
 ) : SessionEngine {
     private suspend fun currentExcludedSkills(): Set<String> = excludedSkillsProvider?.invoke() ?: excludedSkills
 
@@ -143,7 +145,7 @@ class PiSessionEngine(
             else -> shellExecutor
         }
         val binding = SessionBinding(supportsChatDelivery)
-        binding.bind(BoundSession(sessionId = "", sessionFile = null, cwd = cwd.toString()))
+        binding.bind(BoundSession(sessionId = "", sessionFile = null, cwd = cwd.toString(), botId = botId))
         val hasDeferredPlugins = toolContext?.pluginDeferredTools?.invoke(binding)?.isNotEmpty() == true
         val hasEnabledMcpServers = mcpEnabled && runCatching {
             loadMcpServers().values.any { it.enabled }
@@ -268,7 +270,7 @@ class PiSessionEngine(
                 toolContext?.pluginDeferredTools
                     ?.invoke(binding)
                     ?.takeIf { it.isNotEmpty() }
-                    ?.let(::buildDeferredToolsSection)
+                    ?.let { list -> buildDeferredToolsSection(list, pluginsEnabled = toolContext.supportsPlugins) }
                     ?.let { mapOf("deferred_tools" to it) }
                     .orEmpty()
             } else {
@@ -455,7 +457,7 @@ class PiSessionEngine(
             else -> shellExecutor
         }
         val binding = SessionBinding(supportsChatDelivery).also { candidate ->
-            candidate.bind(BoundSession(sessionId = "", sessionFile = null, cwd = cwd.toString()))
+            candidate.bind(BoundSession(sessionId = "", sessionFile = null, cwd = cwd.toString(), botId = botId))
         }
         val hasDeferredPlugins = toolContext?.pluginDeferredTools?.invoke(binding)?.isNotEmpty() == true
         val built = buildTools(shell, binding, includeDeferred = hasDeferredPlugins) { null }
@@ -523,6 +525,7 @@ class PiSessionEngine(
             toolContext?.let { context ->
                 addAll(appTools(cwd, context, binding, session, includeDeferred))
             }
+            extraToolsProvider?.invoke()?.let(::addAll)
         }
         val baseGuarded = toolContext?.let { ctx ->
             rawTools.map { tool ->
@@ -592,12 +595,6 @@ class PiSessionEngine(
 
     suspend fun deleteSessionFile(filePath: String) {
         runCatching { fs.delete(filePath.toPath()) }
-    }
-
-    override fun titleFor(text: String): String {
-        val normalized = text.trim().replace(Regex("\\s+"), " ")
-        if (normalized.isEmpty()) return "New chat"
-        return if (normalized.length <= 28) normalized else normalized.take(28) + "…"
     }
 
     private fun SessionInfo.toSummary(): ConversationSummary = ConversationSummary(

@@ -1,13 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import {
-  IconAlertCircle,
-  IconArrowBackUp,
-  IconClock,
-  IconSparkles,
-  IconTargetArrow,
-  IconTerminal2,
-  IconWorld,
-} from "@tabler/icons-react";
+import { IconAlertCircle } from "@tabler/icons-react";
 import {
   formatAttachmentSize,
   formatExactTimestamp,
@@ -48,7 +40,7 @@ function SummaryCard({ summary }: { summary: NonNullable<ChatTurn["summary"]> })
             {isBranch ? (
               <BrandIcon name="system/git_branch" size={14} className="shrink-0" />
             ) : (
-              <IconSparkles size={14} stroke={1.7} className="shrink-0" />
+              <BrandIcon name="ai/agent" size={14} className="shrink-0" />
             )}
             <span className="truncate">{label}</span>
             {summary.tokensBefore && summary.tokensBefore > 0 && (
@@ -154,10 +146,9 @@ export const TurnItem = memo(function TurnItem({
   compactProcess,
   dark,
   canRetry = true,
-  canBranchOrRewind = false,
+  canRewind = false,
   onQuote,
   onRetry,
-  onForkFromTurn,
   onRewindTurn,
 }: {
   turn: ChatTurn;
@@ -167,10 +158,9 @@ export const TurnItem = memo(function TurnItem({
   compactProcess: boolean;
   dark: boolean;
   canRetry?: boolean;
-  canBranchOrRewind?: boolean;
+  canRewind?: boolean;
   onQuote: (text: string) => void;
   onRetry: () => void;
-  onForkFromTurn?: (upToUserTurn: number) => void;
   onRewindTurn?: (turnIndex: number, rawText: string) => void;
 }) {
   const { t } = useI18n();
@@ -229,7 +219,7 @@ export const TurnItem = memo(function TurnItem({
           className="my-2 flex items-center gap-2.5 rounded-[10px] px-3.5 py-2 text-[12.5px]"
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
-          <IconTargetArrow size={14.5} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-accent)" }} />
+          <BrandIcon name="ai/goal" size={14.5} style={{ color: "var(--pi-accent)" }} />
           <span className="shrink-0 font-medium" style={{ color: "var(--pi-ink)" }}>
             {t("chat.goalRoundTitle")}
             {goalRound.round ? ` · ${goalRound.round}` : ""}
@@ -251,7 +241,7 @@ export const TurnItem = memo(function TurnItem({
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
           <div className="flex items-center gap-2">
-            <IconClock size={14} stroke={1.7} className="shrink-0" style={{ color: "var(--pi-accent)" }} />
+            <BrandIcon name="system/timer" size={14} style={{ color: "var(--pi-accent)" }} />
             <span className="font-medium" style={{ color: "var(--pi-ink)" }}>
               {t("chat.timerTriggeredTitle")}
             </span>
@@ -285,9 +275,9 @@ export const TurnItem = memo(function TurnItem({
           className="my-2 flex items-center gap-2.5 rounded-[10px] px-3.5 py-2 text-[12.5px]"
           style={{ background: "var(--pi-paper)", color: "var(--pi-ink-secondary)" }}
         >
-          <IconTerminal2
+          <BrandIcon
+            name="system/terminal"
             size={14}
-            stroke={1.7}
             className="shrink-0"
             style={{ color: isFailed ? "var(--pi-danger)" : "var(--pi-ink-tertiary)" }}
           />
@@ -329,7 +319,8 @@ export const TurnItem = memo(function TurnItem({
                     className="inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-[12px]"
                     style={{
                       background: "var(--pi-surface)",
-                      border: "0.5px solid var(--pi-hairline)",
+                      border: "1px solid var(--pi-border-subtle)",
+                      boxShadow: "var(--pi-card-shadow)",
                       color: "var(--pi-ink)",
                     }}
                   >
@@ -365,12 +356,12 @@ export const TurnItem = memo(function TurnItem({
                 className="w-full max-w-[78%] space-y-2 rounded-[14px] px-3.5 py-3"
                 style={{
                   background: "var(--pi-user-bubble)",
-                  border: "1px solid var(--pi-user-bubble-border)",
+                  boxShadow: "var(--pi-card-shadow)",
                 }}
               >
                 <div className="flex items-center justify-between gap-2 text-[12px]">
                   <div className="flex min-w-0 items-center gap-1.5" style={{ color: "var(--pi-ink-secondary)" }}>
-                    <IconWorld size={13.5} stroke={1.7} className="shrink-0 opacity-75" />
+                    <BrandIcon name="system/language" size={13.5} className="opacity-75" />
                     <span className="truncate font-medium" title={browserComments.url}>
                       {browserComments.title || browserComments.url}
                     </span>
@@ -454,7 +445,7 @@ export const TurnItem = memo(function TurnItem({
 
             {(turn.rawText ||
               turn.timestamp ||
-              (canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined)) && (
+              (canRewind && onRewindTurn && userTurnIndex !== undefined)) && (
               <div
                 className="pi-hover-reveal flex items-center gap-1"
                 style={{ color: "var(--pi-ink-tertiary)" }}
@@ -502,7 +493,7 @@ export const TurnItem = memo(function TurnItem({
                     </button>
                   </>
                 )}
-                {canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined && (
+                {canRewind && onRewindTurn && userTurnIndex !== undefined && (
                   <button
                     type="button"
                     onClick={() => onRewindTurn(userTurnIndex, turn.rawText)}
@@ -510,7 +501,7 @@ export const TurnItem = memo(function TurnItem({
                     title={t("chat.rewindFromHere")}
                     className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--pi-hover)]"
                   >
-                    <IconArrowBackUp size={13.5} stroke={1.75} />
+                    <BrandIcon name="action/rewind" size={13.5} />
                   </button>
                 )}
               </div>
@@ -534,9 +525,9 @@ export const TurnItem = memo(function TurnItem({
             if (turn.rawText) onQuote(turn.rawText.slice(0, 140));
           }}
         />
-        {canBranchOrRewind && onRewindTurn && userTurnIndex !== undefined && (
+        {canRewind && onRewindTurn && userTurnIndex !== undefined && (
           <ContextMenuItem
-            icon={<IconArrowBackUp size={14} stroke={1.75} />}
+            icon={<BrandIcon name="action/rewind" size={14} />}
             label={t("chat.rewindFromHere")}
             onSelect={() => onRewindTurn(userTurnIndex, turn.rawText)}
           />
@@ -647,7 +638,7 @@ export const TurnItem = memo(function TurnItem({
         </div>
       )}
 
-      {(copyText || (canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0)) && (
+      {(copyText || turn.timestamp) && (
         <div
           className={`mt-2 flex items-center gap-1 ${
             isLastAssistant ? "opacity-90" : "pi-hover-reveal"
@@ -680,17 +671,6 @@ export const TurnItem = memo(function TurnItem({
                 <BrandIcon name="action/quote" size={14} />
               </button>
             </>
-          )}
-          {canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0 && (
-            <button
-              type="button"
-              onClick={() => onForkFromTurn(userTurnIndex)}
-              aria-label={t("chat.forkFromHere")}
-              title={t("chat.forkFromHere")}
-              className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--pi-hover)]"
-            >
-              <BrandIcon name="system/git_branch" size={13.5} />
-            </button>
           )}
           {turn.timestamp && (
             <Tooltip
@@ -729,13 +709,6 @@ export const TurnItem = memo(function TurnItem({
           if (copyText) onQuote(copyText.slice(0, 140));
         }}
       />
-      {canBranchOrRewind && onForkFromTurn && userTurnIndex !== undefined && userTurnIndex >= 0 && (
-        <ContextMenuItem
-          icon={<BrandIcon name="system/git_branch" size={14} />}
-          label={t("chat.forkFromHere")}
-          onSelect={() => onForkFromTurn(userTurnIndex)}
-        />
-      )}
     </ContextMenu>
   );
 });

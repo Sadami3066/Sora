@@ -50,7 +50,10 @@ class TimerService(
     private var job: Job? = null
 
     @Volatile
-    var externalReminderHandler: (suspend (sessionId: String, text: String, reminder: String?) -> Boolean)? = null
+    var externalReminderHandler: (suspend (targetBotId: String, text: String, reminder: String?) -> Boolean)? = null
+
+    @Volatile
+    var groupReminderHandler: (suspend (groupId: String, targetMemberBotRefs: List<String>, text: String, reminder: String?) -> Boolean)? = null
 
     fun start() {
         if (job?.isActive == true) return
@@ -62,11 +65,6 @@ class TimerService(
                 store.changes.collect {
                     guard("refresh timers failed") { refresh() }
                     wake.trySend(Unit)
-                }
-            }
-            launch {
-                runtime.events.collect { event ->
-                    guard("handle timer event failed") { handleRuntimeEvent(event) }
                 }
             }
             launch { timerLoop() }
@@ -118,18 +116,16 @@ class TimerService(
         prompt: String,
         trigger: TimerTrigger,
         enabled: Boolean = true,
-        sessionId: String,
-        sessionFile: String,
-        cwd: String,
+        targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+        targetMemberBotRefs: List<String> = emptyList(),
     ): Timer = create(
         NewTimer(
             name = name,
             prompt = prompt,
             trigger = trigger,
             enabled = enabled,
-            sessionId = sessionId,
-            sessionFile = sessionFile,
-            cwd = cwd,
+            targetBotId = targetBotId,
+            targetMemberBotRefs = targetMemberBotRefs,
         ),
     )
 
@@ -147,20 +143,18 @@ class TimerService(
         return deleted
     }
 
-    suspend fun deleteBySession(sessionId: String): Boolean {
-        val deleted = withContext(ioDispatcher) { store.deleteBySession(sessionId) }
+    suspend fun deleteByTarget(targetBotId: String): Boolean {
+        val deleted = withContext(ioDispatcher) { store.deleteByTarget(targetBotId) }
         if (deleted) {
             transientRetryCounts.clear()
-        }
-        if (deleted) {
             refresh()
             wake.trySend(Unit)
         }
         return deleted
     }
 
-    suspend fun disableBySession(sessionId: String): Boolean {
-        val disabled = withContext(ioDispatcher) { store.disableBySession(sessionId) }
+    suspend fun disableByTarget(targetBotId: String): Boolean {
+        val disabled = withContext(ioDispatcher) { store.disableByTarget(targetBotId) }
         if (disabled) {
             refresh()
             wake.trySend(Unit)
@@ -168,11 +162,34 @@ class TimerService(
         return disabled
     }
 
-    suspend fun replaceBySession(sessionId: String, timers: List<NewTimer>) {
+    suspend fun disableMatchingTargets(predicate: (String) -> Boolean): Boolean {
+        val disabled = withContext(ioDispatcher) { store.disableByTargets(predicate) }
+        if (disabled) {
+            refresh()
+            wake.trySend(Unit)
+        }
+        return disabled
+    }
+
+    suspend fun replaceByTarget(targetBotId: String, timers: List<NewTimer>) {
         withContext(ioDispatcher) {
-            store.deleteBySession(sessionId)
+            store.deleteByTarget(targetBotId)
             timers.forEach { item ->
-                store.create(item)
+                store.create(item.copy(targetBotId = targetBotId))
+            }
+        }
+        transientRetryCounts.clear()
+        refresh()
+        wake.trySend(Unit)
+    }
+
+    suspend fun replaceMatchingTargets(predicate: (String) -> Boolean, timers: List<NewTimer>) {
+        withContext(ioDispatcher) {
+            store.deleteByTargets(predicate)
+            timers.forEach { item ->
+                if (predicate(item.targetBotId)) {
+                    store.create(item)
+                }
             }
         }
         transientRetryCounts.clear()
@@ -206,7 +223,7 @@ class TimerService(
         val due = readTimers()
             .filter { it.enabled && it.nextRunAt?.let { time -> time <= now } == true }
         if (due.isNotEmpty()) {
-            due.groupBy { it.sessionId }.forEach { (_, group) ->
+            due.groupBy { it.targetBotId to it.targetMemberBotRefs.sorted() }.forEach { (_, group) ->
                 val ordered = group.sortedWith(compareBy({ it.nextRunAt ?: 0L }, { it.createdAt }, { it.id }))
                 deliverGroup(ordered, now)
             }
@@ -232,7 +249,10 @@ class TimerService(
                 deliverable += intent
             }
         }
-        deliverable.groupBy { it.sessionId }.forEach { (_, group) ->
+        deliverable.groupBy {
+            val t = timers[it.timerId]
+            it.targetBotId to t?.targetMemberBotRefs.orEmpty().sorted()
+        }.forEach { (_, group) ->
             val groupTimers = group.mapNotNull { timers[it.timerId] }
             val error = deliverTimers(groupTimers)
             val at = clock.millis()
@@ -245,26 +265,6 @@ class TimerService(
             }
         }
         refresh()
-    }
-
-    internal suspend fun handleRuntimeEvent(event: SessionRuntimeEvent) {
-        when (val inner = event.event) {
-            is RuntimeEvent.SessionRemoved -> try {
-                withContext(ioDispatcher) { store.deleteBySession(event.sessionId) }
-            } finally {
-                wake.trySend(Unit)
-            }
-
-            is RuntimeEvent.SessionArchived -> if (inner.archived) {
-                try {
-                    withContext(ioDispatcher) { store.disableBySession(event.sessionId) }
-                } finally {
-                    wake.trySend(Unit)
-                }
-            }
-
-            else -> Unit
-        }
     }
 
     private suspend fun deliverGroup(group: List<Timer>, now: Long) {
@@ -310,7 +310,7 @@ class TimerService(
         return DeliveryIntent(
             dedupeKey = "${timer.id}@${runAt ?: "run-now-$now"}",
             timerId = timer.id,
-            sessionId = timer.sessionId,
+            targetBotId = timer.targetBotId,
             createdAt = now,
         )
     }
@@ -361,7 +361,7 @@ class TimerService(
                     add(buildJsonObject {
                         put("dedupeKey", intent.dedupeKey)
                         put("timerId", intent.timerId)
-                        put("sessionId", intent.sessionId)
+                        put("targetBotId", intent.targetBotId)
                         put("createdAt", intent.createdAt)
                     })
                 }
@@ -386,31 +386,44 @@ class TimerService(
     private suspend fun deliverTimers(group: List<Timer>): TimerError? {
         val anchor = group.firstOrNull() ?: return null
         val (text, reminder) = reminderText(group)
-        if (SuperRuntime.isSuperManagedSessionId(anchor.sessionId)) {
+        if (anchor.targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
             val handler = externalReminderHandler ?: return TimerError.OPEN_FAILED
             return try {
-                if (handler(anchor.sessionId, text, reminder)) null else TimerError.DELIVERY_FAILED
+                if (handler(anchor.targetBotId, text, reminder)) null else TimerError.DELIVERY_FAILED
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 TimerError.DELIVERY_FAILED
             }
         }
-        if (anchor.sessionFile.isBlank() || !File(anchor.sessionFile).isFile) {
+        val groupId = SuperRuntime.groupIdFromTimerTarget(anchor.targetBotId)
+        if (groupId != null) {
+            val handler = groupReminderHandler ?: return TimerError.OPEN_FAILED
+            return try {
+                if (handler(groupId, anchor.targetMemberBotRefs, text, reminder)) {
+                    null
+                } else {
+                    TimerError.SESSION_MISSING
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: NoSuchElementException) {
+                TimerError.SESSION_MISSING
+            } catch (_: Exception) {
+                TimerError.DELIVERY_FAILED
+            }
+        }
+        val workspaces = runCatching { runtime.workspaces() }.getOrDefault(emptyList())
+        if (workspaces.isNotEmpty() && workspaces.none { it.id == anchor.targetBotId }) {
             return TimerError.SESSION_MISSING
         }
-        val opened = try {
-            runtime.openSession(anchor.sessionFile, anchor.cwd)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return TimerError.OPEN_FAILED
-        }
         return try {
-            runtime.deliverReminder(opened.sessionId, text, reminder)
+            runtime.deliverReminderForBot(anchor.targetBotId, text, reminder)
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: NoSuchElementException) {
+            TimerError.SESSION_MISSING
         } catch (_: Exception) {
             TimerError.DELIVERY_FAILED
         }
@@ -434,7 +447,7 @@ class TimerService(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                logError(TAG, "timer timer iteration failed", error)
+                logError(TAG, "timer iteration failed", error)
                 withTimeoutOrNull(MAX_TIMER_WAIT_MS) { wake.receive() }
                 false
             }
@@ -452,7 +465,7 @@ class TimerService(
 
     private companion object {
         const val MAX_TIMER_WAIT_MS = 15 * 60 * 1000L
-        const val INTENT_SCHEMA_VERSION = 2
+        const val INTENT_SCHEMA_VERSION = 3
         const val FILE_NAME = "delivery-intents.json"
         const val TAG = "TimerService"
         val TRANSIENT_RETRY_DELAYS_MS = longArrayOf(30_000L, 120_000L, 300_000L)
@@ -462,14 +475,14 @@ class TimerService(
 private data class DeliveryIntent(
     val dedupeKey: String,
     val timerId: String,
-    val sessionId: String,
+    val targetBotId: String,
     val createdAt: Long,
 )
 
 private fun intentFromJson(json: JsonObject): DeliveryIntent = DeliveryIntent(
     dedupeKey = json.requiredIntentString("dedupeKey"),
     timerId = json.requiredIntentString("timerId"),
-    sessionId = json.requiredIntentString("sessionId"),
+    targetBotId = json.requiredIntentString("targetBotId"),
     createdAt = json.requiredIntentLong("createdAt"),
 )
 

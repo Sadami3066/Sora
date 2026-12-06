@@ -66,13 +66,13 @@ import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSearchField
 import io.github.sadami3066.sora.design.DdSegmented
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.market.MarketEntryType
 import io.github.sadami3066.sora.market.MarketRepository
 import io.github.sadami3066.sora.ui.common.market.MARKET_TAB_MARKET
@@ -508,87 +508,69 @@ private fun SkillDetailSheet(
         content = readContent(skill.id)
         loading = false
     }
-    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.66f).dp
-    DdSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().testTag("skill_detail")) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(64.dp).padding(start = DdSpacing.Xxl, end = DdSpacing.Md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    DdSubPageHost(
+        title = skill.name,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("skill_detail"),
+        backContentDescription = stringResource(R.string.skills_back),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = DdSpacing.Xxl)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            if (skill.description.isNotBlank()) {
                 Text(
-                    text = skill.name,
-                    modifier = Modifier.weight(1f),
-                    style = DdType.heading,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = skill.description,
+                    style = DdType.bodySmall,
+                    color = colors.inkSecondary,
                 )
-                DdIconButton(
-                    icon = DdIcons.Close,
-                    onClick = onDismiss,
-                    contentDescription = stringResource(R.string.skills_close),
-                    tint = colors.inkSecondary,
-                    iconSize = 20.dp,
-                )
+                Spacer(Modifier.height(DdSpacing.Lg))
             }
-            Column(
+            Spacer(Modifier.height(DdSpacing.Xl))
+            Text(
+                text = stringResource(R.string.skills_detail_content),
+                style = DdType.micro,
+                color = colors.inkTertiary,
+            )
+            Spacer(Modifier.height(DdSpacing.Sm))
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = DdSpacing.Xxl)
-                    .heightIn(max = maxBodyHeight)
-                    .verticalScroll(rememberScrollState()),
+                    .clip(DdShapes.Medium)
+                    .background(colors.wash)
+                    .padding(DdSpacing.Md),
             ) {
-                if (skill.description.isNotBlank()) {
-                    Text(
-                        text = skill.description,
+                when {
+                    loading -> DdSpinner(size = 18.dp)
+                    content.isNullOrBlank() -> Text(
+                        text = stringResource(R.string.skills_detail_empty),
                         style = DdType.bodySmall,
+                        color = colors.inkTertiary,
+                    )
+
+                    else -> Text(
+                        text = content.orEmpty(),
+                        style = DdType.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        ),
                         color = colors.inkSecondary,
                     )
-                    Spacer(Modifier.height(DdSpacing.Lg))
                 }
-                Spacer(Modifier.height(DdSpacing.Xl))
-                Text(
-                    text = stringResource(R.string.skills_detail_content),
-                    style = DdType.micro,
-                    color = colors.inkTertiary,
-                )
-                Spacer(Modifier.height(DdSpacing.Sm))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(DdShapes.Medium)
-                        .background(colors.wash)
-                        .padding(DdSpacing.Md),
-                ) {
-                    when {
-                        loading -> DdSpinner(size = 18.dp)
-                        content.isNullOrBlank() -> Text(
-                            text = stringResource(R.string.skills_detail_empty),
-                            style = DdType.bodySmall,
-                            color = colors.inkTertiary,
-                        )
-
-                        else -> Text(
-                            text = content.orEmpty(),
-                            style = DdType.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                            ),
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(DdSpacing.Xl))
-                DdTextAction(
-                    text = stringResource(R.string.skills_delete_confirm),
-                    onClick = onDelete,
-                    enabled = deleteEnabled,
-                    modifier = Modifier.testTag("skill_delete"),
-                    color = colors.danger,
-                )
-                Spacer(Modifier.height(DdSpacing.Xxl))
             }
+            Spacer(Modifier.height(DdSpacing.Xl))
+            DdTextAction(
+                text = stringResource(R.string.skills_delete_confirm),
+                onClick = onDelete,
+                enabled = deleteEnabled,
+                modifier = Modifier.testTag("skill_delete"),
+                color = colors.danger,
+            )
+            Spacer(Modifier.height(DdSpacing.Xxl))
         }
     }
 }

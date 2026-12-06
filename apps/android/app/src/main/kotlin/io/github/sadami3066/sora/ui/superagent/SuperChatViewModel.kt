@@ -14,14 +14,16 @@ import io.github.sadami3066.sora.data.encodeAttachmentBlock
 import io.github.sadami3066.sora.data.guessMime
 import io.github.sadami3066.sora.design.markdownToPlainText
 import io.github.sadami3066.sora.plugin.api.Cards
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.AssistantStep
 import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
@@ -33,11 +35,8 @@ import io.github.sadami3066.sora.runtime.SuperSwitchHostResult
 import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalDecision
 import io.github.sadami3066.sora.runtime.ToolResultPayload
 import io.github.sadami3066.sora.runtime.ToolTrace
-import io.github.sadami3066.sora.runtime.WorkerCardRef
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
 import io.github.sadami3066.sora.runtime.isActive
 import io.github.sadami3066.sora.runtime.resolveThinkingLevel
 import io.github.sadami3066.sora.ui.common.chat.PresentedCardRef
@@ -75,14 +74,23 @@ internal data class SuperComposerDraftState(
     val localError: String? = null,
 )
 
+internal data class PendingBotQuestionView(
+    val botRef: String,
+    val botId: String,
+    val botName: String,
+    val botAvatar: String? = null,
+    val deviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+    val deviceName: String = "",
+    val summaryText: String = "",
+    val question: PendingQuestion,
+)
+
 internal data class SuperChatUiState(
     val thread: SuperThreadState = SuperThreadState(),
     val hostStatus: SuperHostStatus = SuperHostStatus(),
     val messages: List<AssistantMessage> = emptyList(),
-    val workers: List<WorkerRunRecord> = emptyList(),
-    val activeWorkers: List<WorkerRunRecord> = emptyList(),
-    val pendingWorkerApprovals: List<Pair<WorkerRunRecord, PendingQuestion>> = emptyList(),
-    val pendingWorkerToolApprovals: List<Pair<WorkerRunRecord?, PendingToolApproval>> = emptyList(),
+    val activeDispatches: List<BotDispatchRecord> = emptyList(),
+    val pendingBotQuestions: List<PendingBotQuestionView> = emptyList(),
     val enabledTeamCount: Int = 0,
     val presentedCards: Map<String, PresentedCardRef> = emptyMap(),
     val draft: SuperComposerDraftState = SuperComposerDraftState(),
@@ -127,7 +135,9 @@ internal class SuperChatViewModel(
 
     val state: StateFlow<SuperChatUiState> = combine(
         superRuntime.threadState,
-        superRuntime.workers,
+        combine(superRuntime.activeDispatches, superRuntime.pendingBotQuestions) { dispatches, botQuestions ->
+            dispatches to botQuestions
+        },
         superRuntime.blueprints,
         draftState,
         combine(
@@ -135,20 +145,19 @@ internal class SuperChatViewModel(
             modelRefreshTick,
             superRuntime.hostStatus,
             remoteCatalog,
-            superRuntime.pendingWorkerToolApprovals,
-        ) { expanded, tick, hostStatus, catalog, toolApprovals ->
-            UiExtras(expanded, tick, hostStatus, catalog, toolApprovals)
+        ) { expanded, tick, hostStatus, catalog ->
+            UiExtras(expanded, tick, hostStatus, catalog)
         },
-    ) { thread, workers, blueprints, draft, extras ->
+    ) { thread, dispatchPair, blueprints, draft, extras ->
         buildUiState(
             thread = thread,
-            workers = workers,
+            dispatches = dispatchPair.first,
+            botQuestions = dispatchPair.second,
             blueprints = blueprints,
             draft = draft,
             expanded = extras.expanded,
             hostStatus = extras.hostStatus,
             remoteCatalog = extras.remoteCatalog,
-            toolApprovals = extras.toolApprovals,
         )
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, SuperChatUiState())
 
@@ -157,7 +166,6 @@ internal class SuperChatViewModel(
         val tick: Long,
         val hostStatus: SuperHostStatus,
         val remoteCatalog: SuperModelCatalog?,
-        val toolApprovals: List<PendingToolApproval>,
     )
 
     fun updateStrings(next: ConversationStrings) {
@@ -433,26 +441,21 @@ internal class SuperChatViewModel(
         }
     }
 
-    fun answerWorkerQuestion(workerId: String, requestId: String, answers: List<QuestionAnswer>) {
+    fun answerBotQuestion(botRef: String, requestId: String, answers: List<QuestionAnswer>) {
         launchAction(strings.requestFailed) {
-            superRuntime.answerWorkerQuestion(workerId, requestId, answers)
+            superRuntime.answerBotQuestion(botRef, requestId, answers)
         }
     }
 
-    fun dismissWorkerQuestion(workerId: String, requestId: String) {
+    fun dismissBotQuestion(botRef: String, requestId: String) {
         launchAction(strings.requestFailed) {
-            superRuntime.dismissWorkerQuestion(workerId, requestId)
+            superRuntime.dismissBotQuestion(botRef, requestId)
         }
     }
 
-    fun resolveWorkerToolApproval(
-        workerId: String,
-        approvalId: String,
-        decision: ToolApprovalDecision,
-        note: String? = null,
-    ) {
+    fun stopDispatchedBot(botRef: String) {
         launchAction(strings.requestFailed) {
-            superRuntime.resolveWorkerToolApproval(workerId, approvalId, decision, note)
+            superRuntime.stopDispatchedBot(botRef)
         }
     }
 
@@ -490,28 +493,21 @@ internal class SuperChatViewModel(
 
     private fun buildUiState(
         thread: SuperThreadState,
-        workers: List<WorkerRunRecord>,
+        dispatches: List<BotDispatchRecord>,
+        botQuestions: List<PendingQuestion>,
         blueprints: List<BotBlueprint>,
         draft: SuperComposerDraftState,
         expanded: Set<Long>,
         hostStatus: SuperHostStatus,
         remoteCatalog: SuperModelCatalog?,
-        toolApprovals: List<PendingToolApproval>,
     ): SuperChatUiState {
         val displayMessages = applyExpandedStepOverrides(thread.messages, expanded)
         val mergedCards = mergePresentedCards(
             messages = displayMessages,
-            workers = workers,
             lookupById = superRuntime::cardById,
         )
-        val activeWorkers = workers.filter { it.status.isActive }.sortedByDescending { it.updatedAt }
-        val approvals = workers.mapNotNull { worker ->
-            worker.pendingQuestion?.let { question -> worker to question }
-        }
-        val workersById = workers.associateBy { it.workerId }
-        val mappedToolApprovals = toolApprovals.map { approval ->
-            approval.workerId?.let { workersById[it] } to approval
-        }
+        val activeDispatches = dispatches.filter { it.status.isActive }.sortedByDescending { it.updatedAt }
+        val dispatchQuestions = buildPendingBotQuestions(dispatches, botQuestions, blueprints, hostStatus.selfDeviceId)
         val models = if (thread.providerId.isNotBlank()) {
             remoteCatalog?.modelsByProvider?.get(thread.providerId) ?: providers.models(thread.providerId)
         } else {
@@ -524,10 +520,8 @@ internal class SuperChatViewModel(
             thread = thread,
             hostStatus = hostStatus,
             messages = displayMessages,
-            workers = workers,
-            activeWorkers = activeWorkers,
-            pendingWorkerApprovals = approvals,
-            pendingWorkerToolApprovals = mappedToolApprovals,
+            activeDispatches = activeDispatches,
+            pendingBotQuestions = dispatchQuestions,
             enabledTeamCount = blueprints.count { it.enabledInSuper },
             presentedCards = mergedCards,
             draft = draft,
@@ -537,6 +531,47 @@ internal class SuperChatViewModel(
             error = draft.localError ?: thread.error,
         )
     }
+}
+
+private fun buildPendingBotQuestions(
+    dispatches: List<BotDispatchRecord>,
+    botQuestions: List<PendingQuestion>,
+    blueprints: List<BotBlueprint>,
+    selfDeviceId: String,
+): List<PendingBotQuestionView> {
+    val result = LinkedHashMap<String, PendingBotQuestionView>()
+    fun register(question: PendingQuestion, dispatch: BotDispatchRecord?) {
+        if (question.requestId in result) return
+        val matchedDispatch = dispatch ?: dispatches.firstOrNull {
+            it.pendingQuestion?.requestId == question.requestId ||
+                it.botRef == question.sessionId ||
+                AgentRuntime.botSessionId(it.botId) == question.sessionId
+        }
+        val parsedRef = SuperRuntime.parseAnyBotRef(
+            matchedDispatch?.botRef ?: question.sessionId,
+            selfDeviceId,
+        )
+        val botId = matchedDispatch?.botId
+            ?: parsedRef?.second
+            ?: AgentRuntime.parseBotSessionId(question.sessionId)
+            ?: question.sessionId
+        val deviceId = matchedDispatch?.deviceId ?: parsedRef?.first ?: selfDeviceId
+        val blueprint = blueprints.firstOrNull { it.ref == matchedDispatch?.botRef || (it.botId == botId && it.deviceId == deviceId) }
+        val botRef = matchedDispatch?.botRef ?: blueprint?.ref ?: SuperRuntime.canonicalBotRef(deviceId, botId)
+        result[question.requestId] = PendingBotQuestionView(
+            botRef = botRef,
+            botId = botId,
+            botName = matchedDispatch?.botName ?: blueprint?.name ?: botId,
+            botAvatar = matchedDispatch?.botAvatar ?: blueprint?.avatar,
+            deviceId = deviceId,
+            deviceName = matchedDispatch?.deviceName ?: blueprint?.deviceName.orEmpty(),
+            summaryText = matchedDispatch?.promptPreview.orEmpty(),
+            question = question,
+        )
+    }
+    dispatches.forEach { d -> d.pendingQuestion?.let { q -> register(q, d) } }
+    botQuestions.forEach { q -> register(q, null) }
+    return result.values.toList()
 }
 
 internal fun superQuoteExcerpt(text: String): String {
@@ -695,17 +730,9 @@ internal fun applyExpandedStepOverrides(
 
 internal fun mergePresentedCards(
     messages: List<AssistantMessage>,
-    workers: List<WorkerRunRecord>,
-    lookupById: (String) -> WorkerCardRef? = { null },
+    lookupById: (String) -> DispatchedCardRef? = { null },
 ): Map<String, PresentedCardRef> {
     val map = LinkedHashMap(presentedCardLookup(messages))
-    workers.forEach { worker ->
-        worker.cards.forEach { card ->
-            workerCardToPresentedCardRef(card)?.let { ref ->
-                map.putIfAbsent(card.cardId, ref)
-            }
-        }
-    }
     messages.forEach { msg ->
         msg.steps.forEach { step ->
             if (step is AssistantStep.Tool && step.trace.name == "present") {
@@ -714,7 +741,7 @@ internal fun mergePresentedCards(
                     .forEach { item ->
                         val cardId = item.id.orEmpty()
                         if (cardId !in map) {
-                            lookupById(cardId)?.let(::workerCardToPresentedCardRef)?.let { ref ->
+                            lookupById(cardId)?.let(::dispatchedCardToPresentedCardRef)?.let { ref ->
                                 map[cardId] = ref
                             }
                         }
@@ -725,7 +752,7 @@ internal fun mergePresentedCards(
     return map
 }
 
-internal fun workerCardToPresentedCardRef(card: WorkerCardRef): PresentedCardRef? {
+internal fun dispatchedCardToPresentedCardRef(card: DispatchedCardRef): PresentedCardRef? {
     val detailsObj = card.detailsJson.trim().takeIf { it.isNotEmpty() }?.let { raw ->
         runCatching { CARD_JSON.parseToJsonElement(raw) as? JsonObject }.getOrNull()
     }

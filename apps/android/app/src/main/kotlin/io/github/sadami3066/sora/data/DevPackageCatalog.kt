@@ -48,8 +48,14 @@ data class DevDownload(
         return buildString {
             append("if [ -f $markerPath ] && [ \"\$(cat $markerPath 2>/dev/null || true)\" = \"$sha256\" ] && ($readyCheckExpr); then exit 0; fi; ")
             append("mkdir -p $dir $targetDir && ")
+            append("if [ -f $part ]; then ")
+            append("if ! echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1; then ")
             append("if ! (curl $curlFlags -C - -o $part $url && echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1); then ")
-            append("rm -f $part && curl $curlFlags -o $part $url && echo \"$sha256  $part\" | sha256sum -c -; ")
+            append("rm -f $part && curl $curlFlags -o $part $url && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
+            append("fi; ")
+            append("fi; ")
+            append("else ")
+            append("curl $curlFlags -o $part $url && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
             append("fi && ")
             append("mv -f $part $file && $extract && printf '%s\\n' \"$sha256\" > $markerPath && rm -f $file")
         }
@@ -185,8 +191,8 @@ object DevPackageCatalog {
         DevDownload(
             id = "android-sdk",
             titleRes = R.string.dev_download_sdk,
-            url = "https://github.com/HomuHomu833/android-sdk-custom/releases/download/36.0.1/android-sdk-aarch64-linux-musl.tar.xz",
-            sha256 = "36077c5ecf3048a6d203e1e2f882e8c155ef2cd8ffff7ffdf73ac37d2013f48c",
+            url = "https://github.com/Sadami3066/Sora-Market/releases/download/toolchains-20261201/android-sdk-aarch64-linux-musl.tar.xz",
+            sha256 = "11639af20443660678e1bd26bf67ac08ee706552bb40d39ed4c6f1f9f994fa87",
             archive = DevArchive.TarXz,
             targetDir = "/opt/android-sdk",
             sizeLabel = "~201 MB",

@@ -112,8 +112,8 @@
     <string name="bot_tools_screen_permission">Requires higher-level control in System Access</string>
     <string name="bot_memory_section">Personal memory</string>
     <string name="bot_memory_scope">Memory scope</string>
-    <string name="bot_memory_scope_personal">All</string>
-    <string name="bot_memory_scope_work">Work only</string>
+    <string name="bot_memory_scope_personal">Shared memory</string>
+    <string name="bot_memory_scope_work">Isolated memory</string>
     <string name="bot_memory_scope_off">Off</string>
     <string name="bot_memory_dispatch">Allow memory updates</string>
     <string name="bot_instructions">Instructions</string>

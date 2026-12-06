@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -59,30 +59,27 @@ import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdMotion
 import io.github.sadami3066.sora.design.DdPressable
+import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.LocalDdThemeVisualFamily
 import io.github.sadami3066.sora.design.soraColors
-import io.github.sadami3066.sora.runtime.ConversationSummary
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
-import io.github.sadami3066.sora.ui.common.BotAvatar
-import io.github.sadami3066.sora.ui.common.rememberRelativeTime
+import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.BotAvatarWithDeviceBadge
+import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.workspaceRowMeta
-
-internal sealed interface OverlaySwitcherLevel {
-    data object Workspaces : OverlaySwitcherLevel
-    data class Sessions(val workspaceId: String) : OverlaySwitcherLevel
-}
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 
 @Composable
 internal fun AssistantOverlaySwitcher(
     state: AssistantOverlayState,
     actions: AssistantOverlayActions,
     visible: Boolean,
-    level: OverlaySwitcherLevel,
     width: Dp,
     onClose: () -> Unit,
-    onLevelChange: (OverlaySwitcherLevel) -> Unit,
+    switcherData: OverlaySwitcherData = OverlaySwitcherData(),
 ) {
     val colors = soraColors()
     val motionEnabled = LocalDdMotionEnabled.current
@@ -145,18 +142,25 @@ internal fun AssistantOverlaySwitcher(
         ) {
             SwitcherCard(
                 state = state,
-                level = level,
+                switcherData = switcherData,
                 width = width,
                 maxHeight = cardMaxHeight,
                 onClose = onClose,
-                onLevelChange = onLevelChange,
-                onOpenSession = { sessionId ->
+                onSelectSora = {
                     onClose()
-                    actions.onOpenSession(sessionId)
+                    switcherData.onSelectSora()
                 },
-                onNewSession = { workspaceId ->
+                onSelectGroup = { groupId ->
                     onClose()
-                    actions.onNewSessionInWorkspace(workspaceId)
+                    switcherData.onSelectGroup(groupId)
+                },
+                onSelectBot = { botId ->
+                    onClose()
+                    actions.onSelectBot(botId)
+                },
+                onResetBot = { botId ->
+                    onClose()
+                    actions.onResetBot(botId)
                 },
             )
         }
@@ -166,27 +170,20 @@ internal fun AssistantOverlaySwitcher(
 @Composable
 private fun SwitcherCard(
     state: AssistantOverlayState,
-    level: OverlaySwitcherLevel,
+    switcherData: OverlaySwitcherData,
     width: Dp,
     maxHeight: Dp,
     onClose: () -> Unit,
-    onLevelChange: (OverlaySwitcherLevel) -> Unit,
-    onOpenSession: (String) -> Unit,
-    onNewSession: (String) -> Unit,
+    onSelectSora: () -> Unit,
+    onSelectGroup: (String) -> Unit,
+    onSelectBot: (String) -> Unit,
+    onResetBot: (String) -> Unit,
 ) {
     val colors = soraColors()
     val family = LocalDdThemeVisualFamily.current
     val glowPalette = remember(family, colors) { resolveOverlayGlowPalette(family, colors) }
     val shape = RoundedCornerShape(22.dp)
-    val workspace = when (level) {
-        OverlaySwitcherLevel.Workspaces -> null
-        is OverlaySwitcherLevel.Sessions -> state.workspaces.firstOrNull { it.id == level.workspaceId }
-    }
-    val title = when (level) {
-        OverlaySwitcherLevel.Workspaces -> stringResource(R.string.workspace_section)
-        is OverlaySwitcherLevel.Sessions -> workspace?.name
-            ?: stringResource(R.string.assistant_overlay_session)
-    }
+    val isBotTarget = switcherData.activeTarget is OverlayTarget.Bot
     Column(
         modifier = Modifier
             .width(width)
@@ -205,33 +202,174 @@ private fun SwitcherCard(
             .testTag("assistant_overlay_switcher"),
     ) {
         SwitcherHeader(
-            title = title,
-            showBack = level is OverlaySwitcherLevel.Sessions,
-            onBack = { onLevelChange(OverlaySwitcherLevel.Workspaces) },
+            title = stringResource(R.string.workspace_section),
             onClose = onClose,
         )
         DdHairline()
-        when (level) {
-            OverlaySwitcherLevel.Workspaces -> WorkspaceList(
-                state = state,
-                onSelectWorkspace = { workspaceId ->
-                    val target = state.workspaces.firstOrNull { it.id == workspaceId }
-                    if (target != null && workspaceRowMeta(target).selectable) {
-                        onLevelChange(OverlaySwitcherLevel.Sessions(workspaceId))
-                    }
-                },
-                modifier = Modifier.weight(1f, fill = false),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            SoraSwitcherRow(
+                selected = switcherData.activeTarget is OverlayTarget.Sora,
+                busy = switcherData.soraBusy,
+                enabledTeamCount = switcherData.enabledSoraTeamCount,
+                onClick = onSelectSora,
             )
-
-            is OverlaySwitcherLevel.Sessions -> {
-                val workspaceId = level.workspaceId
-                SessionList(
-                    state = state,
+            if (switcherData.groups.isNotEmpty()) {
+                SwitcherSectionLabel(stringResource(R.string.group_section_title))
+                val workspaceByRef = remember(state.workspaces, switcherData.selfDeviceId) {
+                    state.workspaces.associateBy { ws ->
+                        SuperRuntime.canonicalBotRef(ws.remote?.deviceId ?: switcherData.selfDeviceId, ws.id)
+                    }
+                }
+                switcherData.groups.forEach { group ->
+                    val members = remember(group.memberBotRefs, workspaceByRef) {
+                        group.memberBotRefs.mapNotNull { workspaceByRef[it] }
+                    }
+                    GroupSwitcherRow(
+                        group = group,
+                        members = members,
+                        selected = switcherData.activeTarget == OverlayTarget.Group(group.id),
+                        onClick = { onSelectGroup(group.id) },
+                    )
+                }
+            }
+            if (isBotTarget && state.workspaceId.isNotBlank()) {
+                ResetBotRow(onClick = { onResetBot(state.workspaceId) })
+            }
+            if (state.workspaces.isNotEmpty()) {
+                SwitcherSectionLabel(stringResource(R.string.workspace_section))
+            }
+            state.workspaces.forEach { workspace ->
+                WorkspaceRow(
                     workspace = workspace,
-                    onOpenSession = onOpenSession,
-                    onNewSession = { onNewSession(workspaceId) },
-                    modifier = Modifier.weight(1f, fill = false),
+                    relayOnline = switcherData.relayOnline,
+                    localDeviceName = switcherData.localDeviceName,
+                    selected = isBotTarget && workspace.id == state.workspaceId,
+                    onClick = { onSelectBot(workspace.id) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitcherSectionLabel(title: String) {
+    val colors = soraColors()
+    Text(
+        text = title,
+        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
+        style = DdType.micro,
+        color = colors.inkTertiary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun SoraSwitcherRow(
+    selected: Boolean,
+    busy: Boolean,
+    enabledTeamCount: Int,
+    onClick: () -> Unit,
+) {
+    val colors = soraColors()
+    DdPressable(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("assistant_overlay_switcher_sora"),
+        shape = RoundedCornerShape(14.dp),
+        background = if (selected) colors.wash else Color.Transparent,
+        contentDescription = stringResource(R.string.assistant_overlay_title),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PiBrandMark(size = 28.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.assistant_overlay_title),
+                    style = DdType.label.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.super_chat_empty_team_summary, enabledTeamCount),
+                    style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (busy) {
+                DdSpinner(size = 14.dp, color = colors.accent, strokeWidth = 1.6.dp)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (selected) {
+                DdIcon(icon = DdIcons.Check, tint = colors.inkSecondary, size = 15.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupSwitcherRow(
+    group: ProjectGroup,
+    members: List<RuntimeWorkspace>,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = soraColors()
+    val memberCount = group.memberBotRefs.size
+    val subtitle = if (memberCount == 1) {
+        stringResource(R.string.group_member_count_one)
+    } else {
+        stringResource(R.string.group_member_count, memberCount)
+    }
+    DdPressable(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("assistant_overlay_switcher_group_${group.id}"),
+        shape = RoundedCornerShape(14.dp),
+        background = if (selected) colors.wash else Color.Transparent,
+        contentDescription = group.name,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GroupAvatar(members = members, size = 28.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = group.name,
+                    style = DdType.label.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (selected) {
+                DdIcon(icon = DdIcons.Check, tint = colors.inkSecondary, size = 15.dp)
             }
         }
     }
@@ -240,8 +378,6 @@ private fun SwitcherCard(
 @Composable
 private fun SwitcherHeader(
     title: String,
-    showBack: Boolean,
-    onBack: () -> Unit,
     onClose: () -> Unit,
 ) {
     val colors = soraColors()
@@ -249,24 +385,12 @@ private fun SwitcherHeader(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .padding(start = 4.dp, end = 4.dp),
+            .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showBack) {
-            DdPressable(
-                onClick = onBack,
-                modifier = Modifier.size(32.dp).testTag("assistant_overlay_switcher_back"),
-                shape = CircleShape,
-                contentDescription = stringResource(R.string.assistant_overlay_back),
-            ) {
-                DdIcon(icon = DdIcons.ArrowLeft, tint = colors.inkSecondary, size = 16.dp)
-            }
-        } else {
-            Spacer(Modifier.width(8.dp))
-        }
         Text(
             text = title,
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            modifier = Modifier.weight(1f),
             style = DdType.label.copy(fontSize = 14.sp, lineHeight = 18.sp),
             color = colors.ink,
             maxLines = 1,
@@ -284,36 +408,18 @@ private fun SwitcherHeader(
 }
 
 @Composable
-private fun WorkspaceList(
-    state: AssistantOverlayState,
-    onSelectWorkspace: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        state.workspaces.forEach { workspace ->
-            WorkspaceRow(
-                workspace = workspace,
-                selected = workspace.id == state.workspaceId,
-                onClick = { onSelectWorkspace(workspace.id) },
-            )
-        }
-    }
-}
-
-@Composable
 private fun WorkspaceRow(
     workspace: RuntimeWorkspace,
+    relayOnline: Boolean,
+    localDeviceName: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = soraColors()
     val meta = workspaceRowMeta(workspace)
+    val deviceLabel = meta.sourceDevice?.takeIf { it.isNotBlank() }
+        ?: localDeviceName.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.files_device_local)
     DdPressable(
         onClick = onClick,
         modifier = Modifier
@@ -332,27 +438,42 @@ private fun WorkspaceRow(
                 .padding(start = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BotAvatar(
+            BotAvatarWithDeviceBadge(
                 workspace = workspace,
-                size = 28.dp,
+                relayOnline = relayOnline,
+                avatarSize = 28.dp,
+                badgeRingColor = colors.raised,
+                statusRingColor = colors.surface,
             )
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = workspace.name,
-                    style = DdType.label.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
-                    color = if (meta.offline) colors.inkTertiary else colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val sourceDevice = meta.sourceDevice
-                if (sourceDevice != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
-                        text = if (meta.offline) {
-                            stringResource(R.string.workspace_remote_offline_annotation, sourceDevice)
-                        } else {
-                            sourceDevice
-                        },
+                        text = workspace.name,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = DdType.label.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
+                        color = if (meta.offline) colors.inkTertiary else colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (deviceLabel.isNotBlank()) {
+                        Text(
+                            text = deviceLabel,
+                            modifier = Modifier.widthIn(max = 76.dp),
+                            style = DdType.micro.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+                            color = colors.inkTertiary.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                        )
+                    }
+                }
+                if (meta.offline && meta.sourceDevice != null) {
+                    Text(
+                        text = stringResource(R.string.workspace_remote_offline_annotation, meta.sourceDevice),
                         style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                         color = colors.inkTertiary,
                         maxLines = 1,
@@ -362,129 +483,13 @@ private fun WorkspaceRow(
             }
             if (selected) {
                 DdIcon(icon = DdIcons.Check, tint = colors.inkSecondary, size = 15.dp)
-                Spacer(Modifier.width(2.dp))
-            }
-            DdIcon(icon = DdIcons.ChevronRight, tint = colors.inkTertiary, size = 14.dp)
-        }
-    }
-}
-
-@Composable
-private fun SessionList(
-    state: AssistantOverlayState,
-    workspace: RuntimeWorkspace?,
-    onOpenSession: (String) -> Unit,
-    onNewSession: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = soraColors()
-    val sessions = remember(state.allSessions, workspace) {
-        state.allSessions
-            .filter { workspace != null && it.cwd == workspace.cwd }
-            .sortedByDescending(ConversationSummary::updatedAt)
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-    ) {
-        val canStartSession = workspace == null || workspaceRowMeta(workspace).canCreateSession
-        if (canStartSession) {
-            NewSessionRow(onClick = onNewSession)
-        }
-        if (sessions.isEmpty()) {
-            Text(
-                text = stringResource(R.string.assistant_overlay_switcher_empty),
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 16.dp),
-                style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                color = colors.inkTertiary,
-            )
-        } else {
-            val scrollState = rememberScrollState()
-            Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState)
-                        .padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    sessions.forEach { session ->
-                        SessionRow(
-                            session = session,
-                            selected = session.id == state.sessionId,
-                            onClick = { onOpenSession(session.id) },
-                        )
-                    }
-                }
-                if (scrollState.canScrollForward) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(14.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, colors.raised),
-                                ),
-                            ),
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun SessionRow(
-    session: ConversationSummary,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = soraColors()
-    val relativeTime = rememberRelativeTime(session.updatedAt)
-    DdPressable(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .testTag("assistant_overlay_switcher_session_${session.id}"),
-        shape = RoundedCornerShape(14.dp),
-        background = if (selected) colors.wash else Color.Transparent,
-        contentDescription = session.title,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = session.title.ifBlank { stringResource(R.string.assistant_overlay_session) },
-                modifier = Modifier.weight(1f),
-                style = DdType.label.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (relativeTime.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = relativeTime,
-                    style = DdType.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                    color = colors.inkTertiary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            if (selected) {
-                Spacer(Modifier.width(6.dp))
-                DdIcon(icon = DdIcons.Check, tint = colors.inkSecondary, size = 15.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NewSessionRow(onClick: () -> Unit) {
+private fun ResetBotRow(onClick: () -> Unit) {
     val colors = soraColors()
     DdPressable(
         onClick = onClick,

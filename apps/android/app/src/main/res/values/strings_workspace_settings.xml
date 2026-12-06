@@ -17,8 +17,7 @@
     <string name="agents_doc_default_file">设定</string>
     <string name="agents_doc_placeholder">为当前 Bot 编写设定…</string>
     <string name="agents_doc_counter">%1$d 字</string>
-    <string name="agents_doc_note">保存后，新会话生效。</string>
-    <string name="agents_doc_save">保存</string>
+    <string name="agents_doc_note">修改后自动保存，新会话生效。</string>
     <string name="agents_doc_delete">删除</string>
     <string name="agents_doc_cancel">取消</string>
     <string name="agents_doc_too_large">内容超过 64 KB 上限。</string>
@@ -28,9 +27,13 @@
     <string name="agents_doc_delete_title">删除设定？</string>
     <string name="agents_doc_delete_message">将删除当前 Bot 的设定。</string>
     <string name="agents_doc_delete_confirm">删除</string>
-    <string name="agents_doc_discard_title">放弃修改？</string>
-    <string name="agents_doc_discard_message">当前编辑内容尚未保存。</string>
-    <string name="agents_doc_discard_confirm">放弃</string>
     <string name="remote_capabilities_load_failed">无法读取能力设置，请重试</string>
     <string name="remote_capabilities_save_failed">保存失败，请重试</string>
+    <string name="bot_super_dispatch_enabled">接入 Sora 助手</string>
+    <string name="bot_super_dispatch_desc">开启后，Sora 可以直接向此 Bot 投递任务</string>
+    <string name="bot_archives_view">查看归档记录</string>
+    <string name="bot_cwd_label">工作目录</string>
+    <string name="bot_cwd_default">默认沙盒目录</string>
+    <string name="bot_cwd_reset">恢复默认</string>
+    <string name="bot_cwd_remote_upgrade">请先升级对端设备后选择目录</string>
 </resources>

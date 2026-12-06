@@ -5,9 +5,16 @@ import io.github.sadami3066.sora.data.BundledSkillNames
 import io.github.sadami3066.sora.data.WorkspaceToolPolicyStore
 import io.github.sadami3066.sora.remote.RemoteStreamClosed
 import io.github.sadami3066.sora.runtime.AgentRuntime
+import io.github.sadami3066.sora.runtime.GroupDispatchMode
+import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.ImagePart
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionCenter
-import io.github.sadami3066.sora.runtime.superagent.LocalWorkerPool
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
@@ -45,16 +52,6 @@ enum class RelayLiveState {
     Unauthorized,
 }
 
-sealed interface RemoteSessionsOutcome {
-    data class Ok(val sessions: List<RemoteSessionSummaryDto>) : RemoteSessionsOutcome
-
-    data object RelayUpgradeRequired : RemoteSessionsOutcome
-
-    data object PeerUpgradeRequired : RemoteSessionsOutcome
-
-    data class Failed(val error: RemoteCallError) : RemoteSessionsOutcome
-}
-
 sealed interface RemoteHistoryOutcome {
     data class Ok(val history: RemoteHistoryDto) : RemoteHistoryOutcome
 
@@ -74,18 +71,28 @@ class RelayLive(
     questionCenter: QuestionCenter? = null,
     avatarStorageDir: File? = null,
     providerCatalog: () -> ProviderDirectory? = { null },
-    configuredProviderIds: () -> Set<String> = { emptySet() },
+    configuredProviderIds: (() -> Set<String>)? = null,
     agentDocStore: () -> AgentDocStore? = { null },
     slashCommands: suspend (String) -> List<RemoteCommandSpec> = { emptyList() },
     private val workspaceToolPolicies: () -> WorkspaceToolPolicyStore? = { null },
     private val installedCapabilities: suspend (String) -> RemoteCapabilitiesInventory = { RemoteCapabilitiesInventory() },
     expandSkillPrompt: suspend (String, String) -> String = { _, text -> text },
-    private val localWorkerPool: LocalWorkerPool? = null,
     private val onRemoteMemoryChanged: (Long) -> Unit = {},
     private val platform: String = "android",
     private val osTag: String = "",
     private val profileApi: RelayProfileApi = RelayClient(platform = platform, appVersion = appVersion),
-) {
+    private val groupsApi: RelayGroupsApi = (profileApi as? RelayGroupsApi) ?: RelayClient(platform = platform, appVersion = appVersion),
+    timerService: () -> io.github.sadami3066.sora.runtime.TimerService? = { null },
+    resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    resolveGroupWorkingDir: suspend (String) -> String? = { null },
+    onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int, mode: GroupDispatchMode) -> GroupPromptRemoteResult)? = null,
+    onGroupRemoteStop: (suspend (groupId: String, botId: String?, messageId: String?, cancelQueued: Boolean) -> Unit)? = null,
+    onGroupRemoteQueueCancel: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
+    onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
+    deviceFileHandler: DeviceFileSystemHandler? = null,
+    artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
+) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
     private val devicesMutex = Mutex()
@@ -106,8 +113,20 @@ class RelayLive(
         workspaceToolPolicies = workspaceToolPolicies,
         installedCapabilities = installedCapabilities,
         expandSkillPrompt = expandSkillPrompt,
-        localWorkerPool = localWorkerPool,
+        timerService = timerService,
+        resolveWorkingDir = resolveWorkingDir,
+        resolveGroupWorkingDir = resolveGroupWorkingDir,
+        onGroupTurnDispatched = onGroupTurnDispatched,
+        onGroupRemotePrompt = onGroupRemotePrompt,
+        onGroupRemoteStop = onGroupRemoteStop,
+        onGroupRemoteQueueCancel = onGroupRemoteQueueCancel,
+        onGroupRemoteQueuePromote = onGroupRemoteQueuePromote,
+        allowRemote = { _allowRemote.value },
+        deviceFileHandler = deviceFileHandler,
+        artifactFileAccessor = artifactFileAccessor,
     )
+
+    private val serverHasDeviceFs: Boolean = deviceFileHandler != null
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
     val state: StateFlow<RelayLiveState> = _state.asStateFlow()
@@ -127,6 +146,12 @@ class RelayLive(
     private val _userProfile = MutableStateFlow<RelayUserProfile?>(null)
     val userProfile: StateFlow<RelayUserProfile?> = _userProfile.asStateFlow()
 
+    private val _groups = MutableStateFlow<List<ProjectGroup>>(emptyList())
+    override val relayGroups: StateFlow<List<ProjectGroup>> = _groups.asStateFlow()
+
+    private val _groupPushEvents = MutableSharedFlow<GroupRelayPushEvent>(extraBufferCapacity = SYNC_EVENT_BUFFER)
+    override val relayGroupPushEvents: SharedFlow<GroupRelayPushEvent> = _groupPushEvents.asSharedFlow()
+
     @Volatile
     private var superServer: RemoteSuperServer? = null
 
@@ -138,6 +163,17 @@ class RelayLive(
     }
 
     fun currentAccount(): RelayAccount? = account
+
+    fun readPresentedArtifact(botId: String, artifactId: String): PresentedArtifactSnapshot? =
+        server.readPresentedArtifact(botId, artifactId)
+
+    fun registerPresentedFile(
+        botId: String,
+        path: String,
+        mime: String?,
+        name: String?,
+        cwd: String? = null,
+    ): Pair<String, Long>? = server.registerPresentedFile(botId, path, mime, name, cwd)
 
     fun sendRawFrame(frame: JsonObject): Boolean = send(frame)
 
@@ -164,6 +200,10 @@ class RelayLive(
                     intro = bot.intro,
                     botCapabilities = bot.capabilities,
                     platform = device.platform,
+                    busy = bot.busy,
+                    lastMessagePreview = bot.lastMessagePreview,
+                    lastMessageAt = bot.lastMessageAt,
+                    customCwd = bot.customCwd,
                 )
             }
         }
@@ -248,6 +288,31 @@ class RelayLive(
         collectorScope.launch { accounts.allowRemote.collect { value -> _allowRemote.value = value; reconcile() } }
         collectorScope.launch { socket.state.collect { value -> onSocketState(value) } }
         collectorScope.launch { socket.frames.collect { frame -> onFrame(frame) } }
+        collectorScope.launch {
+            var previous: Map<String, io.github.sadami3066.sora.runtime.BotMessagePreview> = emptyMap()
+            var seeded = false
+            host.botPreviews.collect { current ->
+                if (!seeded) {
+                    seeded = true
+                    previous = current
+                    return@collect
+                }
+                for ((botId, preview) in current) {
+                    if (previous[botId] != preview) {
+                        emitSyncEvent(
+                            RelaySyncEvent(
+                                kind = "bot_activity",
+                                botId = botId,
+                                lastMessagePreview = preview.text,
+                                lastMessageAt = preview.timestamp,
+                                ts = preview.timestamp,
+                            ),
+                        )
+                    }
+                }
+                previous = current
+            }
+        }
     }
 
     fun stop() {
@@ -266,7 +331,88 @@ class RelayLive(
         _relayCapabilities.value = emptyList()
         _devices.value = emptyList()
         _userProfile.value = null
+        _groups.value = emptyList()
         _state.value = RelayLiveState.Disabled
+    }
+
+    override fun isRelayGroupsOnline(): Boolean =
+        started && _state.value == RelayLiveState.Online && "groups-v1" in _relayCapabilities.value
+
+    private suspend fun relayAuth(): Pair<RelayAccount, String>? {
+        val current = account ?: accounts.read() ?: return null
+        val tok = accounts.token() ?: return null
+        return current to tok
+    }
+
+    override suspend fun fetchGroupsRemote(): List<ProjectGroup>? {
+        val (acc, tok) = relayAuth() ?: return null
+        val list = groupsApi.listGroups(acc, tok)
+        _groups.value = list
+        return list
+    }
+
+    override suspend fun createGroupRemote(
+        id: String?,
+        name: String,
+        projectBrief: String,
+        workingDir: GroupWorkingDir?,
+        memberBotRefs: List<String>,
+        enabledInSuper: Boolean,
+    ): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.createGroup(acc, tok, id, name, projectBrief, workingDir, memberBotRefs, enabledInSuper)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun updateGroupRemote(
+        groupId: String,
+        name: String?,
+        projectBrief: String?,
+        workingDir: GroupWorkingDir?,
+        clearWorkingDir: Boolean,
+        enabledInSuper: Boolean?,
+    ): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.updateGroup(acc, tok, groupId, name, projectBrief, workingDir, clearWorkingDir, enabledInSuper)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun deleteGroupRemote(groupId: String): List<ProjectGroup>? {
+        val (acc, tok) = relayAuth() ?: return null
+        val groups = groupsApi.deleteGroup(acc, tok, groupId)
+        _groups.value = groups
+        return groups
+    }
+
+    override suspend fun inviteGroupMembersRemote(groupId: String, botRefs: List<String>): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.inviteGroupMembers(acc, tok, groupId, botRefs)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun kickGroupMemberRemote(groupId: String, botRef: String): RelayGroupMutationResult? {
+        val (acc, tok) = relayAuth() ?: return null
+        val res = groupsApi.kickGroupMember(acc, tok, groupId, botRef)
+        res.groups?.let { _groups.value = it }
+        return res
+    }
+
+    override suspend fun listGroupMessagesRemote(groupId: String, limit: Int, beforeSeq: Long?): GroupFeedPage? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.listGroupMessages(acc, tok, groupId, limit, beforeSeq)
+    }
+
+    override suspend fun createGroupMessageRemote(groupId: String, message: GroupMessage): GroupMessage? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.createGroupMessage(acc, tok, groupId, message)
+    }
+
+    override suspend fun upsertGroupReplyRemote(reply: GroupReply): GroupReply? {
+        val (acc, tok) = relayAuth() ?: return null
+        return groupsApi.upsertGroupReply(acc, tok, reply)
     }
 
     fun reconnectNow(forceCycle: Boolean = false) {
@@ -379,39 +525,18 @@ class RelayLive(
                 provider = event.provider,
                 modelId = event.modelId,
                 thinkingLevel = event.thinkingLevel,
+                lastMessagePreview = event.lastMessagePreview,
+                lastMessageAt = event.lastMessageAt,
                 ts = event.ts,
             ),
         )
     }
 
-    suspend fun listRemoteSessions(
+    suspend fun getRemoteHistory(
         deviceId: String,
         botId: String,
-        includeArchived: Boolean = false,
-    ): RemoteSessionsOutcome {
-        when (val check = checkSessionBrowseSupport(deviceId)) {
-            SessionBrowseCheck.Ok -> Unit
-            SessionBrowseCheck.RelayUpgrade -> return RemoteSessionsOutcome.RelayUpgradeRequired
-            SessionBrowseCheck.PeerUpgrade -> return RemoteSessionsOutcome.PeerUpgradeRequired
-            is SessionBrowseCheck.Failed -> return RemoteSessionsOutcome.Failed(check.error)
-        }
-        val params = buildJsonObject {
-            put("botId", botId)
-            if (includeArchived) put("includeArchived", true)
-        }
-        return when (val outcome = callWithOutcome(deviceId, BOT_SESSIONS, params)) {
-            is RemoteCallOutcome.Ok -> RemoteSessionsOutcome.Ok(RelayFrames.parseRemoteSessions(outcome.result))
-            is RemoteCallOutcome.Failed -> {
-                if (isUnsupportedMethodError(outcome.error)) {
-                    RemoteSessionsOutcome.PeerUpgradeRequired
-                } else {
-                    RemoteSessionsOutcome.Failed(outcome.error)
-                }
-            }
-        }
-    }
-
-    suspend fun getRemoteHistory(deviceId: String, botId: String, sessionId: String): RemoteHistoryOutcome {
+        sessionId: String? = null,
+    ): RemoteHistoryOutcome {
         when (val check = checkSessionBrowseSupport(deviceId)) {
             SessionBrowseCheck.Ok -> Unit
             SessionBrowseCheck.RelayUpgrade -> return RemoteHistoryOutcome.RelayUpgradeRequired
@@ -420,7 +545,7 @@ class RelayLive(
         }
         val params = buildJsonObject {
             put("botId", botId)
-            put("sessionId", sessionId)
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         }
         return when (val outcome = callWithOutcome(deviceId, BOT_HISTORY, params)) {
             is RemoteCallOutcome.Ok -> {
@@ -534,15 +659,9 @@ class RelayLive(
         if (socket.state.value != RelaySocketState.Online) {
             return SessionBrowseCheck.Failed(RemoteCallError(RemoteCallCodes.NOT_CONNECTED, "relay is not connected"))
         }
-        if (!_relayCapabilities.value.contains(CAPABILITY_BOT_SESSIONS)) {
-            return SessionBrowseCheck.RelayUpgrade
-        }
         val peer = _devices.value.firstOrNull { it.deviceId == deviceId }
         if (peer != null && !peer.online) {
             return SessionBrowseCheck.Failed(RemoteCallError(RemoteCallCodes.NOT_CONNECTED, "device is offline"))
-        }
-        if (peer != null && peer.capabilities.isNotEmpty() && !peer.capabilities.contains(CAPABILITY_BOT_SESSIONS)) {
-            return SessionBrowseCheck.PeerUpgrade
         }
         return SessionBrowseCheck.Ok
     }
@@ -604,6 +723,7 @@ class RelayLive(
 
     private suspend fun bots(): List<RelayBot> = runCatching {
         val policyStore = workspaceToolPolicies()
+        val busyIds = host.busySessionIds.value
         host.workspaces()
             .filter { workspace -> workspace.remote == null }
             .map { workspace ->
@@ -612,12 +732,18 @@ class RelayLive(
                 } else {
                     null
                 }
+                val activeSid = host.botSessionId(workspace.id)
                 RelayBot(
                     id = workspace.id,
                     name = workspace.name,
                     avatar = encodeBotAvatar(workspace.avatar),
                     intro = workspace.intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH).orEmpty(),
+                    enabledInSuper = workspace.enabledInSuper,
+                    busy = activeSid != null && activeSid in busyIds,
+                    lastMessagePreview = workspace.lastMessagePreview,
+                    lastMessageAt = workspace.lastMessageAt,
                     capabilities = summary,
+                    customCwd = workspace.customCwd,
                 )
             }
     }.getOrDefault(emptyList())
@@ -691,11 +817,7 @@ class RelayLive(
 
     private suspend fun helloFrame(current: RelayAccount): JsonObject {
         val baseCaps = if (_allowRemote.value) {
-            if (localWorkerPool != null) {
-                RELAY_CAPABILITIES
-            } else {
-                RELAY_CAPABILITIES.filterNot { it == CAPABILITY_SUPER_WORKER }
-            }
+            if (serverHasDeviceFs) RELAY_CAPABILITIES else RELAY_CAPABILITIES.filterNot { it == "device-fs" }
         } else {
             RELAY_CAPABILITIES_READONLY
         }
@@ -755,6 +877,9 @@ class RelayLive(
                 _relayCapabilities.value = frame.capabilities
                 _superHost.value = frame.superHost
                 _userProfile.value = frame.profile
+                frame.groups?.let { synced ->
+                    _groups.value = synced
+                }
                 val currentAccount = account
                 val self = currentAccount?.deviceId
                 val selfDevice = frame.devices.firstOrNull { it.deviceId == self }
@@ -780,6 +905,12 @@ class RelayLive(
                         _state.value = RelayLiveState.Online
                     }
                 }
+                if ("groups-v1" in frame.capabilities) {
+                    val ev = GroupRelayPushEvent.RelayOnline(frame.groups)
+                    if (!_groupPushEvents.tryEmit(ev)) {
+                        scope.launch { _groupPushEvents.emit(ev) }
+                    }
+                }
                 onRemoteMemoryChanged(frame.memoryVersion)
             }
 
@@ -802,6 +933,8 @@ class RelayLive(
                     server.onPeerOffline(frame.deviceId)
                     superServer?.onPeerOffline(frame.deviceId)
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(frame.deviceId))
+                } else if (frame.reconnected) {
+                    _streamClosures.tryEmit(RemoteStreamClosed.PeerReconnected(frame.deviceId))
                 }
                 devicesMutex.withLock {
                     val existing = _devices.value
@@ -823,7 +956,50 @@ class RelayLive(
             is RelayServerFrame.ProfileChanged -> {
                 _userProfile.value = frame.profile
             }
+            is RelayServerFrame.GroupsChanged -> {
+                _groups.value = frame.groups
+                if (!_groupPushEvents.tryEmit(GroupRelayPushEvent.GroupsSynced(frame.groups))) {
+                    scope.launch { _groupPushEvents.emit(GroupRelayPushEvent.GroupsSynced(frame.groups)) }
+                }
+            }
+            is RelayServerFrame.GroupMessageChanged -> {
+                val ev = GroupRelayPushEvent.MessageChanged(frame.groupId, frame.message)
+                if (!_groupPushEvents.tryEmit(ev)) {
+                    scope.launch { _groupPushEvents.emit(ev) }
+                }
+            }
+            is RelayServerFrame.GroupReplyChanged -> {
+                val ev = GroupRelayPushEvent.ReplyChanged(frame.groupId, frame.messageId, frame.reply)
+                if (!_groupPushEvents.tryEmit(ev)) {
+                    scope.launch { _groupPushEvents.emit(ev) }
+                }
+            }
             is RelayServerFrame.SyncEvent -> {
+                if (frame.lastMessagePreview != null || frame.lastMessageAt != null) {
+                    val incomingPreview = frame.lastMessagePreview
+                    val incomingTs = frame.lastMessageAt
+                    devicesMutex.withLock {
+                        val updated = _devices.value.map { device ->
+                            if (device.deviceId != frame.deviceId) {
+                                device
+                            } else {
+                                device.copy(
+                                    bots = device.bots.map { bot ->
+                                        if (bot.id != frame.botId) {
+                                            bot
+                                        } else {
+                                            bot.copy(
+                                                lastMessagePreview = incomingPreview ?: bot.lastMessagePreview,
+                                                lastMessageAt = incomingTs ?: bot.lastMessageAt,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        _devices.value = updated
+                    }
+                }
                 val syncEvent = frame.toEvent()
                 if (!_syncEvents.tryEmit(syncEvent)) {
                     scope.launch { _syncEvents.emit(syncEvent) }
@@ -831,9 +1007,16 @@ class RelayLive(
             }
             is RelayServerFrame.Route -> if (!_allowRemote.value) {
                 val code = if (frame.method.startsWith("super.") ||
-                    frame.method.startsWith("session.") ||
                     frame.method.startsWith("file.") ||
-                    frame.method.startsWith("worker.") ||
+                    frame.method.startsWith("fs.") ||
+                    frame.method.startsWith("group.") ||
+                    frame.method == "bot.dispatch" ||
+                    frame.method == "bot.archive_reset" ||
+                    frame.method == "bot.archives" ||
+                    frame.method == "bot.archive_history" ||
+                    frame.method == "bot.rewind" ||
+                    frame.method == "bot.compact" ||
+                    frame.method == "bot.retry" ||
                     frame.method == "bot.create" ||
                     frame.method == "bot.update" ||
                     frame.method == "bot.delete" ||
@@ -845,6 +1028,7 @@ class RelayLive(
                     frame.method == "bot.instructions.set" ||
                     frame.method == "bot.capabilities.get" ||
                     frame.method == "bot.capabilities.set" ||
+                    frame.method.startsWith("bot.timers.") ||
                     frame.method == "artifact.read_chunk" ||
                     frame.method == "bot.reload"
                 ) {
@@ -890,11 +1074,8 @@ class RelayLive(
         private const val IDEMPOTENT_RECONNECT_WAIT_MILLIS = 20_000L
         private const val REMOTE_EVENT_BUFFER = 2_048
         private const val SYNC_EVENT_BUFFER = 256
-        private const val CAPABILITY_BOT_SESSIONS = "bot-sessions"
         private const val CAPABILITY_SYNC_EVENTS = "sync-events"
-        private const val CAPABILITY_SUPER_WORKER = "super-worker"
-        private val LEGACY_CAPABILITIES = setOf("remote-bot", "bot-sessions", "bot-images", "bot-approval")
-        private const val BOT_SESSIONS = "bot.sessions"
+        private val LEGACY_CAPABILITIES = setOf("remote-bot", "bot-images", "bot-approval")
         private const val BOT_HISTORY = "bot.history"
     }
 }

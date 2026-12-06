@@ -8,6 +8,7 @@ class OverlayEntryPreferencesTest {
     fun parseReadsStoredValues() {
         assertEquals(OverlayEntryMode.VOICE, parseOverlayEntryMode("voice"))
         assertEquals(OverlayEntryMode.CAMERA, parseOverlayEntryMode("camera"))
+        assertEquals(OverlayEntryMode.SCREEN_CONTEXT, parseOverlayEntryMode("screen_context"))
         assertEquals(OverlayEntryMode.NONE, parseOverlayEntryMode("none"))
     }
 

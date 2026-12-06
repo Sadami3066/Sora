@@ -39,7 +39,7 @@ object ThemePalettes {
         ThemeChoice.Minimal -> if (dark) DdTheme.darkMinimal() else DdTheme.lightMinimal()
         ThemeChoice.Oceanic -> if (dark) DdTheme.darkOceanic() else DdTheme.lightOceanic()
         ThemeChoice.TokyoNight -> if (dark) DdTheme.darkTokyoNight() else DdTheme.lightTokyoNight()
-        is ThemeChoice.Pack -> if (dark) DdTheme.darkPi() else DdTheme.lightPi()
+        is ThemeChoice.Pack -> if (dark) DdTheme.darkMinimal() else DdTheme.lightMinimal()
     }
 }
 
@@ -120,9 +120,9 @@ class ThemeController(
     }
 
     private fun fallbackToDefault(appearance: ThemeAppearanceMode) {
-        HostThemeRuntime.dark = ThemePalettes.of(ThemeChoice.Pi, appearance.resolveDark(systemDark())).dark
-        preferences.write(ThemeChoice.Pi, appearance, null, null)
-        _state.value = HostThemeState(ThemeChoice.Pi, appearance, null, builtInLabel(ThemeChoice.Pi))
+        HostThemeRuntime.dark = ThemePalettes.of(ThemeChoice.Minimal, appearance.resolveDark(systemDark())).dark
+        preferences.write(ThemeChoice.Minimal, appearance, null, null)
+        _state.value = HostThemeState(ThemeChoice.Minimal, appearance, null, builtInLabel(ThemeChoice.Minimal))
     }
 
     private fun initialState(): HostThemeState {

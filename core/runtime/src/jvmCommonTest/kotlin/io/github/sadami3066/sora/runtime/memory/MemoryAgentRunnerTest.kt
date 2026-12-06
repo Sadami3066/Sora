@@ -62,8 +62,8 @@ class MemoryAgentRunnerTest {
     fun transcriptExtractorUsesPureConversationTextOnlyAndRecoversBranchSwitchesAndPauseWindows() {
         val entries = listOf<SessionEntry>(
             userMsg("u1", "你好呀", nowMs + 1_000L),
-            userMsg("w1", "[Worker update] build succeeded on /tmp/app", nowMs + 2_000L),
-            userMsg("w2", "[Worker waiting-input timeout] please decide", nowMs + 3_000L),
+            userMsg("w1", "[Bot update] build succeeded on /tmp/app", nowMs + 2_000L),
+            userMsg("w2", "[Bot waiting-input timeout] please decide", nowMs + 3_000L),
             assistantToolMsg("a1", "bash tool call output should not appear", "tool-1", "bash", nowMs + 4_000L),
             toolResultMsg("tr1", "tool-1", "secret stdout from shell", nowMs + 5_000L),
             assistantTextMsg("a2", "我每天早上都会喝无糖冰美式", nowMs + 6_000L),
@@ -76,8 +76,8 @@ class MemoryAgentRunnerTest {
         val extracted = MemoryTranscriptExtractor.extract(unpaused, minMessages = 2)!!
         assertTrue(extracted.text.contains("你好呀"))
         assertTrue(extracted.text.contains("周五晚上去打羽毛球"))
-        assertFalse(extracted.text.contains("[Worker update]"))
-        assertFalse(extracted.text.contains("[Worker waiting-input timeout]"))
+        assertFalse(extracted.text.contains("[Bot update]"))
+        assertFalse(extracted.text.contains("[Bot waiting-input timeout]"))
         assertFalse(extracted.text.contains("secret stdout"))
         assertFalse(extracted.text.contains("无糖冰美式"))
 

@@ -15,6 +15,10 @@ data class RemoteBot(
     val intro: String = "",
     val botCapabilities: RelayBotCapabilities? = null,
     val platform: String = "",
+    val busy: Boolean? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageAt: Long? = null,
+    val customCwd: String? = null,
 )
 
 fun resolveDeviceOs(platform: String, capabilities: List<String> = emptyList()): String {
@@ -48,6 +52,7 @@ object RemoteWorkspaces {
         id = workspaceId(bot),
         name = bot.botName,
         cwd = directory(root, bot).absolutePath,
+        isHome = (bot.botId == "home"),
         avatar = bot.avatar,
         intro = bot.intro.trim().takeIf { it.isNotEmpty() },
         remote = RemoteBotRef(
@@ -58,6 +63,9 @@ object RemoteWorkspaces {
             online = bot.online,
             devicePlatform = resolveDeviceOs(bot.platform, bot.capabilities),
         ),
+        lastMessagePreview = bot.lastMessagePreview,
+        lastMessageAt = bot.lastMessageAt,
+        customCwd = bot.customCwd?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun workspaces(root: File, bots: List<RemoteBot>): List<RuntimeWorkspace> =

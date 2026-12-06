@@ -2,8 +2,8 @@ package io.github.sadami3066.sora.ui.common.chat
 
 import io.github.sadami3066.sora.conversation.ConversationState
 import io.github.sadami3066.sora.data.AttachmentRef
+import io.github.sadami3066.sora.runtime.ArchivedSessionSummary
 import io.github.sadami3066.sora.runtime.AssistantMessage
-import io.github.sadami3066.sora.runtime.ConversationSummary
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.RuntimeActivity
@@ -40,9 +40,9 @@ data class ChatUiState(
     val thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
     val models: List<ModelOption> = emptyList(),
     val conversationId: String? = null,
-    val conversations: List<ConversationSummary> = emptyList(),
-    val archivedConversations: List<ConversationSummary> = emptyList(),
-    val archivedCount: Int = 0,
+    val archivedBotSessions: List<ArchivedSessionSummary> = emptyList(),
+    val viewingArchive: ArchivedSessionSummary? = null,
+    val viewingArchiveMessages: List<AssistantMessage> = emptyList(),
     val workspaces: List<RuntimeWorkspace> = emptyList(),
     val currentWorkspaceId: String = "home",
     val conversationCwd: String = "",

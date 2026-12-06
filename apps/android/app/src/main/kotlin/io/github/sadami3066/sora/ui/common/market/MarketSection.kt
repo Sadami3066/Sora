@@ -65,7 +65,6 @@ import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
-import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdTextField
@@ -73,6 +72,7 @@ import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.market.MarketEntry
 import io.github.sadami3066.sora.market.MarketEntryType
+import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.market.MarketInstallState
 import io.github.sadami3066.sora.market.MarketMcpAuthType
 import io.github.sadami3066.sora.market.MarketPluginCompatibility
@@ -617,8 +617,6 @@ private fun MarketDetailSheet(
 ) {
     val colors = soraColors()
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val maxBodyHeight = configuration.screenHeightDp.dp * 0.45f
     val status = marketEntryStatus(entry, installState, installedVersion)
     val progress = (installState as? MarketInstallState.Installing)?.progress
     val sizeText = entry.artifact?.let { formatMarketSize(it.size) }
@@ -657,21 +655,26 @@ private fun MarketDetailSheet(
         }
     }
 
-    DdSheet(onDismiss = onDismiss) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 24.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MarketEntryIcon(entry = entry, loader = iconLoader, size = 44.dp)
-            Spacer(Modifier.width(DdSpacing.Md))
+    DdSubPageHost(
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("${testTagPrefix}_market_detail"),
+        topBar = {
+            DdIconButton(
+                icon = DdIcons.ArrowLeft,
+                onClick = onDismiss,
+                contentDescription = stringResource(R.string.market_cancel),
+                tint = colors.ink,
+                iconSize = 21.dp,
+            )
+            Spacer(Modifier.width(DdSpacing.Xs))
+            MarketEntryIcon(entry = entry, loader = iconLoader, size = 34.dp)
+            Spacer(Modifier.width(DdSpacing.Sm))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = entry.name(language),
                     style = DdType.heading,
                     color = colors.ink,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = if (entry.type == MarketEntryType.Mcp) {
@@ -688,7 +691,7 @@ private fun MarketDetailSheet(
                             Text(
                                 text = subtitle,
                                 modifier = Modifier.weight(1f, fill = false),
-                                style = DdType.bodySmall,
+                                style = DdType.micro,
                                 color = colors.inkTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -703,21 +706,38 @@ private fun MarketDetailSheet(
                     }
                 }
             }
-            DdIconButton(
-                icon = DdIcons.Close,
-                onClick = onDismiss,
-                contentDescription = stringResource(R.string.market_cancel),
-                tint = colors.inkSecondary,
-                iconSize = 18.dp,
-            )
-        }
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+            ) {
+                val failed = installState as? MarketInstallState.Failed
+                if (failed != null) {
+                    Text(
+                        text = failed.message,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                DdPrimaryButton(
+                    text = statusLabel(status, progress),
+                    onClick = onInstall,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = pluginCompatibility == MarketPluginCompatibility.Compatible &&
+                        (status == MarketEntryStatus.Install ||
+                            status == MarketEntryStatus.Update ||
+                            status == MarketEntryStatus.Failed),
+                )
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxBodyHeight)
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .testTag("${testTagPrefix}_market_detail"),
+                .padding(horizontal = 24.dp),
         ) {
             var previewViewerIndex by rememberSaveable { mutableStateOf<Int?>(null) }
             DdSectionLabel(stringResource(R.string.market_detail_about))
@@ -881,29 +901,6 @@ private fun MarketDetailSheet(
             }
             Spacer(Modifier.height(8.dp))
         }
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-        ) {
-            val failed = installState as? MarketInstallState.Failed
-            if (failed != null) {
-                Text(
-                    text = failed.message,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                    style = DdType.bodySmall,
-                    color = colors.danger,
-                )
-            }
-            DdPrimaryButton(
-                text = statusLabel(status, progress),
-                onClick = onInstall,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = pluginCompatibility == MarketPluginCompatibility.Compatible &&
-                    (status == MarketEntryStatus.Install ||
-                        status == MarketEntryStatus.Update ||
-                        status == MarketEntryStatus.Failed),
-            )
-        }
-        Spacer(Modifier.height(16.dp))
     }
 }
 

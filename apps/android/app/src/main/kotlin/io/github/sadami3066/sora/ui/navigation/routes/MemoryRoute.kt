@@ -17,8 +17,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.core.AppDependencies
-import io.github.sadami3066.sora.data.AppMode
+import io.github.sadami3066.sora.data.SORA_CHAT_TARGET
 import io.github.sadami3066.sora.design.DdNoticeTone
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.MemoryAuditEntry
 import io.github.sadami3066.sora.runtime.MemoryBlock
@@ -612,42 +613,24 @@ internal fun MemoryRoute(
                 when {
                     sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID ||
                         sessionId.startsWith("${SuperRuntime.SUPER_THREAD_SESSION_ID}:archived:") -> {
-                        if (dependencies.appPreferences.read().appMode != AppMode.SUPER) {
-                            dependencies.appPreferences.setAppMode(AppMode.SUPER)
-                        }
+                        dependencies.appPreferences.setActiveChatTarget(SORA_CHAT_TARGET)
                         navigator.reset(AppDestination.Chat)
                     }
 
-                    sessionId.startsWith(SuperRuntime.WORKER_SESSION_PREFIX) -> {
-                        val workerId = sessionId.removePrefix(SuperRuntime.WORKER_SESSION_PREFIX).substringAfterLast(':')
-                        dependencies.superRuntime.ensureStarted()
-                        val exists = dependencies.superRuntime.workers.value.any { it.workerId == workerId }
-                        if (exists) {
-                            if (dependencies.appPreferences.read().appMode != AppMode.SUPER) {
-                                dependencies.appPreferences.setAppMode(AppMode.SUPER)
-                            }
-                            navigator.reset(AppDestination.Chat)
-                            navigator.push(AppDestination.WorkerMonitor(workerId))
-                        } else {
-                            statusNotice = MemoryStatusNotice(
-                                resources.getString(R.string.memory_source_worker_removed),
-                                DdNoticeTone.INFO,
-                            )
-                        }
-                    }
-
                     else -> {
-                        val localExists = withContext(Dispatchers.IO) {
+                        val botId = withContext(Dispatchers.IO) {
                             runCatching {
-                                dependencies.host.allSessions().any { it.id == sessionId } ||
-                                    dependencies.host.archivedSessions().any { it.id == sessionId }
-                            }.getOrDefault(false)
+                                val resolved = dependencies.host.botIdForSession(sessionId)
+                                    ?: AgentRuntime.parseBotSessionId(sessionId)
+                                val localExists = resolved != null && dependencies.host.workspaces().any {
+                                    it.id == resolved && it.remote == null
+                                }
+                                if (localExists) resolved else null
+                            }.getOrNull()
                         }
-                        if (localExists) {
-                            if (dependencies.appPreferences.read().appMode != AppMode.NORMAL) {
-                                dependencies.appPreferences.setAppMode(AppMode.NORMAL)
-                            }
-                            chatViewModel.openConversationById(sessionId)
+                        if (botId != null) {
+                            dependencies.appPreferences.setActiveChatTarget(botId)
+                            chatViewModel.selectBot(botId)
                             navigator.reset(AppDestination.Chat)
                         } else {
                             statusNotice = MemoryStatusNotice(

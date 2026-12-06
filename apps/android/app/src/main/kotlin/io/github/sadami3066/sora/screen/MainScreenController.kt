@@ -142,6 +142,6 @@ class MainScreenController(
         check(width > 0 && height > 0) { "Cannot determine the main screen size; no operation was performed" }
         GuiBounds(0, 0, width, height)
     }
-    private fun requireNodes() { check(actions.connected) { "Main screen node reads, Unicode input and screenshots need the accessibility service; enable or reconnect it in settings" } }
+    private fun requireNodes() { check(actions.connected) { "Main screen node reads, Unicode input and screenshots need the accessibility service; enable or reconnect it in Android system settings" } }
     private fun requireShell(): MainScreenShell = shell?.takeIf { it.available } ?: error("This main screen operation needs ADB or Root")
 }

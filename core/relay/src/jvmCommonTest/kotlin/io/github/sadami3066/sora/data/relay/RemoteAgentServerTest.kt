@@ -57,13 +57,18 @@ class RemoteAgentServerTest {
     val temp = TemporaryFolder()
 
     @Test
-    fun listsNonArchivedSessionsOrderedByPinnedThenUpdatedAt() = runTest {
+    fun listsArchivesAndRejectsRemovedMultiSessionAndWorkerRoutes() = runTest {
         val host = FakeAgentRuntime().apply {
-            sessions = listOf(
-                ConversationSummary("s-old", "Old", 10L, "/old.jsonl", "/home"),
-                ConversationSummary("s-arch", "Archived", 99L, "/arch.jsonl", "/home", archived = true),
-                ConversationSummary("s-pin", "Pinned", 5L, "/pin.jsonl", "/home", pinned = true),
-                ConversationSummary("s-new", "", 50L, "/new.jsonl", "/home"),
+            registerBotSession("home", "s-live")
+            archivedSummaries["home"] = listOf(
+                io.github.sadami3066.sora.runtime.ArchivedSessionSummary(
+                    archiveId = "arch-1",
+                    botId = "home",
+                    archivedAt = 100L,
+                    filePath = "/arch-1.jsonl",
+                    messageCount = 4,
+                    preview = "Previous discussion",
+                ),
             )
         }
         val sent = mutableListOf<JsonObject>()
@@ -74,29 +79,40 @@ class RemoteAgentServerTest {
             RelayServerFrame.Route(
                 id = "r-1",
                 from = "dev-2",
-                method = "bot.sessions",
+                method = "bot.archives",
                 params = buildJsonObject { put("botId", "home") },
             ),
         )
         val ok = sent.single()
         assertEquals("route_ok", ok.getValue("type").jsonPrimitive.content)
-        val items = ok.getValue("result").jsonObject.getValue("sessions").jsonArray
-        assertEquals(listOf("s-pin", "s-new", "s-old"), items.map { it.jsonObject.getValue("id").jsonPrimitive.content })
-        assertEquals(true, items[0].jsonObject.getValue("pinned").jsonPrimitive.boolean)
-        assertEquals("Untitled", items[1].jsonObject.getValue("title").jsonPrimitive.content)
-        assertEquals(50L, items[1].jsonObject.getValue("updatedAt").jsonPrimitive.long)
+        val items = ok.getValue("result").jsonObject.getValue("archives").jsonArray
+        assertEquals(listOf("arch-1"), items.map { it.jsonObject.getValue("archiveId").jsonPrimitive.content })
+        assertEquals("Previous discussion", items[0].jsonObject.getValue("preview").jsonPrimitive.content)
+        assertEquals(4, items[0].jsonObject.getValue("messageCount").jsonPrimitive.int)
 
         server.handle(
             RelayServerFrame.Route(
                 id = "r-2",
                 from = "dev-2",
-                method = "bot.sessions",
+                method = "bot.archives",
                 params = buildJsonObject { put("botId", "missing") },
             ),
         )
         val err = sent.last()
         assertEquals("route_error", err.getValue("type").jsonPrimitive.content)
         assertEquals("bot_not_found", err.getValue("code").jsonPrimitive.content)
+
+        for (removed in listOf("bot.sessions", "session.create", "worker.start")) {
+            server.handle(
+                RelayServerFrame.Route(
+                    id = "r-removed-$removed",
+                    from = "dev-2",
+                    method = removed,
+                    params = buildJsonObject { put("botId", "home") },
+                ),
+            )
+            assertEquals("bad_request", sent.last().getValue("code").jsonPrimitive.content)
+        }
     }
 
     @Test
@@ -149,7 +165,7 @@ class RemoteAgentServerTest {
         assertEquals("route_ok", ok.getValue("type").jsonPrimitive.content)
         val result = ok.getValue("result").jsonObject
         assertEquals("s-1", result.getValue("sessionId").jsonPrimitive.content)
-        assertEquals("Inspect repo", result.getValue("title").jsonPrimitive.content)
+        assertEquals("PI", result.getValue("title").jsonPrimitive.content)
         assertFalse(result.getValue("busy").jsonPrimitive.boolean)
         val messages = result.getValue("messages").jsonArray
         assertEquals(3, messages.size)
@@ -259,7 +275,7 @@ class RemoteAgentServerTest {
             ),
         )
 
-        assertTrue(host.openCalls.contains("/stored.jsonl"))
+        assertTrue(host.openCalls.contains("home"))
         assertEquals(listOf("Continue here"), host.sent)
         val ok = sent.single()
         assertEquals("route_ok", ok.getValue("type").jsonPrimitive.content)
@@ -734,56 +750,69 @@ class RemoteAgentServerTest {
 
         server.handle(
             RelayServerFrame.Route(
-                id = "s-create",
+                id = "b-upd-super",
                 from = "dev-2",
-                method = "session.create",
-                params = buildJsonObject { put("botId", "home"); put("title", "Planning") },
+                method = "bot.update",
+                params = buildJsonObject { put("botId", createdBotId); put("enabledInSuper", false) },
             ),
         )
-        val sessionId = sent.last().getValue("result").jsonObject.getValue("session").jsonObject.getValue("id").jsonPrimitive.content
-        assertTrue(syncEvents.any { it.kind == "sessions_changed" && it.botId == "home" && it.sessionId == sessionId })
+        val updSuperBot = sent.last().getValue("result").jsonObject.getValue("bot").jsonObject
+        assertEquals(false, updSuperBot.getValue("enabledInSuper").jsonPrimitive.boolean)
+
+        val homeOpened = host.openBotSession("home")
+        val initialSessionId = homeOpened.sessionId
+        host.histories = mapOf(
+            initialSessionId to listOf(
+                AssistantMessage(id = 1L, role = AssistantRole.USER, text = "Hello archive"),
+            ),
+        )
 
         server.handle(
             RelayServerFrame.Route(
-                id = "s-rename",
+                id = "s-reset",
                 from = "dev-2",
-                method = "session.rename",
-                params = buildJsonObject { put("botId", "home"); put("sessionId", sessionId); put("title", "Planning V2") },
+                method = "bot.archive_reset",
+                params = buildJsonObject { put("botId", "home") },
             ),
         )
-        assertEquals("Planning V2", host.sessions("home").first { it.id == sessionId }.title)
-
-        server.handle(
-            RelayServerFrame.Route(
-                id = "s-meta",
-                from = "dev-2",
-                method = "session.update_meta",
-                params = buildJsonObject { put("botId", "home"); put("sessionId", sessionId); put("pinned", true); put("archived", true) },
-            ),
-        )
-        assertEquals(true, sent.last().getValue("result").jsonObject.getValue("archived").jsonPrimitive.boolean)
+        val resetRes = sent.last().getValue("result").jsonObject
+        val newSessionId = resetRes.getValue("newSessionId").jsonPrimitive.content
+        val archivedId = resetRes.getValue("archivedId").jsonPrimitive.content
+        assertTrue(newSessionId != initialSessionId)
+        assertTrue(syncEvents.any { it.kind == "sessions_changed" && it.botId == "home" && it.sessionId == newSessionId })
 
         server.handle(
             RelayServerFrame.Route(
                 id = "s-list-arch",
                 from = "dev-2",
-                method = "bot.sessions",
-                params = buildJsonObject { put("botId", "home"); put("includeArchived", true) },
+                method = "bot.archives",
+                params = buildJsonObject { put("botId", "home") },
             ),
         )
-        val listedIds = sent.last().getValue("result").jsonObject.getValue("sessions").jsonArray.map {
-            it.jsonObject.getValue("id").jsonPrimitive.content
+        val listedIds = sent.last().getValue("result").jsonObject.getValue("archives").jsonArray.map {
+            it.jsonObject.getValue("archiveId").jsonPrimitive.content
         }
-        assertTrue(listedIds.contains(sessionId))
-        assertTrue(listedIds.contains("s-arch"))
+        assertTrue(listedIds.contains(archivedId))
 
-        host.setBusy(setOf(sessionId))
         server.handle(
             RelayServerFrame.Route(
-                id = "s-del-busy",
+                id = "s-arch-hist",
                 from = "dev-2",
-                method = "session.delete",
-                params = buildJsonObject { put("botId", "home"); put("sessionId", sessionId) },
+                method = "bot.archive_history",
+                params = buildJsonObject { put("botId", "home"); put("archiveId", archivedId) },
+            ),
+        )
+        val archivedMessages = sent.last().getValue("result").jsonObject.getValue("messages").jsonArray
+        assertEquals(1, archivedMessages.size)
+        assertEquals("Hello archive", archivedMessages.single().jsonObject.getValue("text").jsonPrimitive.content)
+
+        host.setBusy(setOf(newSessionId))
+        server.handle(
+            RelayServerFrame.Route(
+                id = "s-reset-busy",
+                from = "dev-2",
+                method = "bot.archive_reset",
+                params = buildJsonObject { put("botId", "home") },
             ),
         )
         assertEquals("conflict", sent.last().getValue("code").jsonPrimitive.content)
@@ -791,13 +820,14 @@ class RemoteAgentServerTest {
         host.setBusy(emptySet())
         server.handle(
             RelayServerFrame.Route(
-                id = "s-del-ok",
+                id = "s-rewind",
                 from = "dev-2",
-                method = "session.delete",
-                params = buildJsonObject { put("botId", "home"); put("sessionId", sessionId) },
+                method = "bot.rewind",
+                params = buildJsonObject { put("botId", "home"); put("beforeUserTurnIndex", 1) },
             ),
         )
-        assertEquals(true, sent.last().getValue("result").jsonObject.getValue("deleted").jsonPrimitive.boolean)
+        assertEquals(true, sent.last().getValue("result").jsonObject.getValue("ok").jsonPrimitive.boolean)
+        assertEquals(listOf("home" to 1), host.rewinds)
 
         server.handle(
             RelayServerFrame.Route(
@@ -808,7 +838,7 @@ class RemoteAgentServerTest {
             ),
         )
         assertEquals(true, sent.last().getValue("result").jsonObject.getValue("deleted").jsonPrimitive.boolean)
-        assertEquals(4, botsChanged)
+        assertEquals(5, botsChanged)
     }
 
     @Test
@@ -816,7 +846,7 @@ class RemoteAgentServerTest {
         val ws = temp.newFolder("bot-ws")
         File(ws, "hello.txt").writeText("world")
         val host = FakeAgentRuntime().apply {
-            createWorkspace("Files", ws.absolutePath)
+            createWorkspaceWithCwd("Files", ws.absolutePath)
         }
         val sent = mutableListOf<JsonObject>()
         val server = RemoteAgentServer(
@@ -851,15 +881,51 @@ class RemoteAgentServerTest {
         )
         assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
         assertEquals("bad_request", sent.last().getValue("code").jsonPrimitive.content)
+
+        val soraHome = temp.newFolder("sora-home")
+        val devFs = JvmDeviceFileSystemHandler(soraHomeDir = soraHome, userHomeDir = ws)
+        var allow = true
+        val devServer = RemoteAgentServer(
+            host = host,
+            bots = { emptyList() },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            allowRemote = { allow },
+            deviceFileHandler = devFs,
+        )
+        runCurrent()
+        devServer.handle(
+            RelayServerFrame.Route(id = "fs-roots", from = "dev-2", method = "fs.roots", params = buildJsonObject {}),
+        )
+        val roots = sent.last().getValue("result").jsonObject.getValue("roots").jsonArray
+        assertTrue(roots.isNotEmpty())
+
+        devServer.handle(
+            RelayServerFrame.Route(
+                id = "fs-list",
+                from = "dev-2",
+                method = "fs.list",
+                params = buildJsonObject { put("path", ws.absolutePath) },
+            ),
+        )
+        assertEquals("hello.txt", sent.last().getValue("result").jsonObject.getValue("entries").jsonArray.single().jsonObject.getValue("name").jsonPrimitive.content)
+
+        allow = false
+        devServer.handle(
+            RelayServerFrame.Route(id = "fs-denied", from = "dev-2", method = "fs.roots", params = buildJsonObject {}),
+        )
+        assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
+        assertEquals("permission_denied", sent.last().getValue("code").jsonPrimitive.content)
     }
 
     @Test
     fun handlesControlsInstructionsCompactRetryReloadAndRejectsUnsupported() = runTest {
         val ws = temp.newFolder("ctrl-ws")
         val delegate = FakeAgentRuntime()
-        val wsCreated = delegate.createWorkspace("Ctrl", ws.absolutePath)
+        val wsCreated = delegate.createWorkspaceWithCwd("Ctrl", ws.absolutePath)
         val botId = wsCreated.id
         delegate.sessions = listOf(ConversationSummary("s-1", "Main", 10L, "/s-1.jsonl", ws.absolutePath))
+        delegate.registerBotSession(botId, "s-1")
         delegate.sessionModels["s-1"] = SessionModelSnapshot("openai", "gpt-5", ThinkingLevel.MEDIUM)
         delegate.usages = mapOf("s-1" to SessionUsage(400L, 128_000L, 300L, 100L, 50L, 10L, 0.02))
         var reloadedTarget: String? = null
@@ -970,10 +1036,10 @@ class RemoteAgentServerTest {
         assertEquals("s-1", reloadedTarget)
         assertEquals(true, sent.last().getValue("result").jsonObject.getValue("reloaded").jsonPrimitive.boolean)
 
-        server.handle(RelayServerFrame.Route("cmp-1", "dev-2", "session.compact", buildJsonObject { put("botId", botId); put("sessionId", "s-1") }))
+        server.handle(RelayServerFrame.Route("cmp-1", "dev-2", "bot.compact", buildJsonObject { put("botId", botId); put("sessionId", "s-1") }))
         assertEquals(800L, sent.last().getValue("result").jsonObject.getValue("tokensBefore").jsonPrimitive.long)
 
-        server.handle(RelayServerFrame.Route("ret-1", "dev-2", "session.retry", buildJsonObject { put("botId", botId); put("sessionId", "s-1") }))
+        server.handle(RelayServerFrame.Route("ret-1", "dev-2", "bot.retry", buildJsonObject { put("botId", botId); put("sessionId", "s-1") }))
         assertEquals(1, delegate.retried)
         assertEquals(true, sent.last().getValue("result").jsonObject.getValue("retried").jsonPrimitive.boolean)
 
@@ -991,7 +1057,7 @@ class RemoteAgentServerTest {
         val policyFile = temp.newFile("policies.json")
         val policyStore = WorkspaceToolPolicyStore(policyFile)
         val delegate = FakeAgentRuntime()
-        val created = delegate.createWorkspace("CapBot", ws.absolutePath)
+        val created = delegate.createWorkspaceWithCwd("CapBot", ws.absolutePath)
         val botId = created.id
         val sent = mutableListOf<JsonObject>()
         val syncEvents = mutableListOf<RelaySyncEvent>()
@@ -1077,9 +1143,10 @@ class RemoteAgentServerTest {
         val img = File(ws, "chart.png").apply { writeBytes(ByteArray(12) { (it + 1).toByte() }) }
         val histFile = File(ws, "notes.txt").apply { writeText("hello remote") }
         val host = FakeAgentRuntime()
-        val created = host.createWorkspace("ArtBot", ws.absolutePath)
+        val created = host.createWorkspaceWithCwd("ArtBot", ws.absolutePath)
         val botId = created.id
         host.sessions = listOf(ConversationSummary("s-hist", "Past", 10L, "/s-hist.jsonl", ws.absolutePath))
+        host.registerBotSession(botId, "s-hist")
         host.histories = mapOf(
             "s-hist" to listOf(
                 AssistantMessage(id = 1L, role = AssistantRole.USER, text = "show"),
@@ -1211,7 +1278,7 @@ class RemoteAgentServerTest {
         val policyFile = File(temp.newFolder("skill-policy"), "policies.json")
         val policyStore = WorkspaceToolPolicyStore(policyFile)
         val delegate = FakeAgentRuntime()
-        val created = delegate.createWorkspace("SkillBot", ws.absolutePath)
+        val created = delegate.createWorkspaceWithCwd("SkillBot", ws.absolutePath)
         val botId = created.id
         val reloadedSessionIds = mutableListOf<String>()
         val host = object : AgentRuntime by delegate {
@@ -1303,9 +1370,16 @@ class RemoteAgentServerTest {
                 ConversationSummary("s-shared", "Shared", 100L, "/shared.jsonl", "/home"),
                 ConversationSummary("s-restarted", "Restarted", 100L, "/restarted.jsonl", "/home"),
             )
+            registerBotSession("home", "s-shared")
+            registerBotSession("work", "s-restarted")
         }
         val sent = mutableListOf<JsonObject>()
-        val server = RemoteAgentServer(host, { defaultBots }, { sent.add(it); true }, backgroundScope)
+        val server = RemoteAgentServer(
+            host,
+            { listOf(RelayBot("home", "PI"), RelayBot("work", "Work")) },
+            { sent.add(it); true },
+            backgroundScope,
+        )
         runCurrent()
 
         server.handle(
@@ -1376,7 +1450,7 @@ class RemoteAgentServerTest {
                 from = "phone-a",
                 method = "bot.resume",
                 params = buildJsonObject {
-                    put("botId", "home")
+                    put("botId", "work")
                     put("sessionId", "s-restarted")
                     put("afterSeq", 1500L)
                 },
@@ -1598,7 +1672,7 @@ class RemoteAgentServerTest {
         val policyFile = temp.newFile("strict-policies.json")
         val policyStore = WorkspaceToolPolicyStore(policyFile)
         val delegate = FakeAgentRuntime()
-        val created = delegate.createWorkspace("IntroBot", ws.absolutePath, intro = "Initial bio")
+        val created = delegate.createWorkspaceWithCwd("IntroBot", ws.absolutePath, intro = "Initial bio")
         val botId = created.id
         val sent = mutableListOf<JsonObject>()
         val server = RemoteAgentServer(
@@ -1693,8 +1767,9 @@ class RemoteAgentServerTest {
         val ws = temp.newFolder("hist-live-ws")
         val sid = "s-live-post"
         val host = FakeAgentRuntime().apply {
-            val bot = createWorkspace("LiveBot", ws.absolutePath)
+            val bot = createWorkspaceWithCwd("LiveBot", ws.absolutePath)
             sessions = listOf(ConversationSummary(sid, "Live", 10L, "/live.jsonl", ws.absolutePath))
+            registerBotSession(bot.id, sid)
             histories = mapOf(
                 sid to listOf(
                     AssistantMessage(id = 1L, role = AssistantRole.USER, text = "Check files"),
@@ -1858,5 +1933,184 @@ class RemoteAgentServerTest {
             assertTrue(serializedText.contains("Newest answer"))
             assertTrue(serializedText.contains("...[truncated]"))
         }
+    }
+
+    @Test
+    fun botTimersRoutesManageLocalBotsAndRejectSoraOrUnknownTargets() = runTest {
+        val nowMs = 1_760_000_000_000L
+        val zone = java.time.ZoneOffset.UTC
+        val clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(nowMs), zone)
+        val ws = temp.newFolder("bot-timer-ws")
+        val runtime = FakeAgentRuntime().apply {
+            createWorkspace("LocalBot", ws.absolutePath)
+        }
+        val localBot = runtime.workspaces().first { it.remote == null }
+        val timerStore = io.github.sadami3066.sora.runtime.TimerStore(temp.newFolder("timer-store"), clock) { zone }
+        val timerService = io.github.sadami3066.sora.runtime.TimerService(
+            runtime = runtime,
+            store = timerStore,
+            scope = backgroundScope,
+            clock = clock,
+            ioDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler),
+        )
+        // Seed a Sora timer directly to verify bot.timers.* filters it out and never mutates it.
+        val soraTimer = timerService.create(
+            io.github.sadami3066.sora.runtime.NewTimer(
+                name = "SoraOnly",
+                prompt = "Internal",
+                trigger = io.github.sadami3066.sora.runtime.TimerTrigger.Daily(java.time.LocalTime.of(8, 0)),
+                targetBotId = io.github.sadami3066.sora.runtime.SuperRuntime.SORA_TIMER_TARGET,
+            ),
+        )
+        val sent = mutableListOf<JsonObject>()
+        val server = RemoteAgentServer(
+            host = runtime,
+            bots = { listOf(RelayBot(localBot.id, localBot.name)) },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            timerService = { timerService },
+        )
+        runCurrent()
+
+        suspend fun call(id: String, method: String, params: JsonObject = buildJsonObject {}): JsonObject {
+            server.handle(RelayServerFrame.Route(id = id, from = "dev-peer", method = method, params = params))
+            return sent.last()
+        }
+
+        // Save for local bot succeeds
+        val saveRes = call(
+            "t-1",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Daily Check")
+                        put("prompt", "Check status")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("enabled", true)
+                        put("targetBotId", localBot.id)
+                    },
+                )
+            },
+        )
+        assertEquals("route_ok", saveRes.getValue("type").jsonPrimitive.content)
+        val createdId = saveRes.getValue("result").jsonObject.getValue("timer").jsonObject.getValue("id").jsonPrimitive.content
+
+        // Save targeting sora or unknown or remote workspace is rejected
+        val soraSave = call(
+            "t-bad-sora",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Bad")
+                        put("prompt", "Bad")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("targetBotId", io.github.sadami3066.sora.runtime.SuperRuntime.SORA_TIMER_TARGET)
+                    },
+                )
+            },
+        )
+        assertEquals("route_error", soraSave.getValue("type").jsonPrimitive.content)
+
+        val remoteSave = call(
+            "t-bad-remote",
+            "bot.timers.save",
+            buildJsonObject {
+                put(
+                    "timer",
+                    buildJsonObject {
+                        put("name", "Bad")
+                        put("prompt", "Bad")
+                        put("triggerType", "daily")
+                        put("time", "09:30")
+                        put("targetBotId", "remote-1")
+                    },
+                )
+            },
+        )
+        assertEquals("route_error", remoteSave.getValue("type").jsonPrimitive.content)
+
+        // List excludes Sora timer
+        val listRes = call("t-2", "bot.timers.list")
+        assertEquals("route_ok", listRes.getValue("type").jsonPrimitive.content)
+        val listedIds = listRes.getValue("result").jsonObject.getValue("timers").jsonArray
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        assertEquals(listOf(createdId), listedIds)
+
+        // Toggle & delete reject Sora timer id, succeed for local bot timer id
+        val soraToggle = call("t-sora-toggle", "bot.timers.toggle", buildJsonObject { put("id", soraTimer.id); put("enabled", false) })
+        assertEquals("route_error", soraToggle.getValue("type").jsonPrimitive.content)
+
+        val toggleOk = call("t-3", "bot.timers.toggle", buildJsonObject { put("id", createdId); put("enabled", false) })
+        assertEquals("route_ok", toggleOk.getValue("type").jsonPrimitive.content)
+        assertEquals(false, toggleOk.getValue("result").jsonObject.getValue("timer").jsonObject.getValue("enabled").jsonPrimitive.boolean)
+
+        val delOk = call("t-4", "bot.timers.delete", buildJsonObject { put("id", createdId) })
+        assertEquals(true, delOk.getValue("result").jsonObject.getValue("deleted").jsonPrimitive.boolean)
+        assertTrue(timerService.list().any { it.id == soraTimer.id })
+    }
+
+    @Test
+    fun unconfiguredRemoteDeviceReturnsEmptyModelsOmitsModelAndRejectsSetModel() = runTest {
+        val host = FakeAgentRuntime()
+        val catalog = object : ProviderDirectory {
+            override val summaries = listOf(
+                ProviderSummary("deepseek", "DeepSeek", 1, null, false, false),
+                ProviderSummary("openai", "OpenAI", 1, null, false, true),
+            )
+            override fun summary(providerId: String) = summaries.firstOrNull { it.id == providerId }
+            override fun models(providerId: String) = when (providerId) {
+                "deepseek" -> listOf(ModelOption("deepseek", "deepseek-chat", "DeepSeek Chat", listOf(ThinkingLevel.OFF)))
+                "openai" -> listOf(ModelOption("openai", "gpt-5", "GPT-5", listOf(ThinkingLevel.LOW, ThinkingLevel.HIGH)))
+                else -> emptyList()
+            }
+            override fun resolveConfig(config: ModelConfig) = config
+            override fun sdkModel(providerId: String, modelId: String): Model? = null
+            override fun modelReference(providerId: String, modelId: String) = "$providerId/$modelId"
+        }
+        val sent = mutableListOf<JsonObject>()
+        val server = RemoteAgentServer(
+            host = host,
+            bots = { listOf(RelayBot("home", "Sora")) },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+            providerCatalog = { catalog },
+            configuredProviderIds = { emptySet() },
+        )
+        runCurrent()
+
+        suspend fun call(id: String, method: String, params: JsonObject = buildJsonObject {}): JsonObject {
+            server.handle(RelayServerFrame.Route(id = id, from = "dev-2", method = method, params = params))
+            return sent.last()
+        }
+
+        val modelsRes = call("m-empty", "bot.models", buildJsonObject { put("botId", "home") })
+        assertEquals("route_ok", modelsRes.getValue("type").jsonPrimitive.content)
+        val modelsPayload = modelsRes.getValue("result").jsonObject
+        assertTrue(modelsPayload.getValue("providers").jsonArray.isEmpty())
+        assertTrue(modelsPayload.getValue("models").jsonArray.isEmpty())
+        assertFalse("currentModel" in modelsPayload)
+
+        val stateRes = call("s-empty", "bot.state", buildJsonObject { put("botId", "home") })
+        assertEquals("route_ok", stateRes.getValue("type").jsonPrimitive.content)
+        val statePayload = stateRes.getValue("result").jsonObject
+        assertFalse("model" in statePayload)
+
+        val setModelRes = call(
+            "sm-empty",
+            "bot.set_model",
+            buildJsonObject {
+                put("botId", "home")
+                put("provider", "deepseek")
+                put("modelId", "deepseek-chat")
+            },
+        )
+        assertEquals("route_error", setModelRes.getValue("type").jsonPrimitive.content)
+        assertEquals("bad_request", setModelRes.getValue("code").jsonPrimitive.content)
     }
 }

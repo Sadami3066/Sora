@@ -14,23 +14,29 @@ enum class RootBashReadiness {
     FAILED,
 }
 
-private val localPromptLines = listOf(
-    "Env: Alpine Linux via proot and Android.",
+private fun localPromptLines(bashReady: Boolean) = listOf(
+    "Platform: Android phone (local mode).",
+    "Shell: Alpine Linux via proot (${if (bashReady) "ready" else "not installed yet"}).",
+    "File tools (read, write, edit, ls, grep, find) run on the Android host filesystem; bash runs inside Alpine proot. Workspace and shared storage match; /etc, /root, /usr and /tmp differ between them.",
 )
 
-private val adbPromptLines = localPromptLines + listOf(
-    "Android system commands run through system_shell = adb shell.",
+private fun adbPromptLines(bashReady: Boolean) = listOf(
+    "Platform: Android phone (ADB mode).",
+    "Shell: Alpine Linux via proot (${if (bashReady) "ready" else "not installed yet"}).",
+    "File tools (read, write, edit, ls, grep, find) run on the Android host filesystem; bash runs inside Alpine proot. Workspace and shared storage match; /etc, /root, /usr and /tmp differ between them.",
+    "Android system commands run through system_shell (adb shell).",
 )
 
 private val rootPromptLines = listOf(
+    "Platform: Android phone (root mode).",
     "Env: Alpine Linux chroot as real root (uid 0), Android filesystems at native paths.",
     "- /data (rw): Android /data. Other apps' private data: /data/data/<package>.",
     "- /system /vendor /product /system_ext /odm (ro): Android system files.",
     "- /sdcard = /storage/emulated/0 (rw), same data as /data/media/0.",
     "- /proc /sys /dev: host.",
-    "Android system commands run directly via the root shell capability.",
+    "Android system commands run through system_shell (root shell).",
     "/data/user/0/<package> and /data/data/<package> refer to the same app data; bash may show either form.",
-    "read, edit and write use the Android host filesystem; bash runs inside the Alpine chroot. Workspace, /data and /storage paths are shared; /etc, /root and /usr differ between them.",
+    "File tools (read, write, edit, ls, grep, find) use the Android host filesystem; bash runs inside the Alpine chroot. Workspace, /data and /storage paths are shared; /etc, /root and /usr differ between them.",
 )
 
 class LocalHostEnvironment(
@@ -47,7 +53,7 @@ class LocalHostEnvironment(
     override val sharedStorageEnabled: Boolean get() = sharedStorage()
     override val files: FileSystem = FileSystem.SYSTEM
     override val system: ShellExecutor? = null
-    override val promptLines = localPromptLines
+    override val promptLines: List<String> get() = localPromptLines(bashAvailable())
 
     override fun bash(cwd: String): ShellExecutor = prootBash(cwd)
     override fun bashStreaming(cwd: String): StreamingShellExecutor? = prootBashStreaming(cwd)
@@ -68,7 +74,7 @@ class AdbHostEnvironment(
     override val sharedStorageEnabled: Boolean get() = sharedStorage()
     override val files: FileSystem = FileSystem.SYSTEM
     override val system: ShellExecutor = adbShell
-    override val promptLines = adbPromptLines
+    override val promptLines: List<String> get() = adbPromptLines(bashAvailable())
 
     override fun bash(cwd: String): ShellExecutor = prootBash(cwd)
     override fun bashStreaming(cwd: String): StreamingShellExecutor? = prootBashStreaming(cwd)

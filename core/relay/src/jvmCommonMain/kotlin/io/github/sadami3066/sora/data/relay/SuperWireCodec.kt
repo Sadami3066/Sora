@@ -2,11 +2,16 @@ package io.github.sadami3066.sora.data.relay
 
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.BotCapabilitiesSummary
+import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
+import io.github.sadami3066.sora.runtime.BotDispatchRecord
+import io.github.sadami3066.sora.runtime.BotDispatchStatus
+import io.github.sadami3066.sora.runtime.BotInspectResult
+import io.github.sadami3066.sora.runtime.DispatchedArtifactRef
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.PendingQuestion
-import io.github.sadami3066.sora.runtime.PendingToolApproval
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionOption
@@ -14,26 +19,15 @@ import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.SuperHostSnapshotData
 import io.github.sadami3066.sora.runtime.SuperModelCatalog
 import io.github.sadami3066.sora.runtime.SuperRouterExport
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.SuperRuntimeSettings
 import io.github.sadami3066.sora.runtime.SuperSettingsPatch
 import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerExport
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
-import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.runtime.ToolActivityStatus
-import io.github.sadami3066.sora.runtime.ToolApprovalReason
-import io.github.sadami3066.sora.runtime.ToolRiskLevel
 import io.github.sadami3066.sora.runtime.UserQuestion
-import io.github.sadami3066.sora.runtime.WorkerArtifactRef
-import io.github.sadami3066.sora.runtime.WorkerCardRef
-import io.github.sadami3066.sora.runtime.WorkerOutcome
-import io.github.sadami3066.sora.runtime.WorkerRunRecord
-import io.github.sadami3066.sora.runtime.WorkerSessionSnapshot
-import io.github.sadami3066.sora.runtime.WorkerStatus
-import io.github.sadami3066.sora.runtime.WorkerStepSnapshot
-import io.github.sadami3066.sora.runtime.superagent.WorkerHistoryWireCodec
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
@@ -58,15 +52,15 @@ object SuperWireCodec {
     private val INLINE_BASE64_IMAGE_REGEX =
         Regex(""""data"\s*:\s*"[A-Za-z0-9+/=]{16384,}"\s*,\s*"mimeType"\s*:\s*"image/[^"]+"""")
 
-    fun encodeThreadState(state: SuperThreadState, maxChars: Int = WorkerHistoryWireCodec.DEFAULT_WIRE_BUDGET_CHARS): JsonObject {
-        val budgeted = WorkerHistoryWireCodec.encodeMessagesBudgeted(state.messages, maxChars = maxChars)
+    fun encodeThreadState(state: SuperThreadState, maxChars: Int = HistoryWireCodec.DEFAULT_WIRE_BUDGET_CHARS): JsonObject {
+        val budgeted = HistoryWireCodec.encodeMessagesBudgeted(state.messages, maxChars = maxChars)
         return buildJsonObject {
             put("messages", budgeted.messages)
             put("busy", state.busy)
             put("streamingText", state.streamingText)
             put("streamingReasoning", state.streamingReasoning)
             if (state.streamingSteps.isNotEmpty()) {
-                put("streamingSteps", WorkerHistoryWireCodec.encodeSteps(state.streamingSteps))
+                put("streamingSteps", HistoryWireCodec.encodeSteps(state.streamingSteps))
             }
             state.activeToolText?.let { put("activeToolText", it) }
             put("providerId", state.providerId)
@@ -83,7 +77,7 @@ object SuperWireCodec {
     }
 
     fun decodeThreadState(obj: JsonObject): SuperThreadState {
-        val messages = WorkerHistoryWireCodec.decodeMessages(obj["messages"] as? JsonArray)
+        val messages = HistoryWireCodec.decodeMessages(obj["messages"] as? JsonArray)
         val levels = (obj["thinkingLevels"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::parseThinkingLevel) }
             ?.takeIf { it.isNotEmpty() }
@@ -93,7 +87,7 @@ object SuperWireCodec {
             busy = obj.bool("busy") ?: false,
             streamingText = obj.str("streamingText").orEmpty(),
             streamingReasoning = obj.str("streamingReasoning").orEmpty(),
-            streamingSteps = WorkerHistoryWireCodec.decodeSteps(obj["streamingSteps"] as? JsonArray),
+            streamingSteps = HistoryWireCodec.decodeSteps(obj["streamingSteps"] as? JsonArray),
             activeToolText = obj.str("activeToolText"),
             providerId = obj.str("providerId").orEmpty(),
             modelId = obj.str("modelId").orEmpty(),
@@ -108,67 +102,135 @@ object SuperWireCodec {
         )
     }
 
-    fun encodeWorkerRecord(record: WorkerRunRecord): JsonObject = buildJsonObject {
+    fun encodeBotDispatchRecord(record: BotDispatchRecord): JsonObject = buildJsonObject {
         val deviceId = record.deviceId.trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
         val canonicalRef = SuperRuntime.toCanonicalBotRef(record.botRef, deviceId)
         val normalizedAvatar = AvatarCodec.normalizeToDataUrl(record.botAvatar)
-        put("workerId", record.workerId)
+        put("dispatchId", record.dispatchId)
         put("botRef", canonicalRef)
         put("botId", record.botId)
         put("botName", record.botName)
         normalizedAvatar?.let { put("botAvatar", it) }
         put("deviceId", deviceId)
         put("deviceName", record.deviceName)
-        put("title", record.title)
         put("status", record.status.name)
-        put("lastOutcome", record.lastOutcome.name)
-        put("turnCount", record.turnCount)
-        put("createdAt", record.createdAt)
+        put("promptPreview", record.promptPreview)
+        record.activeStepText?.let { put("activeStepText", it) }
+        record.pendingQuestion?.let { put("pendingQuestion", encodePendingQuestion(it)) }
+        put("startedAt", record.startedAt)
         put("updatedAt", record.updatedAt)
         put("lastProgressAt", record.lastProgressAt)
-        record.lastSummary?.let { put("lastSummary", it) }
-        put("lastTurnSilent", record.lastTurnSilent)
-        record.lastError?.let { put("lastError", it) }
-        record.activeStepText?.let { put("activeStepText", it) }
-        put("steps", buildJsonArray { record.steps.forEach { add(encodeStepSnapshot(it)) } })
-        put("artifacts", buildJsonArray { record.artifacts.forEach { add(encodeArtifactRef(it)) } })
-        put("cards", buildJsonArray { record.cards.forEach { add(encodeCardRef(it)) } })
-        record.pendingQuestion?.let { put("pendingQuestion", encodePendingQuestion(it)) }
-        put("remoteLastSeq", record.remoteLastSeq)
+        if (record.linkOffline) put("linkOffline", true)
     }
 
-    fun decodeWorkerRecord(obj: JsonObject): WorkerRunRecord? {
-        val workerId = obj.str("workerId") ?: return null
+    fun decodeBotDispatchRecord(obj: JsonObject): BotDispatchRecord? {
+        val dispatchId = obj.str("dispatchId") ?: return null
         val rawBotRef = obj.str("botRef") ?: return null
         val botId = obj.str("botId") ?: return null
         val rawDeviceId = obj.str("deviceId")?.trim()?.takeIf { it.isNotEmpty() }
             ?: SuperRuntime.parseAnyBotRef(rawBotRef)?.first
             ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
         val canonicalRef = SuperRuntime.toCanonicalBotRef(rawBotRef, rawDeviceId)
-        return WorkerRunRecord(
-            workerId = workerId,
+        return BotDispatchRecord(
+            dispatchId = dispatchId,
             botRef = canonicalRef,
             botId = botId,
             botName = obj.str("botName") ?: botId,
             botAvatar = obj.str("botAvatar")?.let(AvatarCodec::normalizeToDataUrl),
             deviceId = rawDeviceId,
             deviceName = obj.str("deviceName").orEmpty(),
-            title = obj.str("title").orEmpty(),
-            status = obj.str("status")?.let { runCatching { WorkerStatus.valueOf(it) }.getOrNull() } ?: WorkerStatus.IDLE,
-            lastOutcome = obj.str("lastOutcome")?.let { runCatching { WorkerOutcome.valueOf(it) }.getOrNull() } ?: WorkerOutcome.NONE,
-            turnCount = obj.int("turnCount") ?: 0,
-            createdAt = obj.long("createdAt") ?: 0L,
+            status = obj.str("status")?.let { runCatching { BotDispatchStatus.valueOf(it) }.getOrNull() }
+                ?: BotDispatchStatus.RUNNING,
+            promptPreview = obj.str("promptPreview").orEmpty(),
+            activeStepText = obj.str("activeStepText"),
+            pendingQuestion = (obj["pendingQuestion"] as? JsonObject)?.let(::decodePendingQuestion),
+            startedAt = obj.long("startedAt") ?: 0L,
             updatedAt = obj.long("updatedAt") ?: 0L,
             lastProgressAt = obj.long("lastProgressAt") ?: 0L,
-            lastSummary = obj.str("lastSummary"),
-            lastTurnSilent = obj.bool("lastTurnSilent") ?: false,
-            lastError = obj.str("lastError"),
+            linkOffline = obj.bool("linkOffline") ?: false,
+        )
+    }
+
+    fun encodeDispatchProgressEvent(event: BotDispatchProgressEvent): JsonObject = when (event) {
+        is BotDispatchProgressEvent.StatusChanged -> buildJsonObject {
+            put("kind", "status_changed")
+            put("botRef", event.botRef)
+            put("dispatchId", event.dispatchId)
+            put("status", event.status.name)
+            event.activeStepText?.let { put("activeStepText", it) }
+        }
+        is BotDispatchProgressEvent.ApprovalRequested -> buildJsonObject {
+            put("kind", "approval_requested")
+            put("botRef", event.botRef)
+            put("dispatchId", event.dispatchId)
+            put("question", encodePendingQuestion(event.question))
+        }
+        is BotDispatchProgressEvent.ApprovalResolved -> buildJsonObject {
+            put("kind", "approval_resolved")
+            put("botRef", event.botRef)
+            put("dispatchId", event.dispatchId)
+            put("requestId", event.requestId)
+        }
+    }
+
+    fun decodeDispatchProgressEvent(obj: JsonObject): BotDispatchProgressEvent? {
+        val botRef = obj.str("botRef") ?: return null
+        val dispatchId = obj.str("dispatchId") ?: return null
+        return when (obj.str("kind")) {
+            "status_changed" -> BotDispatchProgressEvent.StatusChanged(
+                botRef = botRef,
+                dispatchId = dispatchId,
+                status = obj.str("status")?.let { runCatching { BotDispatchStatus.valueOf(it) }.getOrNull() }
+                    ?: BotDispatchStatus.RUNNING,
+                activeStepText = obj.str("activeStepText"),
+            )
+            "approval_requested" -> {
+                val question = (obj["question"] as? JsonObject)?.let(::decodePendingQuestion) ?: return null
+                BotDispatchProgressEvent.ApprovalRequested(
+                    botRef = botRef,
+                    dispatchId = dispatchId,
+                    question = question,
+                )
+            }
+            "approval_resolved" -> {
+                val requestId = obj.str("requestId") ?: return null
+                BotDispatchProgressEvent.ApprovalResolved(
+                    botRef = botRef,
+                    dispatchId = dispatchId,
+                    requestId = requestId,
+                )
+            }
+            else -> null
+        }
+    }
+
+    fun encodeBotInspectResult(result: BotInspectResult): JsonObject = buildJsonObject {
+        put("botRef", result.botRef)
+        put("botId", result.botId)
+        put("botName", result.botName)
+        put("deviceId", result.deviceId)
+        put("busy", result.busy)
+        result.activeStepText?.let { put("activeStepText", it) }
+        put("historyMessages", HistoryWireCodec.encodeMessagesBudgeted(result.historyMessages).messages)
+        result.pendingQuestion?.let { put("pendingQuestion", encodePendingQuestion(it)) }
+        result.usage?.let { put("usage", encodeUsage(it)) }
+        result.activeDispatch?.let { put("activeDispatch", encodeBotDispatchRecord(it)) }
+    }
+
+    fun decodeBotInspectResult(obj: JsonObject): BotInspectResult? {
+        val botRef = obj.str("botRef") ?: return null
+        val botId = obj.str("botId") ?: return null
+        return BotInspectResult(
+            botRef = botRef,
+            botId = botId,
+            botName = obj.str("botName") ?: botId,
+            deviceId = obj.str("deviceId") ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
+            busy = obj.bool("busy") ?: false,
             activeStepText = obj.str("activeStepText"),
-            steps = (obj["steps"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::decodeStepSnapshot) }.orEmpty(),
-            artifacts = (obj["artifacts"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::decodeArtifactRef) }.orEmpty(),
-            cards = (obj["cards"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::decodeCardRef) }.orEmpty(),
+            historyMessages = HistoryWireCodec.decodeMessages(obj["historyMessages"] as? JsonArray),
             pendingQuestion = (obj["pendingQuestion"] as? JsonObject)?.let(::decodePendingQuestion),
-            remoteLastSeq = obj.long("remoteLastSeq") ?: 0L,
+            usage = (obj["usage"] as? JsonObject)?.let(::decodeUsage),
+            activeDispatch = (obj["activeDispatch"] as? JsonObject)?.let(::decodeBotDispatchRecord),
         )
     }
 
@@ -184,10 +246,21 @@ object SuperWireCodec {
         put("deviceId", deviceId)
         put("deviceName", bp.deviceName)
         put("online", bp.online)
-        put("supportsSuperWorker", bp.supportsSuperWorker)
         put("enabledInSuper", bp.enabledInSuper)
-        put("usedWorkerSlots", bp.usedWorkerSlots)
-        put("maxWorkerSlots", bp.maxWorkerSlots)
+        put("busy", bp.busy)
+        bp.groupId?.takeIf { it.isNotBlank() }?.let { put("groupId", it) }
+        bp.groupName?.takeIf { it.isNotBlank() }?.let { put("groupName", it) }
+        bp.groupWorkingDir?.takeIf { it.isNotBlank() }?.let { put("groupWorkingDir", it) }
+        bp.defaultModel?.let { m ->
+            put(
+                "defaultModel",
+                buildJsonObject {
+                    put("providerId", m.providerId)
+                    put("modelId", m.modelId)
+                    put("thinkingLevel", m.thinkingLevel.name)
+                },
+            )
+        }
         put(
             "capabilities",
             buildJsonObject {
@@ -233,6 +306,16 @@ object SuperWireCodec {
             ?: SuperRuntime.parseAnyBotRef(ref)?.first
             ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
         val canonicalRef = SuperRuntime.toCanonicalBotRef(ref, rawDeviceId)
+        val defaultModelObj = obj["defaultModel"] as? JsonObject
+        val defaultModel = defaultModelObj?.let { m ->
+            val providerId = m.str("providerId") ?: return@let null
+            val modelId = m.str("modelId") ?: return@let null
+            ModelConfig(
+                providerId = providerId,
+                modelId = modelId,
+                thinkingLevel = parseThinkingLevel(m.str("thinkingLevel")) ?: ThinkingLevel.OFF,
+            )
+        }
         return BotBlueprint(
             ref = canonicalRef,
             botId = botId,
@@ -243,146 +326,42 @@ object SuperWireCodec {
             deviceName = obj.str("deviceName").orEmpty(),
             online = obj.bool("online") ?: true,
             capabilities = caps,
-            supportsSuperWorker = obj.bool("supportsSuperWorker") ?: true,
-            enabledInSuper = obj.bool("enabledInSuper") ?: false,
-            usedWorkerSlots = obj.int("usedWorkerSlots") ?: 0,
-            maxWorkerSlots = obj.int("maxWorkerSlots") ?: 5,
-        )
-    }
-
-    fun encodeWorkerSessionSnapshot(snapshot: WorkerSessionSnapshot): JsonObject {
-        val budgeted = WorkerHistoryWireCodec.encodeMessagesBudgeted(snapshot.messages)
-        return buildJsonObject {
-            put("workerId", snapshot.workerId)
-            put("messages", budgeted.messages)
-            put("streaming", snapshot.streaming)
-            snapshot.activeToolText?.let { put("activeToolText", it) }
-            put("providerId", snapshot.providerId)
-            put("modelId", snapshot.modelId)
-            put("modelLabel", snapshot.modelLabel)
-            put("thinkingLevel", snapshot.thinkingLevel.name)
-            put("thinkingLevels", buildJsonArray { snapshot.thinkingLevels.forEach { add(JsonPrimitive(it.name)) } })
-            snapshot.usage?.let { put("usage", encodeUsage(it)) }
-            put("loaded", snapshot.loaded)
-            snapshot.error?.let { put("error", it) }
-        }
-    }
-
-    fun decodeWorkerSessionSnapshot(obj: JsonObject): WorkerSessionSnapshot? {
-        val workerId = obj.str("workerId") ?: return null
-        val levels = (obj["thinkingLevels"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::parseThinkingLevel) }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf(ThinkingLevel.OFF)
-        return WorkerSessionSnapshot(
-            workerId = workerId,
-            messages = WorkerHistoryWireCodec.decodeMessages(obj["messages"] as? JsonArray),
-            streaming = obj.bool("streaming") ?: false,
-            activeToolText = obj.str("activeToolText"),
-            providerId = obj.str("providerId").orEmpty(),
-            modelId = obj.str("modelId").orEmpty(),
-            modelLabel = obj.str("modelLabel").orEmpty(),
-            thinkingLevel = parseThinkingLevel(obj.str("thinkingLevel")) ?: ThinkingLevel.OFF,
-            thinkingLevels = levels,
-            usage = (obj["usage"] as? JsonObject)?.let(::decodeUsage),
-            loaded = obj.bool("loaded") ?: true,
-            error = obj.str("error"),
+            enabledInSuper = obj.bool("enabledInSuper") ?: true,
+            defaultModel = defaultModel,
+            busy = obj.bool("busy") ?: false,
+            groupId = obj.str("groupId"),
+            groupName = obj.str("groupName"),
+            groupWorkingDir = obj.str("groupWorkingDir"),
         )
     }
 
     fun encodeSettings(settings: SuperRuntimeSettings): JsonObject = buildJsonObject {
-        put("maxConcurrentWorkers", settings.maxConcurrentWorkers)
-        put("maxSlotsPerBot", settings.maxSlotsPerBot)
         put("stallTimeoutMs", settings.stallTimeoutMs)
         put("questionTimeoutMs", settings.questionTimeoutMs)
-        put("workerJobWake", settings.workerJobWake)
         put("coalesceWindowMs", settings.coalesceWindowMs)
         put("receiptMaxChars", settings.receiptMaxChars)
-        put("idleEvictMs", settings.idleEvictMs)
-        put("workerCompactionOverrideEnabled", settings.workerCompactionOverrideEnabled)
-        put("workerCompactionTriggerPercent", settings.workerCompactionTriggerPercent)
     }
 
     fun decodeSettings(obj: JsonObject): SuperRuntimeSettings = SuperRuntimeSettings(
-        maxConcurrentWorkers = obj.int("maxConcurrentWorkers") ?: 5,
-        maxSlotsPerBot = obj.int("maxSlotsPerBot") ?: SuperRuntime.MAX_WORKERS_PER_BOT,
         stallTimeoutMs = obj.long("stallTimeoutMs") ?: (10 * 60_000L),
         questionTimeoutMs = obj.long("questionTimeoutMs") ?: (3 * 60_000L),
-        workerJobWake = obj.bool("workerJobWake") ?: true,
         coalesceWindowMs = obj.long("coalesceWindowMs") ?: 1_500L,
         receiptMaxChars = obj.int("receiptMaxChars") ?: 1_500,
-        idleEvictMs = obj.long("idleEvictMs") ?: (5 * 60_000L),
-        workerCompactionOverrideEnabled = obj.bool("workerCompactionOverrideEnabled") ?: false,
-        workerCompactionTriggerPercent = obj.int("workerCompactionTriggerPercent") ?: 75,
     ).normalized()
 
     fun encodeSettingsPatch(patch: SuperSettingsPatch): JsonObject = buildJsonObject {
-        patch.maxConcurrentWorkers?.let { put("maxConcurrentWorkers", it) }
-        patch.maxSlotsPerBot?.let { put("maxSlotsPerBot", it) }
         patch.stallTimeoutMs?.let { put("stallTimeoutMs", it) }
         patch.questionTimeoutMs?.let { put("questionTimeoutMs", it) }
-        patch.workerJobWake?.let { put("workerJobWake", it) }
         patch.coalesceWindowMs?.let { put("coalesceWindowMs", it) }
         patch.receiptMaxChars?.let { put("receiptMaxChars", it) }
-        patch.idleEvictMs?.let { put("idleEvictMs", it) }
-        patch.workerCompactionOverrideEnabled?.let { put("workerCompactionOverrideEnabled", it) }
-        patch.workerCompactionTriggerPercent?.let { put("workerCompactionTriggerPercent", it) }
     }
 
     fun decodeSettingsPatch(obj: JsonObject): SuperSettingsPatch = SuperSettingsPatch(
-        maxConcurrentWorkers = obj.int("maxConcurrentWorkers"),
-        maxSlotsPerBot = obj.int("maxSlotsPerBot"),
         stallTimeoutMs = obj.long("stallTimeoutMs"),
         questionTimeoutMs = obj.long("questionTimeoutMs"),
-        workerJobWake = obj.bool("workerJobWake"),
         coalesceWindowMs = obj.long("coalesceWindowMs"),
         receiptMaxChars = obj.int("receiptMaxChars"),
-        idleEvictMs = obj.long("idleEvictMs"),
-        workerCompactionOverrideEnabled = obj.bool("workerCompactionOverrideEnabled"),
-        workerCompactionTriggerPercent = obj.int("workerCompactionTriggerPercent"),
     )
-
-    fun encodePendingToolApproval(approval: PendingToolApproval): JsonObject = buildJsonObject {
-        put("id", approval.id)
-        put("sessionId", approval.sessionId)
-        approval.workerId?.let { put("workerId", it) }
-        put("toolCallId", approval.toolCallId)
-        put("toolName", approval.toolName)
-        put("riskLevel", approval.riskLevel.wire)
-        put("reason", approval.reason.wire)
-        approval.command?.let { put("command", it) }
-        approval.path?.let { put("path", it) }
-        approval.workspaceRoot?.let { put("workspaceRoot", it) }
-        put("detail", approval.detail)
-        put("createdAt", approval.createdAt)
-    }
-
-    fun decodePendingToolApproval(obj: JsonObject): PendingToolApproval? {
-        val id = obj.str("id") ?: return null
-        val sessionId = obj.str("sessionId") ?: return null
-        val toolCallId = obj.str("toolCallId") ?: return null
-        val toolName = obj.str("toolName") ?: return null
-        val riskWire = obj.str("riskLevel") ?: ToolRiskLevel.STANDARD.wire
-        val riskLevel = ToolRiskLevel.entries.firstOrNull { it.wire.equals(riskWire, ignoreCase = true) }
-            ?: ToolRiskLevel.STANDARD
-        val reasonWire = obj.str("reason") ?: ToolApprovalReason.COMMAND_EXECUTION.wire
-        val reason = ToolApprovalReason.entries.firstOrNull { it.wire.equals(reasonWire, ignoreCase = true) }
-            ?: ToolApprovalReason.COMMAND_EXECUTION
-        return PendingToolApproval(
-            id = id,
-            sessionId = sessionId,
-            workerId = obj.str("workerId"),
-            toolCallId = toolCallId,
-            toolName = toolName,
-            riskLevel = riskLevel,
-            reason = reason,
-            command = obj.str("command"),
-            path = obj.str("path"),
-            workspaceRoot = obj.str("workspaceRoot"),
-            detail = obj.str("detail").orEmpty(),
-            createdAt = obj.long("createdAt") ?: 0L,
-        )
-    }
 
     fun encodeTimerItem(item: SuperTimerItem): JsonObject = buildJsonObject {
         put("id", item.id)
@@ -396,9 +375,13 @@ object SuperWireCodec {
         }
         item.cronExpression?.let { put("cronExpression", it) }
         put("enabled", item.enabled)
-        put("sessionId", item.sessionId)
-        put("sessionFile", item.sessionFile)
-        put("cwd", item.cwd)
+        put("targetBotId", item.targetBotId)
+        if (item.targetMemberBotRefs.isNotEmpty()) {
+            put(
+                "targetMemberBotRefs",
+                buildJsonArray { item.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+            )
+        }
         item.nextRunAt?.let { put("nextRunAt", it) }
         item.lastDeliveredAt?.let { put("lastDeliveredAt", it) }
         item.lastError?.let { put("lastError", it) }
@@ -411,7 +394,7 @@ object SuperWireCodec {
         val name = obj.str("name") ?: return null
         val prompt = obj.str("prompt") ?: return null
         val triggerType = obj.str("triggerType") ?: return null
-        val sessionId = obj.str("sessionId") ?: return null
+        val targetBotId = obj.str("targetBotId") ?: SuperRuntime.SORA_TIMER_TARGET
         return SuperTimerItem(
             id = id,
             name = name,
@@ -422,9 +405,11 @@ object SuperWireCodec {
             days = (obj["days"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
             cronExpression = obj.str("cronExpression"),
             enabled = obj.bool("enabled") ?: true,
-            sessionId = sessionId,
-            sessionFile = obj.str("sessionFile").orEmpty(),
-            cwd = obj.str("cwd").orEmpty(),
+            targetBotId = targetBotId,
+            targetMemberBotRefs = (obj["targetMemberBotRefs"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                ?.distinct()
+                .orEmpty(),
             nextRunAt = obj.long("nextRunAt"),
             lastDeliveredAt = obj.long("lastDeliveredAt"),
             lastError = obj.str("lastError"),
@@ -444,7 +429,13 @@ object SuperWireCodec {
         }
         req.cronExpression?.let { put("cronExpression", it) }
         put("enabled", req.enabled)
-        put("sessionId", req.sessionId)
+        put("targetBotId", req.targetBotId)
+        if (req.targetMemberBotRefs.isNotEmpty()) {
+            put(
+                "targetMemberBotRefs",
+                buildJsonArray { req.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+            )
+        }
     }
 
     fun decodeTimerSaveRequest(obj: JsonObject): SuperTimerSaveRequest? {
@@ -460,7 +451,11 @@ object SuperWireCodec {
             days = (obj["days"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
             cronExpression = obj.str("cronExpression"),
             enabled = obj.bool("enabled") ?: true,
-            sessionId = obj.str("sessionId") ?: SuperRuntime.SUPER_THREAD_SESSION_ID,
+            targetBotId = obj.str("targetBotId") ?: SuperRuntime.SORA_TIMER_TARGET,
+            targetMemberBotRefs = (obj["targetMemberBotRefs"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                ?.distinct()
+                .orEmpty(),
         )
     }
 
@@ -605,12 +600,6 @@ object SuperWireCodec {
             },
         )
         put(
-            "canonicalWorkers",
-            buildJsonArray {
-                snapshot.canonicalWorkers.forEach { add(encodeWorkerRecord(it)) }
-            },
-        )
-        put(
             "timers",
             buildJsonArray {
                 snapshot.timers.forEach { t ->
@@ -620,6 +609,13 @@ object SuperWireCodec {
                             put("prompt", t.prompt)
                             put("triggerJson", t.triggerJson)
                             put("enabled", t.enabled)
+                            put("targetBotId", t.targetBotId)
+                            if (t.targetMemberBotRefs.isNotEmpty()) {
+                                put(
+                                    "targetMemberBotRefs",
+                                    buildJsonArray { t.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+                                )
+                            }
                         },
                     )
                 }
@@ -652,9 +648,6 @@ object SuperWireCodec {
         (obj["canonicalWhitelist"] as? JsonObject)?.forEach { (k, v) ->
             (v as? JsonPrimitive)?.booleanOrNull?.let { whitelist[k] = it }
         }
-        val workers = (obj["canonicalWorkers"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonObject)?.let(::decodeWorkerRecord) }
-            .orEmpty()
         val timers = (obj["timers"] as? JsonArray)?.mapNotNull { elem ->
             val tObj = elem as? JsonObject ?: return@mapNotNull null
             val name = tObj.str("name") ?: return@mapNotNull null
@@ -665,6 +658,11 @@ object SuperWireCodec {
                 prompt = prompt,
                 triggerJson = triggerJson,
                 enabled = tObj.bool("enabled") ?: true,
+                targetBotId = tObj.str("targetBotId") ?: SuperRuntime.SORA_TIMER_TARGET,
+                targetMemberBotRefs = (tObj["targetMemberBotRefs"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                    ?.distinct()
+                    .orEmpty(),
             )
         }.orEmpty()
         return SuperHostSnapshotData(
@@ -681,7 +679,6 @@ object SuperWireCodec {
             ),
             settings = (obj["settings"] as? JsonObject)?.let(::decodeSettings) ?: SuperRuntimeSettings(),
             canonicalWhitelist = whitelist,
-            canonicalWorkers = workers,
             timers = timers,
             blueprints = (obj["blueprints"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonObject)?.let(::decodeBlueprint) }
@@ -724,7 +721,7 @@ object SuperWireCodec {
         cost = (obj["cost"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
     )
 
-    private fun encodePendingQuestion(pq: PendingQuestion): JsonObject = buildJsonObject {
+    fun encodePendingQuestion(pq: PendingQuestion): JsonObject = buildJsonObject {
         put("requestId", pq.requestId)
         put("sessionId", pq.sessionId)
         put("toolCallId", pq.toolCallId)
@@ -758,7 +755,7 @@ object SuperWireCodec {
         )
     }
 
-    private fun decodePendingQuestion(obj: JsonObject): PendingQuestion? {
+    fun decodePendingQuestion(obj: JsonObject): PendingQuestion? {
         val requestId = obj.str("requestId") ?: return null
         val questions = (obj["questions"] as? JsonArray).orEmpty().mapNotNull { elem ->
             val qObj = elem as? JsonObject ?: return@mapNotNull null
@@ -785,34 +782,8 @@ object SuperWireCodec {
         )
     }
 
-    private fun encodeStepSnapshot(step: WorkerStepSnapshot): JsonObject = buildJsonObject {
-        put("callId", step.callId)
-        put("toolName", step.toolName)
-        put("argsJson", step.argsJson)
-        put("status", step.status.name)
-        step.outputPreview?.let { put("outputPreview", it) }
-        put("isError", step.isError)
-        put("updatedAt", step.updatedAt)
-    }
-
-    private fun decodeStepSnapshot(obj: JsonObject): WorkerStepSnapshot? {
-        val callId = obj.str("callId") ?: return null
-        val toolName = obj.str("toolName") ?: return null
-        return WorkerStepSnapshot(
-            callId = callId,
-            toolName = toolName,
-            argsJson = obj.str("argsJson") ?: "{}",
-            status = obj.str("status")?.let { runCatching { ToolActivityStatus.valueOf(it) }.getOrNull() }
-                ?: ToolActivityStatus.DONE,
-            outputPreview = obj.str("outputPreview"),
-            isError = obj.bool("isError") ?: false,
-            updatedAt = obj.long("updatedAt") ?: 0L,
-        )
-    }
-
-    private fun encodeArtifactRef(art: WorkerArtifactRef): JsonObject = buildJsonObject {
+    fun encodeArtifactRef(art: DispatchedArtifactRef): JsonObject = buildJsonObject {
         put("artifactId", art.artifactId)
-        put("workerId", art.workerId)
         put("botRef", art.botRef)
         put("kind", art.kind)
         put("path", art.path)
@@ -826,12 +797,10 @@ object SuperWireCodec {
         put("createdAt", art.createdAt)
     }
 
-    private fun decodeArtifactRef(obj: JsonObject): WorkerArtifactRef? {
+    fun decodeArtifactRef(obj: JsonObject): DispatchedArtifactRef? {
         val artifactId = obj.str("artifactId") ?: return null
-        val workerId = obj.str("workerId") ?: return null
-        return WorkerArtifactRef(
+        return DispatchedArtifactRef(
             artifactId = artifactId,
-            workerId = workerId,
             botRef = obj.str("botRef").orEmpty(),
             kind = obj.str("kind") ?: "file",
             path = obj.str("path").orEmpty(),
@@ -846,9 +815,8 @@ object SuperWireCodec {
         )
     }
 
-    private fun encodeCardRef(card: WorkerCardRef): JsonObject = buildJsonObject {
+    fun encodeCardRef(card: DispatchedCardRef): JsonObject = buildJsonObject {
         put("cardId", card.cardId)
-        put("workerId", card.workerId)
         put("botRef", card.botRef)
         put("toolName", card.toolName)
         card.title?.let { put("title", it) }
@@ -859,12 +827,10 @@ object SuperWireCodec {
         put("createdAt", card.createdAt)
     }
 
-    private fun decodeCardRef(obj: JsonObject): WorkerCardRef? {
+    fun decodeCardRef(obj: JsonObject): DispatchedCardRef? {
         val cardId = obj.str("cardId") ?: return null
-        val workerId = obj.str("workerId") ?: return null
-        return WorkerCardRef(
+        return DispatchedCardRef(
             cardId = cardId,
-            workerId = workerId,
             botRef = obj.str("botRef").orEmpty(),
             toolName = obj.str("toolName").orEmpty(),
             title = obj.str("title"),

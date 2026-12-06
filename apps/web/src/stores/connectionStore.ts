@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { HostClient } from "../api/hostClient";
+import { normalizeThinkingLevel } from "../api/mappers";
 import type { HostSseEvent } from "../api/types";
 import { translate } from "../i18n";
 import {
@@ -20,6 +21,7 @@ import {
   seedNotificationBaselines,
 } from "../platform/notifications";
 import { useBotStore } from "./botStore";
+import { useGroupStore } from "./groupStore";
 import { useSessionStore } from "./sessionStore";
 import { useSettingsStore } from "./settingsStore";
 import { useStreamStore } from "./streamStore";
@@ -31,39 +33,59 @@ let sseUnsubscribe: (() => void) | null = null;
 let desktopHostStatusUnsub: (() => void) | null = null;
 let desktopSystemResumedUnsub: (() => void) | null = null;
 let connectGeneration = 0;
+const notifiedGroupEvents = new Set<string>();
 
-function reconcileAllSessions(client: HostClient): void {
+function resolveGroupNotifyLabel(groupId: string, botName: string): string {
+  const grp = useGroupStore.getState().groups.find((g) => g.id === groupId);
+  return grp?.name ? `${grp.name} · ${botName}` : botName;
+}
+
+function reconcileAllBots(client: HostClient): void {
   const sStore = useSessionStore.getState();
   const botStore = useBotStore.getState();
   const settingsStore = useSettingsStore.getState();
   const loc = settingsStore.locale;
   void settingsStore.refreshSettingsData(client);
   void sStore.refreshQuestions(client);
-  void sStore.refreshApprovals(client);
   void botStore.refreshBots(client).then((freshBots) => {
-    void sStore.refreshSessionLists(client, freshBots);
-    const activeId = useSessionStore.getState().activeSessionId;
-    const activeBotId = activeId ? useSessionStore.getState().summariesById[activeId]?.botId : null;
+    sStore.syncBots(freshBots, loc, client);
+    const activeBotId = useSessionStore.getState().activeBotId;
     if (activeBotId) {
       void botStore.loadBotCommands(client, activeBotId);
     }
   });
-  const sessionsToRefresh = new Set<string>();
-  if (sStore.activeSessionId) {
-    sessionsToRefresh.add(sStore.activeSessionId);
+  const botsToRefresh = new Set<string>();
+  if (sStore.activeBotId) {
+    botsToRefresh.add(sStore.activeBotId);
   }
+  const botBySession = sStore.botIdBySessionId;
   for (const sid of Object.keys(useStreamStore.getState().activeBySession)) {
     if (sid && sid !== SUPER_SESSION_ID) {
-      sessionsToRefresh.add(sid);
+      const botId = botBySession[sid];
+      if (botId) botsToRefresh.add(botId);
     }
   }
-  for (const sid of sessionsToRefresh) {
-    void sStore.loadSession(client, sid, loc);
+  for (const botId of botsToRefresh) {
+    void sStore.loadBotSession(client, botId, loc);
   }
   const sup = useSuperStore.getState();
   void sup.refreshHost(client);
   void sup.refreshState(client);
   void sup.refreshInbox(client);
+  void useGroupStore.getState().refreshGroups(client).then(() => {
+    const selectedGroupId = useGroupStore.getState().selectedGroupId;
+    if (selectedGroupId) {
+      void useGroupStore.getState().loadMessages(client, selectedGroupId);
+    }
+  });
+}
+
+function resolveBotLabel(botId: string | undefined, locale: "zh-CN" | "en"): string {
+  if (!botId) return translate(locale, "nav.untitledChat");
+  return (
+    useBotStore.getState().bots.find((b) => b.id === botId)?.name ||
+    translate(locale, "nav.untitledChat")
+  );
 }
 
 function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
@@ -74,13 +96,13 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
   const locale = settingsStore.locale;
 
   if (ev.type === "resync_required") {
-    reconcileAllSessions(client);
+    reconcileAllBots(client);
     return;
   }
 
   if (ev.type === "interrupted_changed") {
-    if (sessionStore.activeSessionId) {
-      void sessionStore.loadSession(client, sessionStore.activeSessionId, locale);
+    if (sessionStore.activeBotId) {
+      void sessionStore.loadBotSession(client, sessionStore.activeBotId, locale);
     }
     return;
   }
@@ -92,48 +114,26 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
         useSessionStore.getState().pendingQuestions,
         (q) => q.requestId,
       );
+      const botBySession = useSessionStore.getState().botIdBySessionId;
       for (const q of fresh) {
         const isSuper = ev.status?.startsWith("super:");
-        const title = isSuper
-          ? "Super Sora"
-          : useSessionStore.getState().summariesById[q.sessionId]?.title ||
-            translate(locale, "nav.untitledChat");
+        const botId = botBySession[q.sessionId];
+        const title = isSuper ? "Super Sora" : resolveBotLabel(botId, locale);
         void showDesktopNotification({
-          tag: isSuper ? "super" : `session:${q.sessionId}`,
+          tag: isSuper ? "super" : botId ? `bot:${botId}` : `session:${q.sessionId}`,
           title: translate(locale, "notify.questionTitle", { title }),
           body: translate(locale, "notify.questionBody"),
-          command: isSuper ? { kind: "super" } : { kind: "chat", sessionId: q.sessionId },
+          command: isSuper
+            ? { kind: "super" }
+            : botId
+              ? { kind: "bot", botId }
+              : { kind: "chat", sessionId: q.sessionId },
         });
       }
     });
     if (ev.status?.startsWith("super:")) {
       useSuperStore.getState().scheduleRefreshState(client);
     }
-    return;
-  }
-
-  if (ev.type === "approvals_changed") {
-    void sessionStore.refreshApprovals(client).then(() => {
-      const fresh = collectNewNotificationItems(
-        "approval",
-        useSessionStore.getState().pendingApprovals,
-        (a) => a.id,
-      );
-      for (const a of fresh) {
-        const isSuper = a.sessionId === "super" || Boolean(a.workerId);
-        const title = isSuper
-          ? "Super Sora"
-          : useSessionStore.getState().summariesById[a.sessionId]?.title ||
-            translate(locale, "nav.untitledChat");
-        void showDesktopNotification({
-          tag: isSuper ? "super" : `session:${a.sessionId}`,
-          title: translate(locale, "notify.approvalTitle", { title }),
-          body: translate(locale, "notify.approvalBody"),
-          command: isSuper ? { kind: "super" } : { kind: "chat", sessionId: a.sessionId },
-        });
-      }
-    });
-    useSuperStore.getState().scheduleRefreshState(client);
     return;
   }
 
@@ -147,19 +147,23 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
           useSuperStore.getState().inbox,
           (item) => item.id,
         );
+        const botBySession = useSessionStore.getState().botIdBySessionId;
         for (const item of fresh) {
           if ((item.source !== "timer" && item.source !== "goal") || item.status !== "unread") continue;
+          const botId = item.sessionId ? botBySession[item.sessionId] : undefined;
           void showDesktopNotification({
-            tag: item.sessionId ? `session:${item.sessionId}` : `inbox:${item.id}`,
+            tag: botId ? `bot:${botId}` : item.sessionId ? `session:${item.sessionId}` : `inbox:${item.id}`,
             title:
               item.title ||
               (item.source === "goal"
                 ? translate(locale, "notify.goalTitle")
                 : translate(locale, "notify.timerTitle")),
             body: item.summary || translate(locale, "notify.chatDoneBody"),
-            command: item.sessionId
-              ? { kind: "chat", sessionId: item.sessionId }
-              : { kind: "feature", view: "inbox" },
+            command: botId
+              ? { kind: "bot", botId }
+              : item.sessionId
+                ? { kind: "chat", sessionId: item.sessionId }
+                : { kind: "feature", view: "inbox" },
           });
         }
       });
@@ -176,8 +180,19 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     return;
   }
 
-  if (ev.type === "worker_progress" || ev.type === "worker_approval") {
+  if (ev.type === "dispatch_progress" || ev.type === "dispatch_question") {
     useSuperStore.getState().scheduleRefreshState(client);
+    return;
+  }
+
+  if (ev.type === "bot_session_reset") {
+    const botId = ev.botId || (ev.sessionId ? sessionStore.botIdBySessionId[ev.sessionId] : undefined);
+    if (botId) {
+      const oldSid = sessionStore.sessionIdByBot[botId];
+      if (oldSid) streamStore.clearRun(oldSid);
+      void sessionStore.loadBotSession(client, botId, locale);
+      void sessionStore.loadBotArchives(client, botId);
+    }
     return;
   }
 
@@ -199,21 +214,169 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
 
   if (ev.type === "settings_changed") {
     void settingsStore.refreshSettingsData(client);
-    if (ev.status === "reload") {
-      const activeId = useSessionStore.getState().activeSessionId;
-      const activeBotId = activeId ? useSessionStore.getState().summariesById[activeId]?.botId : null;
+    if (ev.status === "reload" || ev.status === "settings") {
+      const activeBotId = useSessionStore.getState().activeBotId;
       if (activeBotId) {
-        void botStore.loadBotCommands(client, activeBotId);
+        if (ev.status === "reload") {
+          void botStore.loadBotCommands(client, activeBotId);
+        }
+        const activeBot = botStore.bots.find((b) => b.id === activeBotId);
+        const sessionState = useSessionStore.getState();
+        const activeSessionId = sessionState.sessionIdByBot[activeBotId] ?? "";
+        const isStreaming = Boolean(
+          sessionState.busyByBot[activeBotId] ||
+            (activeSessionId && streamStore.activeBySession[activeSessionId]?.streaming),
+        );
+        if (activeBot && !activeBot.isRemote && !isStreaming) {
+          void sessionState.loadBotSession(client, activeBotId, locale);
+        }
+      }
+      const superStore = useSuperStore.getState();
+      void superStore.refreshSuperModels(client);
+      void superStore.refreshState(client);
+    }
+    return;
+  }
+
+  if (ev.type === "groups_changed") {
+    const groupStore = useGroupStore.getState();
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").ProjectGroupDto[];
+        groupStore.applyGroupsChanged(parsed);
+      } catch {
+        void groupStore.refreshGroups(client);
+      }
+    } else {
+      void groupStore.refreshGroups(client);
+    }
+    return;
+  }
+
+  if (ev.type === "group_preview_updated") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as {
+          groupId?: string;
+          lastMessagePreview?: string | null;
+          lastMessageAt?: number | null;
+        };
+        if (parsed.groupId) {
+          useGroupStore
+            .getState()
+            .applyGroupPreviewUpdated(
+              parsed.groupId,
+              parsed.lastMessagePreview ?? null,
+              parsed.lastMessageAt ?? null,
+            );
+        }
+      } catch {
+        // ignore malformed preview payload
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "group_message_added") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").GroupMessageDto;
+        useGroupStore.getState().applyMessageAdded(parsed);
+      } catch {
+        if (ev.groupId) void useGroupStore.getState().loadMessages(client, ev.groupId);
+      }
+    } else if (ev.groupId) {
+      void useGroupStore.getState().loadMessages(client, ev.groupId);
+    }
+    return;
+  }
+
+  if (ev.type === "group_reply_updated") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(ev.payload) as import("../api/types").GroupReplyDto;
+        const prevMsg = (useGroupStore.getState().messagesByGroup[parsed.groupId] ?? []).find(
+          (m) => m.id === parsed.messageId,
+        );
+        const prevReply = prevMsg?.replies.find((r) => r.botRef === parsed.botRef);
+        useGroupStore.getState().applyReplyUpdated(parsed);
+
+        const attempt = parsed.attempt ?? 1;
+        if (parsed.pendingQuestion) {
+          const qKey = `gq:${parsed.groupId}:${parsed.messageId}:${parsed.botRef}:${parsed.pendingQuestion.requestId}`;
+          if (!notifiedGroupEvents.has(qKey)) {
+            notifiedGroupEvents.add(qKey);
+            void showDesktopNotification({
+              tag: qKey,
+              title: translate(locale, "notify.questionTitle", {
+                title: resolveGroupNotifyLabel(parsed.groupId, parsed.botName),
+              }),
+              body: translate(locale, "notify.questionBody"),
+              command: { kind: "group", groupId: parsed.groupId },
+            });
+          }
+        } else if (
+          (parsed.status === "done" || parsed.status === "error") &&
+          prevReply &&
+          prevReply.status !== parsed.status
+        ) {
+          const rKey = `gr:${parsed.groupId}:${parsed.messageId}:${parsed.botRef}:a${attempt}:${parsed.status}`;
+          if (!notifiedGroupEvents.has(rKey)) {
+            notifiedGroupEvents.add(rKey);
+            if (notifiedGroupEvents.size > 400) {
+              const first = notifiedGroupEvents.values().next().value;
+              if (first) notifiedGroupEvents.delete(first);
+            }
+            const label = resolveGroupNotifyLabel(parsed.groupId, parsed.botName);
+            void showDesktopNotification({
+              tag: rKey,
+              title: translate(
+                locale,
+                parsed.status === "done" ? "notify.chatDoneTitle" : "notify.chatFailedTitle",
+                { title: label },
+              ),
+              body:
+                parsed.status === "done"
+                  ? parsed.text.trim().slice(0, 100) || translate(locale, "notify.chatDoneBody")
+                  : parsed.error?.trim() || translate(locale, "notify.chatFailedBody"),
+              command: { kind: "group", groupId: parsed.groupId },
+            });
+          }
+        }
+      } catch {
+        if (ev.groupId) void useGroupStore.getState().loadMessages(client, ev.groupId);
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "group_reply_delta") {
+    if (ev.groupId && ev.messageId && ev.botRef && ev.delta) {
+      useGroupStore
+        .getState()
+        .applyReplyDelta(ev.groupId, ev.messageId, ev.botRef, ev.delta, ev.runId ?? null);
+    }
+    return;
+  }
+
+  if (ev.type === "group_attachment_progress") {
+    if (ev.payload) {
+      try {
+        const parsed = JSON.parse(
+          ev.payload,
+        ) as import("../api/types").GroupAttachmentProgressEvent;
+        useGroupStore.getState().applyAttachmentProgress(parsed);
+      } catch {
+        // ignore malformed attachment progress payload
       }
     }
     return;
   }
 
   if (ev.type === "bots_changed") {
-    void botStore.refreshBots(client).then(async (freshBots) => {
-      await sessionStore.refreshSessionLists(client, freshBots);
-      const activeId = useSessionStore.getState().activeSessionId;
-      const activeBotId = activeId ? useSessionStore.getState().summariesById[activeId]?.botId : null;
+    void botStore.refreshBots(client).then((freshBots) => {
+      sessionStore.syncBots(freshBots, locale, client);
+      const activeBotId = useSessionStore.getState().activeBotId;
       if (activeBotId) {
         void botStore.loadBotCommands(client, activeBotId);
       }
@@ -330,51 +493,80 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     return;
   }
 
+  if (ev.type === "sync:capabilities_changed") {
+    void botStore.refreshBots(client).then((bots) => {
+      sessionStore.syncBots(bots, locale, client);
+    });
+    return;
+  }
+
+  if (ev.type === "sync:model_changed") {
+    const targetBotId = ev.botId;
+    if (targetBotId) {
+      botStore.setRemoteModelSelection(targetBotId, ev.providerId, ev.modelId, ev.thinkingLevel);
+      const validModel =
+        ev.providerId &&
+        ev.modelId &&
+        ev.providerId.toLowerCase() !== "remote" &&
+        ev.modelId.toLowerCase() !== "remote"
+          ? `${ev.providerId}/${ev.modelId}`
+          : undefined;
+      useSessionStore.setState((s) => {
+        const cur = s.transcriptByBot[targetBotId];
+        if (!cur) return s;
+        return {
+          transcriptByBot: {
+            ...s.transcriptByBot,
+            [targetBotId]: {
+              ...cur,
+              model: validModel ?? cur.model,
+              thinking: ev.thinkingLevel ? normalizeThinkingLevel(ev.thinkingLevel) : cur.thinking,
+            },
+          },
+        };
+      });
+      if (targetBotId === useSessionStore.getState().activeBotId) {
+        const sid = ev.sessionId ?? useSessionStore.getState().sessionIdByBot[targetBotId];
+        void botStore.loadRemoteBotModels(client, targetBotId, sid || undefined);
+      }
+    }
+    return;
+  }
+
   if (ev.type === "devices_changed") {
-    void botStore.refreshBots(client).then(async (bots) => {
-      const prevActiveId = useSessionStore.getState().activeSessionId;
-      await sessionStore.refreshSessionLists(client, bots);
-      const nextState = useSessionStore.getState();
-      const activeId = nextState.activeSessionId;
-      if (activeId && activeId !== prevActiveId && !nextState.transcriptsById[activeId]) {
-        void nextState.loadSession(client, activeId, useSettingsStore.getState().locale);
-      } else if (
-        activeId &&
+    void botStore.refreshBots(client).then((bots) => {
+      sessionStore.syncBots(bots, locale, client);
+      const activeBotId = useSessionStore.getState().activeBotId;
+      const activeBot = bots.find((b) => b.id === activeBotId);
+      const activeSid = activeBotId ? useSessionStore.getState().sessionIdByBot[activeBotId] : undefined;
+      if (
+        activeBot?.isRemote &&
+        activeBotId &&
         ev.status &&
         (ev.status.startsWith("sync:sessions_changed:") || ev.status.startsWith("sync:bot_activity:"))
       ) {
-        const activeSum = nextState.summariesById[activeId];
-        const activeBot = bots.find((b) => b.id === activeSum?.botId);
-        const isStreaming = Boolean(useStreamStore.getState().activeBySession[activeId]);
-        if (activeBot?.isRemote && !isStreaming) {
-          void nextState.loadSession(client, activeId, useSettingsStore.getState().locale);
+        const isStreaming = Boolean(activeSid && useStreamStore.getState().activeBySession[activeSid]);
+        if (!isStreaming) {
+          void sessionStore.loadBotSession(client, activeBotId, useSettingsStore.getState().locale);
         }
       }
     });
     void useSuperStore.getState().refreshTeam(client);
+    void useSuperStore.getState().refreshState(client);
     void settingsStore.refreshRelay(client);
-    return;
-  }
-
-  if (
-    ev.type === "session_list_changed" ||
-    ev.type === "session_removed" ||
-    ev.type === "session_archived"
-  ) {
-    const prevActiveId = useSessionStore.getState().activeSessionId;
-    void sessionStore.refreshSessionLists(client, botStore.bots).then(() => {
-      const nextState = useSessionStore.getState();
-      const nextActiveId = nextState.activeSessionId;
-      if (nextActiveId && nextActiveId !== prevActiveId && !nextState.transcriptsById[nextActiveId]) {
-        void nextState.loadSession(client, nextActiveId, useSettingsStore.getState().locale);
+    if (ev.status === "state:online") {
+      const selectedGroupId = useGroupStore.getState().selectedGroupId;
+      if (selectedGroupId) {
+        void useGroupStore.getState().loadMessages(client, selectedGroupId);
       }
-    });
+    }
     return;
   }
 
   const sid = ev.sessionId;
   if (!sid) return;
 
+  const botId = ev.botId || useSessionStore.getState().botIdBySessionId[sid];
   const runId = ev.runId || "live";
 
   if (ev.type === "usage_changed" && ev.usage) {
@@ -398,18 +590,18 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     if (ev.text) {
       sessionStore.admitOptimisticUserInput(sid, ev.text, locale);
     }
-    void sessionStore.loadSession(client, sid, locale);
+    if (botId) void sessionStore.loadBotSession(client, botId, locale);
     return;
   }
 
   if (ev.type === "queue_dropped" || ev.type === "turn_injected") {
-    void sessionStore.loadSession(client, sid, locale);
+    if (botId) void sessionStore.loadBotSession(client, botId, locale);
     return;
   }
 
   if (ev.type === "run_started") {
     streamStore.beginRun(sid, runId);
-    sessionStore.setSessionBusy(sid, true);
+    if (botId) sessionStore.setBotBusy(botId, true);
     return;
   }
 
@@ -454,20 +646,20 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
 
   if (ev.type === "run_finished") {
     streamStore.finishRun(sid, runId, ev.status, ev.text);
-    sessionStore.setSessionBusy(sid, false);
-    if (sid !== sessionStore.activeSessionId) {
-      sessionStore.markSessionUnread(sid);
+    if (botId) {
+      sessionStore.setBotBusy(botId, false);
+      if (botId !== sessionStore.activeBotId) {
+        sessionStore.markBotUnread(botId);
+      }
     }
-    const title =
-      useSessionStore.getState().summariesById[sid]?.title ||
-      translate(locale, "nav.untitledChat");
+    const title = resolveBotLabel(botId, locale);
     void showDesktopNotification({
-      tag: `session:${sid}`,
+      tag: botId ? `bot:${botId}` : `session:${sid}`,
       title: translate(locale, "notify.chatDoneTitle", { title }),
       body: translate(locale, "notify.chatDoneBody"),
-      command: { kind: "chat", sessionId: sid },
+      command: botId ? { kind: "bot", botId } : { kind: "chat", sessionId: sid },
     });
-    void sessionStore.loadSession(client, sid, locale, runId);
+    if (botId) void sessionStore.loadBotSession(client, botId, locale, runId);
     return;
   }
 
@@ -480,23 +672,23 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
       streamStore.finishRun(sid, runId, "stopped");
     } else {
       streamStore.failRun(sid, runId, errText || "Run failed");
-      const title =
-        useSessionStore.getState().summariesById[sid]?.title ||
-        translate(locale, "nav.untitledChat");
+      const title = resolveBotLabel(botId, locale);
       void showDesktopNotification({
-        tag: `session:${sid}`,
+        tag: botId ? `bot:${botId}` : `session:${sid}`,
         title: translate(locale, "notify.chatFailedTitle", { title }),
         body: translate(locale, "notify.chatFailedBody"),
-        command: { kind: "chat", sessionId: sid },
+        command: botId ? { kind: "bot", botId } : { kind: "chat", sessionId: sid },
       });
     }
-    sessionStore.setSessionBusy(sid, false);
-    void sessionStore.loadSession(client, sid, locale);
+    if (botId) {
+      sessionStore.setBotBusy(botId, false);
+      void sessionStore.loadBotSession(client, botId, locale);
+    }
     return;
   }
 
   if (ev.type === "session_updated" || ev.type === "capabilities_changed") {
-    void sessionStore.loadSession(client, sid, locale);
+    if (botId) void sessionStore.loadBotSession(client, botId, locale);
   }
 }
 
@@ -538,6 +730,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
     }
     useStreamStore.getState().resetAll();
     useSuperStore.getState().reset();
+    useGroupStore.getState().reset();
     set({ status: "connecting", error: null, sseConnected: false, sseLost: false });
 
     const env = await getDesktopEnv().catch(() => null);
@@ -584,20 +777,19 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
       const bots = await botStore.refreshBots(client);
       if (gen !== connectGeneration) return;
 
-      await sessionStore.hydrateSessionLists(client, bots, useSettingsStore.getState().locale);
+      await sessionStore.hydrateBots(client, bots, useSettingsStore.getState().locale);
       if (gen !== connectGeneration) return;
 
       await Promise.all([
         sessionStore.refreshQuestions(client),
-        sessionStore.refreshApprovals(client),
         useSuperStore.getState().refreshInbox(client),
+        useGroupStore.getState().refreshGroups(client).catch(() => []),
       ]);
       if (gen !== connectGeneration) return;
 
       const seededSessions = useSessionStore.getState();
       seedNotificationBaselines({
         questionIds: seededSessions.pendingQuestions.map((q) => q.requestId),
-        approvalIds: seededSessions.pendingApprovals.map((a) => a.id),
         inboxIds: useSuperStore.getState().inbox.map((item) => item.id),
       });
 
@@ -624,7 +816,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
               sseLost: !connected && hadSse,
             });
             if (shouldReconcile) {
-              reconcileAllSessions(client);
+              reconcileAllBots(client);
             }
           },
         );
@@ -644,7 +836,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
           });
           set({ status: "live", error: null });
           attachSse();
-          reconcileAllSessions(client);
+          reconcileAllBots(client);
           return;
         }
         if (statusEvent.status === "crashed") {
@@ -659,7 +851,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
 
       desktopSystemResumedUnsub = subscribeDesktopSystemResumed(() => {
         if (gen !== connectGeneration) return;
-        reconcileAllSessions(client);
+        reconcileAllBots(client);
       });
 
       set({ client, status: "live", error: null });
@@ -701,6 +893,8 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => ({
     }
     useStreamStore.getState().resetAll();
     useSuperStore.getState().reset();
+    useGroupStore.getState().reset();
+    notifiedGroupEvents.clear();
     resetNotificationBaselines();
   },
 }));

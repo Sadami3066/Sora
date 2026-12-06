@@ -3,7 +3,7 @@ package io.github.sadami3066.sora.ui.common
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 
 internal enum class WorkspaceMenuAction {
-    NEW_SESSION,
+    RESET_SESSION,
     FILES,
     RENAME,
     PIN,
@@ -13,7 +13,7 @@ internal enum class WorkspaceMenuAction {
 
 internal data class WorkspaceRowMeta(
     val selectable: Boolean,
-    val canCreateSession: Boolean,
+    val canResetSession: Boolean,
     val manageable: Boolean,
     val sourceDevice: String?,
     val offline: Boolean,
@@ -23,7 +23,7 @@ internal fun workspaceRowMeta(workspace: RuntimeWorkspace): WorkspaceRowMeta {
     val remote = workspace.remote
     return WorkspaceRowMeta(
         selectable = true,
-        canCreateSession = remote?.online != false,
+        canResetSession = remote?.online != false,
         manageable = remote == null,
         sourceDevice = remote?.deviceName,
         offline = remote != null && !remote.online,
@@ -44,8 +44,8 @@ internal fun workspaceMenuActions(
         remote.online &&
         (supportsBotManage || supportsBotCapabilities || supportsBotControls)
     return buildList {
-        if (meta.canCreateSession) add(WorkspaceMenuAction.NEW_SESSION)
-        if (remote != null && remote.online && supportsWorkspaceFiles) {
+        if (meta.canResetSession) add(WorkspaceMenuAction.RESET_SESSION)
+        if (meta.manageable || (remote != null && remote.online && supportsWorkspaceFiles)) {
             add(WorkspaceMenuAction.FILES)
         }
         if (meta.manageable) add(WorkspaceMenuAction.RENAME)
@@ -56,11 +56,4 @@ internal fun workspaceMenuActions(
             add(WorkspaceMenuAction.DELETE)
         }
     }
-}
-
-internal fun preferredNewChatWorkspaceId(workspaces: List<RuntimeWorkspace>, activeWorkspaceId: String): String? {
-    val active = workspaces.firstOrNull { workspace ->
-        workspace.id == activeWorkspaceId && workspaceRowMeta(workspace).canCreateSession
-    }
-    return (active ?: workspaces.firstOrNull { workspace -> workspaceRowMeta(workspace).canCreateSession })?.id
 }

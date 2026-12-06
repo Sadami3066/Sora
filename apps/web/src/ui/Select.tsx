@@ -1,11 +1,12 @@
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { BrandIcon } from "../features/shared/BrandAssets";
 import { useWorkbenchStore } from "../stores/workbenchStore";
 
 export interface SelectOption {
   value: string;
   label: string;
+  leading?: ReactNode;
   disabled?: boolean;
 }
 
@@ -49,6 +50,7 @@ export function Select({
 
   const triggerSize =
     size === "sm" ? "h-7 px-2.5 text-[12px] rounded-[7px]" : "h-9 px-3 text-[13.5px] rounded-[8px]";
+  const selectedOption = options.find((opt) => opt.value === value);
 
   return (
     <SelectPrimitive.Root value={value} onValueChange={onValueChange} onOpenChange={handleOpenChange}>
@@ -56,12 +58,18 @@ export function Select({
         aria-label={ariaLabel}
         className={`inline-flex items-center justify-between gap-2 whitespace-nowrap transition-[background-color,border-color] duration-150 hover:bg-[var(--pi-hover)] ${triggerSize} ${className}`}
         style={{
-          background: size === "sm" ? "transparent" : "var(--pi-chrome)",
-          border: size === "sm" ? "1px solid transparent" : "1px solid var(--pi-canvas-border)",
+          background: size === "sm" ? "transparent" : "var(--pi-input-bg)",
+          border: size === "sm" ? "1px solid transparent" : "1px solid var(--pi-border-subtle)",
+          boxShadow: size === "sm" ? undefined : "var(--pi-input-shadow)",
           color: "var(--pi-ink)",
         }}
       >
-        <SelectPrimitive.Value placeholder={placeholder} />
+        <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-left">
+          {selectedOption?.leading}
+          <span className="min-w-0 truncate">
+            <SelectPrimitive.Value placeholder={placeholder} />
+          </span>
+        </span>
         <SelectPrimitive.Icon>
           <BrandIcon name="navigation/chevron_down" size={13} style={{ color: "var(--pi-ink-tertiary)" }} />
         </SelectPrimitive.Icon>
@@ -82,7 +90,10 @@ export function Select({
                 className="relative flex cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[13px] outline-none select-none data-[disabled]:opacity-40 data-[highlighted]:bg-[var(--pi-hover)]"
                 style={{ color: "var(--pi-ink)" }}
               >
-                <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  {opt.leading}
+                  <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                </span>
                 <SelectPrimitive.ItemIndicator>
                   <BrandIcon name="status/confirm" size={14} style={{ color: "var(--pi-accent)" }} />
                 </SelectPrimitive.ItemIndicator>

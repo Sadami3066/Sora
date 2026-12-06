@@ -77,8 +77,8 @@ internal object MemoryTranscriptExtractor {
                         is BlockContent -> content.blocks.filterIsInstance<TextContent>().joinToString("\n") { it.text }
                     }.trim()
                     if (text.isNotEmpty() &&
-                        !text.startsWith("[Worker update]") &&
-                        !text.startsWith("[Worker waiting-input timeout]") &&
+                        !text.startsWith("[Bot update]") &&
+                        !text.startsWith("[Bot waiting-input timeout]") &&
                         !text.startsWith("[Reminder]")
                     ) {
                         lines += "User: $text"

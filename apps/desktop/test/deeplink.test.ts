@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { extractDeepLinkFromArgv, parseDeepLinkUrl } from "../src/main/deeplink.js";
 
 describe("desktop deep-link routing", () => {
-  it("parses chat, super, new-chat, feature, and settings deep links", () => {
+  it("parses bot, chat, super, new-chat, feature, and settings deep links", () => {
+    expect(parseDeepLinkUrl("sora://bot/bot%2Dhome")).toEqual({
+      kind: "bot",
+      botId: "bot-home",
+    });
     expect(parseDeepLinkUrl("sora://chat/sess%2D123")).toEqual({
       kind: "chat",
       sessionId: "sess-123",
@@ -20,6 +24,7 @@ describe("desktop deep-link routing", () => {
 
   it("ignores static app origin and invalid deep links", () => {
     expect(parseDeepLinkUrl("sora://app/index.html")).toBeNull();
+    expect(parseDeepLinkUrl("sora://bot/")).toBeNull();
     expect(parseDeepLinkUrl("sora://chat/")).toBeNull();
     expect(parseDeepLinkUrl("https://example.com/chat/123")).toBeNull();
     expect(parseDeepLinkUrl("sora://unknown/foo")).toBeNull();

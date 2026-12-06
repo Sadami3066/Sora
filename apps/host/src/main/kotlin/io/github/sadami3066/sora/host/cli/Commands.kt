@@ -92,7 +92,7 @@ class SoraRootCommand internal constructor(
     private val thinkingRaw by option("--thinking", help = "Thinking level: off, low, medium, high, xhigh, max")
     private val superFlag by option("--super", help = "Use the Super coordinator thread instead of a Bot session")
         .flag(default = false)
-    private val botSelector by option("--bot", help = "Target a registered Bot by id, name, or directory")
+    private val botSelector by option("--bot", help = "Target a registered Bot by id or name")
     private val noSession by option("--no-session", help = "Delete the one-shot session file after completion")
         .flag(default = false)
     private val versionFlag by option("--version", "-V", help = "Print version and exit")
@@ -108,7 +108,6 @@ class SoraRootCommand internal constructor(
             DoctorCommand(),
             BotCommand(),
             ProviderCommand(),
-            SessionCommand(),
             ConfigCommand(),
             RelayCommand(),
             McpCommand(),
@@ -562,10 +561,17 @@ private class DoctorCommand : CliktCommand(name = "doctor") {
 }
 
 private class BotCommand : CliktCommand(name = "bot") {
-    override fun help(context: Context): String = "Manage Bot workspaces (home + mounted local project directories)."
+    override fun help(context: Context): String = "Manage Bots (home + sandboxed personal Bots)."
 
     init {
-        subcommands(BotAddCommand(), BotListCommand(), BotRmCommand(), BotConfigCommand())
+        subcommands(
+            BotAddCommand(),
+            BotListCommand(),
+            BotRmCommand(),
+            BotConfigCommand(),
+            BotResetCommand(),
+            BotArchivesCommand(),
+        )
     }
 
     override fun run() = Unit
@@ -573,11 +579,10 @@ private class BotCommand : CliktCommand(name = "bot") {
 
 private class BotAddCommand : CliktCommand(name = "add") {
     private val holder by requireObject<ControllerHolder>()
-    private val dir by argument("dir", help = "Local project directory to mount as a Bot")
-        .file(canBeFile = false, mustExist = false)
-    private val name by option("--name", help = "Display name for the Bot")
+    private val name by argument("name", help = "Display name for the Bot")
     private val modelSpec by option("--model", help = "Default model (provider/model)")
     private val intro by option("--intro", help = "Short description of this Bot's role")
+    private val superEnabledOpt by option("--super-enabled", help = "Allow Super coordinator to dispatch to this Bot (true or false)")
 
     override fun run() {
         val code = holder.withController { controller ->
@@ -588,12 +593,27 @@ private class BotAddCommand : CliktCommand(name = "add") {
                     return@withController 2
                 }
             }
+            val superEnabled = if (superEnabledOpt != null) {
+                superEnabledOpt!!.trim().lowercase().toBooleanStrictOrNull() ?: run {
+                    holder.env.err.println("Invalid --super-enabled '$superEnabledOpt'. Use true or false.")
+                    return@withController 2
+                }
+            } else {
+                true
+            }
             try {
-                val added = controller.botRegistry.addBot(dir, name = name, defaultModel = model, intro = intro)
-                controller.superTaskStore.ensure()
-                controller.superTaskStore.setBotEnabled(
-                    SuperRuntime.canonicalBotRef(controller.currentSelfDeviceId(), added.id),
-                    true,
+                val added = controller.botRegistry.addBot(
+                    name = name,
+                    defaultModel = model,
+                    intro = intro,
+                    enabledInSuper = superEnabled,
+                )
+                val selfId = controller.currentSelfDeviceId()
+                controller.botDispatchTracker.ensure()
+                controller.botDispatchTracker.setBotEnabled(
+                    SuperRuntime.canonicalBotRef(selfId, added.id),
+                    superEnabled,
+                    selfId,
                 )
                 LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
                 holder.env.out.println("Added bot '${added.name}' (${added.id}) -> ${added.cwd}")
@@ -621,7 +641,7 @@ private class BotListCommand : CliktCommand(name = "list") {
                 val hasDoc = controller.botRegistry.agentDocStore.read(ws.cwd) != null
                 val homeTag = if (ws.isHome) " [home]" else ""
                 holder.env.out.println("${ws.id}$homeTag · ${ws.name}")
-                holder.env.out.println("  cwd: ${ws.cwd} | model: $model | memory: $scope | AGENTS.md: ${if (hasDoc) "yes" else "no"}")
+                holder.env.out.println("  cwd: ${ws.cwd} | model: $model | super: ${ws.enabledInSuper} | memory: $scope | AGENTS.md: ${if (hasDoc) "yes" else "no"}")
             }
             0
         }
@@ -631,16 +651,34 @@ private class BotListCommand : CliktCommand(name = "list") {
 
 private class BotRmCommand : CliktCommand(name = "rm") {
     private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID, name, or directory path")
+    private val target by argument("target", help = "Bot ID or name")
 
     override fun run() {
         val code = holder.withController { controller ->
             controller.bootstrap()
             try {
-                val removed = controller.botRegistry.removeBot(target)
+                val found = controller.botRegistry.findBot(target)
+                if (found == null) {
+                    holder.env.err.println("Bot not found: $target")
+                    return@withController 1
+                }
+                if (!found.isHome) {
+                    runCatching { controller.runtimeHost.stopBot(found.id, cancelQueuedDispatches = true) }
+                    runCatching { controller.timerService.deleteByTarget(found.id) }
+                }
+                val removed = controller.botRegistry.removeBot(found.id, byIdOnly = true)
                 if (removed == null) {
                     holder.env.err.println("Bot not found: $target")
                     return@withController 1
+                }
+                runCatching {
+                    val selfId = controller.currentSelfDeviceId()
+                    controller.botDispatchTracker.ensure()
+                    controller.botDispatchTracker.setBotEnabled(
+                        SuperRuntime.canonicalBotRef(selfId, removed.id),
+                        false,
+                        selfId,
+                    )
                 }
                 LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
                 holder.env.out.println("Removed bot '${removed.name}' (${removed.id}).")
@@ -656,7 +694,7 @@ private class BotRmCommand : CliktCommand(name = "rm") {
 
 private class BotConfigCommand : CliktCommand(name = "config") {
     private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID, name, or directory path")
+    private val target by argument("target", help = "Bot ID or name")
     private val modelOpt by option("--model", help = "Set provider/model, or 'default' to clear override")
     private val memoryScopeOpt by option("--memory-scope", help = "personal, work_only, or off")
     private val memoryDispatchOpt by option("--memory-dispatch", help = "true or false")
@@ -721,10 +759,13 @@ private class BotConfigCommand : CliktCommand(name = "config") {
                     holder.env.err.println("Invalid --super-enabled '$superEnabledOpt'. Use true or false.")
                     return@withController 2
                 }
-                controller.superTaskStore.ensure()
-                controller.superTaskStore.setBotEnabled(
-                    SuperRuntime.canonicalBotRef(controller.currentSelfDeviceId(), ws.id),
+                controller.botRegistry.updateBot(ws.id, enabledInSuper = enabled, byIdOnly = true)
+                val selfId = controller.currentSelfDeviceId()
+                controller.botDispatchTracker.ensure()
+                controller.botDispatchTracker.setBotEnabled(
+                    SuperRuntime.canonicalBotRef(selfId, ws.id),
                     enabled,
+                    selfId,
                 )
             }
             controller.botRegistry.policyStore.update(canonical, nextPolicy)
@@ -750,6 +791,55 @@ private class BotConfigCommand : CliktCommand(name = "config") {
             }
         }
         return next
+    }
+}
+
+private class BotResetCommand : CliktCommand(name = "reset") {
+    override fun help(context: Context): String = "Archive a Bot's current conversation and start fresh."
+    private val holder by requireObject<ControllerHolder>()
+    private val target by argument("target", help = "Bot ID or name")
+
+    override fun run() {
+        val code = holder.withController { controller ->
+            controller.bootstrap()
+            val ws = controller.botRegistry.findBot(target)
+            if (ws == null) {
+                holder.env.err.println("Bot not found: $target")
+                return@withController 1
+            }
+            val opened = controller.runtimeHost.archiveAndResetBot(ws.id)
+            holder.env.out.println("Reset bot '${ws.name}' (${ws.id}) -> session ${opened.sessionId}.")
+            0
+        }
+        if (code != 0) throw ProgramResult(code)
+    }
+}
+
+private class BotArchivesCommand : CliktCommand(name = "archives") {
+    override fun help(context: Context): String = "List read-only archived conversations for a Bot."
+    private val holder by requireObject<ControllerHolder>()
+    private val target by argument("target", help = "Bot ID or name")
+
+    override fun run() {
+        val code = holder.withController { controller ->
+            controller.bootstrap()
+            val ws = controller.botRegistry.findBot(target)
+            if (ws == null) {
+                holder.env.err.println("Bot not found: $target")
+                return@withController 1
+            }
+            val archives = controller.runtimeHost.archivedBotSessions(ws.id)
+            if (archives.isEmpty()) {
+                holder.env.out.println("No archives for bot '${ws.name}' (${ws.id}).")
+            } else {
+                archives.forEach { a ->
+                    val preview = a.preview.take(80).ifBlank { "(no preview)" }
+                    holder.env.out.println("${a.archiveId} · ${a.messageCount} msgs · $preview")
+                }
+            }
+            0
+        }
+        if (code != 0) throw ProgramResult(code)
     }
 }
 

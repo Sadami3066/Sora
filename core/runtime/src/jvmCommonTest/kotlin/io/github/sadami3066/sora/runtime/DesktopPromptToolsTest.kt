@@ -1,7 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
-import io.github.sadami3066.sora.runtime.superagent.WorkerOrchestrationGateway
-import io.github.sadami3066.sora.runtime.superagent.workerOrchestrationTool
+import io.github.sadami3066.sora.runtime.superagent.BotOrchestrationGateway
+import io.github.sadami3066.sora.runtime.superagent.botOrchestrationTool
 import io.github.sadami3066.sora.runtime.testing.FakeAgentRuntime
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -29,28 +29,29 @@ class DesktopPromptToolsTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val timerService = TimerService(FakeAgentRuntime(), TimerStore(File(home, "timers")), scope = scope)
-            val dummyGateway = object : WorkerOrchestrationGateway {
-                override suspend fun startWorker(
+            val dummyGateway = object : BotOrchestrationGateway {
+                override suspend fun sendToBot(
                     botQuery: String,
-                    task: String,
-                    attachmentPaths: List<String>,
-                ): WorkerRunRecord = error("unused")
-                override suspend fun continueWorker(
-                    workerId: String,
                     message: String,
                     attachmentPaths: List<String>,
-                ): WorkerRunRecord = error("unused")
-                override suspend fun steerWorker(workerId: String, message: String): WorkerRunRecord = error("unused")
-                override suspend fun inspectWorker(workerId: String, tail: Int): WorkerInspectResult = error("unused")
-                override suspend fun stopWorker(workerId: String): WorkerRunRecord = error("unused")
-                override suspend fun deleteWorker(workerId: String) = Unit
+                ): BotDispatchRecord = error("unused")
+                override suspend fun steerBot(botQuery: String, message: String): BotDispatchRecord? = error("unused")
+                override suspend fun stopBot(botQuery: String) = Unit
+                override suspend fun inspectBot(botQuery: String, tail: Int): BotInspectResult = error("unused")
+                override suspend fun compactBot(botQuery: String) = Unit
+                override suspend fun answerBotQuestion(
+                    botQuery: String,
+                    requestId: String,
+                    answers: List<QuestionAnswer>,
+                ) = Unit
+                override suspend fun dismissBotQuestion(botQuery: String, requestId: String) = Unit
             }
             val tools = listOf(
                 soraLsTool(FileSystem.SYSTEM, supportsRootAccess = false),
                 soraGrepTool(FileSystem.SYSTEM, supportsRootAccess = false),
                 soraFindTool(FileSystem.SYSTEM, supportsRootAccess = false),
                 presentTool(miniappLookup = null, session = { null }, cardExists = { false }),
-                workerOrchestrationTool(dummyGateway),
+                botOrchestrationTool(dummyGateway),
             ) + timerTools(timerService, SessionBinding(), hasCalendarTool = false)
 
             val toolText = tools.joinToString("\n") { "${it.name}: ${it.description} ${it.parameters}" }

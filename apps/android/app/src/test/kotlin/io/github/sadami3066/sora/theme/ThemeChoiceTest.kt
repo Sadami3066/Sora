@@ -10,7 +10,7 @@ class ThemeChoiceTest {
     @Test
     fun parsesBuiltInChoicesAndMigratesLegacy() {
         assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pi"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("system"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("system"))
         assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("minimal"))
         assertEquals(ThemeChoice.Oceanic, ThemeChoice.parse("oceanic"))
         assertEquals(ThemeChoice.TokyoNight, ThemeChoice.parse("tokyo-night"))
@@ -19,12 +19,12 @@ class ThemeChoiceTest {
         assertEquals(ThemeChoice.TokyoNight, ThemeChoice.parse("classic"))
         assertEquals(ThemeChoice.TokyoNight, ThemeChoice.parse("classic-blue"))
         assertEquals(ThemeChoice.Oceanic, ThemeChoice.parse("night-owl"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("catppuccin"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("nord"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("rose-pine"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("gruvbox"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("dracula"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("solarized"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("catppuccin"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("nord"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("rose-pine"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("gruvbox"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("dracula"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("solarized"))
     }
 
     @Test
@@ -56,15 +56,15 @@ class ThemeChoiceTest {
     }
 
     @Test
-    fun invalidValuesFallBackToPi() {
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse(null))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse(""))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("unknown"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pack:missing"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pack:com.example.plugin/"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pack:com.example.plugin/a/b"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pack:Com.Example/Aurora"))
-        assertEquals(ThemeChoice.Pi, ThemeChoice.parse("pack:plain/aurora"))
+    fun invalidValuesFallBackToMinimal() {
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse(null))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse(""))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("unknown"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("pack:missing"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("pack:com.example.plugin/"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("pack:com.example.plugin/a/b"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("pack:Com.Example/Aurora"))
+        assertEquals(ThemeChoice.Minimal, ThemeChoice.parse("pack:plain/aurora"))
     }
 
     @Test
@@ -79,8 +79,8 @@ class ThemeChoiceTest {
     fun builtInChoicesIncludeAllFourCuratedThemesAndExcludeFollowSystem() {
         assertEquals(
             listOf(
-                ThemeChoice.Pi,
                 ThemeChoice.Minimal,
+                ThemeChoice.Pi,
                 ThemeChoice.Oceanic,
                 ThemeChoice.TokyoNight,
             ),

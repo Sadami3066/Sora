@@ -1,12 +1,5 @@
 package io.github.sadami3066.sora.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,30 +21,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
-import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_MAX
-import io.github.sadami3066.sora.data.COMPACTION_TRIGGER_MIN
 import io.github.sadami3066.sora.data.SUPER_COALESCE_WINDOW_OPTIONS_MS
-import io.github.sadami3066.sora.data.SUPER_CONCURRENCY_MAX
-import io.github.sadami3066.sora.data.SUPER_CONCURRENCY_MIN
-import io.github.sadami3066.sora.data.SUPER_IDLE_EVICT_OPTIONS_MINUTES
 import io.github.sadami3066.sora.data.SUPER_QUESTION_TIMEOUT_OPTIONS_MINUTES
 import io.github.sadami3066.sora.data.SUPER_RECEIPT_CHARS_OPTIONS
-import io.github.sadami3066.sora.data.SUPER_SLOTS_MAX
-import io.github.sadami3066.sora.data.SUPER_SLOTS_MIN
 import io.github.sadami3066.sora.data.SUPER_STALL_TIMEOUT_OPTIONS_MINUTES
 import io.github.sadami3066.sora.data.UiPreferences
-import io.github.sadami3066.sora.data.normalizeCompactionTriggerPercent
-import io.github.sadami3066.sora.data.normalizeSuperConcurrency
-import io.github.sadami3066.sora.data.normalizeSuperSlotsPerBot
 import io.github.sadami3066.sora.design.DdDialog
-import io.github.sadami3066.sora.design.DdExpandToggle
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdInfoTooltip
 import io.github.sadami3066.sora.design.DdListRow
-import io.github.sadami3066.sora.design.DdMotion
 import io.github.sadami3066.sora.design.DdNoticeBar
 import io.github.sadami3066.sora.design.DdNoticeTone
 import io.github.sadami3066.sora.design.DdPageScaffold
@@ -63,29 +43,26 @@ import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdText
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
-import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.SuperHostCandidate
 import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperHostStatus
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
 
 @Composable
 fun SuperSettingsScreen(
     preferences: UiPreferences,
-    onMaxConcurrentWorkersChange: (Int) -> Unit,
-    onMaxSlotsPerBotChange: (Int) -> Unit,
     onStallTimeoutMinutesChange: (Int) -> Unit,
     onQuestionTimeoutMinutesChange: (Int) -> Unit,
-    onWorkerJobWakeChange: (Boolean) -> Unit,
     onCoalesceWindowMsChange: (Long) -> Unit,
     onReceiptMaxCharsChange: (Int) -> Unit,
-    onIdleEvictMinutesChange: (Int) -> Unit,
-    onWorkerCompactionOverrideChange: (Boolean) -> Unit,
-    onWorkerCompactionPercentChange: (Int) -> Unit,
     onResetDefaults: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onSoraAvatarPresetChange: (String) -> Unit = {},
     onOpenInstructions: (() -> Unit)? = null,
+    onOpenTeam: (() -> Unit)? = null,
     hostStatus: SuperHostStatus = SuperHostStatus(),
     hostCandidates: List<SuperHostCandidate> = emptyList(),
     switchingHost: Boolean = false,
@@ -97,13 +74,10 @@ fun SuperSettingsScreen(
     readOnlyControls: Boolean = false,
 ) {
     val colors = soraColors()
-    val motionEnabled = LocalDdMotionEnabled.current
     var stallMenu by remember { mutableStateOf(false) }
     var questionTimeoutMenu by remember { mutableStateOf(false) }
     var coalesceMenu by remember { mutableStateOf(false) }
     var receiptCharsMenu by remember { mutableStateOf(false) }
-    var idleEvictMenu by remember { mutableStateOf(false) }
-    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
     var hostPickerOpen by remember { mutableStateOf(false) }
     var offlineTakeoverTarget by remember { mutableStateOf<SuperHostCandidate?>(null) }
@@ -196,191 +170,112 @@ fun SuperSettingsScreen(
                 Spacer(Modifier.height(24.dp))
             }
 
-            if (onOpenInstructions != null) {
+            if (onOpenTeam != null || onOpenInstructions != null) {
                 DdGroupCard {
-                    DdListRow(
-                        icon = DdIcons.Pen,
-                        title = stringResource(R.string.super_settings_instructions),
-                        enabled = controlsEnabled,
-                        onClick = onOpenInstructions,
-                        showChevron = true,
-                        modifier = Modifier.testTag("super_settings_instructions"),
-                    )
+                    if (onOpenTeam != null) {
+                        DdListRow(
+                            icon = DdIcons.Sparkles,
+                            title = stringResource(R.string.super_drawer_team),
+                            enabled = controlsEnabled,
+                            onClick = onOpenTeam,
+                            showChevron = true,
+                            modifier = Modifier.testTag("super_settings_team"),
+                        )
+                        if (onOpenInstructions != null) {
+                            DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                        }
+                    }
+                    if (onOpenInstructions != null) {
+                        DdListRow(
+                            icon = DdIcons.Pen,
+                            title = stringResource(R.string.super_settings_instructions),
+                            enabled = controlsEnabled,
+                            onClick = onOpenInstructions,
+                            showChevron = true,
+                            modifier = Modifier.testTag("super_settings_instructions"),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
             }
 
-            DdSectionLabel(
-                stringResource(R.string.super_settings_section_concurrency),
-                Modifier.padding(start = DdSpacing.Xs),
-            )
-            Spacer(Modifier.height(DdSpacing.Sm))
             DdGroupCard {
-                SteppedIntSliderRow(
-                    title = stringResource(R.string.super_settings_concurrency_title),
+                SettingsDropdownRow(
+                    title = stringResource(R.string.super_settings_stall_title),
+                    infoText = stringResource(R.string.super_settings_stall_desc),
+                    value = formatStallTimeoutLabel(preferences.superStallTimeoutMinutes),
+                    expanded = stallMenu,
+                    onExpandedChange = { stallMenu = it },
+                    options = SUPER_STALL_TIMEOUT_OPTIONS_MINUTES,
+                    selected = preferences.superStallTimeoutMinutes,
+                    optionLabel = { mins -> formatStallTimeoutLabel(mins) },
+                    onSelect = onStallTimeoutMinutesChange,
+                    rowTag = "super_stall_timeout",
+                    optionTag = { mins -> "super_stall_$mins" },
+                    enabled = controlsEnabled,
+                )
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                SettingsDropdownRow(
+                    title = stringResource(R.string.super_settings_question_timeout_title),
+                    infoText = stringResource(R.string.super_settings_question_timeout_desc),
+                    value = formatQuestionTimeoutLabel(preferences.superQuestionTimeoutMinutes),
+                    expanded = questionTimeoutMenu,
+                    onExpandedChange = { questionTimeoutMenu = it },
+                    options = SUPER_QUESTION_TIMEOUT_OPTIONS_MINUTES,
+                    selected = preferences.superQuestionTimeoutMinutes,
+                    optionLabel = { mins -> formatQuestionTimeoutLabel(mins) },
+                    onSelect = onQuestionTimeoutMinutesChange,
+                    rowTag = "super_question_timeout",
+                    optionTag = { mins -> "super_question_timeout_$mins" },
+                    enabled = controlsEnabled,
+                )
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                SettingsDropdownRow(
+                    title = stringResource(R.string.super_settings_coalesce_title),
+                    infoText = stringResource(R.string.super_settings_coalesce_desc),
+                    value = formatCoalesceWindowLabel(preferences.superCoalesceWindowMs),
+                    expanded = coalesceMenu,
+                    onExpandedChange = { coalesceMenu = it },
+                    options = SUPER_COALESCE_WINDOW_OPTIONS_MS,
+                    selected = preferences.superCoalesceWindowMs,
+                    optionLabel = { ms -> formatCoalesceWindowLabel(ms) },
+                    onSelect = onCoalesceWindowMsChange,
+                    rowTag = "super_coalesce_window",
+                    optionTag = { ms -> "super_coalesce_$ms" },
+                    enabled = controlsEnabled,
+                )
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                SettingsDropdownRow(
+                    title = stringResource(R.string.super_settings_receipt_chars_title),
                     subtitle = null,
-                    valueText = { v -> stringResource(R.string.super_settings_concurrency_value, v) },
-                    value = preferences.superMaxConcurrentWorkers,
-                    min = SUPER_CONCURRENCY_MIN,
-                    max = SUPER_CONCURRENCY_MAX,
-                    stepSize = 1,
-                    normalize = ::normalizeSuperConcurrency,
-                    onChange = onMaxConcurrentWorkersChange,
-                    sliderTag = "super_concurrency_slider",
+                    value = stringResource(R.string.super_settings_chars_count, preferences.superReceiptMaxChars),
+                    expanded = receiptCharsMenu,
+                    onExpandedChange = { receiptCharsMenu = it },
+                    options = SUPER_RECEIPT_CHARS_OPTIONS,
+                    selected = preferences.superReceiptMaxChars,
+                    optionLabel = { chars -> stringResource(R.string.super_settings_chars_count, chars) },
+                    onSelect = onReceiptMaxCharsChange,
+                    rowTag = "super_receipt_chars",
+                    optionTag = { chars -> "super_receipt_chars_$chars" },
                     enabled = controlsEnabled,
                 )
             }
+            Spacer(Modifier.height(24.dp))
 
-            Spacer(Modifier.height(DdSpacing.Lg))
+            DdSectionLabel(
+                text = stringResource(R.string.super_app_icon_section),
+                modifier = Modifier.padding(start = DdSpacing.Xs),
+            )
             DdGroupCard {
-                DdExpandToggle(
-                    expanded = advancedExpanded,
-                    collapsedLabel = stringResource(R.string.super_settings_advanced_expand),
-                    expandedLabel = stringResource(R.string.super_settings_advanced_collapse),
-                    onToggle = { advancedExpanded = !advancedExpanded },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("super_advanced_toggle"),
+                BotPresetAvatarGrid(
+                    selectedPresetId = BotAvatarPresets.normalizeSoraPresetId(preferences.soraAvatarPresetId),
+                    onSelect = onSoraAvatarPresetChange,
+                    title = "",
+                    modifier = Modifier.padding(
+                        horizontal = DdSpacing.RowHorizontal,
+                        vertical = DdSpacing.Md,
+                    ),
                 )
-                AnimatedVisibility(
-                    visible = advancedExpanded,
-                    enter = if (motionEnabled) {
-                        fadeIn(tween(DdMotion.FAST)) + expandVertically(tween(DdMotion.BASE, easing = DdMotion.EaseOut))
-                    } else {
-                        fadeIn(snap()) + expandVertically(snap())
-                    },
-                    exit = if (motionEnabled) {
-                        fadeOut(tween(DdMotion.FAST)) + shrinkVertically(tween(DdMotion.BASE, easing = DdMotion.EaseOut))
-                    } else {
-                        fadeOut(snap()) + shrinkVertically(snap())
-                    },
-                ) {
-                    Column {
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SteppedIntSliderRow(
-                            title = stringResource(R.string.super_settings_slots_title),
-                            subtitle = null,
-                            valueText = { v -> stringResource(R.string.super_settings_slots_value, v) },
-                            value = preferences.superMaxSlotsPerBot,
-                            min = SUPER_SLOTS_MIN,
-                            max = SUPER_SLOTS_MAX,
-                            stepSize = 1,
-                            normalize = ::normalizeSuperSlotsPerBot,
-                            onChange = onMaxSlotsPerBotChange,
-                            sliderTag = "super_slots_slider",
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SwitchSettingRow(
-                            title = stringResource(R.string.super_settings_job_wake_title),
-                            subtitle = null,
-                            checked = preferences.superWorkerJobWake,
-                            onCheckedChange = onWorkerJobWakeChange,
-                            tag = "super_job_wake",
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SwitchSettingRow(
-                            title = stringResource(R.string.super_settings_compaction_override_title),
-                            infoText = stringResource(R.string.super_settings_compaction_override_desc),
-                            checked = preferences.superWorkerCompactionOverrideEnabled,
-                            onCheckedChange = onWorkerCompactionOverrideChange,
-                            tag = "super_worker_compaction_override",
-                            enabled = controlsEnabled,
-                        )
-                        if (preferences.superWorkerCompactionOverrideEnabled) {
-                            DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                            SteppedIntSliderRow(
-                                title = stringResource(R.string.super_settings_compaction_threshold_title),
-                                subtitle = null,
-                                valueText = { p -> stringResource(R.string.super_settings_compaction_threshold_value, p) },
-                                value = preferences.superWorkerCompactionPercent,
-                                min = COMPACTION_TRIGGER_MIN,
-                                max = COMPACTION_TRIGGER_MAX,
-                                stepSize = 5,
-                                normalize = ::normalizeCompactionTriggerPercent,
-                                onChange = onWorkerCompactionPercentChange,
-                                sliderTag = "super_worker_compaction_slider",
-                                enabled = controlsEnabled,
-                            )
-                        }
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SettingsDropdownRow(
-                            title = stringResource(R.string.super_settings_stall_title),
-                            infoText = stringResource(R.string.super_settings_stall_desc),
-                            value = formatStallTimeoutLabel(preferences.superStallTimeoutMinutes),
-                            expanded = stallMenu,
-                            onExpandedChange = { stallMenu = it },
-                            options = SUPER_STALL_TIMEOUT_OPTIONS_MINUTES,
-                            selected = preferences.superStallTimeoutMinutes,
-                            optionLabel = { mins -> formatStallTimeoutLabel(mins) },
-                            onSelect = onStallTimeoutMinutesChange,
-                            rowTag = "super_stall_timeout",
-                            optionTag = { mins -> "super_stall_$mins" },
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SettingsDropdownRow(
-                            title = stringResource(R.string.super_settings_question_timeout_title),
-                            infoText = stringResource(R.string.super_settings_question_timeout_desc),
-                            value = formatQuestionTimeoutLabel(preferences.superQuestionTimeoutMinutes),
-                            expanded = questionTimeoutMenu,
-                            onExpandedChange = { questionTimeoutMenu = it },
-                            options = SUPER_QUESTION_TIMEOUT_OPTIONS_MINUTES,
-                            selected = preferences.superQuestionTimeoutMinutes,
-                            optionLabel = { mins -> formatQuestionTimeoutLabel(mins) },
-                            onSelect = onQuestionTimeoutMinutesChange,
-                            rowTag = "super_question_timeout",
-                            optionTag = { mins -> "super_question_timeout_$mins" },
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SettingsDropdownRow(
-                            title = stringResource(R.string.super_settings_coalesce_title),
-                            infoText = stringResource(R.string.super_settings_coalesce_desc),
-                            value = formatCoalesceWindowLabel(preferences.superCoalesceWindowMs),
-                            expanded = coalesceMenu,
-                            onExpandedChange = { coalesceMenu = it },
-                            options = SUPER_COALESCE_WINDOW_OPTIONS_MS,
-                            selected = preferences.superCoalesceWindowMs,
-                            optionLabel = { ms -> formatCoalesceWindowLabel(ms) },
-                            onSelect = onCoalesceWindowMsChange,
-                            rowTag = "super_coalesce_window",
-                            optionTag = { ms -> "super_coalesce_$ms" },
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SettingsDropdownRow(
-                            title = stringResource(R.string.super_settings_receipt_chars_title),
-                            subtitle = null,
-                            value = stringResource(R.string.super_settings_chars_count, preferences.superReceiptMaxChars),
-                            expanded = receiptCharsMenu,
-                            onExpandedChange = { receiptCharsMenu = it },
-                            options = SUPER_RECEIPT_CHARS_OPTIONS,
-                            selected = preferences.superReceiptMaxChars,
-                            optionLabel = { chars -> stringResource(R.string.super_settings_chars_count, chars) },
-                            onSelect = onReceiptMaxCharsChange,
-                            rowTag = "super_receipt_chars",
-                            optionTag = { chars -> "super_receipt_chars_$chars" },
-                            enabled = controlsEnabled,
-                        )
-                        DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
-                        SettingsDropdownRow(
-                            title = stringResource(R.string.super_settings_idle_evict_title),
-                            infoText = stringResource(R.string.super_settings_idle_evict_desc),
-                            value = stringResource(R.string.super_settings_minutes, preferences.superIdleEvictMinutes),
-                            expanded = idleEvictMenu,
-                            onExpandedChange = { idleEvictMenu = it },
-                            options = SUPER_IDLE_EVICT_OPTIONS_MINUTES,
-                            selected = preferences.superIdleEvictMinutes,
-                            optionLabel = { mins -> stringResource(R.string.super_settings_minutes, mins) },
-                            onSelect = onIdleEvictMinutesChange,
-                            rowTag = "super_idle_evict",
-                            optionTag = { mins -> "super_idle_evict_$mins" },
-                            enabled = controlsEnabled,
-                        )
-                    }
-                }
             }
             Spacer(Modifier.height(DdSpacing.Huge))
         }

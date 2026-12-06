@@ -1,5 +1,4 @@
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export type PermissionMode = "read_only" | "ask_commands" | "workspace_auto" | "full_auto";
 
 export interface HostHealthDto {
   ok: boolean;
@@ -27,6 +26,7 @@ export interface HostBotDto {
   id: string;
   name: string;
   cwd: string;
+  customCwd?: string | null;
   isHome: boolean;
   avatar?: string | null;
   intro?: string | null;
@@ -35,13 +35,18 @@ export interface HostBotDto {
   hasAgentsDoc?: boolean;
   memoryScope?: string;
   memoryDispatch?: boolean;
+  enabledInSuper?: boolean;
+  busy?: boolean;
   isRemote?: boolean;
   deviceId?: string | null;
   deviceName?: string | null;
   remoteBotId?: string | null;
   online?: boolean;
   capabilities?: string[];
-  permissionMode?: string;
+  groupId?: string | null;
+  groupName?: string | null;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
 }
 
 export interface HostSlashCommandDto {
@@ -98,12 +103,18 @@ export interface HostBaseToolDescriptorDto {
   available: boolean;
 }
 
+export interface HostSkillSummaryDto {
+  name: string;
+  description?: string;
+}
+
 export interface HostBotPolicyDto {
   allCapabilities: boolean;
   skills: string[];
   plugins?: string[];
   mcpServers: string[];
   availableSkills: string[];
+  availableSkillItems?: HostSkillSummaryDto[];
   availablePlugins?: HostBotPluginDto[];
   availableMcpServers: string[];
   screenTools?: boolean;
@@ -121,18 +132,24 @@ export interface HostBotPolicyDto {
   availableBaseTools?: HostBaseToolDescriptorDto[];
 }
 
-export interface HostSessionSummaryDto {
-  id: string;
-  title: string;
-  updatedAt: number;
-  filePath: string;
-  cwd: string;
-  pinned: boolean;
-  archived: boolean;
-  memoryExcluded: boolean;
-  busy: boolean;
-  worktreeId?: string | null;
-  worktreeBranch?: string | null;
+export interface HostResetBotSessionResponse {
+  botId: string;
+  newSessionId: string;
+  archivedId?: string | null;
+}
+
+export interface HostArchivedSessionSummaryDto {
+  archiveId: string;
+  botId: string;
+  archivedAt: number;
+  messageCount: number;
+  preview: string;
+}
+
+export interface HostArchivedSessionDetailDto {
+  archiveId: string;
+  botId: string;
+  messages: HostMessageDto[];
 }
 
 export interface ToolImageItem {
@@ -235,30 +252,6 @@ export interface HostPendingQuestionDto {
   questions: HostUserQuestionDto[];
 }
 
-export type ToolRiskLevel = "standard" | "outside_workspace" | "destructive";
-
-export type ToolApprovalReason =
-  | "command_execution"
-  | "outside_workspace_write"
-  | "destructive_command";
-
-export type ToolApprovalDecision = "allow_once" | "allow_session" | "deny";
-
-export interface HostPendingToolApprovalDto {
-  id: string;
-  sessionId: string;
-  workerId?: string | null;
-  toolCallId: string;
-  toolName: string;
-  riskLevel: ToolRiskLevel;
-  reason: ToolApprovalReason;
-  command?: string | null;
-  path?: string | null;
-  workspaceRoot?: string | null;
-  detail: string;
-  createdAt: number;
-}
-
 export interface HostActiveRunSnapshotDto {
   runId: string;
   startedAt: number;
@@ -280,6 +273,7 @@ export interface HostInterruptedRunDto {
 
 export interface HostSessionDetailDto {
   sessionId: string;
+  botId?: string | null;
   title?: string | null;
   cwd?: string | null;
   busy: boolean;
@@ -296,13 +290,8 @@ export interface HostSessionDetailDto {
   userTurnOffset?: number;
   queuedInputs: HostQueuedInputDto[];
   pendingQuestion?: HostPendingQuestionDto | null;
-  pendingApprovals?: HostPendingToolApprovalDto[];
-  worktreeId?: string | null;
-  worktreeBranch?: string | null;
-  worktreeBaseBranch?: string | null;
   activeRunSnapshot?: HostActiveRunSnapshotDto | null;
   interruptedRun?: HostInterruptedRunDto | null;
-  interruptedApprovals?: HostPendingToolApprovalDto[];
 }
 
 export interface HostCompactResponse {
@@ -337,8 +326,6 @@ export interface HostSettingsDto {
   processDetail: string;
   autoRetry: boolean;
   backgroundJobWake: boolean;
-  autoSessionTitle?: boolean;
-  sessionTitleModel?: string;
   userNickname: string;
   userAvatar: string;
   customSystemInstruction: string;
@@ -405,7 +392,9 @@ export interface HostRelayDeviceDto {
 export interface HostSseEvent {
   type: string;
   sessionId?: string | null;
-  workerId?: string | null;
+  botId?: string | null;
+  botRef?: string | null;
+  dispatchId?: string | null;
   runId?: string | null;
   text?: string | null;
   callId?: string | null;
@@ -421,11 +410,163 @@ export interface HostSseEvent {
   payload?: string | null;
   steering?: string[] | null;
   followUp?: string[] | null;
-  archived?: boolean | null;
   deviceId?: string | null;
+  providerId?: string | null;
+  modelId?: string | null;
+  thinkingLevel?: string | null;
   usage?: HostUsageDto | null;
   capabilitiesDelta?: HostCapabilitiesDeltaDto | null;
+  groupId?: string | null;
+  messageId?: string | null;
+  delta?: string | null;
   timestamp?: number;
+}
+
+export interface GroupWorkingDirDto {
+  deviceId: string;
+  path: string;
+}
+
+export interface ProjectGroupDto {
+  id: string;
+  name: string;
+  projectBrief: string;
+  workingDir?: GroupWorkingDirDto | null;
+  memberBotRefs: string[];
+  enabledInSuper?: boolean;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
+}
+
+export type GroupReplyStatus =
+  | "pending"
+  | "queued"
+  | "running"
+  | "done"
+  | "offline"
+  | "error"
+  | "aborted";
+
+export interface GroupReplyQuestionOptionDto {
+  label: string;
+  description?: string | null;
+}
+
+export interface GroupReplyUserQuestionDto {
+  id: string;
+  header?: string | null;
+  question: string;
+  options: GroupReplyQuestionOptionDto[];
+  multiSelect?: boolean;
+}
+
+export interface GroupReplyQuestionDto {
+  requestId: string;
+  sessionId: string;
+  toolCallId?: string;
+  questions: GroupReplyUserQuestionDto[];
+}
+
+export interface GroupReplyDto {
+  messageId: string;
+  groupId: string;
+  botRef: string;
+  botName: string;
+  botAvatar?: string | null;
+  deviceId: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  status: GroupReplyStatus;
+  text: string;
+  cards: unknown[];
+  pendingQuestion?: GroupReplyQuestionDto | null;
+  error?: string | null;
+  updatedAt: number;
+  attempt?: number;
+  revision?: number;
+  stage?: string | null;
+}
+
+export interface GroupMessageImageDto {
+  data: string;
+  mimeType: string;
+  name?: string | null;
+}
+
+export interface GroupAttachmentMetaDto {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  sourceDeviceId: string;
+  sourcePath: string;
+  kind?: string;
+  stagedDevices?: Record<string, string>;
+}
+
+export interface GroupAttachmentProgressEvent {
+  groupId: string;
+  messageId: string;
+  attachmentId: string;
+  targetDeviceId: string;
+  transferred: number;
+  total: number;
+  status: string;
+  error?: string | null;
+}
+
+export interface GroupMessageDto {
+  id: string;
+  groupId: string;
+  seq: number;
+  senderDeviceId: string;
+  text: string;
+  images: GroupMessageImageDto[];
+  attachments?: GroupAttachmentMetaDto[];
+  targetBotRefs: string[];
+  isBroadcast: boolean;
+  createdAt: number;
+  replies: GroupReplyDto[];
+}
+
+export interface GroupFeedPageDto {
+  messages: GroupMessageDto[];
+  hasMore: boolean;
+  nextBefore?: number | null;
+}
+
+export interface CreateGroupRequest {
+  name: string;
+  projectBrief?: string;
+  workingDir?: GroupWorkingDirDto | null;
+  memberBotRefs?: string[];
+  enabledInSuper?: boolean;
+}
+
+export interface UpdateGroupRequest {
+  name?: string;
+  projectBrief?: string;
+  workingDir?: GroupWorkingDirDto | null;
+  clearWorkingDir?: boolean;
+  enabledInSuper?: boolean;
+}
+
+export interface SendGroupMessageRequest {
+  text: string;
+  images?: GroupMessageImageDto[];
+  attachments?: GroupAttachmentMetaDto[];
+  targetBotRefs?: string[];
+  mode?: "queue" | "steer";
+}
+
+export interface StopGroupRequest {
+  botRef?: string;
+  messageId?: string;
+  cancelQueued?: boolean;
 }
 
 export interface ToolTraceItem {
@@ -448,6 +589,8 @@ export interface PresentedItem {
   type: "file" | "image" | "video" | "html" | "miniapp" | "card";
   path?: string;
   id?: string;
+  artifactId?: string;
+  artifactSize?: number;
   name: string;
   mime?: string;
   title?: string;
@@ -571,22 +714,9 @@ export interface ChatTurn {
   blocks: TurnBlock[];
 }
 
-export interface SessionSummary {
-  id: string;
-  botId: string;
-  title: string;
-  updatedAtMs: number;
-  cwd: string;
-  pinned: boolean;
-  archived: boolean;
-  memoryExcluded: boolean;
-  busy: boolean;
-  worktreeId?: string | null;
-  worktreeBranch?: string | null;
-}
-
 export interface SessionTranscript {
   sessionId: string;
+  botId: string;
   turns: ChatTurn[];
   model?: string;
   thinking?: ThinkingLevel;
@@ -594,9 +724,7 @@ export interface SessionTranscript {
   contextPercent: number;
   queuedInputs: HostQueuedInputDto[];
   pendingQuestion: HostPendingQuestionDto | null;
-  pendingApprovals?: HostPendingToolApprovalDto[];
   interruptedRun?: HostInterruptedRunDto | null;
-  interruptedApprovals?: HostPendingToolApprovalDto[];
   totalMessages?: number;
   hasMore?: boolean;
   nextBefore?: number | null;
@@ -642,22 +770,52 @@ export interface HostWorkspaceSearchResponse {
   entries: HostWorkspaceFileEntryDto[];
 }
 
-export interface HostGitFileSummaryDto {
+export type DeviceFsRootKind = "home" | "sora" | "shared" | "root" | "drive" | "mount";
+
+export interface HostDeviceFsRootDto {
+  id: string;
+  label: string;
+  path: string;
+  kind: DeviceFsRootKind;
+}
+
+export interface HostDeviceFsRootsResponse {
+  deviceId: string;
+  roots: HostDeviceFsRootDto[];
+}
+
+export interface HostFsListResponse {
+  root: string;
+  path: string;
+  entries: HostWorkspaceFileEntryDto[];
+}
+
+export interface HostFsReadResponse {
+  root: string;
+  path: string;
+  content: string;
+  sizeBytes: number;
+  truncated: boolean;
+  isBinary: boolean;
+  mtimeMs?: number;
+}
+
+export interface HostFsSearchResponse {
+  root: string;
+  query: string;
+  entries: HostWorkspaceFileEntryDto[];
+}
+
+export interface HostGitChangedFileDto {
   path: string;
   indexStatus: string;
   workTreeStatus: string;
-  staged: boolean;
-  additions: number;
-  deletions: number;
 }
 
-export interface HostGitSummaryResponse {
+export interface HostGitStatusResponse {
   isGitRepo: boolean;
   branch?: string | null;
-  worktreeId?: string | null;
-  totalAdditions: number;
-  totalDeletions: number;
-  files: HostGitFileSummaryDto[];
+  files: HostGitChangedFileDto[];
 }
 
 export interface HostGitDiffResponse {
@@ -666,66 +824,9 @@ export interface HostGitDiffResponse {
   truncated: boolean;
 }
 
-export interface HostWorktreeDto {
-  id: string;
-  botId: string;
-  repoPath: string;
-  worktreePath: string;
-  branch: string;
-  baseBranch: string;
-  baseCommit: string;
-  label: string;
-  sessionId?: string | null;
-  workerId?: string | null;
-  createdAt: number;
-}
-
-export interface HostCreateWorktreeResponse {
-  worktree: HostWorktreeDto;
-  sessionId?: string | null;
-}
-
-export interface HostWorktreeOpResponse {
-  ok: boolean;
-  message: string;
-  conflicts: string[];
-}
-
-export interface HostWorktreeDiffResponse {
-  worktree: HostWorktreeDto;
-  files: HostGitFileSummaryDto[];
-  diff: string;
-  truncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  aheadCommits: number;
-}
-
-export interface HostOpenEditorResponse {
-  ok: boolean;
-  editor: string;
-  message: string;
-}
-
-export interface HostCheckpointDto {
-  id: string;
-  sessionId: string;
-  turnIndex: number;
-  label: string;
-  messageCount: number;
-  createdAt: number;
-}
-
-export interface HostRestoreCheckpointResponse {
-  ok: boolean;
-  message: string;
-  backupCheckpointId?: string | null;
-  restoredFiles: number;
-}
-
 export interface HostTerminalInfoDto {
   id: string;
-  botId: string;
+  botId?: string;
   cwd: string;
   shell: string;
   alive: boolean;
@@ -741,6 +842,13 @@ export interface HostTerminalStreamFrame {
 
 export type OpenPreviewTarget =
   | {
+      source: "fs";
+      deviceId?: string | null;
+      root: string;
+      path: string;
+      name: string;
+    }
+  | {
       source: "workspace";
       botId: string;
       path: string;
@@ -752,50 +860,48 @@ export type OpenPreviewTarget =
       path: string;
       name: string;
       mime?: string;
+    }
+  | {
+      source: "group-artifact";
+      groupId: string;
+      botRef: string;
+      artifactId?: string;
+      path: string;
+      name: string;
+      mime?: string;
     };
 
-export interface HostWorkerStepDto {
-  label: string;
-  status: string;
-  outputPreview?: string | null;
-  isError: boolean;
-  updatedAt: number;
-}
-
-export interface HostWorkerDto {
-  workerId: string;
+export interface HostBotDispatchDto {
+  dispatchId: string;
+  botRef: string;
   botId: string;
   botName: string;
-  title: string;
-  status: string;
-  lastOutcome: string;
-  turnCount: number;
-  createdAt: number;
-  updatedAt: number;
-  lastSummary?: string | null;
-  lastError?: string | null;
-  activeStepText?: string | null;
-  deviceId?: string | null;
-  deviceName?: string | null;
+  botAvatar?: string | null;
+  deviceId: string;
+  deviceName: string;
   isRemote: boolean;
+  isLocalDevice: boolean;
+  status: string;
+  promptPreview: string;
+  activeStepText?: string | null;
   pendingQuestion?: HostPendingQuestionDto | null;
-  pendingApproval?: HostPendingToolApprovalDto | null;
-  steps: HostWorkerStepDto[];
+  startedAt: number;
+  updatedAt: number;
+  lastProgressAt: number;
+  linkOffline?: boolean;
 }
 
-export interface HostWorkerDetailDto {
-  worker: HostWorkerDto;
+export interface HostBotInspectDto {
+  botRef: string;
+  botId: string;
+  botName: string;
+  deviceId: string;
+  busy: boolean;
+  activeStepText?: string | null;
   messages: HostMessageDto[];
-  streaming: boolean;
-  activeToolText?: string | null;
-  providerId: string;
-  modelId: string;
-  modelLabel: string;
-  thinkingLevel: string;
-  thinkingLevels: string[];
+  pendingQuestion?: HostPendingQuestionDto | null;
   usage?: HostUsageDto | null;
-  loaded: boolean;
-  error?: string | null;
+  activeDispatch?: HostBotDispatchDto | null;
 }
 
 export interface HostSuperTeamBotDto {
@@ -807,27 +913,24 @@ export interface HostSuperTeamBotDto {
   deviceId?: string | null;
   deviceName: string;
   isRemote: boolean;
+  isLocalDevice?: boolean;
   online: boolean;
-  supportsSuperWorker: boolean;
   enabledInSuper: boolean;
-  usedWorkerSlots: number;
-  maxWorkerSlots: number;
+  busy?: boolean;
   skills: string[];
+  plugins?: string[];
   mcpServers: string[];
+  screenTools?: boolean;
+  miniappTools?: boolean;
+  browserTools?: boolean;
   memoryScope: string;
 }
 
 export interface HostSuperSettingsDto {
-  maxConcurrentWorkers: number;
-  workerMaxSlotsPerBot: number;
-  workerIdleCleanupMinutes: number;
-  workerStallTimeoutMinutes: number;
+  stallTimeoutMinutes: number;
   questionTimeoutMinutes: number;
   coalesceWindowMs: number;
   receiptMaxChars: number;
-  workerJobWake: boolean;
-  workerCompactionOverrideEnabled: boolean;
-  workerCompactionTriggerPercent: number;
 }
 
 export interface HostSuperHostStatusDto {
@@ -883,7 +986,8 @@ export interface HostSuperStateResponse {
   error?: string | null;
   pendingQuestion?: HostPendingQuestionDto | null;
   messages: HostMessageDto[];
-  workers: HostWorkerDto[];
+  activeDispatches: HostBotDispatchDto[];
+  pendingBotQuestions: HostPendingQuestionDto[];
   hostStatus?: HostSuperHostStatusDto | null;
 }
 
@@ -1078,11 +1182,15 @@ export interface HostTimerDto {
   days: number[];
   cronExpression?: string | null;
   enabled: boolean;
-  sessionId: string;
-  cwd: string;
+  targetBotId: string;
+  targetMemberBotRefs?: string[];
   nextRunAt?: number | null;
   lastDeliveredAt?: number | null;
   lastError?: string | null;
+  deviceId?: string | null;
+  deviceName?: string | null;
+  isRemote?: boolean;
+  targetBotRef?: string | null;
 }
 
 export interface HostSaveTimerRequest {
@@ -1094,19 +1202,20 @@ export interface HostSaveTimerRequest {
   days?: number[];
   cronExpression?: string;
   enabled?: boolean;
-  botId?: string;
-  sessionId?: string;
+  targetBotId?: string;
+  targetMemberBotRefs?: string[];
+  deviceId?: string;
+  sourceDeviceId?: string;
 }
 
 export interface HostInboxItemDto {
   id: string;
-  source: "timer" | "worker" | "goal" | string;
+  source: "timer" | "dispatch" | "goal" | string;
   title: string;
   summary: string;
   botId?: string | null;
   sessionId?: string | null;
-  workerId?: string | null;
-  worktreeId?: string | null;
+  dispatchId?: string | null;
   status: "unread" | "approved" | "dismissed" | string;
   createdAt: number;
 }

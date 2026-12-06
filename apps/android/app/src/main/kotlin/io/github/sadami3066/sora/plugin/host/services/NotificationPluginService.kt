@@ -23,6 +23,7 @@ import io.github.sadami3066.sora.plugin.api.PluginNotificationHandle
 import io.github.sadami3066.sora.plugin.api.PluginNotificationRecord
 import io.github.sadami3066.sora.plugin.host.components.PluginNotificationActionReceiver
 import io.github.sadami3066.sora.plugin.host.components.PluginNotificationEvents
+import io.github.sadami3066.sora.service.AppVisibility
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import io.github.sadami3066.sora.plugin.api.NotificationChannel as ApiChannel
@@ -83,7 +84,7 @@ internal class NotificationPluginService(
         } else {
             builder.setProgress(100, progress.coerceIn(0, 100), false)
         }
-        post(builder.build(), id)
+        post(builder.build(), id, ChannelKind.PROGRESS)
     }
 
     override fun cancel(id: String) {
@@ -92,7 +93,8 @@ internal class NotificationPluginService(
     }
 
     private fun post(notification: PluginNotification) {
-        val builder = NotificationCompat.Builder(context, channelId(kindOf(notification)))
+        val kind = kindOf(notification)
+        val builder = NotificationCompat.Builder(context, channelId(kind))
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(notification.title)
             .setContentText(notification.body)
@@ -112,12 +114,17 @@ internal class NotificationPluginService(
         notification.progress?.let { progress ->
             builder.setProgress(100, progress.coerceIn(0, 100), false)
         }
-        post(builder.build(), notification.id)
+        post(builder.build(), notification.id, kind)
     }
 
     @SuppressLint("MissingPermission")
-    private fun post(notification: Notification, id: String) {
+    private fun post(notification: Notification, id: String, kind: ChannelKind) {
         if (!enabled) return
+        val suppressed = when (kind) {
+            ChannelKind.ALERT -> AppVisibility.shouldSuppressBlockingQuestionNotifications()
+            ChannelKind.DEFAULT, ChannelKind.PROGRESS -> AppVisibility.shouldSuppressCompletionNotifications()
+        }
+        if (suppressed) return
         runCatching { manager.notify(notificationId(id), notification) }
     }
 

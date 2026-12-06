@@ -19,7 +19,9 @@ import java.time.Instant
 import kotlinx.serialization.json.JsonObject
 
 private const val REMINDER_PREFIX = "[Reminder]"
-private const val WORKER_UPDATE_PREFIX = "[Worker update]"
+private const val BOT_UPDATE_PREFIX = "[Bot update]"
+private const val SORA_DISPATCH_PREFIX = SessionJsonlHistoryOps.SORA_DISPATCH_PREFIX
+private const val GROUP_DISPATCH_PREFIX = SessionJsonlHistoryOps.GROUP_DISPATCH_PREFIX
 
 object HistoryMapper {
     fun mapEntries(
@@ -106,38 +108,52 @@ object HistoryMapper {
                     is UserMessage -> {
                         flush()
                         val text = message.content.asText()
-                        if (text.trimStart().startsWith(WORKER_UPDATE_PREFIX)) {
+                        val trimmedStart = text.trimStart()
+                        if (trimmedStart.startsWith(BOT_UPDATE_PREFIX)) {
                             continue
                         }
                         val blocks = (message.content as? BlockContent)?.blocks.orEmpty()
                         val hasNonTextBlocks = blocks.isNotEmpty()
                         if (text.isNotBlank() || hasNonTextBlocks) {
-                            val displayText = if (text.isNotBlank()) {
-                                text
-                            } else {
-                                val imageCount = blocks.count { it is io.github.sadami3066.sora.sdk.ai.ImageContent }
-                                when {
-                                    imageCount == 1 -> "[Image]"
-                                    imageCount > 1 -> "[$imageCount Images]"
-                                    else -> "[Attachment]"
-                                }
-                            }
                             val timestamp = entryTimestamp(entry, message.timestamp)
                             val reminder = if (text.isNotBlank()) parseReminder(text) else null
-                            if (reminder == null) {
-                                result += AssistantMessage(
-                                    id = messageId++,
-                                    role = AssistantRole.USER,
-                                    text = displayText,
-                                    startedAt = timestamp,
-                                )
-                            } else {
+                            if (reminder != null) {
                                 result += AssistantMessage(
                                     id = messageId++,
                                     role = AssistantRole.USER,
                                     text = reminder.body,
                                     startedAt = timestamp,
                                     reminder = reminder.name,
+                                    injectedSource = TurnSource.REMINDER,
+                                )
+                            } else {
+                                val isSoraDispatch = trimmedStart.startsWith(SORA_DISPATCH_PREFIX)
+                                val isGroupDispatch = !isSoraDispatch && trimmedStart.startsWith(GROUP_DISPATCH_PREFIX)
+                                val cleanedText = if (isSoraDispatch || isGroupDispatch) {
+                                    SessionJsonlHistoryOps.stripDispatchPrefix(trimmedStart)
+                                } else {
+                                    text
+                                }
+                                val displayText = if (cleanedText.isNotBlank()) {
+                                    cleanedText
+                                } else {
+                                    val imageCount = blocks.count { it is io.github.sadami3066.sora.sdk.ai.ImageContent }
+                                    when {
+                                        imageCount == 1 -> "[Image]"
+                                        imageCount > 1 -> "[$imageCount Images]"
+                                        else -> "[Attachment]"
+                                    }
+                                }
+                                result += AssistantMessage(
+                                    id = messageId++,
+                                    role = AssistantRole.USER,
+                                    text = displayText,
+                                    startedAt = timestamp,
+                                    injectedSource = when {
+                                        isSoraDispatch -> TurnSource.SORA_DISPATCH
+                                        isGroupDispatch -> TurnSource.GROUP
+                                        else -> null
+                                    },
                                 )
                             }
                         }

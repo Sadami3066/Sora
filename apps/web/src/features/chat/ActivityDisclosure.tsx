@@ -1,6 +1,5 @@
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { IconBook, IconBrain, IconLayoutGrid } from "@tabler/icons-react";
 import type { ActivityStep, ToolImageItem, ToolTraceItem } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
@@ -112,10 +111,9 @@ function ToolKindIcon({
   color: string;
   size?: number;
 }) {
-  const props = { size, stroke: 1.75, style: { color } };
   switch (kind) {
     case "book":
-      return <IconBook {...props} />;
+      return <BrandIcon name="ai/skills" size={size} style={{ color }} />;
     case "pen":
       return <BrandIcon name="action/pen" size={size} style={{ color }} />;
     case "terminal":
@@ -123,9 +121,9 @@ function ToolKindIcon({
     case "search":
       return <BrandIcon name="action/search" size={size} style={{ color }} />;
     case "brain":
-      return <IconBrain {...props} />;
+      return <BrandIcon name="ai/memory" size={size} style={{ color }} />;
     case "apps":
-      return <IconLayoutGrid {...props} />;
+      return <BrandIcon name="ai/mini_apps" size={size} style={{ color }} />;
     case "clock":
       return <BrandIcon name="system/timer" size={size} style={{ color }} />;
     case "folder":

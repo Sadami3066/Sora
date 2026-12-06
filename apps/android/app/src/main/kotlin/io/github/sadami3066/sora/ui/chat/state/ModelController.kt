@@ -64,6 +64,11 @@ internal class ModelController(
 
     fun applySessionModel(model: SessionModelSnapshot?) {
         if (model == null) return
+        if (model.providerId.equals("remote", ignoreCase = true) ||
+            model.modelId.equals("remote", ignoreCase = true)
+        ) {
+            return
+        }
         val options = providers.models(model.providerId)
         val option = options.firstOrNull { it.id == model.modelId }
         val thinking = option?.thinkingLevels?.resolveThinkingLevel(model.thinkingLevel) ?: model.thinkingLevel

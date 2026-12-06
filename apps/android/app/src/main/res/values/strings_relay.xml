@@ -81,7 +81,7 @@
     <string name="relay_memory_switch_merge_hint">保留本地和账号中的全部记忆</string>
     <string name="relay_memory_switch_replace">替换本地记忆</string>
     <string name="relay_memory_switch_replace_hint">清空当前设备记忆，改用账号里的内容</string>
-    <string name="relay_super_host_badge">Orch 主设备</string>
+    <string name="relay_super_host_badge">Sora 主设备</string>
     <string name="relay_allow_remote_host_guard_title">无法关闭远程访问</string>
-    <string name="relay_allow_remote_host_guard_body">当前设备正作为 Orch 主设备，请先在「Orch 设置」切换主设备后再关闭。</string>
+    <string name="relay_allow_remote_host_guard_body">当前设备正作为 Sora 主设备，请先在「Sora 设置」切换主设备后再关闭。</string>
 </resources>

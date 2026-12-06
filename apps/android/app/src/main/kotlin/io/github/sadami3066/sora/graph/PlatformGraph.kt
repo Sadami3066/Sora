@@ -6,6 +6,7 @@ import android.provider.Settings
 import android.system.Os
 import io.github.sadami3066.sora.adb.AdbBootstrap
 import io.github.sadami3066.sora.adb.AdbBridgeRuntime
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.host.AdbHostEnvironment
 import io.github.sadami3066.sora.host.AppHostAccessController
 import io.github.sadami3066.sora.host.AppHostEnvironmentProvider
@@ -18,6 +19,7 @@ import io.github.sadami3066.sora.runtime.McpPluginBridge
 import io.github.sadami3066.sora.runtime.RootCommandResult
 import io.github.sadami3066.sora.runtime.createRootFileSystem
 import io.github.sadami3066.sora.runtime.host.HostAccess
+import io.github.sadami3066.sora.screen.MainScreenCaptureService
 import io.github.sadami3066.sora.screen.PrivilegedMainScreenShell
 import io.github.sadami3066.sora.screen.ScreenController
 import io.github.sadami3066.sora.screen.ScreenToolset
@@ -255,6 +257,16 @@ internal class PlatformGraph(private val deps: PlatformGraphDeps) {
 
     private val mainShell: PrivilegedMainScreenShell by lazy {
         PrivilegedMainScreenShell(hostEnvironmentProvider)
+    }
+
+    val floatingWindowCaptureGate: FloatingWindowCaptureGate = FloatingWindowCaptureGate()
+
+    val mainScreenCaptureService: MainScreenCaptureService by lazy {
+        MainScreenCaptureService(
+            appContext = deps.appContext,
+            captureGate = floatingWindowCaptureGate,
+            mainShell = mainShell,
+        )
     }
 
     val screenToolset: ScreenToolset by lazy {

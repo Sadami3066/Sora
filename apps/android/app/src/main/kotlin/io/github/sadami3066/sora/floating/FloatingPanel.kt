@@ -39,9 +39,16 @@ import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.ui.common.chat.ActivityGifIcon
 import io.github.sadami3066.sora.design.SoraColors
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.runtime.AgentRuntime
 import io.github.sadami3066.sora.runtime.PendingQuestion
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeActivity
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.BotAvatar
+import io.github.sadami3066.sora.ui.common.PiBrandMark
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 
 @Composable
 internal fun FloatingPanel(
@@ -51,6 +58,9 @@ internal fun FloatingPanel(
     now: Long,
     maxHeight: Dp,
     subscribedSessionId: String?,
+    workspaces: List<RuntimeWorkspace> = emptyList(),
+    groups: List<ProjectGroup> = emptyList(),
+    selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
     onOpenRun: (FloatingRun) -> Unit,
     onOpenQuestion: (PendingQuestion) -> Unit,
     onOpenCompleted: (FloatingCompletion) -> Unit,
@@ -94,6 +104,9 @@ internal fun FloatingPanel(
                         run = run,
                         now = now,
                         subscribed = run.sessionId == subscribedSessionId,
+                        workspaces = workspaces,
+                        groups = groups,
+                        selfDeviceId = selfDeviceId,
                         onClick = { onOpenRun(run) },
                         onSubscribe = { onSubscribe(run.sessionId) },
                     )
@@ -102,7 +115,13 @@ internal fun FloatingPanel(
             if (questions.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.floating_panel_questions))
                 questions.forEach { pending ->
-                    QuestionRow(pending = pending, onClick = { onOpenQuestion(pending) })
+                    QuestionRow(
+                        pending = pending,
+                        workspaces = workspaces,
+                        groups = groups,
+                        selfDeviceId = selfDeviceId,
+                        onClick = { onOpenQuestion(pending) },
+                    )
                 }
             }
             if (completed.isNotEmpty()) {
@@ -110,6 +129,9 @@ internal fun FloatingPanel(
                 completed.forEach { completion ->
                     CompletedRow(
                         completion = completion,
+                        workspaces = workspaces,
+                        groups = groups,
+                        selfDeviceId = selfDeviceId,
                         onClick = { onOpenCompleted(completion) },
                         onRemoveCompleted = { onRemoveCompleted(completion) },
                     )
@@ -167,16 +189,70 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun FloatingSessionAvatar(
+    sessionId: String,
+    workspaces: List<RuntimeWorkspace>,
+    groups: List<ProjectGroup>,
+    selfDeviceId: String,
+    size: Dp = 26.dp,
+    fallback: @Composable () -> Unit,
+) {
+    if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
+        PiBrandMark(size = size)
+        return
+    }
+    if (sessionId.startsWith("group:")) {
+        val groupId = sessionId.removePrefix("group:")
+        val group = groups.firstOrNull { it.id == groupId }
+        val members = group?.memberBotRefs.orEmpty().mapNotNull { ref ->
+            val parsed = SuperRuntime.parseCanonicalBotRef(ref)
+            workspaces.firstOrNull { ws ->
+                val wsDev = ws.remote?.deviceId ?: selfDeviceId
+                val canonical = SuperRuntime.canonicalBotRef(wsDev, ws.id)
+                canonical == ref || (parsed != null && ws.id == parsed.second && wsDev == parsed.first)
+            }
+        }
+        GroupAvatar(members = members, size = size)
+        return
+    }
+    val parsedRef = SuperRuntime.parseCanonicalBotRef(sessionId)
+    val parsedBotId = AgentRuntime.parseBotSessionId(sessionId)
+    val workspace = workspaces.firstOrNull { ws ->
+        val wsDev = ws.remote?.deviceId ?: selfDeviceId
+        val canonical = SuperRuntime.canonicalBotRef(wsDev, ws.id)
+        canonical == sessionId ||
+            (parsedRef != null && ws.id == parsedRef.second && wsDev == parsedRef.first) ||
+            (parsedBotId != null && ws.remote == null && ws.id == parsedBotId) ||
+            (ws.remote == null && ws.id == sessionId)
+    } ?: parsedBotId?.let { id -> workspaces.firstOrNull { it.id == id } }
+    if (workspace != null) {
+        BotAvatar(workspace = workspace, size = size)
+    } else {
+        fallback()
+    }
+}
+
+@Composable
 private fun RunRow(
     run: FloatingRun,
     now: Long,
     subscribed: Boolean,
+    workspaces: List<RuntimeWorkspace>,
+    groups: List<ProjectGroup>,
+    selfDeviceId: String,
     onClick: () -> Unit,
     onSubscribe: () -> Unit,
 ) {
     val colors = soraColors()
     PanelRow(onClick = onClick, contentDescription = run.title) {
-        ActivityGifIcon(size = 14.dp)
+        FloatingSessionAvatar(
+            sessionId = run.sessionId,
+            workspaces = workspaces,
+            groups = groups,
+            selfDeviceId = selfDeviceId,
+        ) {
+            ActivityGifIcon(size = 14.dp)
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -186,13 +262,17 @@ private fun RunRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = activityText(run.activity) + " · " + elapsedText(run.startedAt, now),
-                style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                color = colors.inkTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ActivityGifIcon(size = 11.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = activityText(run.activity) + " · " + elapsedText(run.startedAt, now),
+                    style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         SubscribeControl(subscribed = subscribed, onClick = onSubscribe)
@@ -239,12 +319,22 @@ private fun SubscribeControl(
 @Composable
 private fun QuestionRow(
     pending: PendingQuestion,
+    workspaces: List<RuntimeWorkspace>,
+    groups: List<ProjectGroup>,
+    selfDeviceId: String,
     onClick: () -> Unit,
 ) {
     val colors = soraColors()
     val question = pending.questions.firstOrNull() ?: return
     PanelRow(onClick = onClick, contentDescription = question.question) {
-        DdIcon(icon = DdIcons.Message, tint = colors.accent, size = 16.dp)
+        FloatingSessionAvatar(
+            sessionId = pending.sessionId,
+            workspaces = workspaces,
+            groups = groups,
+            selfDeviceId = selfDeviceId,
+        ) {
+            DdIcon(icon = DdIcons.Message, tint = colors.accent, size = 16.dp)
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -272,6 +362,9 @@ private fun QuestionRow(
 @Composable
 private fun CompletedRow(
     completion: FloatingCompletion,
+    workspaces: List<RuntimeWorkspace>,
+    groups: List<ProjectGroup>,
+    selfDeviceId: String,
     onClick: () -> Unit,
     onRemoveCompleted: () -> Unit,
 ) {
@@ -298,11 +391,18 @@ private fun CompletedRow(
             .testTag("floating_completed_${completion.key}"),
     ) {
         PanelRow(onClick = onClick, contentDescription = title) {
-            DdIcon(
-                icon = completion.icon(),
-                tint = completion.iconTint(colors),
-                size = 16.dp,
-            )
+            FloatingSessionAvatar(
+                sessionId = completion.sessionId,
+                workspaces = workspaces,
+                groups = groups,
+                selfDeviceId = selfDeviceId,
+            ) {
+                DdIcon(
+                    icon = completion.icon(),
+                    tint = completion.iconTint(colors),
+                    size = 16.dp,
+                )
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -312,13 +412,21 @@ private fun CompletedRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = detail,
-                    style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DdIcon(
+                        icon = completion.icon(),
+                        tint = completion.iconTint(colors),
+                        size = 11.dp,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = detail,
+                        style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(6.dp))
             if (completion.hasDelivery && completion.items.size > 1) {

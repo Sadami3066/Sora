@@ -33,6 +33,7 @@ import io.github.sadami3066.sora.data.VoicePreferences
 import io.github.sadami3066.sora.data.update.AndroidUpdateInstaller
 import io.github.sadami3066.sora.data.update.DataStoreUpdateStore
 import io.github.sadami3066.sora.data.update.UpdateManager
+import io.github.sadami3066.sora.floating.FloatingWindowCaptureGate
 import io.github.sadami3066.sora.graph.DataGraph
 import io.github.sadami3066.sora.graph.DataGraphDeps
 import io.github.sadami3066.sora.graph.PlatformGraph
@@ -48,6 +49,10 @@ import io.github.sadami3066.sora.graph.ServiceGraphDeps
 import io.github.sadami3066.sora.plugin.manager.PluginHostManager
 import io.github.sadami3066.sora.host.AndroidHostAccessController
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
+import io.github.sadami3066.sora.runtime.GroupStore
+import io.github.sadami3066.sora.runtime.ProjectGroup
+import io.github.sadami3066.sora.remote.GroupBotTarget
+import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
 import io.github.sadami3066.sora.runtime.AssistantMessage
@@ -126,7 +131,7 @@ class AppGraph(context: Context) : AppDependencies {
     private val serviceGraph by lazy { ServiceGraph(serviceGraphDeps()) }
 
     override val homeDir: File get() = dataGraph.homeDir
-    val workspacesDir: File get() = dataGraph.workspacesDir
+    val botsDir: File get() = dataGraph.botsDir
     override val agentDir: File get() = dataGraph.agentDir
 
     fun linuxBinds(): () -> List<Pair<File, String>> = platformGraph.linuxBinds()
@@ -172,11 +177,123 @@ class AppGraph(context: Context) : AppDependencies {
     override val skillCatalog: SkillCatalog get() = dataGraph.skillCatalog
     override val questionCenter: QuestionCenter get() = dataGraph.questionCenter
     override val goalService: GoalService get() = dataGraph.goalService
+    override val floatingWindowCaptureGate: FloatingWindowCaptureGate get() = platformGraph.floatingWindowCaptureGate
+    override val mainScreenCaptureService: io.github.sadami3066.sora.screen.MainScreenCaptureService
+        get() = platformGraph.mainScreenCaptureService
     override val relayController: io.github.sadami3066.sora.data.relay.RelayController get() = dataGraph.relayController
 
     private val remoteBots = MutableStateFlow<List<io.github.sadami3066.sora.data.relay.RemoteBot>>(emptyList())
+    private val remoteHydrateLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val cachedRelayDeviceId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    @Volatile
+    private var cachedLocalBots: List<io.github.sadami3066.sora.runtime.RuntimeWorkspace> = emptyList()
     private val profileAvatarStore by lazy { io.github.sadami3066.sora.data.ProfileAvatarStore(appContext) }
+
+    private fun currentSelfDeviceId(): String =
+        (if (relayLiveLazy.isInitialized()) relayLive.currentAccount()?.deviceId else null)
+            ?.takeIf { it.isNotBlank() }
+            ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
+            ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+
+    private val groupStore by lazy { GroupStore(File(agentDir, "groups")) }
+
+    private val groupCoordinatorLazy = lazy {
+        GroupCoordinator(
+            scope = scope,
+            groupStore = groupStore,
+            runtimeHost = host,
+            questionCenter = dataGraph.questionCenter,
+            botsProvider = {
+                val selfId = currentSelfDeviceId()
+                val selfName = localDeviceDisplayName()
+                val localWorkspaces = cachedLocalBots.ifEmpty {
+                    listOf(
+                        io.github.sadami3066.sora.runtime.RuntimeWorkspace(
+                            id = AgentRuntimeHost.HOME_ID,
+                            name = "Sora",
+                            cwd = homeDir.absolutePath,
+                            isHome = true,
+                        ),
+                    )
+                }
+                val local = localWorkspaces.map { ws ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(selfId, ws.id),
+                        botId = ws.id,
+                        botName = ws.name,
+                        botAvatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(ws.avatar),
+                        deviceId = selfId,
+                        deviceName = selfName,
+                        isLocal = true,
+                        isHome = ws.isHome,
+                        online = true,
+                        cwd = ws.defaultWorkingDir(),
+                    )
+                }
+                val remote = remoteBots.value.map { rb ->
+                    GroupBotTarget(
+                        botRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId),
+                        botId = rb.botId,
+                        botName = rb.botName,
+                        botAvatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(rb.avatar),
+                        deviceId = rb.deviceId,
+                        deviceName = rb.deviceName,
+                        isLocal = false,
+                        isHome = rb.botId == AgentRuntimeHost.HOME_ID,
+                        online = rb.online,
+                        cwd = io.github.sadami3066.sora.data.relay.RemoteWorkspaces.directory(remoteWorkspaceRoot, rb).absolutePath,
+                    )
+                }
+                local + remote
+            },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            selfDeviceNameProvider = ::localDeviceDisplayName,
+            relayGateway = relayLive,
+            remoteTransport = remoteTransport,
+            remoteFileClient = remoteFileClient,
+            registerPresentedArtifact = { botId, path, mime, name, cwd ->
+                if (relayLiveLazy.isInitialized()) {
+                    relayLive.registerPresentedFile(botId, path, mime, name, cwd)
+                } else {
+                    null
+                }
+            },
+            deviceNameProvider = { devId ->
+                if (devId == currentSelfDeviceId()) {
+                    localDeviceDisplayName().takeIf { it.isNotBlank() }
+                } else {
+                    remoteBots.value.firstOrNull { it.deviceId == devId }?.deviceName?.takeIf { it.isNotBlank() }
+                        ?: relayLive.devices.value.firstOrNull { it.deviceId == devId }?.name?.takeIf { it.isNotBlank() }
+                }
+            },
+        )
+    }
+
+    override val groupCoordinator: GroupCoordinator by groupCoordinatorLazy
+
+    private val groupSuperGateway by lazy {
+        io.github.sadami3066.sora.remote.GroupCoordinatorSuperGateway(
+            coordinatorProvider = { groupCoordinator },
+            coordinatorInitialized = { groupCoordinatorLazy.isInitialized() },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            blueprintsProvider = {
+                if (unifiedSuperRuntimeLazy.isInitialized()) unifiedSuperRuntime.blueprints.value
+                else emptyList()
+            },
+            attachmentRootProvider = { File(appContext.filesDir, "group-artifacts") },
+            imageNormalizer = { file ->
+                val normalized = io.github.sadami3066.sora.data.ImageNormalizer.normalize(
+                    file,
+                    io.github.sadami3066.sora.data.guessMime(file.name),
+                ) ?: return@GroupCoordinatorSuperGateway null
+                io.github.sadami3066.sora.runtime.GroupMessageImage(
+                    data = normalized.data,
+                    mimeType = normalized.mimeType,
+                    name = file.name,
+                )
+            },
+        )
+    }
 
     override val relayMemorySync: io.github.sadami3066.sora.data.relay.RelayMemorySync by lazy {
         val client = io.github.sadami3066.sora.data.relay.RelayMemoryClient(
@@ -206,7 +323,14 @@ class AppGraph(context: Context) : AppDependencies {
             agentDocStore = { dataGraph.agentDocStore },
             workspaceToolPolicies = { dataGraph.workspaceToolPolicies },
             installedCapabilities = { _ ->
-                val skills = dataGraph.skillRepository.list().getOrNull().orEmpty().map { it.name }.sorted()
+                val installedSkills = dataGraph.skillRepository.list().getOrNull().orEmpty().sortedBy { it.name }
+                val skills = installedSkills.map { it.name }
+                val skillItems = installedSkills.map {
+                    io.github.sadami3066.sora.data.relay.RemoteSkillSummary(
+                        name = it.name,
+                        description = it.description,
+                    )
+                }
                 val plugins = pluginManager.state.value.plugins
                     .filter { it.enabled }
                     .map {
@@ -220,6 +344,7 @@ class AppGraph(context: Context) : AppDependencies {
                 val screenReady = hostAccess.state.value.effective.let { it == HostAccess.ADB || it == HostAccess.ROOT }
                 io.github.sadami3066.sora.data.relay.RemoteCapabilitiesInventory(
                     skills = skills,
+                    skillItems = skillItems,
                     plugins = plugins,
                     mcpServers = mcpServers,
                     screenToolsSupported = true,
@@ -253,8 +378,76 @@ class AppGraph(context: Context) : AppDependencies {
                 }
             },
             expandSkillPrompt = ::expandRemotePromptSkills,
-            localWorkerPool = runtimeGraph.localWorkerPool,
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
+            timerService = { serviceGraph.timerService },
+            resolveWorkingDir = { ws ->
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.defaultWorkingDir())
+            },
+            resolveGroupWorkingDir = { groupId ->
+                groupCoordinator.resolveWorkingDirForGroup(groupId)
+            },
+            onGroupTurnDispatched = { sessionId, botId, groupId, groupMessageId, queued ->
+                groupCoordinator.onGroupTurnDispatched(
+                    sessionId = sessionId,
+                    botId = botId,
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    queued = queued,
+                )
+            },
+            onGroupRemotePrompt = { botId, groupId, groupMessageId, text, images, attempt, mode ->
+                groupCoordinator.handleIncomingRemoteGroupTurn(
+                    botId = botId,
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    text = text,
+                    images = images,
+                    attempt = attempt,
+                    mode = mode,
+                )
+            },
+            onGroupRemoteStop = { groupId, botId, messageId, cancelQueued ->
+                groupCoordinator.handleIncomingRemoteGroupStop(
+                    groupId = groupId,
+                    botId = botId,
+                    messageId = messageId,
+                    cancelQueued = cancelQueued,
+                )
+            },
+            onGroupRemoteQueueCancel = { groupId, groupMessageId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueueCancel(
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    botId = botId,
+                    attempt = attempt,
+                )
+            },
+            onGroupRemoteQueuePromote = { groupId, groupMessageId, botId, attempt ->
+                groupCoordinator.handleIncomingRemoteGroupQueuePromote(
+                    groupId = groupId,
+                    groupMessageId = groupMessageId,
+                    botId = botId,
+                    attempt = attempt,
+                )
+            },
+            deviceFileHandler = localDeviceFileSystem,
+            artifactFileAccessor = object : io.github.sadami3066.sora.data.relay.ArtifactFileAccessor {
+                override fun canonicalPath(file: File): String? =
+                    dataGraph.hostFiles.canonical(file)?.path ?: runCatching { file.canonicalFile.path }.getOrNull()
+
+                override fun stat(file: File): io.github.sadami3066.sora.data.relay.ArtifactFileStat? {
+                    val meta = dataGraph.hostFiles.metadata(file) ?: return null
+                    if (!meta.isRegularFile) return null
+                    return io.github.sadami3066.sora.data.relay.ArtifactFileStat(
+                        isRegularFile = true,
+                        size = meta.size ?: 0L,
+                        lastModified = meta.lastModifiedAtMillis ?: file.lastModified(),
+                    )
+                }
+
+                override fun readRange(file: File, offset: Long, length: Int): ByteArray? =
+                    dataGraph.hostFiles.readRange(file, offset, length)
+            },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -317,9 +510,11 @@ class AppGraph(context: Context) : AppDependencies {
 
     private suspend fun enabledSkillNamesForCwd(cwd: String): Set<String> {
         val homePath = runCatching { dataGraph.homeDir.canonicalPath }.getOrElse { dataGraph.homeDir.absolutePath }
+        val homeBotDir = File(dataGraph.botsDir, "${io.github.sadami3066.sora.runtime.AgentRuntimeHost.HOME_ID}/workspace")
+        val homeBotPath = runCatching { homeBotDir.canonicalPath }.getOrElse { homeBotDir.absolutePath }
         val targetPath = runCatching { File(cwd).canonicalPath }.getOrElse { File(cwd).absolutePath }
         val stored = dataGraph.workspaceToolPolicies.policyForCwd(cwd)
-        val policy = if (targetPath == homePath) stored.copy(allCapabilities = true) else stored
+        val policy = if (targetPath == homePath || targetPath == homeBotPath) stored.copy(allCapabilities = true) else stored
         val installedPlugins = pluginManager.state.value.plugins.filter { it.enabled }.mapTo(mutableSetOf()) { it.id }
         val excludedPlugins = installedPlugins - policy.enabledPlugins(installedPlugins)
         val skills = dataGraph.skillRepository.list().getOrNull().orEmpty()
@@ -474,6 +669,38 @@ class AppGraph(context: Context) : AppDependencies {
         io.github.sadami3066.sora.remote.RemoteBotControlClient(remoteTransport)
     }
 
+    override val remoteBotTimerClient: io.github.sadami3066.sora.remote.RemoteBotTimerClient by lazy {
+        io.github.sadami3066.sora.remote.RemoteBotTimerClient(remoteTransport)
+    }
+
+    override val federatedTimerGateway: io.github.sadami3066.sora.remote.RelayFederatedTimerGateway by lazy {
+        io.github.sadami3066.sora.remote.RelayFederatedTimerGateway(
+            timerService = { serviceGraph.timerService },
+            superRuntime = { superRuntime },
+            remoteBotTimerClient = { remoteBotTimerClient },
+            devicesProvider = { relayLive.devices.value },
+            remoteBotsProvider = { remoteBots.value },
+            localBotExists = { botId ->
+                host.workspaces().any { it.remote == null && it.id == botId }
+            },
+            localDeviceIdProvider = {
+                relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
+                    ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
+                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+            },
+            localDeviceNameProvider = ::localDeviceDisplayName,
+        )
+    }
+
+    override val localDeviceFileSystem: io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler by lazy {
+        io.github.sadami3066.sora.data.AndroidDeviceFileSystemHandler(
+            privateHomeDir = dataGraph.homeDir,
+            hostFiles = dataGraph.hostFiles,
+            storageMounts = dataGraph.storageMountStore,
+            stagingDir = File(appContext.cacheDir, "device-fs-staging"),
+        )
+    }
+
     override val remoteFileClient: io.github.sadami3066.sora.remote.RemoteFileClient by lazy {
         io.github.sadami3066.sora.remote.RemoteFileClient(remoteTransport)
     }
@@ -485,19 +712,13 @@ class AppGraph(context: Context) : AppDependencies {
         )
     }
 
-    private val remoteWorkerClient: io.github.sadami3066.sora.remote.RemoteWorkerClient by lazy {
-        io.github.sadami3066.sora.remote.RemoteWorkerClient(
+    private val remoteBotDispatchClient: io.github.sadami3066.sora.remote.RemoteBotDispatchClient by lazy {
+        io.github.sadami3066.sora.remote.RemoteBotDispatchClient(
             transport = remoteTransport,
-            taskStore = runtimeGraph.superTaskStore,
-            artifactClient = remoteArtifactClient,
-            remoteCacheRoot = File(agentDir, "super/remote-cache"),
+            remoteFileClient = remoteFileClient,
+            remoteArtifactClient = remoteArtifactClient,
+            artifactCacheDir = File(agentDir, "super/remote-cache"),
             scope = scope,
-            settingsProvider = { runtimeGraph.currentSuperSettings() },
-            selfDeviceIdProvider = {
-                relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                    ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
-                    ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-            },
         )
     }
 
@@ -530,11 +751,80 @@ class AppGraph(context: Context) : AppDependencies {
     ): io.github.sadami3066.sora.runtime.SuperSwitchHostResult =
         unifiedSuperRuntime.switchSuperHost(targetDeviceId, abortIfBusy)
 
-    val workerJobs: kotlinx.coroutines.flow.StateFlow<List<io.github.sadami3066.sora.runtime.JobSnapshot>>
-        get() = runtimeGraph.workerJobs
-
-    val hasAnyRunningWorkerJobs: Boolean
-        get() = runtimeGraph.hasAnyRunningWorkerJobs()
+    override suspend fun syncRemoteBotHistoryIfNeeded(
+        bot: io.github.sadami3066.sora.runtime.RuntimeWorkspace,
+    ): Boolean {
+        val remote = bot.remote ?: return false
+        val isOnline = remoteBots.value.any {
+            it.deviceId == remote.deviceId && it.botId == remote.botId && it.online
+        }
+        if (!isOnline) return false
+        val currentSessionId = host.botSessionId(bot.id)
+        if (currentSessionId != null &&
+            (currentSessionId in host.busySessionIds.value ||
+                io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(currentSessionId))
+        ) {
+            return true
+        }
+        val lock = remoteHydrateLocks.computeIfAbsent(bot.id) { Mutex() }
+        return lock.withLock {
+            val activeId = host.botSessionId(bot.id)
+            if (activeId != null &&
+                (activeId in host.busySessionIds.value ||
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.isPassiveStreaming(activeId))
+            ) {
+                return@withLock true
+            }
+            val outcome = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                relayLive.getRemoteHistory(remote.deviceId, remote.botId)
+            } ?: return@withLock false
+            when (outcome) {
+                is io.github.sadami3066.sora.data.relay.RemoteHistoryOutcome.Ok -> {
+                    val opened = host.openBotSession(bot.id)
+                    val existingSummary = io.github.sadami3066.sora.runtime.ConversationSummary(
+                        id = opened.sessionId,
+                        title = outcome.history.title.orEmpty(),
+                        updatedAt = System.currentTimeMillis(),
+                        filePath = opened.filePath.orEmpty(),
+                        cwd = opened.cwd,
+                    )
+                    val materialized = withContext(Dispatchers.IO) {
+                        io.github.sadami3066.sora.remote.RemoteSessionBrowser.materializeHistoryInPlaceDetailed(
+                            runtime = host,
+                            agentDir = agentDir,
+                            workspace = bot,
+                            history = outcome.history,
+                            existingSummary = existingSummary,
+                        )
+                    }
+                    val activeOpened = if (materialized.updated) host.openBotSession(bot.id) else opened
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.updateUsage(
+                        activeOpened.sessionId,
+                        outcome.history.usage,
+                    )
+                    val parsedThinking = outcome.history.thinkingLevel?.let { raw ->
+                        val clean = raw.trim()
+                        if (clean.equals("minimal", ignoreCase = true)) {
+                            io.github.sadami3066.sora.runtime.ThinkingLevel.LOW
+                        } else {
+                            io.github.sadami3066.sora.runtime.ThinkingLevel.entries.firstOrNull {
+                                it.name.equals(clean, ignoreCase = true)
+                            }
+                        }
+                    }
+                    io.github.sadami3066.sora.remote.RemoteSessionRegistry.updateRemoteModel(
+                        sessionId = activeOpened.sessionId,
+                        providerId = outcome.history.providerId,
+                        modelId = outcome.history.modelId,
+                        thinkingLevel = parsedThinking,
+                        peerSessionId = outcome.history.sessionId,
+                    )
+                    true
+                }
+                else -> false
+            }
+        }
+    }
 
     private val updateInstaller: AndroidUpdateInstaller by lazy { AndroidUpdateInstaller(appContext) }
 
@@ -606,8 +896,22 @@ class AppGraph(context: Context) : AppDependencies {
 
     init {
         scope.launch {
+            var reconciledStale = false
             dataGraph.relayStore.account.collect { account ->
                 cachedRelayDeviceId.set(account?.deviceId)
+                if (!reconciledStale) {
+                    reconciledStale = true
+                    runCatching { groupCoordinator.reconcileStaleRepliesOnStartup() }
+                }
+            }
+        }
+        scope.launch {
+            groupCoordinator.events.collect { evt ->
+                if (evt is io.github.sadami3066.sora.runtime.GroupRuntimeEvent.GroupsChanged) {
+                    if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
+                        runCatching { superRuntime.refreshBlueprints() }
+                    }
+                }
             }
         }
         scope.launch {
@@ -622,6 +926,7 @@ class AppGraph(context: Context) : AppDependencies {
             var previousLocalBots: Map<String, io.github.sadami3066.sora.runtime.RuntimeWorkspace> = emptyMap()
             dataGraph.workspaceStore.workspaces.collect { workspaces ->
                 val localBots = workspaces.filter { it.remote == null }
+                cachedLocalBots = localBots
                 val currentById = localBots.associateBy { it.id }
                 if (!seenInitial) {
                     seenInitial = true
@@ -638,7 +943,13 @@ class AppGraph(context: Context) : AppDependencies {
                             emitCwdChange = false,
                         )
                     }
-                    runCatching { runtimeGraph.removeWorkersForBot(ws.id) }
+                    runCatching { serviceGraph.timerService.deleteByTarget(ws.id) }
+                    val selfId = currentSelfDeviceId()
+                    val canonicalRef = SuperRuntime.canonicalBotRef(selfId, ws.id)
+                    if (runtimeGraph.isBotDispatchTrackerInitialized) {
+                        runCatching { runtimeGraph.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId) }
+                    }
+                    runCatching { groupCoordinator.removeBotReferences(canonicalRef) }
                 }
                 if (relayLiveLazy.isInitialized()) {
                     relayLive.refreshBots()
@@ -659,17 +970,14 @@ class AppGraph(context: Context) : AppDependencies {
                 val policy = dataGraph.workspaceToolPolicies.policyForCwd(changedCwd)
                 if (!policy.isBaseToolEnabled("goal")) {
                     runCatching {
-                        val sessions = if (bot != null) {
-                            host.sessions(bot.id)
-                        } else {
-                            emptyList()
+                        val sessionId = bot?.let { host.botSessionId(it.id) }
+                        if (sessionId != null) {
+                            dataGraph.goalService.pauseSessions(listOf(sessionId))
                         }
-                        dataGraph.goalService.pauseSessions(sessions.map { it.id })
                     }
                 }
-                runCatching { host.reconfigureWorkspace(setOf(normChanged)) }
-                if (bot != null) {
-                    runCatching { runtimeGraph.invalidateWorkerBot(bot.id) }
+                runCatching {
+                    if (bot != null) host.reconfigureBot(bot.id) else host.reconfigure()
                 }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
@@ -691,7 +999,6 @@ class AppGraph(context: Context) : AppDependencies {
         scope.launch {
             dataGraph.mcpConfigStore.changes.drop(1).debounce(300).collect {
                 runCatching { host.reloadMcp() }
-                runCatching { runtimeGraph.invalidateWorkerBot(null) }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
                 }
@@ -726,7 +1033,6 @@ class AppGraph(context: Context) : AppDependencies {
                     .map { Unit },
             ).debounce(350).collect {
                 runCatching { host.reconfigure() }
-                runCatching { runtimeGraph.invalidateWorkerBot(null) }
                 if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
                     runCatching { superRuntime.refreshBlueprints() }
                 }
@@ -815,10 +1121,9 @@ class AppGraph(context: Context) : AppDependencies {
         appContext = appContext,
         scope = scope,
         homeDir = homeDir,
-        workspacesDir = workspacesDir,
+        botsDir = botsDir,
         agentDir = agentDir,
         modelConfigStore = dataGraph.modelConfigStore,
-        sessionCatalog = dataGraph.sessionCatalog,
         workspaceStore = dataGraph.workspaceStore,
         providerCatalog = dataGraph.providerCatalog,
         credentials = dataGraph.credentials,
@@ -861,15 +1166,10 @@ class AppGraph(context: Context) : AppDependencies {
         },
         screenTools = { platformGraph.screenToolset.tools() },
         virtualScreenTools = { platformGraph.virtualScreenFeature.tools() },
-        remoteWorkerGateway = { remoteWorkerClient },
+        remoteDispatchGateway = { remoteBotDispatchClient },
         remoteBotsProvider = ::remoteBotBlueprints,
         localDeviceNameProvider = ::localDeviceDisplayName,
-        selfDeviceIdProvider = {
-            relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
-                ?: cachedRelayDeviceId.get()?.takeIf { it.isNotBlank() }
-                ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-        },
-        onSuperSettingsChanged = { scope.launch { remoteWorkerClient.onSettingsChanged() } },
+        selfDeviceIdProvider = ::currentSelfDeviceId,
         memoryDeviceIdProvider = { cachedRelayDeviceId.get() },
         multiDeviceSuperModeProvider = {
             unifiedSuperRuntimeLazy.isInitialized() && unifiedSuperRuntime.isMultiDeviceMode()
@@ -879,6 +1179,30 @@ class AppGraph(context: Context) : AppDependencies {
             else localDeviceDisplayName()
         },
         memoryConsolidationCoordinator = { relayMemorySync },
+        federatedTimerGateway = { federatedTimerGateway },
+        resolveWorkingDir = { botId, defaultCwd ->
+            groupCoordinator.resolveWorkingDirForLocalBot(botId, defaultCwd)
+        },
+        groupPromptSections = { botId, sandboxDir ->
+            groupCoordinator.buildGroupPromptSections(botId, sandboxDir)
+        },
+        groupExtraTools = { botId, localCwd ->
+            groupCoordinator.buildGroupToolsForLocalBot(botId, localCwd)
+        },
+        groupInfoForBotRef = { botRef ->
+            if (groupCoordinatorLazy.isInitialized()) {
+                groupCoordinator.groups.value.firstOrNull { botRef in it.memberBotRefs }
+            } else {
+                null
+            }
+        },
+        drainPendingGroupNotices = { botId ->
+            groupStore.drainLifecycleNotices(botId)
+        },
+        groupSuperGateway = { groupSuperGateway },
+        groupReminderDelivery = { groupId, targetMemberBotRefs, text, _ ->
+            groupCoordinator.deliverScheduledReminder(groupId, targetMemberBotRefs, text)
+        },
     )
 
     private fun localDeviceDisplayName(): String =
@@ -900,8 +1224,14 @@ class AppGraph(context: Context) : AppDependencies {
                 disabledBaseTools = c.disabledBaseTools,
             )
         } ?: BotCapabilitiesSummary()
+        val ref = SuperRuntime.canonicalBotRef(bot.deviceId, bot.botId)
+        val group = if (groupCoordinatorLazy.isInitialized()) {
+            groupCoordinator.groups.value.firstOrNull { ref in it.memberBotRefs }
+        } else {
+            null
+        }
         BotBlueprint(
-            ref = SuperRuntime.canonicalBotRef(bot.deviceId, bot.botId),
+            ref = ref,
             botId = bot.botId,
             name = bot.botName,
             avatar = io.github.sadami3066.sora.data.relay.AvatarCodec.normalizeToDataUrl(bot.avatar),
@@ -910,8 +1240,11 @@ class AppGraph(context: Context) : AppDependencies {
             deviceName = bot.deviceName,
             online = bot.online,
             capabilities = caps,
-            supportsSuperWorker = remoteTransport.supportsPeerCapability(bot.deviceId, "super-worker"),
+            enabledInSuper = true,
             defaultModel = null,
+            groupId = group?.id,
+            groupName = group?.name,
+            groupWorkingDir = group?.workingDir?.takeIf { it.deviceId == bot.deviceId }?.path,
         )
     }
 

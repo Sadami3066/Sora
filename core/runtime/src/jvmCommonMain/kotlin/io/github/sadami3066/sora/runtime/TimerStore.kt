@@ -26,9 +26,8 @@ data class NewTimer(
     val prompt: String,
     val trigger: TimerTrigger,
     val enabled: Boolean = true,
-    val sessionId: String,
-    val sessionFile: String,
-    val cwd: String,
+    val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
 )
 
 data class TimerPatch(
@@ -36,10 +35,16 @@ data class TimerPatch(
     val prompt: String? = null,
     val trigger: TimerTrigger? = null,
     val enabled: Boolean? = null,
-    val sessionId: String? = null,
-    val sessionFile: String? = null,
-    val cwd: String? = null,
+    val targetBotId: String? = null,
+    val targetMemberBotRefs: List<String>? = null,
 )
+
+private fun normalizeTimerMemberRefs(targetBotId: String, refs: List<String>): List<String> =
+    if (!SuperRuntime.isGroupTimerTarget(targetBotId)) {
+        emptyList()
+    } else {
+        refs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
 
 class TimerStore(
     private val directory: File,
@@ -72,6 +77,8 @@ class TimerStore(
                 throw IllegalArgumentException(error)
             }
         }
+        val cleanTarget = newTimer.targetBotId.trim().ifEmpty { SuperRuntime.SORA_TIMER_TARGET }
+        val cleanMembers = normalizeTimerMemberRefs(cleanTarget, newTimer.targetMemberBotRefs)
         val nextRunAt = if (newTimer.enabled) computeNextRunAt(newTimer.trigger) else null
         val created = Timer(
             id = UUID.randomUUID().toString(),
@@ -79,9 +86,8 @@ class TimerStore(
             prompt = newTimer.prompt,
             trigger = newTimer.trigger,
             enabled = newTimer.enabled,
-            sessionId = newTimer.sessionId,
-            sessionFile = newTimer.sessionFile,
-            cwd = newTimer.cwd,
+            targetBotId = cleanTarget,
+            targetMemberBotRefs = cleanMembers,
             nextRunAt = nextRunAt,
             createdAt = now,
             updatedAt = now,
@@ -97,10 +103,20 @@ class TimerStore(
         val existing = current[index]
         val triggerChanged = patch.trigger != null
         val enabledChanged = patch.enabled != null
-        val bindingChanged = patch.sessionId != null || patch.sessionFile != null || patch.cwd != null
+        val nextTarget = patch.targetBotId?.trim()?.ifEmpty { null }
+        val effectiveTarget = nextTarget ?: existing.targetBotId
+        val nextMembers = if (!SuperRuntime.isGroupTimerTarget(effectiveTarget)) {
+            emptyList()
+        } else {
+            patch.targetMemberBotRefs?.let { normalizeTimerMemberRefs(effectiveTarget, it) }
+                ?: existing.targetMemberBotRefs
+        }
+        val targetChanged = nextTarget != null && nextTarget != existing.targetBotId
+        val membersChanged = nextMembers != existing.targetMemberBotRefs
+        val bindingChanged = targetChanged || membersChanged
         val trigger = patch.trigger ?: existing.trigger
         val enabled = patch.enabled ?: existing.enabled
-        val recompute = triggerChanged || enabledChanged || bindingChanged
+        val recompute = triggerChanged || enabledChanged || targetChanged
         val nextRunAt = if (recompute) {
             if (enabled) computeNextRunAt(trigger) else null
         } else {
@@ -118,9 +134,8 @@ class TimerStore(
             prompt = patch.prompt ?: existing.prompt,
             trigger = trigger,
             enabled = enabled,
-            sessionId = patch.sessionId ?: existing.sessionId,
-            sessionFile = patch.sessionFile ?: existing.sessionFile,
-            cwd = patch.cwd ?: existing.cwd,
+            targetBotId = effectiveTarget,
+            targetMemberBotRefs = nextMembers,
             nextRunAt = nextRunAt,
             lastError = if (patch.enabled == true || bindingChanged) null else existing.lastError,
             updatedAt = clock.millis(),
@@ -204,19 +219,22 @@ class TimerStore(
         updated
     }
 
-    suspend fun deleteBySession(sessionId: String): Boolean = mutex.withLock {
+    suspend fun deleteByTarget(targetBotId: String): Boolean = mutex.withLock {
         val current = load()
-        val remaining = current.filterNot { it.sessionId == sessionId }
+        val remaining = current.filterNot { it.targetBotId == targetBotId }
         if (remaining.size == current.size) return@withLock false
         persist(remaining)
         true
     }
 
-    suspend fun disableBySession(sessionId: String): Boolean = mutex.withLock {
+    suspend fun disableByTarget(targetBotId: String): Boolean =
+        disableByTargets { it == targetBotId }
+
+    suspend fun disableByTargets(predicate: (String) -> Boolean): Boolean = mutex.withLock {
         val current = load()
         val now = clock.millis()
         val updated = current.map { timer ->
-            if (timer.sessionId == sessionId && timer.enabled) {
+            if (predicate(timer.targetBotId) && timer.enabled) {
                 timer.copy(enabled = false, nextRunAt = null, updatedAt = now)
             } else {
                 timer
@@ -224,6 +242,14 @@ class TimerStore(
         }
         if (updated == current) return@withLock false
         persist(updated)
+        true
+    }
+
+    suspend fun deleteByTargets(predicate: (String) -> Boolean): Boolean = mutex.withLock {
+        val current = load()
+        val remaining = current.filterNot { predicate(it.targetBotId) }
+        if (remaining.size == current.size) return@withLock false
+        persist(remaining)
         true
     }
 
@@ -413,7 +439,7 @@ class TimerStore(
     }
 
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
         private const val ENTRIES_KEY = "timers"
         private const val ZONE_ID_KEY = "zoneId"
         private const val CORRUPT_BACKUP_FILE_NAME = "timers.json.corrupt"

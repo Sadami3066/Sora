@@ -506,8 +506,10 @@ class ConversationStore(
             mutableSessionChanges.tryEmit(Unit)
             return
         }
-        if (event is RuntimeEvent.SessionArchived) {
+        if (event is RuntimeEvent.BotSessionReset) {
+            removeSession(sessionId)
             mutableSessionChanges.tryEmit(Unit)
+            return
         }
         if (sessionId.isBlank()) return
         val buffered = synchronized(lock) {
@@ -661,8 +663,9 @@ class ConversationStore(
     private suspend fun refreshTitles() {
         val snapshot = synchronized(lock) { active.toMap() }
         if (snapshot.isEmpty()) return
+        val workspaces = runCatching { runtime.workspaces() }.getOrNull().orEmpty()
         val titles = snapshot.mapNotNull { (sessionId, current) ->
-            runtime.sessionTitle(sessionId)?.takeIf { it != current.title }?.let { sessionId to it }
+            resolveBotTitle(sessionId, workspaces)?.takeIf { it != current.title }?.let { sessionId to it }
         }
         if (titles.isEmpty()) return
         synchronized(lock) {
@@ -706,8 +709,19 @@ class ConversationStore(
 
     private suspend fun titleOf(sessionId: String): String =
         peek(sessionId)?.title?.takeIf { it.isNotBlank() }
-            ?: runtime.sessionTitle(sessionId)
+            ?: resolveBotTitle(sessionId)
             ?: stringsProvider().newChatTitle
+
+    private suspend fun resolveBotTitle(
+        sessionId: String,
+        workspaces: List<io.github.sadami3066.sora.runtime.RuntimeWorkspace>? = null,
+    ): String? {
+        val botId = runtime.botIdForSession(sessionId)
+            ?: AgentRuntime.parseBotSessionId(sessionId)
+            ?: return null
+        val resolvedWorkspaces = workspaces ?: runCatching { runtime.workspaces() }.getOrNull().orEmpty()
+        return resolvedWorkspaces.firstOrNull { it.id == botId }?.name?.takeIf { it.isNotBlank() }
+    }
 
     private fun publishLocked() {
         mutableActiveRuns.value = LinkedHashMap(active)

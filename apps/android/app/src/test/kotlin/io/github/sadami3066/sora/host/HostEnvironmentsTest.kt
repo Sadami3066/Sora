@@ -33,8 +33,9 @@ class HostEnvironmentsTest {
         assertFalse(environment.capabilities.hasScreenControl)
         assertFalse(environment.capabilities.rootLinuxReady)
         assertSame(prootShell, environment.bash("/tmp"))
-        assertEquals(1, environment.promptLines.size)
-        assertTrue(environment.promptLines.single().contains("proot"))
+        assertEquals(3, environment.promptLines.size)
+        assertTrue(environment.promptLines[0].contains("Platform: Android phone (local mode)."))
+        assertTrue(environment.promptLines[1].contains("proot"))
     }
 
     @Test
@@ -55,7 +56,8 @@ class HostEnvironmentsTest {
         assertSame(FileSystem.SYSTEM, environment.files)
         assertSame(adbShell, environment.system)
         assertSame(prootShell, environment.bash("/tmp"))
-        assertEquals(2, environment.promptLines.size)
+        assertEquals(4, environment.promptLines.size)
+        assertTrue(environment.promptLines[0].contains("Platform: Android phone (ADB mode)."))
         assertTrue(environment.promptLines.last().contains("adb shell"))
     }
 
@@ -116,10 +118,12 @@ class HostEnvironmentsTest {
         assertSame(rootFiles, environment.files)
         assertSame(rootShell, environment.system)
         assertSame(rootShell, environment.bash("/"))
-        assertEquals(8, environment.promptLines.size)
+        assertEquals(9, environment.promptLines.size)
+        assertTrue(environment.promptLines.any { it.contains("Platform: Android phone (root mode).") })
         assertTrue(environment.promptLines.any { it.contains("/data (rw)") })
         assertTrue(environment.promptLines.any { it.contains("/data/user/0/<package>") })
-        assertTrue(environment.promptLines.any { it.contains("root shell capability") })
+        assertTrue(environment.promptLines.any { it.contains("system_shell (root shell)") })
+        assertTrue(environment.promptLines.any { it.contains("File tools (read, write, edit, ls, grep, find)") })
     }
 
     @Test
@@ -131,8 +135,10 @@ class HostEnvironmentsTest {
             bashAvailable = { installed },
         )
         assertFalse(local.capabilities.bashAvailable)
+        assertTrue(local.promptLines.any { it.contains("not installed yet") })
         installed = true
         assertTrue(local.capabilities.bashAvailable)
+        assertTrue(local.promptLines.any { it.contains("(ready)") })
 
         val root = rootEnvironment(readiness = { RootBashReadiness.PREPARING })
         assertFalse(root.capabilities.bashAvailable)

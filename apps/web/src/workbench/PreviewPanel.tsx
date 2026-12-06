@@ -2,16 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import mammoth from "mammoth";
 import {
-  IconCheck,
   IconDeviceFloppy,
-  IconDownload,
-  IconFile,
-  IconFolder,
   IconMessageForward,
   IconZoomIn,
   IconZoomOut,
   IconZoomReset,
-  IconX,
 } from "@tabler/icons-react";
 import { HostApiError } from "../api/hostClient";
 import type { OpenPreviewTarget } from "../api/types";
@@ -23,6 +18,7 @@ import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useSettingsStore } from "../stores/settingsStore";
+import { SUPER_SESSION_ID, useSuperStore } from "../stores/superStore";
 import { previewTargetKey, useWorkbenchStore } from "../stores/workbenchStore";
 import {
   Button,
@@ -115,7 +111,13 @@ export default function PreviewPanel({
   const closePreviewFile = useWorkbenchStore((s) => s.closePreviewFile);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId) || context.sessionId || "";
+  const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
+  const composerTargetKey =
+    context.activeView === "super"
+      ? SUPER_SESSION_ID
+      : context.activeView === "group" && context.botId.startsWith("group:")
+        ? context.botId
+        : activeBotId;
   const setComposerText = useSessionStore((s) => s.setComposerText);
 
   const activeTarget: OpenPreviewTarget | null = useMemo(() => {
@@ -169,8 +171,28 @@ export default function PreviewPanel({
 
     const kind = classifyPreviewKind(
       target.name,
-      target.source === "artifact" ? target.mime : undefined,
+      target.source === "artifact" || target.source === "group-artifact" ? target.mime : undefined,
     );
+
+    const fetchPreviewBlob = async (tTarget: OpenPreviewTarget, download: boolean): Promise<Blob> => {
+      if (tTarget.source === "fs") {
+        return client.fetchFsRaw(tTarget.root, tTarget.path, download, tTarget.deviceId);
+      }
+      if (tTarget.source === "workspace") {
+        return client.fetchBotFileRaw(tTarget.botId, tTarget.path, download);
+      }
+      if (tTarget.source === "group-artifact") {
+        return client.fetchGroupArtifact(
+          tTarget.groupId,
+          tTarget.botRef,
+          tTarget.artifactId ?? "_path",
+          tTarget.path || undefined,
+          tTarget.name,
+          download,
+        );
+      }
+      return client.fetchSessionArtifact(tTarget.sessionId, tTarget.path, download);
+    };
 
     const load = async () => {
       setLoading(true);
@@ -178,10 +200,7 @@ export default function PreviewPanel({
 
       try {
         if (kind === "pdf" || kind === "image" || kind === "video") {
-          const rawBlob =
-            target.source === "workspace"
-              ? await client.fetchBotFileRaw(target.botId, target.path, false)
-              : await client.fetchSessionArtifact(target.sessionId, target.path, false);
+          const rawBlob = await fetchPreviewBlob(target, false);
           if (cancelled) return;
           const typed =
             kind === "pdf"
@@ -195,10 +214,7 @@ export default function PreviewPanel({
         }
 
         if (kind === "docx") {
-          const rawBlob =
-            target.source === "workspace"
-              ? await client.fetchBotFileRaw(target.botId, target.path, false)
-              : await client.fetchSessionArtifact(target.sessionId, target.path, false);
+          const rawBlob = await fetchPreviewBlob(target, false);
           if (cancelled) return;
           const buf = await rawBlob.arrayBuffer();
           const result = await mammoth.convertToHtml({ arrayBuffer: buf });
@@ -213,8 +229,11 @@ export default function PreviewPanel({
           return;
         }
 
-        if (target.source === "workspace") {
-          const res = await client.readBotFile(target.botId, target.path);
+        if (target.source === "fs" || target.source === "workspace") {
+          const res =
+            target.source === "fs"
+              ? await client.readFs(target.root, target.path, target.deviceId)
+              : await client.readBotFile(target.botId, target.path);
           if (cancelled) return;
           if (res.isBinary) {
             setLoaded(initialLoaded("binary"));
@@ -232,11 +251,7 @@ export default function PreviewPanel({
           return;
         }
 
-        const rawBlob = await client.fetchSessionArtifact(
-          target.sessionId,
-          target.path,
-          false,
-        );
+        const rawBlob = await fetchPreviewBlob(target, false);
         if (cancelled) return;
         const text = await rawBlob.text();
         if (cancelled) return;
@@ -271,7 +286,9 @@ export default function PreviewPanel({
   }, [activeKey, client, reloadTick]);
 
   const canSave =
-    Boolean(activeTarget && activeTarget.source === "workspace") &&
+    Boolean(
+      activeTarget && (activeTarget.source === "fs" || activeTarget.source === "workspace"),
+    ) &&
     !loaded.truncated &&
     (loaded.kind === "code" ||
       loaded.kind === "markdown" ||
@@ -299,18 +316,30 @@ export default function PreviewPanel({
 
   const handleSave = useCallback(
     async (forceOverwrite = false) => {
-      if (!client || !activeTarget || activeTarget.source !== "workspace" || !dirty || saving) return;
+      if (
+        !client ||
+        !activeTarget ||
+        (activeTarget.source !== "fs" && activeTarget.source !== "workspace") ||
+        !dirty ||
+        saving
+      ) {
+        return;
+      }
       setSaving(true);
       setSaveConflict(false);
       const savedText = loaded.draft;
       const savedKey = previewTargetKey(activeTarget);
       try {
-        const res = await client.uploadBotFile(activeTarget.botId, {
+        const payload = {
           path: activeTarget.path,
           dataBase64: utf8ToBase64(savedText),
           overwrite: true,
           expectedMtimeMs: forceOverwrite ? undefined : loaded.mtimeMs,
-        });
+        };
+        const res =
+          activeTarget.source === "fs"
+            ? await client.uploadFs({ root: activeTarget.root, deviceId: activeTarget.deviceId, ...payload })
+            : await client.uploadBotFile(activeTarget.botId, payload);
         setLoaded((cur) => ({
           ...cur,
           text: savedText,
@@ -347,9 +376,20 @@ export default function PreviewPanel({
     if (!client || !activeTarget) return;
     try {
       const blob =
-        activeTarget.source === "workspace"
-          ? await client.fetchBotFileRaw(activeTarget.botId, activeTarget.path, true)
-          : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);
+        activeTarget.source === "fs"
+          ? await client.fetchFsRaw(activeTarget.root, activeTarget.path, true, activeTarget.deviceId)
+          : activeTarget.source === "workspace"
+            ? await client.fetchBotFileRaw(activeTarget.botId, activeTarget.path, true)
+            : activeTarget.source === "group-artifact"
+              ? await client.fetchGroupArtifact(
+                  activeTarget.groupId,
+                  activeTarget.botRef,
+                  activeTarget.artifactId ?? "_path",
+                  activeTarget.path || undefined,
+                  activeTarget.name,
+                  true,
+                )
+              : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);
       triggerDownload(blob, activeTarget.name);
     } catch {
       void 0;
@@ -357,11 +397,17 @@ export default function PreviewPanel({
   };
 
   const handleQuoteToChat = () => {
-    if (!activeTarget || !activeSessionId) return;
+    if (!activeTarget || !composerTargetKey) return;
     const ref = `@${activeTarget.path}`;
-    const current = useSessionStore.getState().composerTextBySession[activeSessionId] ?? "";
+    if (composerTargetKey === SUPER_SESSION_ID) {
+      const current = useSuperStore.getState().composerText;
+      const next = current ? `${current.trimEnd()} ${ref} ` : `${ref} `;
+      useSuperStore.getState().setComposerText(next);
+      return;
+    }
+    const current = useSessionStore.getState().composerTextBySession[composerTargetKey] ?? "";
     const next = current ? `${current.trimEnd()} ${ref} ` : `${ref} `;
-    setComposerText(activeSessionId, next);
+    setComposerText(composerTargetKey, next);
     useSessionStore.getState().requestComposerFocus();
   };
 
@@ -447,7 +493,7 @@ export default function PreviewPanel({
           className="mt-4"
           onClick={() => (onBackToFiles ? onBackToFiles() : openPanel("files"))}
         >
-          <IconFolder size={14} />
+          <BrandIcon name="file/folder_closed" size={14} />
           <span>{t("preview.goFiles")}</span>
         </Button>
       </div>
@@ -532,7 +578,7 @@ export default function PreviewPanel({
                     onClick={() => requestCloseTab(key)}
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-60 hover:bg-[var(--pi-hover)] hover:opacity-100"
                   >
-                    <IconX size={11} stroke={1.8} />
+                    <BrandIcon name="navigation/close" size={11} />
                   </button>
                 </div>
               }
@@ -552,6 +598,14 @@ export default function PreviewPanel({
                 label={t("files.copyPath")}
                 onSelect={() => void navigator.clipboard?.writeText(file.path)}
               />
+              {file.source === "fs" && isElectron && file.root && (
+                <ContextMenuItem
+                  label={t("nav.revealFolder")}
+                  onSelect={() =>
+                    void revealInFileManager(`${file.root.replace(/\/+$/, "")}/${file.path}`)
+                  }
+                />
+              )}
               {file.source === "workspace" &&
                 isElectron &&
                 fileBot &&
@@ -651,19 +705,19 @@ export default function PreviewPanel({
 
           {canSave && (dirty || savedNotice) && (
             <Button variant="primary" size="sm" disabled={saving || !dirty} onClick={() => void handleSave()}>
-              {savedNotice ? <IconCheck size={13} /> : <IconDeviceFloppy size={13} />}
+              {savedNotice ? <BrandIcon name="status/confirm" size={13} /> : <IconDeviceFloppy size={13} />}
               <span>{savedNotice ? t("preview.saved") : t("common.save")}</span>
             </Button>
           )}
 
-          {activeSessionId && (
+          {composerTargetKey && (
             <IconButton size="sm" label={t("preview.quoteToChat")} onClick={handleQuoteToChat}>
               <IconMessageForward size={14} stroke={1.7} />
             </IconButton>
           )}
 
           <IconButton size="sm" label={t("present.download")} onClick={() => void handleDownload()}>
-            <IconDownload size={14} stroke={1.7} />
+            <BrandIcon name="action/download" size={14} />
           </IconButton>
         </div>
       </div>
@@ -729,7 +783,7 @@ export default function PreviewPanel({
               className="mb-2.5 flex items-center justify-center"
               style={{ color: "var(--pi-ink-tertiary)" }}
             >
-              <IconFile size={24} stroke={1.6} />
+              <BrandIcon name="file/plain" size={24} />
             </div>
             <div className="text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
               {activeTarget.name}
@@ -738,7 +792,7 @@ export default function PreviewPanel({
               {t("preview.binary")}
             </p>
             <Button variant="primary" size="sm" className="mt-4" onClick={() => void handleDownload()}>
-              <IconDownload size={14} />
+              <BrandIcon name="action/download" size={14} />
               <span>{t("present.download")}</span>
             </Button>
           </div>

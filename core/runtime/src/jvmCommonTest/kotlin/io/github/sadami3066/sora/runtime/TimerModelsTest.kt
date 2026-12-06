@@ -101,9 +101,7 @@ class TimerModelsTest {
             prompt = "Summarize my notes",
             trigger = TimerTrigger.Daily(LocalTime.of(8, 0)),
             enabled = false,
-            sessionId = "session-1",
-            sessionFile = "/data/sessions/session-1.jsonl",
-            cwd = "/data/home",
+            targetBotId = "home",
             nextRunAt = 1_800_000_000_000L,
             lastDeliveredAt = 1_700_000_000_000L,
             lastError = TimerError.DELIVERY_FAILED,
@@ -121,9 +119,7 @@ class TimerModelsTest {
             name = "name",
             prompt = "prompt",
             trigger = TimerTrigger.Daily(LocalTime.of(8, 0)),
-            sessionId = "session",
-            sessionFile = "/tmp/session.jsonl",
-            cwd = "/tmp",
+            targetBotId = "sora",
             lastError = TimerError.SESSION_MISSING,
         )
         val json = timer.toJsonObject()
@@ -139,9 +135,7 @@ class TimerModelsTest {
             put("prompt", "prompt")
             put("trigger", TimerTrigger.Daily(LocalTime.of(8, 0)).toJsonObject())
             put("enabled", true)
-            put("sessionId", "session-1")
-            put("sessionFile", "/tmp/session.jsonl")
-            put("cwd", "/tmp")
+            put("targetBotId", "home")
             put("createdAt", 1)
             put("updatedAt", 2)
         }
@@ -189,9 +183,7 @@ class TimerModelsTest {
                         put("prompt", "p")
                         put("trigger", TimerTrigger.Daily(LocalTime.of(8, 0)).toJsonObject())
                         put("enabled", true)
-                        put("sessionId", "s")
-                        put("sessionFile", "f")
-                        put("cwd", "c")
+                        put("targetBotId", "sora")
                         put("lastError", "NOT_AN_ERROR")
                         put("createdAt", 1)
                         put("updatedAt", 2)

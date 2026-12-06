@@ -89,7 +89,7 @@ describe("Host <-> Web API route contract", () => {
     expect(missing).toEqual([]);
   });
 
-  it("subscribes to every Host SSE event emitted by SessionRoutes and keeps worker timer prefix consistent", () => {
+  it("subscribes to every Host SSE event emitted by SseEventHub and keeps router timer target consistent", () => {
     const connSource = fs.readFileSync(
       path.resolve(__dirname, "../stores/connectionStore.ts"),
       "utf8",
@@ -97,14 +97,15 @@ describe("Host <-> Web API route contract", () => {
     for (const eventName of [
       "super_host_changed",
       "super_state_changed",
-      "approvals_changed",
+      "dispatch_progress",
+      "bot_session_reset",
       "settings_changed",
     ]) {
       expect(connSource).toContain(`"${eventName}"`);
     }
 
-    const sessionRoutesSource = fs.readFileSync(
-      path.join(hostServerDir, "SessionRoutes.kt"),
+    const sseHubSource = fs.readFileSync(
+      path.join(hostServerDir, "SseEventHub.kt"),
       "utf8",
     );
     const hostClientSource = fs.readFileSync(hostClientPath, "utf8");
@@ -117,15 +118,15 @@ describe("Host <-> Web API route contract", () => {
       subscribedEvents.add(sm[1]);
     }
 
-    const explicitEnqueueRe = /\benqueue\(\s*"([a-z0-9_]+)"/g;
+    const explicitEnqueueRe = /\b(?:enqueue|publish)\(\s*"([a-z0-9_]+)"/g;
     let em: RegExpExecArray | null;
-    while ((em = explicitEnqueueRe.exec(sessionRoutesSource))) {
+    while ((em = explicitEnqueueRe.exec(sseHubSource))) {
       expect(subscribedEvents.has(em[1]), `Missing SSE subscription in hostClient.ts for ${em[1]}`).toBe(true);
     }
 
     const mappedTypeRe = /type\s*=\s*"\$\{prefix\}([a-z0-9_]+)"/g;
     let mm: RegExpExecArray | null;
-    while ((mm = mappedTypeRe.exec(sessionRoutesSource))) {
+    while ((mm = mappedTypeRe.exec(sseHubSource))) {
       expect(subscribedEvents.has(mm[1]), `Missing session SSE subscription in hostClient.ts for ${mm[1]}`).toBe(true);
     }
 
@@ -133,6 +134,6 @@ describe("Host <-> Web API route contract", () => {
       path.resolve(__dirname, "../features/settings/AutomationsSettings.tsx"),
       "utf8",
     );
-    expect(automationsSource).toContain("worker:");
+    expect(automationsSource).toContain("super:router");
   });
 });

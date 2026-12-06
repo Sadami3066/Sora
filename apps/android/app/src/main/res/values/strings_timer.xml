@@ -21,7 +21,7 @@
     <string name="timers_name_label">名称</string>
     <string name="timers_name_hint">例如：每日简报</string>
     <string name="timers_prompt_label">提示词</string>
-    <string name="timers_prompt_hint">到点后发送给 Sora 的内容</string>
+    <string name="timers_prompt_hint">到点后投递发送的内容</string>
     <string name="timers_repeat_label">重复</string>
     <string name="timers_frequency_once">一次</string>
     <string name="timers_frequency_daily">每天</string>
@@ -72,4 +72,19 @@
     <string name="timer_error_delete_failed">删除失败，请重试</string>
     <string name="timer_error_run_failed">运行失败，请重试</string>
     <string name="timers_search_placeholder">搜索定时任务</string>
+    <string name="timers_device_offline">离线</string>
+    <string name="timers_device_upgrade_required">需升级以支持远程定时</string>
+    <string name="timers_this_device">本机</string>
+    <string name="timers_filter_all">全部</string>
+    <string name="timers_filter_sora">Sora</string>
+    <string name="timers_filter_groups">群组</string>
+    <string name="timers_filter_bots">Bot</string>
+    <string name="timers_target_section_sora">Sora</string>
+    <string name="timers_target_section_groups">群组</string>
+    <string name="timers_target_section_bots">我的 Bot</string>
+    <string name="timers_group_members_count">%1$d 位成员</string>
+    <string name="timers_group_members_label">群内接收成员</string>
+    <string name="timers_group_members_all">全组成员（群发）</string>
+    <string name="timers_group_members_selected">已选 %1$d/%2$d 位：%3$s</string>
+    <string name="timers_group_broadcast_tag">全组成员</string>
 </resources>

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconCheck, IconFolderPlus, IconKey } from "@tabler/icons-react";
+import { IconKey } from "@tabler/icons-react";
 import type { HostOAuthStatusDto } from "../../api/types";
 import { useI18n } from "../../i18n";
-import { openExternalUrl, pickWorkspaceDirectory } from "../../platform/bridge";
+import { openExternalUrl } from "../../platform/bridge";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSessionStore } from "../../stores/sessionStore";
@@ -22,31 +22,27 @@ const FEATURED_PROVIDER_IDS = [
   "zai",
 ];
 
-function folderDisplayName(dirPath: string): string {
-  const clean = dirPath.replace(/[\\/]+$/, "");
-  const parts = clean.split(/[\\/]/);
-  return parts[parts.length - 1] || clean || "Workspace";
-}
-
 export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
   const { t } = useI18n();
   const client = useConnectionStore((s) => s.client);
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
+  const locale = useSettingsStore((s) => s.locale);
   const dark = useSettingsStore((s) => s.dark);
   const providers = useSettingsStore((s) => s.providers);
   const saveProviderKey = useSettingsStore((s) => s.saveProviderKey);
   const refreshSettingsData = useSettingsStore((s) => s.refreshSettingsData);
   const bots = useBotStore((s) => s.bots);
   const createBot = useBotStore((s) => s.createBot);
-  const startDraftSession = useSessionStore((s) => s.startDraftSession);
+  const selectBot = useSessionStore((s) => s.selectBot);
 
   const isElectron = Boolean(desktopEnv?.isElectron);
   const isFrameless = Boolean(isElectron && desktopEnv?.platform !== "darwin");
   const defaultBot = bots.find((b) => b.isHome) ?? bots[0] ?? null;
 
   const [step, setStep] = useState<1 | 2>(1);
+  const [newBotName, setNewBotName] = useState("");
   const [pickedBotName, setPickedBotName] = useState<string | null>(null);
-  const [pickingFolder, setPickingFolder] = useState(false);
+  const [creatingBot, setCreatingBot] = useState(false);
 
   const [query, setQuery] = useState("");
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
@@ -105,21 +101,20 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
     );
   }, [providers, query]);
 
-  const handlePickWorkspace = async () => {
-    if (!client || pickingFolder) return;
-    setPickingFolder(true);
+  const handleCreateFirstBot = async () => {
+    const cleanName = newBotName.trim();
+    if (!client || creatingBot || !cleanName) return;
+    setCreatingBot(true);
     setError(null);
     try {
-      const dir = await pickWorkspaceDirectory(t("onboarding.wsPickFolder"));
-      if (!dir) return;
-      const name = folderDisplayName(dir);
-      const created = await createBot(client, { dir, name });
-      startDraftSession(created.id);
+      const created = await createBot(client, { name: cleanName });
+      await selectBot(client, created.id, locale);
       setPickedBotName(created.name);
+      setNewBotName("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add workspace");
+      setError(err instanceof Error ? err.message : "Failed to create bot");
     } finally {
-      setPickingFolder(false);
+      setCreatingBot(false);
     }
   };
 
@@ -226,11 +221,8 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
                   <div className="font-medium" style={{ color: "var(--pi-ink)" }}>
                     {t("onboarding.wsDefaultLabel")}
                   </div>
-                  <div
-                    className="mt-1 truncate"
-                    style={{ color: "var(--pi-ink-tertiary)", fontFamily: "var(--pi-font-mono)" }}
-                  >
-                    {defaultBot.cwd}
+                  <div className="mt-1 truncate" style={{ color: "var(--pi-ink-tertiary)" }}>
+                    {defaultBot.name}
                   </div>
                 </div>
               )}
@@ -240,7 +232,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
                   className="flex items-center gap-2 rounded-[10px] px-3.5 py-2.5 text-[13px]"
                   style={{ background: "var(--pi-wash)", color: "var(--pi-success)" }}
                 >
-                  <IconCheck size={15} />
+                  <BrandIcon name="status/confirm" size={15} />
                   <span>{t("onboarding.wsPickedPrefix", { name: pickedBotName })}</span>
                 </div>
               )}
@@ -252,18 +244,22 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                {isElectron ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={newBotName}
+                    onChange={(e) => setNewBotName(e.target.value)}
+                    placeholder={t("bot.namePlaceholder")}
+                    className="w-[180px]"
+                  />
                   <Button
                     variant="secondary"
-                    disabled={pickingFolder}
-                    onClick={() => void handlePickWorkspace()}
+                    disabled={creatingBot || !newBotName.trim()}
+                    onClick={() => void handleCreateFirstBot()}
                   >
-                    <IconFolderPlus size={15} />
-                    <span>{t("onboarding.wsPickFolder")}</span>
+                    <BrandIcon name="action/add" size={15} />
+                    <span>{t("bot.create")}</span>
                   </Button>
-                ) : (
-                  <div />
-                )}
+                </div>
 
                 <Button variant="primary" onClick={() => setStep(2)}>
                   <span>

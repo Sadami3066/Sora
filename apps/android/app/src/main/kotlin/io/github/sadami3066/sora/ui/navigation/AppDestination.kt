@@ -34,8 +34,17 @@ sealed interface AppDestination {
         override val depth: Int = 3
     }
 
-    data object Archived : AppDestination {
-        override val routeKey: String = "archived"
+    data class BotCreate(val initialTargetDeviceId: String? = null) : AppDestination {
+        override val routeKey: String = if (initialTargetDeviceId.isNullOrBlank()) {
+            BOT_CREATE_ROUTE
+        } else {
+            "$BOT_CREATE_PREFIX${encodeRoutePath(initialTargetDeviceId)}"
+        }
+        override val depth: Int = 1
+    }
+
+    data class BotArchives(val botId: String) : AppDestination {
+        override val routeKey: String = "$BOT_ARCHIVES_PREFIX${encodeRoutePath(botId)}$BOT_ARCHIVES_SUFFIX"
         override val depth: Int = 2
     }
 
@@ -109,14 +118,29 @@ sealed interface AppDestination {
         override val depth: Int = 2
     }
 
-
-    data object Search : AppDestination {
-        override val routeKey: String = "search"
-        override val depth: Int = 1
-    }
-
-    data class Files(val rootPath: String) : AppDestination {
-        override val routeKey: String = FILES_PREFIX + encodeRoutePath(rootPath)
+    data class Files(
+        val rootPath: String,
+        val deviceId: String? = null,
+        val title: String? = null,
+    ) : AppDestination {
+        override val routeKey: String = buildString {
+            append(FILES_PREFIX)
+            append(encodeRoutePath(rootPath))
+            val dev = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+            val label = title?.trim()?.takeIf { it.isNotEmpty() }
+            if (dev != null || label != null) {
+                var sep = '?'
+                if (dev != null) {
+                    append("${sep}device=")
+                    append(encodeRoutePath(dev))
+                    sep = '&'
+                }
+                if (label != null) {
+                    append("${sep}title=")
+                    append(encodeRoutePath(label))
+                }
+            }
+        }
         override val depth: Int = 1
     }
 
@@ -199,15 +223,39 @@ sealed interface AppDestination {
         override val depth: Int = 1
     }
 
-    data class WorkerMonitor(val workerId: String) : AppDestination {
-        override val routeKey: String = WORKER_MONITOR_PREFIX + encodeRoutePath(workerId)
+    data object GroupCreate : AppDestination {
+        override val routeKey: String = GROUP_CREATE_ROUTE
+        override val depth: Int = 1
+    }
+
+    data class GroupChat(val groupId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId"
+        override val depth: Int = 1
+    }
+
+    data class GroupMemberChat(val groupId: String, val botId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId$GROUP_MEMBER_INFIX${encodeRoutePath(botId)}"
+        override val depth: Int = 1
+    }
+
+    data class GroupSettings(val groupId: String) : AppDestination {
+        override val routeKey: String = "$GROUP_PREFIX$groupId$GROUP_SETTINGS_SUFFIX"
         override val depth: Int = 1
     }
 
     companion object {
+        private const val GROUP_CREATE_ROUTE = "groups/create"
+        private const val GROUP_PREFIX = "groups/"
+        private const val GROUP_MEMBER_INFIX = "/members/"
+        private const val GROUP_SETTINGS_SUFFIX = "/settings"
         private const val FILES_PREFIX = "files/"
+        private const val FILES_TITLE_PARAM = "title="
+        private const val FILES_DEVICE_PARAM = "device="
         private const val REMOTE_FILES_PREFIX = "remote-files/"
-        private const val WORKER_MONITOR_PREFIX = "super/worker/"
+        private const val BOT_CREATE_ROUTE = "bots/create"
+        private const val BOT_CREATE_PREFIX = "bots/create/"
+        private const val BOT_ARCHIVES_PREFIX = "bots/"
+        private const val BOT_ARCHIVES_SUFFIX = "/archives"
         private const val PROVIDER_DETAIL_PREFIX = "providers/"
         private const val CUSTOM_PROVIDER_PREFIX = "providers/custom/"
         private const val CUSTOM_PROVIDER_NEW_ROUTE = "providers/custom"
@@ -239,7 +287,15 @@ sealed interface AppDestination {
             routeKey == Chat.routeKey -> Chat
             routeKey == Settings.routeKey -> Settings
             routeKey == Providers.routeKey -> Providers
-            routeKey == Archived.routeKey -> Archived
+            routeKey == BOT_CREATE_ROUTE -> BotCreate()
+            routeKey.startsWith(BOT_CREATE_PREFIX) ->
+                decodeRoutePath(routeKey.removePrefix(BOT_CREATE_PREFIX))?.let(::BotCreate)
+
+            routeKey.startsWith(BOT_ARCHIVES_PREFIX) && routeKey.endsWith(BOT_ARCHIVES_SUFFIX) ->
+                decodeRoutePath(
+                    routeKey.removePrefix(BOT_ARCHIVES_PREFIX).removeSuffix(BOT_ARCHIVES_SUFFIX),
+                )?.let(::BotArchives)
+
             routeKey == SystemAccess.routeKey -> SystemAccess
             routeKey == Personalization.routeKey -> Personalization
             routeKey == Theme.routeKey -> Theme
@@ -254,7 +310,6 @@ sealed interface AppDestination {
             routeKey == MemorySettings.routeKey -> MemorySettings
             routeKey == WebSearch.routeKey -> WebSearch
             routeKey == Update.routeKey -> Update
-            routeKey == Search.routeKey -> Search
             routeKey == Skills.routeKey -> Skills
             routeKey == Mcp.routeKey -> Mcp
             routeKey == Timers.routeKey -> Timers
@@ -262,8 +317,29 @@ sealed interface AppDestination {
             routeKey == Plugins.routeKey -> Plugins
             routeKey == Relay.routeKey -> Relay
             routeKey == SuperTeam.routeKey -> SuperTeam
-            routeKey.startsWith(WORKER_MONITOR_PREFIX) ->
-                decodeRoutePath(routeKey.removePrefix(WORKER_MONITOR_PREFIX))?.let(::WorkerMonitor)
+            routeKey == GROUP_CREATE_ROUTE -> GroupCreate
+
+            routeKey.startsWith(GROUP_PREFIX) && routeKey.endsWith(GROUP_SETTINGS_SUFFIX) -> {
+                val id = routeKey.removePrefix(GROUP_PREFIX).removeSuffix(GROUP_SETTINGS_SUFFIX)
+                GroupSettings(id).takeIf { id.isNotBlank() && '/' !in id }
+            }
+
+            routeKey.startsWith(GROUP_PREFIX) && GROUP_MEMBER_INFIX in routeKey -> {
+                val rest = routeKey.removePrefix(GROUP_PREFIX)
+                val groupId = rest.substringBefore(GROUP_MEMBER_INFIX)
+                val encodedBotId = rest.substringAfter(GROUP_MEMBER_INFIX)
+                val botId = decodeRoutePath(encodedBotId)
+                if (groupId.isNotBlank() && '/' !in groupId && botId != null) {
+                    GroupMemberChat(groupId = groupId, botId = botId)
+                } else {
+                    null
+                }
+            }
+
+            routeKey.startsWith(GROUP_PREFIX) -> {
+                val id = routeKey.removePrefix(GROUP_PREFIX)
+                GroupChat(id).takeIf { id.isNotBlank() && '/' !in id }
+            }
 
             routeKey == Miniapp.routeKey -> Miniapp
             routeKey.startsWith(MINIAPP_DETAIL_PREFIX) -> {
@@ -293,7 +369,32 @@ sealed interface AppDestination {
                 }
             }
 
-            routeKey.startsWith(FILES_PREFIX) -> decodeRoutePath(routeKey.removePrefix(FILES_PREFIX))?.let(::Files)
+            routeKey.startsWith(FILES_PREFIX) -> {
+                val raw = routeKey.removePrefix(FILES_PREFIX)
+                val queryIdx = raw.indexOf('?')
+                if (queryIdx < 0) {
+                    decodeRoutePath(raw)?.let(::Files)
+                } else {
+                    val path = decodeRoutePath(raw.substring(0, queryIdx))
+                    val params = raw.substring(queryIdx + 1).split('&')
+                    var dev: String? = null
+                    var title: String? = null
+                    var valid = path != null
+                    for (part in params) {
+                        when {
+                            part.startsWith(FILES_DEVICE_PARAM) -> {
+                                val parsed = decodeRoutePath(part.removePrefix(FILES_DEVICE_PARAM))
+                                if (parsed == null) valid = false else dev = parsed
+                            }
+                            part.startsWith(FILES_TITLE_PARAM) -> {
+                                val parsed = decodeRoutePath(part.removePrefix(FILES_TITLE_PARAM))
+                                if (parsed == null) valid = false else title = parsed
+                            }
+                        }
+                    }
+                    if (valid && path != null) Files(path, dev, title) else null
+                }
+            }
 
             routeKey.startsWith(REMOTE_FILES_PREFIX) -> {
                 val parts = routeKey.removePrefix(REMOTE_FILES_PREFIX).split('/')

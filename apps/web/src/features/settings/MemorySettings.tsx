@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { IconLink, IconPin, IconSparkles } from "@tabler/icons-react";
+import { useAutoSave } from "../../hooks/useAutoSave";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
+import { IconLink } from "@tabler/icons-react";
 import {
   formatEntityKind,
   formatEventKind,
@@ -95,7 +97,6 @@ export function MemorySettings() {
   const [coldHours, setColdHours] = useState(12);
   const [injectionChars, setInjectionChars] = useState(16000);
   const [guidance, setGuidance] = useState("");
-  const [prefsSaved, setPrefsSaved] = useState(false);
 
   const [debouncedQuery, setDebouncedQuery] = useState(query);
 
@@ -159,6 +160,55 @@ export function MemorySettings() {
     }
   };
 
+  const prefsDraftKey = `${prefsMode}\u0000${hotDebounce}\u0000${coldHours}\u0000${injectionChars}\u0000${guidance}`;
+  const prefsBaselineKey = snapshot
+    ? `${snapshot.preferences.mode || "AUTO"}\u0000${snapshot.preferences.hotIdleDebounceSeconds}\u0000${snapshot.preferences.coldConsolidationHours}\u0000${snapshot.preferences.injectionMaxChars}\u0000${snapshot.preferences.guidance || ""}`
+    : "";
+
+  const prefsAutoSave = useAutoSave({
+    value: {
+      mode: prefsMode,
+      hotIdleDebounceSeconds: hotDebounce,
+      coldConsolidationHours: coldHours,
+      injectionMaxChars: injectionChars,
+      guidance,
+    },
+    serializedKey: prefsDraftKey,
+    baselineKey: prefsBaselineKey,
+    enabled: Boolean(client && snapshot),
+    debounceMs: 450,
+    onSave: async (nextPrefs) => {
+      if (!client) return;
+      const updated = await client.updateMemoryPreferences(nextPrefs);
+      setSnapshot((prev) => (prev ? { ...prev, preferences: updated } : prev));
+    },
+  });
+
+  const blockDraftKey = `${blockTitle.trim()}\u0000${blockPurpose.trim()}\u0000${blockDomain}\u0000${blockContent}`;
+  const blockBaselineKey = editingBlock
+    ? `${editingBlock.title.trim()}\u0000${editingBlock.purpose.trim()}\u0000${editingBlock.domain}\u0000${editingBlock.content}`
+    : "";
+
+  const blockAutoSave = useAutoSave({
+    value: {
+      title: blockTitle.trim(),
+      purpose: blockPurpose.trim(),
+      domain: blockDomain,
+      content: blockContent,
+    },
+    serializedKey: blockDraftKey,
+    baselineKey: blockBaselineKey,
+    resetKey: editingBlock?.id ?? "new",
+    enabled: Boolean(client && editingBlock && !createBlockOpen && blockTitle.trim().length > 0),
+    debounceMs: 500,
+    onSave: async (draft) => {
+      if (!client || !editingBlock) return;
+      const updated = await client.updateMemoryBlock(editingBlock.id, draft);
+      setEditingBlock(updated);
+      void loadSnapshot();
+    },
+  });
+
   const overview = snapshot?.overview;
 
   return (
@@ -184,7 +234,7 @@ export function MemorySettings() {
                 if (client) void runAction(() => client.consolidateMemory());
               }}
             >
-              <IconSparkles size={13.5} />
+              <BrandIcon name="ai/agent" size={13.5} />
               <span>
                 {snapshot?.consolidating ? t("memory.consolidating") : t("memory.consolidate")}
               </span>
@@ -374,11 +424,13 @@ export function MemorySettings() {
                           ]}
                         />
                         {block.pinned && (
-                          <IconPin
-                            size={12.5}
-                            aria-label={t("nav.pin")}
-                            style={{ color: "var(--pi-accent)" }}
-                          />
+                          <span aria-label={t("nav.pin")} className="inline-flex">
+                            <BrandIcon
+                              name="action/pin"
+                              size={12.5}
+                              style={{ color: "var(--pi-accent)" }}
+                            />
+                          </span>
                         )}
                       </div>
                       {block.purpose && (
@@ -399,7 +451,8 @@ export function MemorySettings() {
                           }
                         }}
                       >
-                        <IconPin
+                        <BrandIcon
+                          name="action/pin"
                           size={14}
                           style={{ color: block.pinned ? "var(--pi-accent)" : undefined }}
                         />
@@ -566,11 +619,13 @@ export function MemorySettings() {
                         </span>
                       )}
                       {ev.pinned && (
-                        <IconPin
-                          size={12}
-                          aria-label={t("nav.pin")}
-                          style={{ color: "var(--pi-accent)" }}
-                        />
+                        <span aria-label={t("nav.pin")} className="inline-flex">
+                          <BrandIcon
+                            name="action/pin"
+                            size={12}
+                            style={{ color: "var(--pi-accent)" }}
+                          />
+                        </span>
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
@@ -585,7 +640,8 @@ export function MemorySettings() {
                           }
                         }}
                       >
-                        <IconPin
+                        <BrandIcon
+                          name="action/pin"
                           size={13.5}
                           style={{ color: ev.pinned ? "var(--pi-accent)" : undefined }}
                         />
@@ -726,39 +782,23 @@ export function MemorySettings() {
             </div>
 
             <div className="space-y-1">
-              <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                {t("memory.guidance")}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
+                  {t("memory.guidance")}
+                </label>
+                <AutoSaveBadge
+                  status={prefsAutoSave.status}
+                  error={prefsAutoSave.error}
+                  onRetry={() => void prefsAutoSave.saveNow()}
+                />
+              </div>
               <Textarea
                 rows={4}
                 value={guidance}
                 onChange={(e) => setGuidance(e.target.value)}
+                onBlur={() => void prefsAutoSave.flush()}
                 placeholder={t("memory.guidancePlaceholder")}
               />
-            </div>
-
-            <div className="flex justify-end">
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  if (!client) return;
-                  void runAction(async () => {
-                    await client.updateMemoryPreferences({
-                      mode: prefsMode,
-                      hotIdleDebounceSeconds: hotDebounce,
-                      coldConsolidationHours: coldHours,
-                      injectionMaxChars: injectionChars,
-                      guidance,
-                    });
-                    setPrefsSaved(true);
-                    setTimeout(() => setPrefsSaved(false), 1600);
-                  });
-                }}
-              >
-                {prefsSaved ? t("bot.saved") : t("common.save")}
-              </Button>
             </div>
           </Card>
         </TabsContent>
@@ -768,6 +808,7 @@ export function MemorySettings() {
         open={createBlockOpen || Boolean(editingBlock)}
         onOpenChange={(v) => {
           if (!v) {
+            if (editingBlock) void blockAutoSave.flush();
             setCreateBlockOpen(false);
             setEditingBlock(null);
             setModalError(null);
@@ -779,11 +820,17 @@ export function MemorySettings() {
           <Input
             value={blockTitle}
             onChange={(e) => setBlockTitle(e.target.value)}
+            onBlur={() => {
+              if (editingBlock) void blockAutoSave.flush();
+            }}
             placeholder={t("memory.blockTitlePlaceholder")}
           />
           <Input
             value={blockPurpose}
             onChange={(e) => setBlockPurpose(e.target.value)}
+            onBlur={() => {
+              if (editingBlock) void blockAutoSave.flush();
+            }}
             placeholder={t("memory.blockPurposePlaceholder")}
           />
           <Select
@@ -800,6 +847,9 @@ export function MemorySettings() {
             rows={6}
             value={blockContent}
             onChange={(e) => setBlockContent(e.target.value)}
+            onBlur={() => {
+              if (editingBlock) void blockAutoSave.flush();
+            }}
             placeholder={t("memory.blockContentPlaceholder")}
             style={{ fontFamily: "var(--pi-font-mono)" }}
           />
@@ -808,46 +858,65 @@ export function MemorySettings() {
               {modalError}
             </div>
           )}
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setCreateBlockOpen(false);
-                setEditingBlock(null);
-                setModalError(null);
-              }}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={busy || !blockTitle.trim()}
-              onClick={() => {
-                if (!client) return;
-                void runModalAction(async () => {
-                  if (editingBlock) {
-                    await client.updateMemoryBlock(editingBlock.id, {
-                      title: blockTitle.trim(),
-                      purpose: blockPurpose.trim(),
-                      content: blockContent,
-                      domain: blockDomain,
-                    });
-                  } else {
-                    await client.createMemoryBlock({
-                      title: blockTitle.trim(),
-                      purpose: blockPurpose.trim(),
-                      content: blockContent,
-                      domain: blockDomain,
-                    });
-                  }
-                  setCreateBlockOpen(false);
-                  setEditingBlock(null);
-                });
-              }}
-            >
-              {t("common.save")}
-            </Button>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              {editingBlock && (
+                <AutoSaveBadge
+                  status={blockAutoSave.status}
+                  error={blockAutoSave.error}
+                  onRetry={() => void blockAutoSave.saveNow()}
+                />
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              {editingBlock ? (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    void blockAutoSave.flush();
+                    setCreateBlockOpen(false);
+                    setEditingBlock(null);
+                    setModalError(null);
+                  }}
+                >
+                  {t("common.done")}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setCreateBlockOpen(false);
+                      setEditingBlock(null);
+                      setModalError(null);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={busy || !blockTitle.trim()}
+                    onClick={() => {
+                      if (!client) return;
+                      void runModalAction(async () => {
+                        await client.createMemoryBlock({
+                          title: blockTitle.trim(),
+                          purpose: blockPurpose.trim(),
+                          content: blockContent,
+                          domain: blockDomain,
+                        });
+                        setCreateBlockOpen(false);
+                        setEditingBlock(null);
+                      });
+                    }}
+                  >
+                    {t("common.save")}
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </Dialog>

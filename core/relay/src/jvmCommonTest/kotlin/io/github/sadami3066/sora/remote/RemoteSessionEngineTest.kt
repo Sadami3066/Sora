@@ -24,25 +24,6 @@ class RemoteSessionEngineTest {
     }
 
     @Test
-    fun titleForNormalizesWhitespace() {
-        assertEquals("hello world", engine().titleFor("  hello\n\tworld  "))
-    }
-
-    @Test
-    fun titleForTruncatesLongText() {
-        val title = engine().titleFor("x".repeat(40))
-
-        assertEquals(29, title.length)
-        assertTrue(title.endsWith("…"))
-        assertEquals("x".repeat(28), title.dropLast(1))
-    }
-
-    @Test
-    fun titleForBlankTextIsDefault() {
-        assertEquals("New chat", engine().titleFor("   "))
-    }
-
-    @Test
     fun loadMcpServersIsEmpty() = runTest {
         assertTrue(engine().loadMcpServers().isEmpty())
     }

@@ -923,7 +923,7 @@ internal fun statusJson(status: ScreenStatusSnapshot): JsonObject = buildJsonObj
 
         "disabled" -> put(
             "hint",
-            "Accessibility service is off: enable Sora accessibility in settings; once enabled, nodes can be read and operated by ref",
+            "Accessibility service is off: enable Sora accessibility in Android system settings; once enabled, nodes can be read and operated by ref",
         )
     }
     val virtualInfo = status.virtual
@@ -1021,7 +1021,7 @@ internal fun virtualFailureJsonCategory(category: String): String = when (catego
 
 internal fun virtualFailureHint(category: String): String = when (category) {
     VIRTUAL_FAILURE_TRANSPORT -> "Connection lost and did not recover automatically; call virtual_screen(action=start), then screen_launch and screen_observe to confirm the current screen"
-    VIRTUAL_FAILURE_BACKEND -> "Wireless debugging (ADB) or Root is currently unavailable; check privileges in settings and retry"
+    VIRTUAL_FAILURE_BACKEND -> "Wireless debugging (ADB) or Root is currently unavailable; check privileges in App Settings → System access and retry"
     else -> "Virtual screen failed to start; retry later"
 }
 

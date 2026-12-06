@@ -12,6 +12,7 @@ data class AppToolContext(
     val jobRegistryProvider: () -> JobRegistry? = { null },
     val goalServiceProvider: () -> GoalService? = { null },
     val isBaseToolEnabled: (SessionBinding, String) -> Boolean = { _, _ -> true },
+    val supportsPlugins: Boolean = true,
 )
 
 fun appTools(
@@ -24,7 +25,7 @@ fun appTools(
     add(askUserQuestionTool(context.questionCenter, binding))
     addAll(context.pluginTools(binding))
     if (includeDeferredTools) {
-        addAll(deferredTools(context, binding, session))
+        addAll(deferredTools(context, binding, session, pluginsEnabled = context.supportsPlugins))
     }
     context.extraToolFactories.forEach { factory -> addAll(factory(cwd, binding)) }
 }
