@@ -36,7 +36,7 @@ internal class RuntimePool(
     private val providers: ProviderDirectory? = null,
     private val configuredProviderIds: (() -> Set<String>)? = null,
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
-    private val onBotPreviewDirty: (String) -> Unit = {},
+    private val onBotPreviewUpdated: (String, BotMessagePreview?) -> Unit = { _, _ -> },
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val closingFiles = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -188,6 +188,7 @@ internal class RuntimePool(
                 currentFile.delete()
             }
         }
+        onBotPreviewUpdated(workspace.id, null)
         val opened = openBotSession(workspace.id)
         emitBotReset(workspace.id, opened.sessionId)
         emitListChanged()
@@ -262,13 +263,15 @@ internal class RuntimePool(
                 if (token != 0L) commands.releaseMaintenance(activeSessionId, token)
             }
         }
-        val truncated = withContext(Dispatchers.IO) {
-            SessionJsonlHistoryOps.truncateBeforeUserTurn(sessionFile, beforeUserTurnIndex)
+        val (truncated, updatedPreview) = withContext(Dispatchers.IO) {
+            val ok = SessionJsonlHistoryOps.truncateBeforeUserTurn(sessionFile, beforeUserTurnIndex)
+            val preview = if (ok) SessionJsonlHistoryOps.readLastMessagePreview(sessionFile) else null
+            ok to preview
         }
         if (!truncated) {
             throw IllegalArgumentException("User turn $beforeUserTurnIndex was not found")
         }
-        onBotPreviewDirty(workspace.id)
+        onBotPreviewUpdated(workspace.id, updatedPreview)
         openBotSession(workspace.id)
         emitListChanged()
     }

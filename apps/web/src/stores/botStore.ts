@@ -23,6 +23,7 @@ export interface BotStoreState {
   remoteModelStateByBot: Record<string, RemoteBotModelState>;
 
   setBots: (bots: HostBotDto[]) => void;
+  clearBotPreview: (botId: string) => void;
   refreshBots: (client: HostClient) => Promise<HostBotDto[]>;
   loadBotCommands: (client: HostClient, botId: string) => Promise<void>;
   loadRemoteBotModels: (client: HostClient, botId: string, sessionId?: string) => Promise<void>;
@@ -111,6 +112,18 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
         remoteProvidersByBot: pruneBotRecord(s.remoteProvidersByBot, validIds),
         remoteModelStateByBot: pruneBotRecord(s.remoteModelStateByBot, validIds),
       };
+    }),
+
+  clearBotPreview: (botId) =>
+    set((s) => {
+      let changed = false;
+      const bots = s.bots.map((b) => {
+        if (b.id !== botId) return b;
+        if (b.lastMessagePreview == null && b.lastMessageAt == null) return b;
+        changed = true;
+        return { ...b, lastMessagePreview: null, lastMessageAt: null };
+      });
+      return changed ? { bots } : s;
     }),
 
   refreshBots: async (client) => {

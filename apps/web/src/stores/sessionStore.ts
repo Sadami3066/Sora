@@ -836,6 +836,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         if (oldSessionId) {
           useStreamStore.getState().clearRun(oldSessionId);
         }
+        useBotStore.getState().clearBotPreview(botId);
         set((s) => {
           const prevTr = s.transcriptByBot[botId];
           const emptyTr: SessionTranscript = {
@@ -866,6 +867,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         await Promise.all([
           get().loadBotSession(client, botId, locale),
           get().loadBotArchives(client, botId),
+          ...(typeof client.listBots === "function"
+            ? [useBotStore.getState().refreshBots(client).catch(() => void 0)]
+            : []),
         ]);
       } catch (err) {
         set({

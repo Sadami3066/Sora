@@ -515,7 +515,6 @@ fun ChatScreen(
     }
 
 
-    var archiveConfirmOpen by rememberSaveable { mutableStateOf(false) }
     var rewindConfirmMessageId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     SoraAtmosphereSurface(modifier = modifier.fillMaxSize()) {
@@ -589,7 +588,7 @@ fun ChatScreen(
                 },
                 onRequestArchiveAndReset = {
                     keyboard?.hide()
-                    archiveConfirmOpen = true
+                    actions.onArchiveAndReset()
                 },
                 onToggleMemoryExcluded = {
                     keyboard?.hide()
@@ -972,17 +971,6 @@ fun ChatScreen(
         }
         }
     }
-    }
-
-    if (archiveConfirmOpen) {
-        io.github.sadami3066.sora.ui.workspaces.ArchiveAndResetBotDialog(
-            botName = state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }?.name.orEmpty(),
-            onConfirm = {
-                archiveConfirmOpen = false
-                actions.onArchiveAndReset()
-            },
-            onDismiss = { archiveConfirmOpen = false },
-        )
     }
 
     val pendingRewindId = rewindConfirmMessageId

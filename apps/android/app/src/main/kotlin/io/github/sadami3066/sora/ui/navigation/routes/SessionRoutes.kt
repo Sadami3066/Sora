@@ -506,6 +506,7 @@ internal fun WorkspaceSettingsRoute(
             onArchiveAndReset = {
                 when (val res = dependencies.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
                     is RemoteAdminResult.Ok -> {
+                        dependencies.relayLive.clearRemoteBotPreview(remote.deviceId, remote.botId)
                         chatViewModel.resetRemoteBotMirror(workspaceId, res.value.newSessionId)
                         Result.success(Unit)
                     }

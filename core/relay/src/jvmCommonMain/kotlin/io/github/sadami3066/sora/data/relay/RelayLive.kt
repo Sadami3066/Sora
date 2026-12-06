@@ -324,7 +324,11 @@ class RelayLive(
                         )
                     }
                 }
+                val clearedAny = previous.keys.any { it !in current }
                 previous = current
+                if (clearedAny) {
+                    refreshBots()
+                }
             }
         }
     }
@@ -475,22 +479,40 @@ class RelayLive(
     }
 
     suspend fun pruneRemoteBot(deviceId: String, botId: String) {
-        val cleanDevice = deviceId.trim()
-        val cleanBot = botId.trim()
-        if (cleanDevice.isEmpty() || cleanBot.isEmpty()) return
+        val cleanBot = botId.trim().takeIf { it.isNotEmpty() } ?: return
+        mutateDevice(deviceId) { dev ->
+            val filteredBots = dev.bots.filterNot { it.id == cleanBot }
+            if (filteredBots.size != dev.bots.size) dev.copy(bots = filteredBots) else dev
+        }
+    }
+
+    suspend fun clearRemoteBotPreview(deviceId: String, botId: String) {
+        val cleanBot = botId.trim().takeIf { it.isNotEmpty() } ?: return
+        mutateDevice(deviceId) { dev ->
+            var botChanged = false
+            val nextBots = dev.bots.map { bot ->
+                if (bot.id == cleanBot && (bot.lastMessagePreview != null || bot.lastMessageAt != null)) {
+                    botChanged = true
+                    bot.copy(lastMessagePreview = null, lastMessageAt = null)
+                } else {
+                    bot
+                }
+            }
+            if (botChanged) dev.copy(bots = nextBots) else dev
+        }
+    }
+
+    private suspend fun mutateDevice(deviceId: String, transform: (RelayDevice) -> RelayDevice) {
+        val cleanDevice = deviceId.trim().takeIf { it.isNotEmpty() } ?: return
         val changed = devicesMutex.withLock {
             var updatedAny = false
             val next = _devices.value.map { dev ->
                 if (dev.deviceId != cleanDevice) {
                     dev
                 } else {
-                    val filteredBots = dev.bots.filterNot { it.id == cleanBot }
-                    if (filteredBots.size != dev.bots.size) {
-                        updatedAny = true
-                        dev.copy(bots = filteredBots)
-                    } else {
-                        dev
-                    }
+                    val updated = transform(dev)
+                    if (updated !== dev) updatedAny = true
+                    updated
                 }
             }
             if (updatedAny) {

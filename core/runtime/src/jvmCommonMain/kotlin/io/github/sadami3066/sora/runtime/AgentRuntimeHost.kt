@@ -233,7 +233,7 @@ class AgentRuntimeHost internal constructor(
         providers = providers,
         configuredProviderIds = configuredProviderIds,
         resolveWorkingDir = resolveWorkingDir,
-        onBotPreviewDirty = ::refreshBotPreviewAsync,
+        onBotPreviewUpdated = ::setBotPreview,
     )
 
     init {
@@ -460,7 +460,10 @@ class AgentRuntimeHost internal constructor(
         return updated
     }
 
-    override suspend fun deleteWorkspace(id: String) = workspaceAdmin.delete(id)
+    override suspend fun deleteWorkspace(id: String) {
+        workspaceAdmin.delete(id)
+        setBotPreview(id, null)
+    }
 
     override suspend fun openBotSession(botId: String): OpenedSession = pool.openBotSession(botId)
 

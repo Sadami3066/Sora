@@ -240,6 +240,7 @@ internal fun AppOverlays(
                                 overlays.remoteOpSubmitting = false
                                 overlays.remoteOpError = null
                                 overlays.botResetTarget = null
+                                graph.relayLive.clearRemoteBotPreview(remote.deviceId, remote.botId)
                                 chatViewModel.resetRemoteBotMirror(target.id, res.value.newSessionId)
                             }
                             is RemoteAdminResult.Error -> {

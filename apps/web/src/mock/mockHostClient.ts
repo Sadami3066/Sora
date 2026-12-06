@@ -480,6 +480,11 @@ export class MockHostClient extends HostClient {
       messages: [],
       queuedInputs: [],
     };
+    const bot = this.data.bots.find((b) => b.id === botId);
+    if (bot) {
+      bot.lastMessagePreview = null;
+      bot.lastMessageAt = null;
+    }
     this.emit({ type: "bot_session_reset", botId, sessionId: newSessionId });
     return { botId, newSessionId, archivedId };
   }

@@ -15,6 +15,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,7 +103,12 @@ class SingleSessionBotTest {
             // Second open returns same single session
             assertEquals(firstOpened.sessionId, host.openBotSession(bot.id).sessionId)
 
-            // Archive and reset -> moves old JSONL into archive/, emits BotSessionReset
+            val beforeResetWs = host.workspaces().first { it.id == bot.id }
+            assertEquals("First turn answer", beforeResetWs.lastMessagePreview)
+            assertNotNull(beforeResetWs.lastMessageAt)
+            assertNotNull(host.botPreviews.value[bot.id])
+
+            // Archive and reset -> moves old JSONL into archive/, emits BotSessionReset, clears preview
             now = 2_000_000L
             val resetOpened = host.archiveAndResetBot(bot.id)
             runCurrent()
@@ -109,6 +116,10 @@ class SingleSessionBotTest {
             assertEquals(bot.id, emittedResets.single().botId)
             assertEquals(resetOpened.sessionId, emittedResets.single().newSessionId)
             assertFalse(sessionFile.exists() && sessionFile.length() > 0L)
+            assertNull(host.botPreviews.value[bot.id])
+            val afterResetWs = host.workspaces().first { it.id == bot.id }
+            assertNull(afterResetWs.lastMessagePreview)
+            assertNull(afterResetWs.lastMessageAt)
 
             val archived = host.archivedBotSessions(bot.id)
             assertEquals(1, archived.size)
@@ -134,6 +145,7 @@ class SingleSessionBotTest {
             val remaining = sessionFile.readLines().filter { it.isNotBlank() }
             assertEquals(3, remaining.size)
             assertFalse(remaining.any { it.contains("Drop me") })
+            assertEquals("Kept", host.workspaces().first { it.id == bot.id }.lastMessagePreview)
 
             // Idle eviction preserves botIdForSession and reconnects cleanly
             val homeOpened = host.openBotSession(AgentRuntimeHost.HOME_ID)

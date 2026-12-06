@@ -263,6 +263,9 @@ internal fun Route.installSessionRoutes(
                     call.respond(status, ApiErrorResponse(res.message))
                 }
                 is RemoteAdminResult.Ok -> {
+                    if (controller.isRelayLiveInitialized) {
+                        controller.relayLive.clearRemoteBotPreview(remote.deviceId, remote.botId)
+                    }
                     val opened = controller.runtimeHost.resetRemoteMirror(bot.id)
                     res.value.newSessionId.takeIf { it.isNotBlank() }?.let { peerSid ->
                         RemoteSessionRegistry.bindPeerSession(opened.sessionId, peerSid)

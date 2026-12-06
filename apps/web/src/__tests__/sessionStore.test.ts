@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../api/hostClient";
 import type { HostBotDto, HostSessionDetailDto } from "../api/types";
+import { useBotStore } from "../stores/botStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useStreamStore } from "../stores/streamStore";
 
@@ -363,7 +364,18 @@ describe("sessionStore reliability", () => {
 
   it("resets bot session cleanly, rotates sessionId mapping, and refreshes archives", async () => {
     useSessionStore.getState().reset();
+    useBotStore.getState().reset();
     useStreamStore.getState().resetAll();
+    useBotStore.getState().setBots([
+      {
+        id: "home",
+        name: "Home",
+        cwd: "/home/sora",
+        isHome: true,
+        lastMessagePreview: "Old preview",
+        lastMessageAt: 1000,
+      },
+    ]);
     useStreamStore.getState().beginRun("s-old", "run-old");
     useSessionStore.setState({
       activeBotId: "home",
@@ -410,6 +422,16 @@ describe("sessionStore reliability", () => {
         messages: [],
         queuedInputs: [],
       })),
+      listBots: vi.fn(async () => [
+        {
+          id: "home",
+          name: "Home",
+          cwd: "/home/sora",
+          isHome: true,
+          lastMessagePreview: null,
+          lastMessageAt: null,
+        },
+      ]),
       listBotArchives: vi.fn(async () => [
         {
           archiveId: "arch-1",
@@ -428,8 +450,11 @@ describe("sessionStore reliability", () => {
     expect(useSessionStore.getState().botIdBySessionId["s-fresh"]).toBe("home");
     expect(useSessionStore.getState().transcriptByBot["home"]?.turns).toEqual([]);
     expect(useSessionStore.getState().busyByBot["home"]).toBe(false);
+    expect(useBotStore.getState().bots.find((b) => b.id === "home")?.lastMessagePreview).toBeNull();
+    expect(useBotStore.getState().bots.find((b) => b.id === "home")?.lastMessageAt).toBeNull();
     expect(useSessionStore.getState().archivesByBot["home"]).toHaveLength(1);
     expect(useStreamStore.getState().activeBySession["s-old"]).toBeUndefined();
+    useBotStore.getState().reset();
   });
 
   it("loads paginated bot sessions, prepends earlier messages without duplicates, and preserves depth on reload", async () => {

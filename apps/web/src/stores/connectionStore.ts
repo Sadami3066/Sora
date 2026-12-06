@@ -193,6 +193,8 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
     if (botId) {
       const oldSid = sessionStore.sessionIdByBot[botId];
       if (oldSid) streamStore.clearRun(oldSid);
+      botStore.clearBotPreview(botId);
+      void botStore.refreshBots(client);
       void sessionStore.loadBotSession(client, botId, locale);
       void sessionStore.loadBotArchives(client, botId);
     }
