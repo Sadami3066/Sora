@@ -289,3 +289,7 @@ To work with a sibling checkout of `../Sora-KotlinSDK`, use `-Psora.localSdk=tru
 - See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 - See [CHANGELOG.md](CHANGELOG.md) and [plugins/CHANGELOG.md](plugins/CHANGELOG.md) for releases and changes.
 - Sora is released under the [Apache License 2.0](LICENSE). Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+
+## Acknowledgements & Community
+The development and promotion of this project are inspired and supported by the [LINUX DO](https://linux.do) community. Feel free to join the community for discussions and feedback.
