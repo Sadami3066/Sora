@@ -85,6 +85,10 @@ internal object MemorySyncStorage {
         }
     }
 
+    fun resetPullCursor(conn: SQLiteConnection, accountKey: String) {
+        writeSyncState(conn, "$PREFIX_CURSOR$accountKey", "0")
+    }
+
     fun clearSyncStateForAccount(conn: SQLiteConnection, accountKey: String) {
         deleteSyncState(conn, "$PREFIX_CURSOR$accountKey")
         deleteSyncState(conn, "$PREFIX_BASELINE$accountKey")
@@ -102,6 +106,7 @@ internal object MemorySyncStorage {
             return MemoryAccountSwitchCheck(requiresPrompt = false, localRecordCount = localCount)
         }
         if (localCount <= 0) {
+            clearResidualAccountMetadata(conn)
             writeSyncState(conn, KEY_ACCOUNT_IDENTITY, accountIdentity)
             return MemoryAccountSwitchCheck(requiresPrompt = false, localRecordCount = 0)
         }
@@ -126,20 +131,41 @@ internal object MemorySyncStorage {
                 conn.execSQL("DELETE FROM memory_fts")
                 conn.execSQL("DELETE FROM memory_sync_ops")
                 conn.execSQL("DELETE FROM context_cache")
+                clearResidualAccountMetadata(conn)
+                conn.prepare("DELETE FROM sync_state WHERE key LIKE ?").use { stmt ->
+                    stmt.bindText(1, "$PREFIX_CURSOR%")
+                    stmt.step()
+                }
+                conn.prepare("DELETE FROM sync_state WHERE key LIKE ?").use { stmt ->
+                    stmt.bindText(1, "$PREFIX_BASELINE%")
+                    stmt.step()
+                }
+                conn.prepare("DELETE FROM sync_state WHERE key LIKE ?").use { stmt ->
+                    stmt.bindText(1, "$PREFIX_LAST_CONSOLIDATION%")
+                    stmt.step()
+                }
                 MemoryDatabase.seedBuiltInBlocks(conn, nowMs)
                 writeSyncState(conn, "$PREFIX_CURSOR$accountKey", "0")
                 writeSyncState(conn, "$PREFIX_BASELINE$accountKey", "1")
-                deleteSyncState(conn, "$PREFIX_LAST_CONSOLIDATION$accountKey")
-                deleteSyncState(conn, KEY_LAST_CONSOLIDATION_GLOBAL)
                 writeSyncState(conn, KEY_ACCOUNT_IDENTITY, accountIdentity)
             }
 
             MemoryAccountSwitchMode.MERGE -> {
                 writeSyncState(conn, "$PREFIX_CURSOR$accountKey", "0")
                 writeSyncState(conn, "$PREFIX_BASELINE$accountKey", "0")
+                deleteSyncState(conn, KEY_LAST_CONSOLIDATION_GLOBAL)
                 writeSyncState(conn, KEY_ACCOUNT_IDENTITY, accountIdentity)
             }
         }
+    }
+
+    private fun clearResidualAccountMetadata(conn: SQLiteConnection) {
+        conn.execSQL("DELETE FROM memory_sync_ops")
+        conn.execSQL("DELETE FROM memory_dispatch_queue")
+        conn.execSQL("DELETE FROM memory_audit_log")
+        conn.execSQL("DELETE FROM ingestion_watermarks")
+        conn.execSQL("DELETE FROM memory_agent_runs")
+        deleteSyncState(conn, KEY_LAST_CONSOLIDATION_GLOBAL)
     }
 
     fun collectPendingPushBatch(
@@ -388,6 +414,8 @@ internal object MemorySyncStorage {
             "SELECT COUNT(*) FROM memory_events WHERE deleted_at IS NULL",
             "SELECT COUNT(*) FROM entity_relations WHERE deleted_at IS NULL",
             "SELECT COUNT(*) FROM memory_block_proposals WHERE deleted_at IS NULL",
+            "SELECT COUNT(*) FROM memory_sync_ops",
+            "SELECT COUNT(*) FROM memory_dispatch_queue",
         )
         queries.forEach { sql ->
             conn.prepare(sql).use { stmt ->
@@ -494,10 +522,7 @@ internal object MemorySyncStorage {
                 del.bindText(3, otherId)
                 del.step()
             }
-            conn.prepare("DELETE FROM memory_sync_ops WHERE target_kind = 'block' AND target_id = ?").use { cleanOp ->
-                cleanOp.bindText(1, otherId)
-                cleanOp.step()
-            }
+            markDirty(conn, MemorySyncKind.BLOCK, otherId, tombstoneAt)
         }
 
         conn.prepare(

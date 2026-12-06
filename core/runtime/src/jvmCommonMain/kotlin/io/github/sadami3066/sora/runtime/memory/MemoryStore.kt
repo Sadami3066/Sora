@@ -841,6 +841,12 @@ class MemoryStore(
         }
     }
 
+    suspend fun resetPullCursor(accountKey: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            database.writeTransaction { conn -> MemorySyncStorage.resetPullCursor(conn, accountKey) }
+        }
+    }
+
     suspend fun remoteLastConsolidationAt(accountKey: String? = null): Long? = withContext(Dispatchers.IO) {
         mutex.withLock {
             database.read { conn -> MemorySyncStorage.remoteLastConsolidationAt(conn, accountKey) }

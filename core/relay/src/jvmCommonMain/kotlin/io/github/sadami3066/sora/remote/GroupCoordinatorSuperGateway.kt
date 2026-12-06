@@ -14,6 +14,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class GroupCoordinatorSuperGateway(
     private val coordinatorProvider: () -> GroupCoordinator,
@@ -125,6 +127,9 @@ class GroupCoordinatorSuperGateway(
             if (sourceFile == null || !sourceFile.isFile || !sourceFile.canRead()) {
                 throw IllegalArgumentException("Attachment file not accessible: $clean")
             }
+            if (sourceFile.length() > MAX_STAGE_ATTACHMENT_BYTES) {
+                throw IllegalArgumentException("Attachment exceeds 50 MiB limit: $clean")
+            }
             val mime = guessAttachmentMime(sourceFile.name)
             if (mime.startsWith("image/") && images.size < 6) {
                 val normalized = imageNormalizer(sourceFile)
@@ -136,15 +141,19 @@ class GroupCoordinatorSuperGateway(
             val attId = "gatt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val safeName = sourceFile.name.replace("..", "_").ifBlank { "attachment.bin" }
             val durable = File(stagedDir, "${attId}_$safeName")
-            sourceFile.inputStream().buffered().use { input ->
-                durable.outputStream().buffered().use { output -> input.copyTo(output) }
+            val (size, sha256) = withContext(Dispatchers.IO) {
+                stagedDir.mkdirs()
+                sourceFile.inputStream().buffered().use { input ->
+                    durable.outputStream().buffered().use { output -> input.copyTo(output) }
+                }
+                durable.length() to sha256Hex(durable)
             }
             attachments += GroupLocalAttachment(
                 id = attId,
                 name = safeName,
                 mimeType = mime,
-                size = durable.length(),
-                sha256 = sha256Hex(durable),
+                size = size,
+                sha256 = sha256,
                 localPath = durable.canonicalPath,
                 kind = if (mime.startsWith("text/")) "text" else "file",
             )
@@ -175,4 +184,8 @@ class GroupCoordinatorSuperGateway(
             "pdf" -> "application/pdf"
             else -> "application/octet-stream"
         }
+
+    companion object {
+        private const val MAX_STAGE_ATTACHMENT_BYTES = 50L * 1024 * 1024
+    }
 }

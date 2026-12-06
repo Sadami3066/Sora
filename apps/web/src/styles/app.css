@@ -229,12 +229,21 @@ select:focus-visible,
 
 .pi-inset-canvas {
   background: var(--pi-canvas);
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+
+.pi-inset-canvas > :not(.pi-theme-backdrop) {
+  position: relative;
+  z-index: 1;
 }
 
 @media (min-width: 640px) {
   .pi-inset-canvas {
-    border: 1px solid var(--pi-canvas-border);
-    box-shadow: var(--pi-canvas-shadow);
+    border-radius: 16px !important;
+    border: none !important;
+    box-shadow: var(--pi-canvas-shadow) !important;
   }
 }
 
@@ -740,33 +749,6 @@ select:focus-visible,
   text-underline-offset: 3px;
 }
 
-@keyframes pi-composer-halo-pulse {
-  0%,
-  100% {
-    box-shadow:
-      var(--pi-composer-shadow),
-      0 0 0 2px color-mix(in oklab, var(--pi-accent) 12%, transparent);
-  }
-  50% {
-    box-shadow:
-      var(--pi-composer-shadow),
-      0 0 0 4px color-mix(in oklab, var(--pi-accent) 22%, transparent);
-  }
-}
-
-.pi-composer-shell[data-streaming="true"] {
-  border-color: color-mix(in oklab, var(--pi-accent) 62%, var(--pi-canvas-border)) !important;
-  box-shadow:
-    var(--pi-composer-shadow),
-    0 0 0 2px color-mix(in oklab, var(--pi-accent) 14%, transparent);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .pi-composer-shell[data-streaming="true"] {
-    animation: pi-composer-halo-pulse 2s ease-in-out infinite;
-  }
-}
-
 @keyframes pi-effort-pulse-kf {
   0%,
   100% {
@@ -901,12 +883,6 @@ select:focus-visible,
   padding: 0;
 }
 
-.pi-inset-canvas {
-  border-radius: 0;
-  border: none;
-  box-shadow: none;
-}
-
 @media (min-width: 640px) {
   .pi-shell-frame {
     padding: 8px 8px 8px 0;
@@ -914,12 +890,6 @@ select:focus-visible,
 
   html.pi-electron .pi-shell-frame {
     padding-top: 0;
-  }
-
-  .pi-inset-canvas {
-    border-radius: 16px !important;
-    border: none !important;
-    box-shadow: var(--pi-canvas-shadow) !important;
   }
 }
 
@@ -1028,15 +998,6 @@ select:focus-visible,
    Curated 4-Theme Structural Backdrop Layer & Motion
    (Vector clouds / ocean waves & caustics / Tokyo skyline & rain live in ThemeAtmosphereBackdrop.tsx)
    ========================================================================== */
-
-.pi-inset-canvas {
-  background-color: var(--pi-canvas);
-}
-
-.pi-inset-canvas > :not(.pi-theme-backdrop) {
-  position: relative;
-  z-index: 1;
-}
 
 @keyframes pi-cloud-drift-kf {
   0%,

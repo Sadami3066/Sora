@@ -88,17 +88,34 @@ export interface BotStoreState {
   reset: () => void;
 }
 
+function pruneBotRecord<T>(map: Record<string, T>, validIds: Set<string>): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (validIds.has(k)) next[k] = v;
+  }
+  return next;
+}
+
 export const useBotStore = create<BotStoreState>((set, get) => ({
   bots: [],
   commandsByBot: {},
   remoteProvidersByBot: {},
   remoteModelStateByBot: {},
 
-  setBots: (bots) => set({ bots }),
+  setBots: (bots) =>
+    set((s) => {
+      const validIds = new Set(bots.map((b) => b.id));
+      return {
+        bots,
+        commandsByBot: pruneBotRecord(s.commandsByBot, validIds),
+        remoteProvidersByBot: pruneBotRecord(s.remoteProvidersByBot, validIds),
+        remoteModelStateByBot: pruneBotRecord(s.remoteModelStateByBot, validIds),
+      };
+    }),
 
   refreshBots: async (client) => {
     const bots = await client.listBots();
-    set({ bots });
+    get().setBots(bots);
     return bots;
   },
 

@@ -183,11 +183,17 @@ async function spawnRelayEntrypoint(envOverrides: Record<string, string>): Promi
   }
 }
 
-async function enroll(harness: Harness, body: Record<string, unknown>): Promise<Response> {
+let serverEnrollSeq = 0
+
+async function enroll(harness: Harness, body: Record<string, unknown>, includeDefaultInstallId = true): Promise<Response> {
+  const payload =
+    includeDefaultInstallId && !('installId' in body)
+      ? { installId: `srv-inst-${++serverEnrollSeq}`, ...body }
+      : body
   return fetch(`${harness.baseUrl}/v1/pair/enroll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   })
 }
 
@@ -303,6 +309,14 @@ describe('relay http', () => {
     expect(response.status).toBe(400)
     expect(((await response.json()) as Record<string, unknown>).code).toBe('bad_request')
 
+    const missingInstall = await enroll(
+      harness,
+      { loginSecret: LOGIN_SECRET, deviceName: 'Phone', platform: 'android' },
+      false,
+    )
+    expect(missingInstall.status).toBe(400)
+    expect(((await missingInstall.json()) as Record<string, unknown>).code).toBe('bad_request')
+
     const notJson = await fetch(`${harness.baseUrl}/v1/pair/enroll`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -343,7 +357,12 @@ describe('relay http', () => {
           await fetch(`${withCa.baseUrl}/v1/pair/enroll`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ loginSecret: withCa.loginSecret, deviceName: 'Desktop', platform: 'desktop' }),
+            body: JSON.stringify({
+              loginSecret: withCa.loginSecret,
+              deviceName: 'Desktop',
+              platform: 'desktop',
+              installId: 'ca-desktop-install-1',
+            }),
           })
         ).json()) as EnrollResponse
         expect(enrolled.fingerprint).toBe(certs.caFingerprint)

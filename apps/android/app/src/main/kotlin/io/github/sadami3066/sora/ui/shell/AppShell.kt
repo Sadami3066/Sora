@@ -536,6 +536,34 @@ internal fun AppShell(
     var remoteLoadedConversationId by remember { mutableStateOf<String?>(null) }
     val latestWorkspaces by rememberUpdatedState(state.workspaces)
     val latestActiveWorkspace by rememberUpdatedState(activeWorkspace)
+    LaunchedEffect(state.workspaces) {
+        val validIds = state.workspaces.mapTo(mutableSetOf()) { it.id }
+        val pruned = remoteBusyWorkspaceIds.filterTo(mutableSetOf()) { it in validIds }
+        if (pruned.size != remoteBusyWorkspaceIds.size) {
+            remoteBusyWorkspaceIds = pruned
+        }
+    }
+    LaunchedEffect(graph.relayLive) {
+        kotlinx.coroutines.flow.combine(graph.relayLive.state, graph.relayLive.devices) { relayState, devices ->
+            relayState to devices
+        }.collect { (relayState, devices) ->
+            if (relayState != io.github.sadami3066.sora.data.relay.RelayLiveState.Online) {
+                if (remoteBusyWorkspaceIds.isNotEmpty()) {
+                    remoteBusyWorkspaceIds = emptySet()
+                }
+            } else {
+                val offlineDeviceIds = devices.filter { !it.online }.mapTo(mutableSetOf()) { it.deviceId }
+                if (offlineDeviceIds.isNotEmpty() && remoteBusyWorkspaceIds.isNotEmpty()) {
+                    val keep = latestWorkspaces
+                        .filter { ws -> ws.id in remoteBusyWorkspaceIds && ws.remote?.deviceId !in offlineDeviceIds }
+                        .mapTo(mutableSetOf()) { it.id }
+                    if (keep.size != remoteBusyWorkspaceIds.size) {
+                        remoteBusyWorkspaceIds = keep
+                    }
+                }
+            }
+        }
+    }
     LaunchedEffect(graph.remoteTransport) {
         graph.remoteTransport.syncEvents.collect { event ->
             val targetWorkspaceIds = latestWorkspaces

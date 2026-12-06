@@ -1,6 +1,6 @@
 # Contributing to Sora
 
-Sora `v0.1.0` is a local-first personal AI agent ecosystem: an Android app, a Desktop client, a self-hosted Relay, a shared Kotlin Multiplatform runtime, a TypeScript wire protocol, and a signed plugin platform. Contributions are welcome under the [Apache-2.0](LICENSE) license.
+Sora `v0.1.2` is a local-first personal AI agent ecosystem: an Android app, a Desktop client, a self-hosted Relay, a shared Kotlin Multiplatform runtime, a TypeScript wire protocol, and a signed plugin platform. Contributions are welcome under the [Apache-2.0](LICENSE) license.
 
 ## Project Layout
 
@@ -8,12 +8,12 @@ Sora `v0.1.0` is a local-first personal AI agent ecosystem: an Android app, a De
 |---|---|---|
 | `core/runtime-api/` | Kotlin JVM | Pure contracts for sessions, approvals, tools, memory, and models |
 | `core/runtime/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | Agent loop, JSONL sessions, Memory v3, skills, MCP, jobs, timers, compaction |
-| `core/relay/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | CA-pinned Relay client, remote bot/worker gateway, Orch host handover |
+| `core/relay/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | CA-pinned Relay client, remote bot/group gateway, Sora host handover |
 | `apps/android/` | Kotlin · Jetpack Compose | Android client (`:app`), Alpine/`proot` shell (`:shell`), design system (`:design`), plugin SDK (`:plugin-api`) |
 | `apps/host/` | Kotlin JVM · Ktor · Clikt | `sora` Host daemon and CLI, local HTTP/SSE API, desktop browser bridge |
 | `apps/web/` | React 19 · TypeScript · Vite | Desktop and browser workbench UI |
 | `apps/desktop/` | Electron · TypeScript · esbuild | Native window shell, tray, `sora://` deep links, sidecar lifecycle |
-| `apps/relay/` | Node 24 · TypeScript · SQLite | Self-hosted Relay: pairing, presence, routing, Memory v3 sync, Orch handover |
+| `apps/relay/` | Node 24 · TypeScript · SQLite | Self-hosted Relay: pairing, presence, routing, Memory v3 & group sync, Sora handover |
 | `packages/protocol/` | TypeScript | Canonical wire frames, validators, Memory v3 schemas, JSON test vectors (`@sora/protocol`) |
 | `plugins/official/` | Kotlin · `.ddp` | Official plugin modules, built with the shared bundle/sign scripts |
 | `plugins/template/` | Kotlin · Gradle | Standalone third-party plugin starter |

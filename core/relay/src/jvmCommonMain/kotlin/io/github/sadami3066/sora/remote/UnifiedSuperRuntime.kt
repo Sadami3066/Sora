@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -92,7 +93,9 @@ class UnifiedSuperRuntime(
     private var appliedSnapshotRevision: Long = 0L
     private var importedEpoch: Long = 0L
     private var pendingImportRetry: Boolean = false
+    private var importRetryCount: Int = 0
     private var importRetryJob: Job? = null
+    private var handoverFallbackJob: Job? = null
     private var snapshotDebounceJob: Job? = null
 
     private val _hostStatus = MutableStateFlow(SuperHostStatus(mode = SuperHostMode.LOCAL_STANDALONE))
@@ -119,6 +122,10 @@ class UnifiedSuperRuntime(
         currentEpoch = { _hostStatus.value.epoch },
         onPrepareHandover = { abortIfBusy -> prepareLocalHandover(abortIfBusy) },
         deviceLookup = { deviceId -> relayLive.devices.value.firstOrNull { it.deviceId == deviceId } },
+        onCancelHandover = {
+            cancelHandoverFallback()
+            localOrchestrator.resumeAfterFailedHandover()
+        },
     )
 
     private val useRemoteFlow: StateFlow<Boolean> = _hostStatus
@@ -387,6 +394,10 @@ class UnifiedSuperRuntime(
         localOrchestrator.syncDefaultModel(config)
     }
 
+    suspend fun pruneRemovedDevice(deviceId: String) {
+        localOrchestrator.pruneRemovedDevice(deviceId)
+    }
+
     suspend fun prepareForSignOut() {
         if (_hostStatus.value.mode != SuperHostMode.LOCAL_HOST) return
         val account = relayAccounts.read() ?: return
@@ -442,6 +453,8 @@ class UnifiedSuperRuntime(
             error = null,
         )
         var preparedLocalHandover = false
+        var preparedRemoteHostId: String? = null
+        var preparedExpectedEpoch: Long? = null
         try {
             // Step 1: Gracefully prepare old host if online.
             if (currentHostId != null && currentEpoch != null) {
@@ -470,7 +483,10 @@ class UnifiedSuperRuntime(
                             },
                             timeoutMillis = HANDOVER_PREPARE_TIMEOUT_MS,
                         )
-                        if (outcome is RemoteCallOutcome.Failed) {
+                        if (outcome is RemoteCallOutcome.Ok) {
+                            preparedRemoteHostId = currentHostId
+                            preparedExpectedEpoch = currentEpoch
+                        } else if (outcome is RemoteCallOutcome.Failed) {
                             if (outcome.error.code == "conflict" && outcome.error.message.contains("super_busy") && !abortIfBusy) {
                                 _hostStatus.value = prevStatus
                                 return@withLock SuperSwitchHostResult.NeedsBusyConfirmation(oldPeer.name)
@@ -490,6 +506,7 @@ class UnifiedSuperRuntime(
                 targetDeviceId = cleanTarget,
                 expectedEpoch = currentEpoch,
             )
+            cancelHandoverFallback()
             relayLive.updateSuperHostFromHttp(updated, reason = "switch")
             switchingInProgress.set(false)
             val fallbackNotice = reconcileRoleInternal()
@@ -499,19 +516,35 @@ class UnifiedSuperRuntime(
                 modelFallbackNotice = fallbackNotice,
             )
         } catch (cancelled: CancellationException) {
-            if (preparedLocalHandover) {
-                localOrchestrator.resumeAfterFailedHandover()
+            withContext(NonCancellable) {
+                if (preparedLocalHandover) {
+                    cancelHandoverFallback()
+                    localOrchestrator.resumeAfterFailedHandover()
+                } else if (preparedRemoteHostId != null) {
+                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                }
+                _hostStatus.value = prevStatus
             }
             throw cancelled
         } catch (conflict: RelaySuperHostConflictException) {
-            if (preparedLocalHandover) {
-                localOrchestrator.resumeAfterFailedHandover()
+            withContext(NonCancellable) {
+                if (preparedLocalHandover) {
+                    cancelHandoverFallback()
+                    localOrchestrator.resumeAfterFailedHandover()
+                } else if (preparedRemoteHostId != null) {
+                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                }
             }
             _hostStatus.value = prevStatus.copy(error = conflict.message)
             SuperSwitchHostResult.Failed(conflict.message ?: "Conflict", conflict.code)
         } catch (error: Exception) {
-            if (preparedLocalHandover) {
-                localOrchestrator.resumeAfterFailedHandover()
+            withContext(NonCancellable) {
+                if (preparedLocalHandover) {
+                    cancelHandoverFallback()
+                    localOrchestrator.resumeAfterFailedHandover()
+                } else if (preparedRemoteHostId != null) {
+                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                }
             }
             logWarn("UnifiedSuperRuntime", "Failed to switch Super host", error)
             _hostStatus.value = prevStatus.copy(error = error.message)
@@ -519,6 +552,43 @@ class UnifiedSuperRuntime(
         } finally {
             switchingInProgress.set(false)
         }
+    }
+
+    private suspend fun cancelRemoteHandover(hostDeviceId: String, expectedEpoch: Long?) {
+        withTimeoutOrNull(CANCEL_HANDOVER_TIMEOUT_MS) {
+            runCatching {
+                transport.callWithOutcome(
+                    to = hostDeviceId,
+                    method = "super.cancel_handover",
+                    params = buildJsonObject {
+                        expectedEpoch?.let { put("expectedEpoch", it) }
+                    },
+                    timeoutMillis = CANCEL_HANDOVER_TIMEOUT_MS,
+                )
+            }
+        }
+    }
+
+    private fun scheduleHandoverFallback(accountId: String, expectedEpoch: Long) {
+        handoverFallbackJob?.cancel()
+        handoverFallbackJob = scope.launch {
+            delay(HANDOVER_FALLBACK_TIMEOUT_MS)
+            val currentHost = relayLive.superHost.value
+            val currentAcc = relayAccounts.read()
+            if (currentAcc?.accountId == accountId &&
+                (currentHost == null || (currentHost.deviceId == currentAcc.deviceId && currentHost.epoch == expectedEpoch)) &&
+                !localOrchestrator.isHostActive()
+            ) {
+                logWarn("UnifiedSuperRuntime", "Handover fallback timer elapsed without claim; resuming local Super host")
+                localOrchestrator.resumeAfterFailedHandover()
+                reconcileRole()
+            }
+        }
+    }
+
+    private fun cancelHandoverFallback() {
+        handoverFallbackJob?.cancel()
+        handoverFallbackJob = null
     }
 
     private suspend fun prepareLocalHandover(abortIfBusy: Boolean): Pair<Long, Long> {
@@ -535,13 +605,16 @@ class UnifiedSuperRuntime(
             val gzip = SuperWireCodec.encodeSnapshotGzip(snapshot)
             superHostApi.pushSuperSnapshot(account, token, epoch, gzip)
         } catch (error: Throwable) {
-            localOrchestrator.resumeAfterFailedHandover()
+            withContext(NonCancellable) {
+                localOrchestrator.resumeAfterFailedHandover()
+            }
             throw error
         }
         appliedAccountId = account.accountId
         appliedEpoch = epoch
         appliedSnapshotRevision = pushed.revision
         persistHostState()
+        scheduleHandoverFallback(account.accountId, epoch)
         return epoch to pushed.revision
     }
 
@@ -615,13 +688,20 @@ class UnifiedSuperRuntime(
 
         // 1. Standalone (not linked to Relay)
         if (account == null) {
-            remoteClient.clearHostBinding()
+            cancelHandoverFallback()
+            remoteClient.resetAllCachedState()
             remoteSuperServer.reset()
             pendingImportRetry = false
+            importRetryCount = 0
             importRetryJob?.cancel()
             importRetryJob = null
             importedEpoch = 0L
+            appliedAccountId = ""
+            appliedEpoch = 0L
+            appliedSnapshotRevision = 0L
+            persistHostState()
             localOrchestrator.setHostActive(true)
+            localOrchestrator.enableRestoredSuperTimers()
             _hostStatus.value = SuperHostStatus(
                 mode = SuperHostMode.LOCAL_STANDALONE,
                 selfDeviceId = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
@@ -638,10 +718,16 @@ class UnifiedSuperRuntime(
 
         // 2. Linked, Relay online, but older Relay without super-host capability -> safe local fallback
         if (liveState == RelayLiveState.Online && relayCaps.isNotEmpty() && CAPABILITY_SUPER_HOST !in relayCaps) {
+            cancelHandoverFallback()
             remoteClient.clearHostBinding()
             pendingImportRetry = false
+            importRetryCount = 0
             importedEpoch = 0L
+            appliedEpoch = 0L
+            appliedSnapshotRevision = 0L
+            persistHostState()
             localOrchestrator.setHostActive(true)
+            localOrchestrator.enableRestoredSuperTimers()
             _hostStatus.value = SuperHostStatus(
                 mode = SuperHostMode.LOCAL_STANDALONE,
                 selfDeviceId = account.deviceId,
@@ -654,9 +740,9 @@ class UnifiedSuperRuntime(
             return@withLock null
         }
 
-        // 3. Linked, but superHost not yet known (connecting or offline before hello_ok)
+        // 3. Linked, but superHost not yet known (or cleared on Relay v2 when previous host was revoked)
         if (superHost == null) {
-            if (appliedAccountId == account.accountId && appliedEpoch > 0L) {
+            if (liveState != RelayLiveState.Online && appliedAccountId == account.accountId && appliedEpoch > 0L) {
                 // Keep previous known role while reconnecting to Relay
                 if (_hostStatus.value.mode == SuperHostMode.REMOTE_CLIENT) {
                     remoteClient.disconnectLiveOnly()
@@ -670,17 +756,27 @@ class UnifiedSuperRuntime(
                 }
                 return@withLock null
             }
-            if (liveState != RelayLiveState.Online) {
-                localOrchestrator.setHostActive(true)
-                _hostStatus.value = SuperHostStatus(
-                    mode = SuperHostMode.LOCAL_STANDALONE,
-                    selfDeviceId = account.deviceId,
-                    hostDeviceId = account.deviceId,
-                    hostDeviceName = account.deviceName.ifBlank { localDeviceNameProvider() },
-                    hostPlatform = localPlatform,
-                    hostOnline = true,
-                )
+            cancelHandoverFallback()
+            remoteClient.clearHostBinding()
+            pendingImportRetry = false
+            importRetryCount = 0
+            importedEpoch = 0L
+            if (appliedAccountId == account.accountId && appliedEpoch > 0L && liveState == RelayLiveState.Online) {
+                appliedEpoch = 0L
+                appliedSnapshotRevision = 0L
+                persistHostState()
             }
+            localOrchestrator.setHostActive(true)
+            localOrchestrator.enableRestoredSuperTimers()
+            _hostStatus.value = SuperHostStatus(
+                mode = SuperHostMode.LOCAL_STANDALONE,
+                selfDeviceId = account.deviceId,
+                hostDeviceId = account.deviceId,
+                hostDeviceName = account.deviceName.ifBlank { localDeviceNameProvider() },
+                hostPlatform = localPlatform,
+                hostOnline = true,
+                notice = meshUpgradeNotice,
+            )
             return@withLock null
         }
 
@@ -714,6 +810,7 @@ class UnifiedSuperRuntime(
                         appliedEpoch = superHost.epoch
                         importedEpoch = superHost.epoch
                         pendingImportRetry = false
+                        importRetryCount = 0
                         importRetryJob?.cancel()
                         importRetryJob = null
                         persistHostState()
@@ -727,6 +824,7 @@ class UnifiedSuperRuntime(
                 }
             } else {
                 importedEpoch = superHost.epoch
+                importRetryCount = 0
                 importRetryJob?.cancel()
                 importRetryJob = null
             }
@@ -769,12 +867,14 @@ class UnifiedSuperRuntime(
         }
 
         // 5. Another device is the designated Super Host -> Demote local & act as Remote Client!
+        cancelHandoverFallback()
         if (localOrchestrator.isHostActive()) {
             localOrchestrator.setHostActive(false)
             localOrchestrator.disableSuperTimers()
             remoteSuperServer.notifyHostDemoted()
         }
         pendingImportRetry = false
+        importRetryCount = 0
         importRetryJob?.cancel()
         importRetryJob = null
         importedEpoch = 0L
@@ -833,8 +933,12 @@ class UnifiedSuperRuntime(
 
     private fun scheduleImportRetry() {
         if (importRetryJob?.isActive == true) return
+        if (importRetryCount >= MAX_IMPORT_RETRIES) return
+        val delayMs = (IMPORT_RETRY_DELAY_MS * (1L shl importRetryCount.coerceAtMost(4)))
+            .coerceAtMost(MAX_IMPORT_RETRY_DELAY_MS)
+        importRetryCount += 1
         importRetryJob = scope.launch {
-            delay(IMPORT_RETRY_DELAY_MS)
+            delay(delayMs)
             importRetryJob = null
             if (pendingImportRetry && relayLive.state.value == RelayLiveState.Online) {
                 reconcileRole()
@@ -935,8 +1039,12 @@ class UnifiedSuperRuntime(
         private const val CAPABILITY_SUPER_HOST = "super-host"
         private const val CAPABILITY_MESH_V2 = "mesh-v2"
         private const val IMPORT_RETRY_DELAY_MS = 5_000L
+        private const val MAX_IMPORT_RETRY_DELAY_MS = 60_000L
+        private const val MAX_IMPORT_RETRIES = 6
         private const val DEFAULT_SNAPSHOT_DEBOUNCE_MS = 2_000L
         private const val HANDOVER_PREPARE_TIMEOUT_MS = 15_000L
+        private const val CANCEL_HANDOVER_TIMEOUT_MS = 3_000L
+        private const val HANDOVER_FALLBACK_TIMEOUT_MS = 30_000L
         private const val SIGN_OUT_FLUSH_TIMEOUT_MS = 3_000L
         private val JSON = Json { ignoreUnknownKeys = true }
     }

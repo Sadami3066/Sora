@@ -2,14 +2,14 @@
 
 Relay, account, presence, cross-device Sora routing, and shared-memory server for Sora Android and Desktop devices.
 
-A single self-hosted service that lets multiple Sora devices act as one assistant: it tracks live presence, routes bot sessions, `super-worker` tasks, `mesh-v2` Sora host handovers, workspace files, and `present` media chunks, and holds shared Memory v3 state across your devices.
+A single self-hosted service that lets multiple Sora devices act as one assistant: it tracks live presence, routes bot sessions, multi-device groups (`groups-v1`), `mesh-v2` Sora host handovers, workspace/device files (`device-fs`), bot timers (`bot-timers`), and `present` media chunks, and holds shared Memory v3 state across your devices.
 
 ## What It Does
 
-- **Account and devices**: one account per deployment, revocable device tokens, short-lived pairing codes and QR/link onboarding.
+- **Account and devices**: one account per deployment, persistent `installId` deduplication on `/v1/pair/enroll`, revocable per-device tokens (`PATCH`/`DELETE /v1/devices/:id`), short-lived pairing codes, QR/link onboarding, and instant `device_removed` broadcasts.
 - **Presence**: online state derived strictly from active WebSocket sessions, never self-reported.
-- **Routing & Sora (`mesh-v2`)**: routes remote bot actions (`bot.*`, `session.*`), persistent worker delegation (`worker.*`), workspace attachments (`file.*`), artifact streams (`artifact.read_chunk`), and live Sora host failover (`super.*`).
-- **Shared memory**: incremental Memory v3 sync (`/v3/memory/push`, `/v3/memory/pull`) for blocks, entities, events, relations, and proposals with LWW merge and consolidation leases (`/v3/memory/consolidation-lease`).
+- **Routing & Sora (`mesh-v2`)**: validates and routes remote bot actions (`bot.*`), group coordination (`group.*`), workspace/device files (`file.*`, `fs.*`), artifact streams (`artifact.read_chunk`), and live Sora host failover (`super.*` including `super.cancel_handover`) under Wire Protocol `v2`.
+- **Shared memory**: incremental Memory v3 sync (`/v3/memory/push`, `/v3/memory/pull`) for blocks, entities, events, relations, and proposals with LWW merge and consolidation leases (`/v3/memory/consolidation-lease`), plus shared account profile (`/v1/profile`) and group metadata (`/v1/groups*`).
 - **Limits**: WebSocket frames up to 8 MiB; single route result up to 4 MiB (`payload_too_large` error without dropping the socket); HTTP JSON bodies up to 64 KiB (4 MiB for Memory v3 push) with 30 s body timeout.
 - **Transport**: HTTPS and WSS pinned by CA SHA-256 fingerprint (`#fp=...`).
 

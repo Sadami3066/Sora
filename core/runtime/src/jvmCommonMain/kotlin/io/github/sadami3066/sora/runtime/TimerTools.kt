@@ -470,8 +470,15 @@ private fun federatedTimerJson(entry: FederatedTimerEntry): JsonObject = buildJs
     put("id", item.id)
     put("name", item.name)
     val isSora = item.targetBotId == SuperRuntime.SORA_TIMER_TARGET
-    put("target", if (isSora) "sora" else "bot")
-    if (!isSora) {
+    val isGroup = SuperRuntime.isGroupTimerTarget(item.targetBotId)
+    put("target", when {
+        isSora -> "sora"
+        isGroup -> "group"
+        else -> "bot"
+    })
+    if (isGroup) {
+        SuperRuntime.groupIdFromTimerTarget(item.targetBotId)?.let { put("groupId", it) }
+    } else if (!isSora) {
         put("botId", entry.targetBotRef?.takeIf { it.isNotBlank() } ?: item.targetBotId)
     }
     entry.deviceId?.let { put("deviceId", it) }
@@ -526,8 +533,15 @@ private fun timerJson(timer: Timer, includeTarget: Boolean = false): JsonObject 
     put("name", timer.name)
     if (includeTarget) {
         val isSora = timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET
-        put("target", if (isSora) "sora" else "bot")
-        if (!isSora) {
+        val isGroup = SuperRuntime.isGroupTimerTarget(timer.targetBotId)
+        put("target", when {
+            isSora -> "sora"
+            isGroup -> "group"
+            else -> "bot"
+        })
+        if (isGroup) {
+            SuperRuntime.groupIdFromTimerTarget(timer.targetBotId)?.let { put("groupId", it) }
+        } else if (!isSora) {
             put("botId", timer.targetBotId)
         }
     }

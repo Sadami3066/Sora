@@ -11,6 +11,42 @@ describe("desktop GitHub release updater", () => {
     expect(compareSemver("2.1.0", "2.0.3")).toBe(1);
     expect(compareSemver("v2.0.3", "2.0.3")).toBe(0);
     expect(compareSemver("2.0.2", "2.0.3")).toBe(-1);
+    expect(compareSemver("v1.2.3foo", "1.2.3")).toBe(0);
+  });
+
+  it("matches amd64/aarch64 aliases and excludes non-darwin zip assets", () => {
+    const mixed = [
+      {
+        name: "sora-host-0.1.2-windows-x64.zip",
+        browser_download_url: "https://github.com/example/sora-host-0.1.2-windows-x64.zip",
+      },
+      {
+        name: "Sora-0.1.2-arm64.deb",
+        browser_download_url: "https://github.com/example/Sora-0.1.2-arm64.deb",
+      },
+      {
+        name: "Sora-0.1.2-amd64.deb",
+        browser_download_url: "https://github.com/example/Sora-0.1.2-amd64.deb",
+      },
+      {
+        name: "Sora-0.1.2-mac-arm64.zip",
+        browser_download_url: "https://github.com/example/Sora-0.1.2-mac-arm64.zip",
+      },
+    ];
+    expect(selectPlatformAsset(mixed, "linux", "x64")).toContain("-amd64.deb");
+    expect(selectPlatformAsset(mixed, "darwin", "arm64")).toContain("-mac-arm64.zip");
+    expect(
+      selectPlatformAsset(
+        [
+          {
+            name: "sora-host-0.1.2-windows-x64.zip",
+            browser_download_url: "https://github.com/example/sora-host-0.1.2-windows-x64.zip",
+          },
+        ],
+        "darwin",
+        "arm64",
+      ),
+    ).toBeNull();
   });
 
   it("selects matching platform installer assets cleanly", () => {

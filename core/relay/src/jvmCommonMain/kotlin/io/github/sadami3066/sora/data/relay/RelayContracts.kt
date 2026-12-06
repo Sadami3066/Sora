@@ -16,9 +16,15 @@ interface RelayAccountStore {
 
     suspend fun token(): String?
 
+    suspend fun readOrCreateInstallId(): String = DEFAULT_INSTALL_ID
+
     suspend fun save(account: RelayAccount, token: String)
 
     suspend fun clear()
+
+    companion object {
+        private const val DEFAULT_INSTALL_ID = "sora-install-default"
+    }
 }
 
 interface RelayEnroller {
@@ -30,6 +36,7 @@ interface RelayEnroller {
         deviceName: String,
         pairCode: String?,
         loginSecret: String?,
+        installId: String = "sora-install-default",
     ): RelayEnrollment
 
     suspend fun createPairCode(account: RelayAccount, token: String): RelayPairCode

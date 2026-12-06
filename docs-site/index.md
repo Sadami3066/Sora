@@ -25,16 +25,16 @@ features:
     link: /guide/memory
     linkText: Explore local memory
   - title: Super · Delegate from one conversation
-    details: Orch can answer simple questions or hand work to Workers on this device or paired devices. Add instructions as they work and get progress and results back in the conversation.
+    details: Sora can answer simple questions or delegate tasks to Bots on this device or paired devices. Add instructions as they work and get progress and results back in the conversation.
     link: /guide/orchestration
-    linkText: Explore Orch
+    linkText: Explore Sora
   - title: Agent · Works on your devices
     details: Handle files, code, commands, and webpages on desktop. On Android, use the system assistant, Linux environment, virtual display, and plugins you choose to install.
 ---
 
 ## See Sora in action
 
-Use a dedicated Bot to work in a project or on a file. For work that needs coordination, open Orch. It can delegate to Workers on the same device, or use a self-hosted Relay to reach another online device you have paired.
+Use a dedicated Bot to work in a project or on a file. For work that needs coordination, open Sora. It can delegate to Bots on the same device, or use a self-hosted Relay to reach another online device you have paired.
 
 <div class="sora-showcase-desktop">
   <figure class="sora-shot">
@@ -42,8 +42,8 @@ Use a dedicated Bot to work in a project or on a file. For work that needs coord
     <figcaption>Desktop Workbench — Cumulus Light, task checklist &amp; ongoing goals</figcaption>
   </figure>
   <figure class="sora-shot">
-    <img src="/screenshots/desktop-orch-dark.png" alt="Sora Desktop Orch multi-device orchestration in Starfield Dark" loading="lazy" />
-    <figcaption>Orch Multi-Device Orchestration — Starfield Dark across desktop &amp; phone</figcaption>
+    <img src="/screenshots/desktop-orch-dark.png" alt="Sora Desktop multi-device orchestration in Starfield Dark" loading="lazy" />
+    <figcaption>Sora Multi-Device Coordination — Starfield Dark across desktop &amp; phone</figcaption>
   </figure>
 </div>
 
@@ -73,13 +73,13 @@ Use a dedicated Bot to work in a project or on a file. For work that needs coord
 ## Start from where you are
 
 - **New to Sora** — install the app, connect a model provider, and send your first task: [Getting Started](/guide/getting-started).
-- **Running several devices** — pair a phone and a desktop, then let one conversation orchestrate both: [Orch orchestration](/guide/orchestration).
+- **Running several devices** — pair a phone and a desktop, then let one conversation coordinate both: [Sora coordination](/guide/orchestration).
 - **Building on Sora** — ship a signed plugin to the market: [Plugin development](/plugins/overview).
 - **Reading the internals** — sessions, tool harness, wire protocol: [Architecture](/architecture/overview).
 
 ## Project status
 
-Bot and Orch are available today. The roadmap includes project collaboration through **Team**, an **Inbox / Ticket** workflow for incoming work, and **live status integrations**. In the planned wearable scenario, Sora would ask whether you need emergency medical help if the device flags a possible problem, then assist with contacting emergency services after you confirm.
+Bots, multi-device groups, and Sora coordination are available today. The roadmap includes an **Inbox / Ticket** workflow for incoming work and **live status integrations**. In the planned wearable scenario, Sora would ask whether you need emergency medical help if the device flags a possible problem, then assist with contacting emergency services after you confirm.
 
 ## Requirements
 

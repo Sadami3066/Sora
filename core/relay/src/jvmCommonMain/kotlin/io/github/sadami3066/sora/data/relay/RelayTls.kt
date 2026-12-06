@@ -11,6 +11,7 @@ import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -53,20 +54,47 @@ object RelayTls {
             accepted = certificates.toTypedArray(),
         )
 
+    private data class ClientCacheKey(
+        val pinSha256: String?,
+        val remote: Boolean,
+        val bootstrap: Boolean,
+    )
+
+    private val clientCache = ConcurrentHashMap<ClientCacheKey, OkHttpClient>()
+
+    fun pinnedClientForPem(
+        caPem: String?,
+        remote: Boolean,
+        bootstrap: Boolean = false,
+    ): OkHttpClient {
+        val trimmed = caPem?.trim()?.takeIf { it.isNotEmpty() }
+        val pin = if (trimmed != null) {
+            decodeBytes(trimmed.toByteArray(Charsets.UTF_8))
+                ?: throw RelayException(RelayFailure.CertificateRejected, "Invalid pinned CA certificate PEM")
+        } else {
+            null
+        }
+        return client(pin = pin, remote = remote, bootstrap = bootstrap)
+    }
+
     fun client(
         pin: X509Certificate?,
         remote: Boolean,
         bootstrap: Boolean = false,
     ): OkHttpClient {
-        val builder = baseBuilder(remote, bootstrap)
-        if (pin != null) {
-            val trustManager = pinnedTrustManager(listOf(pin))
-            val sslContext = SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+        val pinKey = pin?.let(::sha256Hex)
+        val cacheKey = ClientCacheKey(pinKey, remote, bootstrap)
+        return clientCache.computeIfAbsent(cacheKey) {
+            val builder = baseBuilder(remote, bootstrap)
+            if (pin != null) {
+                val trustManager = pinnedTrustManager(listOf(pin))
+                val sslContext = SSLContext.getInstance("TLS").apply {
+                    init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+                }
+                builder.sslSocketFactory(sslContext.socketFactory, trustManager)
             }
-            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+            builder.build()
         }
-        return builder.build()
     }
 
     fun capturingClient(capture: X509TrustManager, remote: Boolean): OkHttpClient {

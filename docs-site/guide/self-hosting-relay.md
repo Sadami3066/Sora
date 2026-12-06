@@ -16,7 +16,7 @@ Clients call models and tools and store provider API keys. The Relay handles pai
 | --- | --- |
 | **Account and devices** | One account per deployment, revocable device tokens, short-lived pairing codes, QR / link onboarding. |
 | **Presence** | Online state is derived from active WebSocket sessions, never self-reported. |
-| **Routing** | Remote bot actions, session management, persistent worker delegation, workspace attachments, artifact chunks, and Orch host failover. |
+| **Routing** | Remote bot actions, group coordination (`groups-v1`), workspace & device files (`device-fs`), artifact chunks, and Sora host failover. |
 | **Shared memory** | Incremental Memory v3 sync for profiles, entities, events, relations, and proposals, with last-write-wins merge and consolidation leases. |
 | **Transport** | HTTPS and WSS, pinned by a CA SHA-256 fingerprint. |
 
@@ -149,13 +149,14 @@ If no certificate pair is configured the server logs a warning and listens over 
 | --- | --- | --- |
 | `/v1/health` | GET | Version, protocol version, CA fingerprint, and capabilities. |
 | `/v1/ca` | GET | CA certificate PEM for pinning. |
-| `/v1/pair/enroll` | POST | Enroll a device with the login secret or a pairing code. |
+| `/v1/pair/enroll` | POST | Enroll a device (`installId` replaces prior device rows from the same installation). |
 | `/v1/pair/code` | POST | Create a short-lived pairing code (authenticated). |
 | `/v1/profile` | GET / PUT | Account profile shared by devices. |
+| `/v1/groups*` | GET / POST / PUT / DELETE | Shared multi-device groups, members, messages, and replies. |
 | `/v1/devices` | GET | List paired devices, presence, and bots. |
-| `/v1/devices/<id>` | PATCH / DELETE | Rename or revoke a device. |
-| `/v1/super/host` | GET / PUT | Read or switch the active Orch host. |
-| `/v1/super/snapshot` | POST / GET | Upload or fetch an Orch host snapshot. |
+| `/v1/devices/<id>` | PATCH / DELETE | Rename or revoke a device (broadcasts `device_removed`). |
+| `/v1/super/host` | GET / PUT | Read or switch the active Sora host. |
+| `/v1/super/snapshot` | POST / GET | Upload or fetch a Sora host snapshot. |
 | `/v3/memory/push` | POST | Push incremental Memory v3 changes. |
 | `/v3/memory/pull` | GET | Pull Memory v3 changes since a sequence number. |
 | `/v3/memory/consolidation-lease` | POST / DELETE | Acquire or release the memory consolidation lease. |
@@ -192,5 +193,5 @@ If a phone goes offline while hosting remote bots, exempt Sora from battery opti
 ## Related
 
 - [Getting Started](/guide/getting-started) — pairing your first two devices.
-- [Orch orchestration](/guide/orchestration) — using paired devices as workers.
+- [Sora coordination](/guide/orchestration) — coordinating bots across paired devices.
 - [Memory v3](/guide/memory) — what syncs between devices.

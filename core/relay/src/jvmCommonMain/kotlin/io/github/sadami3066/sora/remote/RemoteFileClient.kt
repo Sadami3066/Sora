@@ -106,7 +106,7 @@ class RemoteFileClient(
         botId: String,
         remotePath: String,
         outputStream: OutputStream,
-        maxBytes: Long = Long.MAX_VALUE,
+        maxBytes: Long = MAX_TRANSFER_BYTES,
         verifySha256: Boolean = false,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<Long> = downloadChunked(
@@ -115,6 +115,7 @@ class RemoteFileClient(
         method = "file.read_chunk",
         statMethod = "file.stat",
         botId = botId,
+        scopeRoot = null,
         remotePath = remotePath,
         outputStream = outputStream,
         maxBytes = maxBytes,
@@ -151,6 +152,7 @@ class RemoteFileClient(
             method = "file.write_chunk",
             cancelMethod = "file.write_cancel",
             botId = botId,
+            scopeRoot = null,
             remotePath = remotePath,
             inputStream = inputStream,
             totalBytes = totalBytes,
@@ -229,11 +231,13 @@ class RemoteFileClient(
         path: String? = null,
         query: String? = null,
         limit: Int = DEFAULT_LIMIT,
+        scopeRoot: String? = null,
     ): RemoteFileResult<RemoteFileListing> {
         val params = buildJsonObject {
             path?.trim()?.takeIf { it.isNotEmpty() }?.let { put("path", it) }
             query?.trim()?.takeIf { it.isNotEmpty() }?.let { put("query", it) }
             put("limit", limit)
+            scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
         }
         return listInternal(deviceId, CAP_DEVICE_FS, "fs.list", params)
     }
@@ -242,6 +246,7 @@ class RemoteFileClient(
         deviceId: String,
         path: String,
         includeSha256: Boolean = false,
+        scopeRoot: String? = null,
     ): RemoteFileResult<RemoteFileItem> =
         statInternal(
             deviceId = deviceId,
@@ -250,6 +255,7 @@ class RemoteFileClient(
             params = buildJsonObject {
                 put("path", path)
                 if (includeSha256) put("includeSha256", true)
+                scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
             },
         )
 
@@ -257,8 +263,9 @@ class RemoteFileClient(
         deviceId: String,
         remotePath: String,
         outputStream: OutputStream,
-        maxBytes: Long = Long.MAX_VALUE,
+        maxBytes: Long = MAX_TRANSFER_BYTES,
         verifySha256: Boolean = false,
+        scopeRoot: String? = null,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<Long> = downloadChunked(
         deviceId = deviceId,
@@ -266,6 +273,7 @@ class RemoteFileClient(
         method = "fs.read_chunk",
         statMethod = "fs.stat",
         botId = null,
+        scopeRoot = scopeRoot,
         remotePath = remotePath,
         outputStream = outputStream,
         maxBytes = maxBytes,
@@ -277,6 +285,7 @@ class RemoteFileClient(
         deviceId: String,
         remotePath: String,
         maxBytes: Long = MAX_TRANSFER_BYTES,
+        scopeRoot: String? = null,
     ): RemoteFileResult<ByteArray> {
         val out = ByteArrayOutputStream()
         return when (
@@ -286,6 +295,7 @@ class RemoteFileClient(
                 outputStream = out,
                 maxBytes = maxBytes,
                 verifySha256 = true,
+                scopeRoot = scopeRoot,
             )
         ) {
             is RemoteFileResult.Ok -> RemoteFileResult.Ok(out.toByteArray())
@@ -297,13 +307,21 @@ class RemoteFileClient(
         deviceId: String,
         remotePath: String,
         cacheDir: File,
+        scopeRoot: String? = null,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<File> = downloadToCacheFileInternal(
         cacheKey = "fs:$deviceId:$remotePath",
         remotePath = remotePath,
         cacheDir = cacheDir,
     ) { out ->
-        downloadDeviceToStream(deviceId, remotePath, out, verifySha256 = true, onProgress = onProgress)
+        downloadDeviceToStream(
+            deviceId = deviceId,
+            remotePath = remotePath,
+            outputStream = out,
+            verifySha256 = true,
+            scopeRoot = scopeRoot,
+            onProgress = onProgress,
+        )
     }
 
     suspend fun uploadDeviceFromStream(
@@ -312,6 +330,7 @@ class RemoteFileClient(
         inputStream: InputStream,
         totalBytes: Long? = null,
         overwrite: Boolean = true,
+        scopeRoot: String? = null,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<Long> = when (
         val res = uploadDeviceWithLock(
@@ -322,6 +341,7 @@ class RemoteFileClient(
             overwrite = overwrite,
             expectedBaseSha256 = null,
             createOnly = false,
+            scopeRoot = scopeRoot,
             onProgress = onProgress,
         )
     ) {
@@ -337,6 +357,7 @@ class RemoteFileClient(
         overwrite: Boolean = true,
         expectedBaseSha256: String? = null,
         createOnly: Boolean = false,
+        scopeRoot: String? = null,
         onProgress: (RemoteFileTransferProgress) -> Unit = {},
     ): RemoteFileResult<RemoteFileUploadResult> = uploadChunked(
         deviceId = deviceId,
@@ -344,6 +365,7 @@ class RemoteFileClient(
         method = "fs.write_chunk",
         cancelMethod = "fs.write_cancel",
         botId = null,
+        scopeRoot = scopeRoot,
         remotePath = remotePath,
         inputStream = inputStream,
         totalBytes = totalBytes,
@@ -353,12 +375,19 @@ class RemoteFileClient(
         onProgress = onProgress,
     )
 
-    suspend fun mkdirDevice(deviceId: String, path: String): RemoteFileResult<String> =
+    suspend fun mkdirDevice(
+        deviceId: String,
+        path: String,
+        scopeRoot: String? = null,
+    ): RemoteFileResult<String> =
         mkdirInternal(
             deviceId = deviceId,
             capability = CAP_DEVICE_FS,
             method = "fs.mkdir",
-            params = buildJsonObject { put("path", path) },
+            params = buildJsonObject {
+                put("path", path)
+                scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
+            },
             fallbackPath = path,
         )
 
@@ -366,6 +395,7 @@ class RemoteFileClient(
         deviceId: String,
         from: String,
         to: String,
+        scopeRoot: String? = null,
     ): RemoteFileResult<Pair<String, String>> = renameInternal(
         deviceId = deviceId,
         capability = CAP_DEVICE_FS,
@@ -373,6 +403,7 @@ class RemoteFileClient(
         params = buildJsonObject {
             put("from", from)
             put("to", to)
+            scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
         },
         from = from,
         to = to,
@@ -382,6 +413,7 @@ class RemoteFileClient(
         deviceId: String,
         path: String,
         recursive: Boolean = false,
+        scopeRoot: String? = null,
     ): RemoteFileResult<Boolean> = deleteInternal(
         deviceId = deviceId,
         capability = CAP_DEVICE_FS,
@@ -389,6 +421,7 @@ class RemoteFileClient(
         params = buildJsonObject {
             put("path", path)
             if (recursive) put("recursive", true)
+            scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
         },
     )
 
@@ -436,6 +469,7 @@ class RemoteFileClient(
         method: String,
         statMethod: String?,
         botId: String?,
+        scopeRoot: String?,
         remotePath: String,
         outputStream: OutputStream,
         maxBytes: Long,
@@ -450,17 +484,20 @@ class RemoteFileClient(
                 if (botId != null) put("botId", botId)
                 put("path", remotePath)
                 put("includeSha256", true)
+                scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
             }
             when (val st = statInternal(deviceId, capability, statMethod, statParams)) {
                 is RemoteFileResult.Ok -> {
                     expectedSha = st.value.sha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
                     knownSize = st.value.size
-                }
-                is RemoteFileResult.Error -> {
-                    if (st.code != "bad_response" && st.code != "bad_request") {
-                        return st
+                    if (knownSize > maxBytes) {
+                        return RemoteFileResult.Error("payload_too_large", "Remote file exceeds maximum transfer size ($knownSize > $maxBytes)")
+                    }
+                    if (expectedSha == null) {
+                        return RemoteFileResult.Error("checksum_unavailable", "Remote file SHA-256 checksum is unavailable")
                     }
                 }
+                is RemoteFileResult.Error -> return st
             }
         }
         val digest = if (expectedSha != null) MessageDigest.getInstance("SHA-256") else null
@@ -481,6 +518,7 @@ class RemoteFileClient(
                 put("path", remotePath)
                 put("offset", reqOffset)
                 put("length", reqLength)
+                scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
             }
             return when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
                 is RemoteCallOutcome.Failed -> RemoteFileResult.Error(outcome.error.code, outcome.error.message)
@@ -554,23 +592,23 @@ class RemoteFileClient(
             coroutineContext.ensureActive()
             if (totalSize > 0L && offset < minOf(totalSize, maxBytes)) {
                 val targetEnd = minOf(totalSize, maxBytes)
-                val plannedOffsets = buildList {
+                val planned = buildList {
                     var cursor = offset
                     repeat(DOWNLOAD_PIPELINE_DEPTH) {
                         if (cursor < targetEnd) {
-                            add(cursor)
-                            cursor += CHUNK_BYTES.toLong()
+                            val reqLen = (targetEnd - cursor).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
+                            add(cursor to reqLen)
+                            cursor += reqLen.toLong()
                         }
                     }
                 }
                 val batchResults = coroutineScope {
-                    plannedOffsets.map { reqOffset ->
-                        val reqLen = (targetEnd - reqOffset).coerceAtMost(CHUNK_BYTES.toLong()).toInt().coerceAtLeast(1)
-                        async { fetchSingleChunk(reqOffset, reqLen) }
+                    planned.map { (reqOffset, reqLen) ->
+                        async { reqLen to fetchSingleChunk(reqOffset, reqLen) }
                     }.awaitAll()
                 }
                 var reachedEnd = false
-                for (res in batchResults) {
+                for ((reqLen, res) in batchResults) {
                     when (res) {
                         is RemoteFileResult.Error -> return res
                         is RemoteFileResult.Ok -> {
@@ -584,6 +622,10 @@ class RemoteFileClient(
                             }
                             if (bytes.isEmpty()) {
                                 return RemoteFileResult.Error("bad_response", "unexpected empty chunk before eof")
+                            }
+                            if (bytes.size < reqLen) {
+                                // Short chunk mid-pipeline: discard trailing speculative chunks and resume from actual offset.
+                                break
                             }
                         }
                     }
@@ -631,7 +673,8 @@ class RemoteFileClient(
         val keyBytes = MessageDigest.getInstance("SHA-256")
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
         val folderKey = keyBytes.take(8).joinToString("") { "%02x".format(it) }
-        val fileName = remotePath.replace('\\', '/').substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file.bin" }
+        val sanitized = remotePath.replace('\\', '/').substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val fileName = if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") "file.bin" else sanitized
         val bucketDir = File(cacheDir, folderKey)
         return File(bucketDir, fileName)
     }
@@ -643,31 +686,35 @@ class RemoteFileClient(
         downloader: suspend (OutputStream) -> RemoteFileResult<Long>,
     ): RemoteFileResult<File> {
         val target = cacheTargetFile(cacheKey, remotePath, cacheDir)
-        val bucketDir = target.parentFile?.apply { mkdirs() } ?: cacheDir.apply { mkdirs() }
-        val tmp = File(bucketDir, ".tmp-${UUID.randomUUID()}.part")
+        val tmp = withContext(ioDispatcher) {
+            val bucketDir = target.parentFile?.apply { mkdirs() } ?: cacheDir.apply { mkdirs() }
+            File(bucketDir, ".tmp-${UUID.randomUUID()}.part")
+        }
         try {
             val outcome = withContext(ioDispatcher) {
                 tmp.outputStream().use { out -> downloader(out) }
             }
             return when (outcome) {
                 is RemoteFileResult.Error -> {
-                    tmp.delete()
+                    withContext(ioDispatcher + NonCancellable) { tmp.delete() }
                     outcome
                 }
                 is RemoteFileResult.Ok -> {
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
+                    withContext(ioDispatcher) {
+                        if (target.exists()) target.delete()
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
                     }
                     RemoteFileResult.Ok(target)
                 }
             }
         } catch (cancelled: CancellationException) {
-            tmp.delete()
+            withContext(ioDispatcher + NonCancellable) { tmp.delete() }
             throw cancelled
         } catch (failure: Exception) {
-            tmp.delete()
+            withContext(ioDispatcher + NonCancellable) { tmp.delete() }
             return RemoteFileResult.Error("io_error", failure.message ?: "download failed")
         }
     }
@@ -678,6 +725,7 @@ class RemoteFileClient(
         method: String,
         cancelMethod: String,
         botId: String?,
+        scopeRoot: String?,
         remotePath: String,
         inputStream: InputStream,
         totalBytes: Long?,
@@ -706,6 +754,7 @@ class RemoteFileClient(
                 if (createOnly) put("createOnly", true)
                 expectedBaseSha256?.let { put("expectedBaseSha256", it) }
                 put("expectedSha256", sha)
+                scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
             }
             return when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
                 is RemoteCallOutcome.Ok -> {
@@ -746,6 +795,7 @@ class RemoteFileClient(
                         expectedBaseSha256?.let { put("expectedBaseSha256", it) }
                     }
                     expectedSha?.let { put("expectedSha256", it) }
+                    scopeRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { put("scopeRoot", it) }
                 }
                 when (val outcome = transport.callWithOutcome(deviceId, method, params, TRANSFER_TIMEOUT_MS)) {
                     is RemoteCallOutcome.Failed -> {

@@ -288,13 +288,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
 
   refreshGroups: async (client, forceRemote = false) => {
     const groups = await client.listGroups(forceRemote);
-    set((s) => ({
-      groups,
-      selectedGroupId:
-        s.selectedGroupId && groups.some((g) => g.id === s.selectedGroupId)
-          ? s.selectedGroupId
-          : null,
-    }));
+    get().applyGroupsChanged(groups);
     return groups;
   },
 
@@ -485,14 +479,32 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       const nextMsgs: Record<string, GroupMessageDto[]> = {};
       const nextHasMore: Record<string, boolean> = {};
       const nextBefore: Record<string, number | null> = {};
+      const nextLoading: Record<string, boolean> = {};
+      const nextStream: Record<string, string> = {};
+      const remainingMsgIds = new Set<string>();
       for (const [gid, msgs] of Object.entries(s.messagesByGroup)) {
-        if (activeIds.has(gid)) nextMsgs[gid] = msgs;
+        if (activeIds.has(gid)) {
+          nextMsgs[gid] = msgs;
+          for (const m of msgs) remainingMsgIds.add(m.id);
+        }
       }
       for (const [gid, hm] of Object.entries(s.hasMoreByGroup)) {
         if (activeIds.has(gid)) nextHasMore[gid] = hm;
       }
       for (const [gid, nb] of Object.entries(s.nextBeforeByGroup)) {
         if (activeIds.has(gid)) nextBefore[gid] = nb;
+      }
+      for (const [gid, loading] of Object.entries(s.loadingByGroup)) {
+        if (activeIds.has(gid)) nextLoading[gid] = loading;
+      }
+      for (const [k, v] of Object.entries(s.streamingTextByKey)) {
+        const gid = k.split(":")[0];
+        if (gid && activeIds.has(gid)) nextStream[k] = v;
+      }
+      const nextAttProgress: Record<string, GroupAttachmentProgressEvent> = {};
+      for (const [k, ev] of Object.entries(s.attachmentProgress)) {
+        const msgId = ev?.messageId ?? k.split(":")[0];
+        if (remainingMsgIds.has(msgId)) nextAttProgress[k] = ev;
       }
       return {
         groups,
@@ -503,6 +515,9 @@ export const useGroupStore = create<GroupState>((set, get) => ({
         messagesByGroup: nextMsgs,
         hasMoreByGroup: nextHasMore,
         nextBeforeByGroup: nextBefore,
+        loadingByGroup: nextLoading,
+        streamingTextByKey: nextStream,
+        attachmentProgress: nextAttProgress,
         busyByGroup: pruneGroupFlagMap(s.busyByGroup, activeIds),
         questionByGroup: pruneGroupFlagMap(s.questionByGroup, activeIds),
         unreadByGroup: pruneGroupFlagMap(s.unreadByGroup, activeIds),

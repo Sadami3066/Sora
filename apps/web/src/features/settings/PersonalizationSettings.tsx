@@ -23,14 +23,35 @@ export function PersonalizationSettings() {
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const hydratedRef = useRef(false);
+  const prevBaselinesRef = useRef({
+    nickname: hostSettings?.userNickname ?? "",
+    instruction: hostSettings?.customSystemInstruction ?? "",
+  });
 
   useEffect(() => {
-    if (hostSettings && !hydratedRef.current) {
+    if (!hostSettings) return;
+    const nextNick = hostSettings.userNickname ?? "";
+    const nextInst = hostSettings.customSystemInstruction ?? "";
+    if (!hydratedRef.current) {
       hydratedRef.current = true;
-      setNicknameDraft(hostSettings.userNickname ?? "");
-      setInstructionDraft(hostSettings.customSystemInstruction ?? "");
+      setNicknameDraft(nextNick);
+      setInstructionDraft(nextInst);
+    } else {
+      if (
+        nicknameDraft.trim() === prevBaselinesRef.current.nickname.trim() &&
+        nextNick !== nicknameDraft
+      ) {
+        setNicknameDraft(nextNick);
+      }
+      if (
+        instructionDraft.trim() === prevBaselinesRef.current.instruction.trim() &&
+        nextInst !== instructionDraft
+      ) {
+        setInstructionDraft(nextInst);
+      }
     }
-  }, [hostSettings]);
+    prevBaselinesRef.current = { nickname: nextNick, instruction: nextInst };
+  }, [hostSettings, instructionDraft, nicknameDraft]);
 
   const nicknameBaseline = (hostSettings?.userNickname ?? "").trim();
   const instructionBaseline = (hostSettings?.customSystemInstruction ?? "").trim();
@@ -44,7 +65,7 @@ export function PersonalizationSettings() {
     onSave: async (value) => {
       if (!client) return;
       const ok = await patchHostSettings(client, { userNickname: value });
-      if (!ok) throw new Error(t("conn.retry"));
+      if (!ok) throw new Error(useSettingsStore.getState().settingsError || t("conn.retry"));
     },
   });
 
@@ -57,7 +78,7 @@ export function PersonalizationSettings() {
     onSave: async (value) => {
       if (!client) return;
       const ok = await patchHostSettings(client, { customSystemInstruction: value });
-      if (!ok) throw new Error(t("conn.retry"));
+      if (!ok) throw new Error(useSettingsStore.getState().settingsError || t("conn.retry"));
     },
   });
 

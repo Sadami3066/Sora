@@ -84,7 +84,7 @@ Timers send a prompt to a chosen conversation on a schedule:
 - once, daily, weekdays, weekends, or weekly,
 - run now on demand,
 - pause, edit, or delete from the timers screen,
-- they survive app restarts and, with a Relay, Orch host handover.
+- they survive app restarts and, with a Relay, Sora host handover.
 
 ## Plugins and the market
 

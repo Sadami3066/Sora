@@ -844,6 +844,72 @@ class GroupCoordinatorTest {
         }
     }
 
+    @Test
+    fun onDeviceRemovedStripsRemoteMembersAndClearsSignOutAndBlocksCrossDeviceLocalPaths() = runTest {
+        val fixture = Fixture(this)
+        try {
+            val secretFile = File(fixture.rootDir, "local-secret.txt").apply { writeText("secret-on-pc") }
+            val created = fixture.coordinator.createGroup(
+                name = "Mesh",
+                memberBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
+                workingDir = GroupWorkingDir(deviceId = "phone", path = "/phone/mesh"),
+            )
+            settle()
+
+            val msgWithRemoteAtt = io.github.sadami3066.sora.runtime.GroupMessage(
+                id = "msg-att-1",
+                groupId = created.id,
+                seq = 99L,
+                senderDeviceId = "phone",
+                text = "look at file",
+                attachments = listOf(
+                    io.github.sadami3066.sora.runtime.GroupAttachmentMeta(
+                        id = "att-1",
+                        name = "local-secret.txt",
+                        mimeType = "text/plain",
+                        size = secretFile.length(),
+                        sha256 = "0".repeat(64),
+                        sourceDeviceId = "phone",
+                        sourcePath = secretFile.absolutePath,
+                    ),
+                ),
+                replies = listOf(
+                    io.github.sadami3066.sora.runtime.GroupReply(
+                        groupId = created.id,
+                        messageId = "msg-att-1",
+                        botRef = "bot:pc:api",
+                        botName = "API",
+                        deviceId = "pc",
+                        status = io.github.sadami3066.sora.runtime.GroupReplyStatus.ERROR,
+                        updatedAt = fixture.now,
+                    ),
+                ),
+                createdAt = fixture.now,
+            )
+            fixture.relay.seedMessage(msgWithRemoteAtt)
+            fixture.relay.push(GroupRelayPushEvent.MessageChanged(created.id, msgWithRemoteAtt))
+            settle()
+            fixture.runtime.registerBotSession("api", "sess-api")
+            fixture.coordinator.retryReply(created.id, "msg-att-1", "bot:pc:api")
+            settle()
+            val storedAtt = fixture.groupStore.findAttachment(created.id, "att-1")
+            // Must never stage local secretFile directly when sourceDeviceId ("phone") != self ("pc")
+            assertNull(storedAtt?.stagedDevices?.get("pc"))
+
+            fixture.coordinator.onDeviceRemoved("phone")
+            settle()
+            val afterRemove = fixture.groupStore.listGroups().single { it.id == created.id }
+            assertEquals(listOf("bot:pc:api"), afterRemove.memberBotRefs)
+            assertNull(afterRemove.workingDir)
+
+            fixture.coordinator.onRelaySignedOut()
+            settle()
+            assertTrue(fixture.groupStore.listGroups().isEmpty())
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun TestScope.settle() {
         repeat(32) {
             runCurrent()

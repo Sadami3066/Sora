@@ -78,7 +78,7 @@ Human authorization is centralized in `ToolApprovalCenter`, deliberately separat
 - Each pending approval becomes a `PendingToolApproval` (session id, optional worker id, tool call id, tool name, risk, reason, command/path, workspace root, detail) that the UI renders and resolves.
 - Session grants are persisted crash-safely; a `DESTRUCTIVE` approval is never satisfied by a session grant.
 - Interrupted approvals survive a restart and can be reviewed instead of silently failing.
-- Workers have their own approval path (`worker.tool_approval` / `worker.approval`), so a coordinator sees remote prompts without taking them over.
+- Dispatched bots follow the target Bot's own approval policy (`bot.approval`), surfacing pending prompts back to Sora without taking over the Bot's session.
 - If the host UI is not connected, guarded calls fail with a readable explanation rather than auto-approving.
 
 ## Permission modes
@@ -111,23 +111,9 @@ Two hook layers can observe or transform a call:
 
 A run freezes its hook set when it starts: enabling or disabling plugins mid-run takes effect on the next run, and a frozen plugin may still receive the remaining events of the current run.
 
-## Workers and subagents
+## Dispatched bots and subagents
 
-Orch mode is a coordinator session plus persistent worker sessions. The coordinator calls a `worker` tool:
-
-| Action | Effect |
-|---|---|
-| `list` | Show local and remote workers, their target bot, status, and session |
-| `start` | Create a worker with a task, optional title/name/model/thinking level |
-| `continue` | Send a follow-up to a worker that is waiting |
-| `steer` | Inject guidance into a running worker |
-| `inspect` | Read the worker's recent steps and current status |
-| `stop` / `delete` | Stop a run or remove the worker record |
-| `compact` | Compact the worker's context |
-| `set_model` | Change the worker's provider/model/thinking level |
-| `answer` / `dismiss` | Resolve a question the worker asked |
-
-Implementation split: `LocalWorkerPool` owns in-process workers with their own session engine and JSONL history; `RemoteWorkerGateway` proxies workers on paired devices over the Relay; `SuperOrchestrator` coordinates both, tracks stages, cards, and artifacts, and supports live host handover (`mesh-v2`). The same worker surface is exposed as `worker.*` and `super.worker.*` route methods so a phone can drive workers hosted by a desktop, and vice versa.
+Sora mode combines a coordinator thread with direct single-session bots via `BotDispatchTracker` and `RemoteBotDispatchClient`, exposed over `bot.*` and `super.dispatch.*` Relay route methods so any paired device can dispatch work across the mesh and switch active hosts (`mesh-v2`).
 
 ## Shell modes and isolation boundaries
 

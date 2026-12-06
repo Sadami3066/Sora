@@ -199,6 +199,10 @@ internal fun AppOverlays(
                     scope.launch {
                         when (val res = graph.remoteBotAdminClient.deleteBot(remote.deviceId, remote.botId)) {
                             is RemoteAdminResult.Ok -> {
+                                runCatching {
+                                    graph.groupCoordinator?.removeBotReferences("bot:${remote.deviceId}:${remote.botId}")
+                                }
+                                graph.relayLive.pruneRemoteBot(remote.deviceId, remote.botId)
                                 overlays.remoteOpSubmitting = false
                                 overlays.remoteOpError = null
                                 overlays.workspaceDeleteTarget = null

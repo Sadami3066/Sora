@@ -6,24 +6,24 @@ outline: deep
 
 # Wire Protocol
 
-`@sora/protocol` (`packages/protocol`, version `0.1.0`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
+`@sora/protocol` (`packages/protocol`, version `0.1.2`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
 
 ## Transport and handshake
 
 - **WebSocket over TLS** at `/v1/ws` (default `wss://<relay-host>:8443/v1/ws`). Every message is a JSON object in a text frame; the relay does not batch multiple frames per message.
 - **HTTP over TLS** for pairing, device management, and Memory v3 sync. Plain HTTP is only used in local development.
 - The client authenticates the WebSocket upgrade with `Authorization: Bearer <device-token>`.
-- First frame from the client is `hello`; the Relay answers `hello_ok`. A version mismatch or an unauthorized token closes the connection. The client gives the handshake a bounded timeout and reconnects with backoff.
+- First frame from the client is `hello` (`protocolVersion: 2`); the Relay answers `hello_ok`. A version mismatch or an unauthorized token closes the connection. The client gives the handshake a bounded timeout and reconnects with backoff.
 - TLS identity is pinned: the Relay advertises its CA at `GET /v1/ca`, and pairing links carry the CA SHA-256 fingerprint as `#fp=...`. Clients pin that CA instead of trusting the system store alone.
 
 Values fixed by the schema:
 
 | Constant | Value |
 |---|---|
-| `PROTOCOL_VERSION` | `1` |
-| `RELAY_CAPABILITIES` count | 17 (`remote-bot`, `super-worker`, `mesh-v2`, `memory-v3`, …) |
+| `PROTOCOL_VERSION` | `2` |
+| `RELAY_CAPABILITIES` count | 16 (`remote-bot`, `groups-v1`, `device-fs`, `mesh-v2`, `memory-v3`, …) |
 | Memory access scopes | `PERSONAL`, `WORK_ONLY`, `OFF` |
-| Route methods | 81 |
+| Route methods | 82 |
 | Error codes | 14 |
 
 ## Frame types
@@ -46,11 +46,15 @@ Values fixed by the schema:
 |---|---|---|
 | `hello_ok` | Accepted device + account snapshot | `accountId`, `devices[]`, `memoryVersion`, `capabilities[]?`, `superHost?`, `profile?` |
 | `presence` | A device came online/offline or changed bots | `deviceId`, `online`, `lastSeen`, `bots?`, `capabilities?` |
+| `device_removed` | A device was revoked or replaced | `deviceId`, `reason` (`revoked` / `replaced`), `replacedByDeviceId?` |
 | `route` | Inbound route from another device | adds `from` to the client route shape |
 | `route_ok` / `route_error` / `route_event` | Responses and streamed events | as above |
 | `sync_event` | Change notification from another device | `deviceId` required |
 | `memory_changed` | Memory graph version changed | `version` |
-| `super_host_changed` | Orch host owner changed | `superHost`, `reason` (`init` / `switch` / `failover_revoke`) |
+| `groups_changed` | Group list or membership changed | `groups[]` |
+| `group_message_changed` | Group message updated or added | `groupId`, `message` |
+| `group_reply_changed` | Group bot reply updated | `groupId`, `reply` |
+| `super_host_changed` | Sora host owner changed | `superHost`, `reason` (`init` / `switch` / `failover_revoke`) |
 | `profile_changed` | Account profile updated | `profile` |
 | `pong` | Keepalive reply | — |
 
@@ -62,20 +66,19 @@ A route is addressed to a device (`to`), validated against a fixed method list, 
 
 | Family | Count | Examples |
 |---|---|---|
-| `bot.*` | 21 | `bot.prompt`, `bot.steer`, `bot.follow_up`, `bot.abort`, `bot.approval`, `bot.sessions`, `bot.history`, `bot.set_model`, `bot.commands`, `bot.capabilities.set` |
-| `session.*` | 6 | `session.create`, `session.rename`, `session.delete`, `session.compact`, `session.retry`, `session.update_meta` |
-| `file.*` | 7 | `file.list`, `file.stat`, `file.read_chunk`, `file.write_chunk`, `file.mkdir`, `file.rename`, `file.delete` |
+| `bot.*` | 32 | `bot.prompt`, `bot.steer`, `bot.follow_up`, `bot.abort`, `bot.approval`, `bot.history`, `bot.archives`, `bot.reset`, `bot.state`, `bot.set_model`, `bot.commands`, `bot.capabilities.set` |
+| `group.*` | 4 | `group.send_reply`, `group.cancel_reply`, `group.dir.list`, `group.dir.stat` |
+| `file.*` | 8 | `file.list`, `file.stat`, `file.read_chunk`, `file.write_chunk`, `file.write_cancel`, `file.mkdir`, `file.rename`, `file.delete` |
+| `fs.*` | 9 | `fs.roots`, `fs.list`, `fs.stat`, `fs.read_chunk`, `fs.write_chunk`, `fs.write_cancel`, `fs.mkdir`, `fs.rename`, `fs.delete` |
 | `artifact.*` | 1 | `artifact.read_chunk` |
-| `worker.*` | 12 | `worker.start`, `worker.continue`, `worker.steer`, `worker.inspect`, `worker.approval`, `worker.set_model`, `worker.tool_approval` |
-| `super.*` | 34 | `super.prompt`, `super.state`, `super.subscribe`, `super.team.set`, `super.prepare_handover`, `super.worker.*`, `super.timers.*`, `super.settings.*` |
+| `super.*` | 28 | `super.prompt`, `super.state`, `super.subscribe`, `super.team.set`, `super.prepare_handover`, `super.cancel_handover`, `super.dispatch.*`, `super.timers.*`, `super.settings.*` |
 
 Validation is method-aware, not generic. Examples:
 
 - `bot.prompt` requires `provider` and `modelId` together; images are validated by magic bytes (JPEG/PNG/WebP/GIF), at most 4 per call and with a bounded total payload.
 - `bot.instructions.set` and `super.instructions.set` cap content at 64 KiB.
-- File and artifact chunks cap at 256 KiB per chunk and 50 MiB per transfer; relative paths reject absolute paths, `..`, `\`, `:`, and NUL.
-- `worker.*` and `super.worker.*` identifiers are bounded, `tail` is 1–200, and model changes require `providerId` + `modelId` or a thinking level.
-- `super.*` mutable calls accept an optional `expectedEpoch` to reject writes from a stale Orch host.
+- File and artifact chunks cap at 256 KiB per chunk and 50 MiB per transfer; `file.*` rejects escapes, and `fs.*` enforces optional `scopeRoot` confinement plus protected system/home roots.
+- `super.*` mutable calls accept an optional `expectedEpoch` to reject writes from a stale Sora host, and `super.cancel_handover` restores a paused host if switching aborts.
 
 ## Bot events
 
@@ -89,7 +92,7 @@ Streamed work inside a route is carried as `BotEvent` in `route_event.event`:
 | Interaction | `approval_request` (can carry `questions[]`), `user_message`, `queue_update` |
 | Plugins | `plugin_custom_message` |
 | Maintenance | `compaction_start` / `compaction_end`, `retry_start` / `retry_end` |
-| Orch | `super_event` (`kind` ≤ 64 chars) |
+| Sora | `super_event` (`kind` ≤ 64 chars) |
 
 ## Sync events
 
@@ -124,14 +127,16 @@ Record kinds are `block`, `entity`, `event`, `relation`, and `proposal`. Every r
 |---|---|---|---|
 | `GET` | `/v1/health` | none | Version, protocol version, CA fingerprint, capabilities |
 | `GET` | `/v1/ca` | none | CA PEM used for pinning |
-| `POST` | `/v1/pair/enroll` | login secret or pair code | First device enrollment: returns `deviceId`, bearer token, account id, pairing entries |
+| `POST` | `/v1/pair/enroll` | login secret or pair code | Device enrollment (`installId` replaces any prior device from the same installation) |
 | `POST` | `/v1/pair/code` | device token | Short-lived pairing code (10 min TTL) for another device |
 | `GET` | `/v1/devices` | device token | Device list with presence and bots |
+| `PATCH`/`DELETE` | `/v1/devices/:id` | device token | Rename or revoke a device (broadcasts `device_removed`) |
 | `GET`/`PUT` | `/v1/profile` | device token | Account profile |
-| `GET`/`PUT` | `/v1/super/host` | device token | Current Orch host owner |
-| `POST`/`GET` | `/v1/super/snapshot` | device token | Push/read the Orch handover snapshot (8 MiB limit) |
+| `GET`/`POST`/`PUT`/`DELETE` | `/v1/groups*` | device token | Shared group CRUD, member invite/kick, and message/reply sync |
+| `GET`/`PUT` | `/v1/super/host` | device token | Current Sora host owner (monotonic epoch) |
+| `POST`/`GET` | `/v1/super/snapshot` | device token | Push/read the Sora handover snapshot (8 MiB limit) |
 
-Body limits: 64 KiB for normal JSON, 4 MiB for memory push, 8 MiB for Orch snapshots; enrollment bodies time out after 15 s and failed enrollment is rate-limited (10 failures per 15 min window by default).
+Body limits: 64 KiB for normal JSON, 4 MiB for memory push, 8 MiB for Sora snapshots; enrollment bodies time out after 15 s and failed enrollment is rate-limited (10 failures per 15 min window by default).
 
 ## Limits and constraints
 

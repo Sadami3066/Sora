@@ -1210,7 +1210,7 @@ class RemoteSessionHandle internal constructor(
                     }
                     result = when (outcome) {
                         is RemoteCallOutcome.Failed -> {
-                            if (outcome.error.code == SESSION_NOT_FOUND) {
+                            if (outcome.error.code in PERMANENT_WATCH_ERRORS) {
                                 markPeerSessionGone()
                                 WatchEpochResult.SessionGone
                             } else {
@@ -1250,27 +1250,58 @@ class RemoteSessionHandle internal constructor(
                                 } ?: break
                                 onPassiveRemoteEvent(epochScope, buffered)
                             }
-                            transport.onlineDevices.first { target.deviceId !in it || closed || activeTurn != null }
-                            if (closed || activeTurn != null) {
-                                WatchEpochResult.Preempted
-                            } else {
-                                val turn = passiveTurn
-                                if (turn != null) {
-                                    val reconnected = withTimeoutOrNull(reconnectGraceMillis) {
-                                        transport.onlineDevices.first { target.deviceId in it || closed || activeTurn != null }
+                            val routeBreak = CompletableDeferred<WatchEpochResult>()
+                            val closureJob = launch {
+                                transport.streamClosures.collect { closure ->
+                                    when (closure) {
+                                        is RemoteStreamClosed.RouteRejected -> {
+                                            if (closure.routeId == passiveWatchRouteId) {
+                                                if (closure.code in PERMANENT_WATCH_ERRORS) {
+                                                    markPeerSessionGone()
+                                                    routeBreak.complete(WatchEpochResult.SessionGone)
+                                                } else {
+                                                    routeBreak.complete(WatchEpochResult.RetryDelay)
+                                                }
+                                            }
+                                        }
+                                        is RemoteStreamClosed.PeerReconnected -> {
+                                            if (closure.deviceId == target.deviceId) {
+                                                routeBreak.complete(WatchEpochResult.ReconnectImmediately)
+                                            }
+                                        }
+                                        else -> Unit
                                     }
-                                    if (closed || activeTurn != null) {
-                                        WatchEpochResult.Preempted
-                                    } else if (reconnected != null) {
-                                        WatchEpochResult.ReconnectImmediately
-                                    } else {
-                                        turn.connectionLost = true
-                                        finishPassiveTurn(turn)
-                                        WatchEpochResult.ReconnectWhenOnline
-                                    }
-                                } else {
-                                    WatchEpochResult.ReconnectWhenOnline
                                 }
+                            }
+                            val onlineWaitJob = launch {
+                                transport.onlineDevices.first { target.deviceId !in it || closed || activeTurn != null }
+                                if (closed || activeTurn != null) {
+                                    routeBreak.complete(WatchEpochResult.Preempted)
+                                } else {
+                                    val turn = passiveTurn
+                                    if (turn != null) {
+                                        val reconnected = withTimeoutOrNull(reconnectGraceMillis) {
+                                            transport.onlineDevices.first { target.deviceId in it || closed || activeTurn != null }
+                                        }
+                                        if (closed || activeTurn != null) {
+                                            routeBreak.complete(WatchEpochResult.Preempted)
+                                        } else if (reconnected != null) {
+                                            routeBreak.complete(WatchEpochResult.ReconnectImmediately)
+                                        } else {
+                                            turn.connectionLost = true
+                                            finishPassiveTurn(turn)
+                                            routeBreak.complete(WatchEpochResult.ReconnectWhenOnline)
+                                        }
+                                    } else {
+                                        routeBreak.complete(WatchEpochResult.ReconnectWhenOnline)
+                                    }
+                                }
+                            }
+                            try {
+                                routeBreak.await()
+                            } finally {
+                                closureJob.cancel()
+                                onlineWaitJob.cancel()
                             }
                         }
                     }
@@ -2024,6 +2055,15 @@ class RemoteSessionHandle internal constructor(
         private val ATTACHMENT_ID_PREFIX = Regex("^[0-9a-f]{12}_.+")
         private const val UNSUPPORTED_ATTACHMENT_MESSAGE =
             "The remote device does not support file attachments."
+        private val PERMANENT_WATCH_ERRORS = setOf(
+            SESSION_NOT_FOUND,
+            "bot_not_found",
+            "unauthorized",
+            "forbidden",
+            "permission_denied",
+            "capability_unavailable",
+            "unsupported",
+        )
     }
 }
 

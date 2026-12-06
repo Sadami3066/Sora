@@ -146,15 +146,21 @@ internal class TimerServiceDataSource(
     }
 
     override val timers: Flow<List<Timer>> =
-        combine(service.timers, remoteSoraTimers, federatedRemoteTimers) { local, remoteSora, federatedRemote ->
-            val filteredLocal = if (isRemoteSuperHost()) {
+        combine(
+            service.timers,
+            remoteSoraTimers,
+            federatedRemoteTimers,
+            superRuntime?.hostStatus ?: kotlinx.coroutines.flow.flowOf(null),
+        ) { local, remoteSora, federatedRemote, _ ->
+            val remoteHost = isRemoteSuperHost()
+            val filteredLocal = if (remoteHost) {
                 local.filter { !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             } else {
                 local
             }
             if (federatedGateway != null) {
                 filteredLocal + federatedRemote
-            } else if (isRemoteSuperHost()) {
+            } else if (remoteHost) {
                 remoteSora + filteredLocal
             } else {
                 local
@@ -163,6 +169,7 @@ internal class TimerServiceDataSource(
 
     override suspend fun list(): List<Timer> {
         federatedGateway?.let { gateway ->
+            remoteSoraTimers.value = emptyList()
             val workspaces = runtime.workspaces()
             val entries = gateway.listTimers()
             val mapped = entries.map { entry -> mapEntry(entry, workspaces) }
@@ -170,7 +177,10 @@ internal class TimerServiceDataSource(
             return mapped
         }
         val local = service.list()
-        if (!isRemoteSuperHost()) return local
+        if (!isRemoteSuperHost()) {
+            remoteSoraTimers.value = emptyList()
+            return local
+        }
         val remote = superRuntime!!.listSuperTimers().map { it.toTimer() }
         remoteSoraTimers.value = remote
         return remote + local.filter { !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
@@ -686,8 +696,15 @@ internal class TimersStateHolder(
         } else {
             null
         }
-        val cleanSelected = draft.targetMemberBotRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val groupMemberCount = matchedGroupOpt?.group?.memberBotRefs?.size ?: 0
+        val rawSelected = draft.targetMemberBotRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val activeMembers = matchedGroupOpt?.group?.memberBotRefs
+        val cleanSelected = if (activeMembers != null) {
+            val activeSet = activeMembers.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            rawSelected.filter { it in activeSet }
+        } else {
+            rawSelected
+        }
+        val groupMemberCount = activeMembers?.size ?: 0
         val normalizedMembers = if (!isGroup) {
             emptyList()
         } else if (groupMemberCount > 0 && cleanSelected.size >= groupMemberCount) {

@@ -30,10 +30,12 @@ internal object RelayProtocol {
         appVersion: String,
         pairCode: String?,
         loginSecret: String?,
+        installId: String = "sora-install-default",
     ): String = buildJsonObject {
         put("deviceName", deviceName)
         put("platform", platform)
         put("appVersion", appVersion)
+        put("installId", installId)
         if (!pairCode.isNullOrBlank()) put("pairCode", pairCode)
         if (!loginSecret.isNullOrBlank()) put("loginSecret", loginSecret)
     }.toString()

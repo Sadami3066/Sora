@@ -35,6 +35,19 @@ class RemoteFileClientTest {
 
         transport.result = { call ->
             when (call.method) {
+                "file.stat" -> buildJsonObject {
+                    put(
+                        "entry",
+                        buildJsonObject {
+                            put("name", "big.bin")
+                            put("path", "src/big.bin")
+                            put("type", "file")
+                            put("size", sampleBytes.size.toLong())
+                            put("modifiedAt", 42L)
+                            put("sha256", expectedSha)
+                        },
+                    )
+                }
                 "file.list" -> buildJsonObject {
                     put("path", "src")
                     put(

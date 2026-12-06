@@ -51,7 +51,7 @@ pnpm dev:desktop
 左侧边栏包含：
 
 - **Bot** —— 本地助手身份，各自拥有头像、指令、工作区目录、工具策略与记忆范围。
-- **其他设备** —— 通过中继连接进来的 Bot，可直接使用，也可作为 Orch Worker。
+- **其他设备** —— 通过中继连接进来的 Bot，可直接使用，也可作为 Sora 协作成员。
 - **对话** —— 按 Bot 分组的会话，支持置顶、归档、复制分支、重命名、导出与删除。
 - **功能** —— 技能、MCP 连接器与定时任务。
 - **设置** —— 外观、服务商与模型、远程配对、已归档对话、记忆、定时任务、技能、MCP 与诊断。
@@ -75,7 +75,7 @@ pnpm dev:desktop
 - 地址栏支持输入 URL 或搜索词，提供标签页、历史、下载、书签、页内查找与缩放。
 - **智能体操控** —— 当 Sora 正在操作页面（`navigate`、`click`、`type`、`scroll`、`screenshot`）时，顶部会显示「Sora 正在控制此页面」。
 - **接管 / 恢复** —— 点击**接管**可立即暂停自动化，自己操作页面；准备好后再点击**恢复 Sora** 交还控制权。
-- **元素截取** —— 开启元素选择器，点击页面任意元素，可附加评论与截图，直接发送到 Bot 对话或 Orch Worker。
+- **元素截取** —— 开启元素选择器，点击页面任意元素，可附加评论与截图，直接发送到 Bot 对话或 Sora 调度。
 - **权限模式** —— 站点级规则支持 `allow`、`ask`、`deny`。在 *Workspace Auto* 或 *Full Auto* 模式下，常规浏览无需反复确认，而显式 `deny` 的站点始终被阻止。
 - **引用页面到对话** —— 把当前页面上下文发送进对话。
 
@@ -108,7 +108,7 @@ pnpm dev:desktop
 | `sora memory status / sync` | 查看并同步 Memory v3。 |
 | `sora service install / start / stop / status / logs` | 把宿主服务安装为后台服务。 |
 
-通用选项包括 `--home`（数据目录）、`--model provider/model`、`--thinking off|low|medium|high|xhigh|max`、`--bot`、`-p/--print`（单次非交互提问）、`-c`（继续最近的会话）以及 `--super`（直接面向 Orch 调度线程）。
+通用选项包括 `--home`（数据目录）、`--model provider/model`、`--thinking off|low|medium|high|xhigh|max`、`--bot`、`-p/--print`（单次非交互提问）、`-c`（继续最近的会话）以及 `--super`（直接面向 Sora 调度线程）。
 
 ## 通过中继配对
 
@@ -116,7 +116,7 @@ pnpm dev:desktop
 
 1. 部署中继 —— 见[自部署中继](/zh/guide/self-hosting-relay)。
 2. 在应用内打开配对页面，粘贴配对链接；链接中的 CA 指纹会被强制校验。
-3. 已配对设备会出现在**其他设备**列表中，可以直接使用它们的 Bot，或指派为 Orch Worker。
+3. 已配对设备会出现在**其他设备**列表中，可以直接使用它们的 Bot，或加入 Sora 协作名单。
 
 在线状态由真实的 WebSocket 连接推导；宿主服务停止时，其它设备只会看到这台设备离线。
 

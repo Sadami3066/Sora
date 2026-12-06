@@ -444,7 +444,7 @@ export function RelaySettings() {
         </Card>
       )}
 
-      {relayDevices.length > 0 && (
+      {enrolled && relayDevices.length > 0 && (
         <Card className="space-y-2 p-5">
           <div className="pb-1 text-[14px] font-semibold" style={{ color: "var(--pi-ink)" }}>
             {t("relay.devices")}
@@ -495,6 +495,8 @@ export function RelaySettings() {
                       variant="ghost"
                       size="sm"
                       disabled={busy}
+                      aria-label={t("relay.renameDevice")}
+                      title={t("relay.renameDevice")}
                       onClick={() => {
                         setRenameError(null);
                         setRenameTarget({ deviceId: dev.deviceId, name: dev.name });
@@ -504,7 +506,14 @@ export function RelaySettings() {
                       <BrandIcon name="action/pen" size={14} />
                     </Button>
                     {!dev.isSelf && (
-                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRevokeTarget(dev)}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={t("relay.revokeDevice")}
+                        title={t("relay.revokeDevice")}
+                        onClick={() => setRevokeTarget(dev)}
+                      >
                         <BrandIcon name="action/delete" size={14} />
                       </Button>
                     )}

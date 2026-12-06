@@ -1,6 +1,6 @@
 # Self-Hosting the Relay (`apps/relay`)
 
-`apps/relay` is a lightweight Node.js ≥ 24 service that lets your Sora Android devices and Desktop workstations discover each other, route bot sessions, `super-worker` tasks, and `mesh-v2` Sora host handovers, transfer workspace files, and synchronize shared **Memory v3** state. It never runs models, executes tools, or stores provider API keys.
+`apps/relay` is a lightweight Node.js ≥ 24 service that lets your Sora Android devices and Desktop workstations discover each other, route bot sessions, multi-device groups (`groups-v1`), and `mesh-v2` Sora host handovers, transfer workspace/device files (`device-fs`), and synchronize shared profile, timer, and **Memory v3** state. It never runs models, executes tools, or stores provider API keys.
 
 ## 1. Run with Docker (Recommended)
 
@@ -94,7 +94,7 @@ WantedBy=multi-user.target
 
 ## 4. Health & Pairing
 
-- Health check: `GET /v1/health` returns `version`, `protocolVersion`, CA `fingerprint`, and server `capabilities`.
-- Pair your first device using `https://<host>:<port>/#fp=<sha256>` (or QR code) plus the one-time **login secret**.
-- Additional phones or desktops pair using short-lived pairing codes generated from any paired device without exposing the master secret.
+- Health check: `GET /v1/health` returns `version`, `protocolVersion` (`2`), CA `fingerprint`, and server `capabilities`.
+- Pair your first device using `https://<host>:<port>/#fp=<sha256>` (or QR code) plus the one-time **login secret** (uses persistent `installId` deduplication so re-enrolling on the same installation cleanly replaces its prior device entry).
+- Additional phones or desktops pair using short-lived pairing codes generated from any paired device without exposing the master secret. Manage paired devices via `GET /v1/devices` and `PATCH`/`DELETE /v1/devices/:id`.
 - On Android, when remote device hosting is enabled, exempt Sora from aggressive battery optimization so WebSocket presence stays reliable.

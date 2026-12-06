@@ -3,6 +3,7 @@ package io.github.sadami3066.sora.data.relay
 import io.github.sadami3066.sora.runtime.RemoteBotRef
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import java.io.File
+import java.nio.file.Files
 
 data class RemoteBot(
     val deviceId: String,
@@ -72,6 +73,36 @@ object RemoteWorkspaces {
         bots.map { bot -> workspace(root, bot) }
 
     fun remoteRoot(filesDir: File): File = File(filesDir, "remote")
+
+    fun pruneRemoteMirrorDir(remoteRoot: File, deviceId: String? = null) {
+        if (!remoteRoot.exists()) return
+        if (deviceId == null) {
+            val children = remoteRoot.listFiles().orEmpty()
+            for (child in children) {
+                deleteTreeNoFollow(child)
+            }
+        } else {
+            val target = File(remoteRoot, safeSegment(deviceId))
+            if (target.exists() || Files.isSymbolicLink(target.toPath())) {
+                deleteTreeNoFollow(target)
+            }
+        }
+    }
+
+    fun deleteTreeNoFollow(target: File) {
+        val path = runCatching { target.toPath() }.getOrNull() ?: return
+        if (Files.isSymbolicLink(path)) {
+            runCatching { Files.deleteIfExists(path) }
+            return
+        }
+        if (Files.isDirectory(path)) {
+            val children = target.listFiles().orEmpty()
+            for (child in children) {
+                deleteTreeNoFollow(child)
+            }
+        }
+        runCatching { Files.deleteIfExists(path) }
+    }
 
     private fun safeSegment(value: String): String {
         val cleaned = value.replace(Regex("[^A-Za-z0-9._-]"), "_").replace("..", "__").trim('.')

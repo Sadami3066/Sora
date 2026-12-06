@@ -67,6 +67,7 @@ export function AppShell() {
   const refreshSuperSettings = useSuperStore((s) => s.refreshSuperSettings);
 
   const locale = useSettingsStore((s) => s.locale);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
   const refreshSettingsData = useSettingsStore((s) => s.refreshSettingsData);
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const togglePanel = useWorkbenchStore((s) => s.togglePanel);
@@ -203,7 +204,25 @@ export function AppShell() {
     if ((activeView === "group" || activeView === "group-settings") && !selectedGroup && !settingsGroup) {
       setActiveView("chat");
     }
-  }, [activeView, returnView, selectedGroup, settingsBot, settingsGroup]);
+    if (activeView !== "group-settings" && settingsGroupId !== null) {
+      setSettingsGroupId(null);
+    }
+    if (
+      createBotTargetDevice &&
+      !relayDevices.some((d) => d.deviceId === createBotTargetDevice.deviceId)
+    ) {
+      setCreateBotTargetDevice(null);
+    }
+  }, [
+    activeView,
+    createBotTargetDevice,
+    relayDevices,
+    returnView,
+    selectedGroup,
+    settingsBot,
+    settingsGroup,
+    settingsGroupId,
+  ]);
 
   useEffect(() => {
     if (activeView === "super") {
@@ -324,8 +343,8 @@ export function AppShell() {
       const detail = (e as CustomEvent<string>).detail;
       openManagement(normalizeManagementSection(detail));
     };
-    window.addEventListener("orbit:open-management", onOpenMgmt);
-    return () => window.removeEventListener("orbit:open-management", onOpenMgmt);
+    window.addEventListener("sora:open-management", onOpenMgmt);
+    return () => window.removeEventListener("sora:open-management", onOpenMgmt);
   }, [openManagement]);
 
   useEffect(() => {
@@ -566,8 +585,14 @@ export function AppShell() {
               ) : activeView === "group-settings" && settingsGroup ? (
                 <GroupSettingsView
                   group={settingsGroup}
-                  onBack={() => setActiveView("group")}
-                  onDisbanded={() => setActiveView("chat")}
+                  onBack={() => {
+                    setSettingsGroupId(null);
+                    setActiveView("group");
+                  }}
+                  onDisbanded={() => {
+                    setSettingsGroupId(null);
+                    setActiveView("chat");
+                  }}
                 />
               ) : activeView === "group" && selectedGroup ? (
                 <GroupWorkspace

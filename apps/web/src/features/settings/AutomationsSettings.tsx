@@ -417,7 +417,9 @@ export function AutomationsSettings({
       : uniqueSelectedMembers;
     const normalizedMemberRefs =
       !groupTarget
-        ? undefined
+        ? editingTimer
+          ? []
+          : undefined
         : selectedGroup &&
             selectedGroup.memberBotRefs.length > 0 &&
             validSelectedMembers.length >= selectedGroup.memberBotRefs.length
@@ -479,11 +481,12 @@ export function AutomationsSettings({
     }
     if (isGroupTarget(timer.targetBotId)) {
       const gid = groupIdFromTarget(timer.targetBotId);
-      if (gid) onOpenGroup?.(gid);
+      if (gid && groups.some((g) => g.id === gid)) onOpenGroup?.(gid);
       return;
     }
     const matched = findMatchedBot(timer);
-    onOpenBot?.(matched?.id ?? timer.targetBotId);
+    const targetId = matched?.id ?? (bots.some((b) => b.id === timer.targetBotId) ? timer.targetBotId : null);
+    if (targetId) onOpenBot?.(targetId);
   };
 
   const filteredTimers = useMemo(() => {

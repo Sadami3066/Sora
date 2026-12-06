@@ -134,7 +134,7 @@ object GroupWorkingDirTools {
             signal?.throwIfAborted()
             val relPath = args.optString("path")
             val remotePath = resolveRemotePath(remoteRoot, relPath)
-            val listing = when (val res = client.listDevice(deviceId, remotePath, limit = 500)) {
+            val listing = when (val res = client.listDevice(deviceId, remotePath, limit = 500, scopeRoot = remoteRoot)) {
                 is RemoteFileResult.Ok -> res.value
                 is RemoteFileResult.Error -> failRemoteError(res, hostLabel, remotePath)
             }
@@ -202,7 +202,7 @@ object GroupWorkingDirTools {
                 val dir = queue.removeFirst()
                 if (!visited.add(dir)) continue
                 scannedDirs += 1
-                val listing = when (val res = client.listDevice(deviceId, dir, limit = 200)) {
+                val listing = when (val res = client.listDevice(deviceId, dir, limit = 200, scopeRoot = remoteRoot)) {
                     is RemoteFileResult.Ok -> res.value
                     is RemoteFileResult.Error -> {
                         if (scannedDirs == 1) failRemoteError(res, hostLabel, dir)
@@ -265,7 +265,7 @@ object GroupWorkingDirTools {
             val remotePath = resolveRemotePath(remoteRoot, relPath)
             val maxBytes = (args.optLong("maxBytes") ?: DEFAULT_READ_BYTES).coerceIn(1024L, MAX_READ_BYTES)
 
-            val stat = when (val st = client.statDevice(deviceId, remotePath, includeSha256 = true)) {
+            val stat = when (val st = client.statDevice(deviceId, remotePath, includeSha256 = true, scopeRoot = remoteRoot)) {
                 is RemoteFileResult.Ok -> st.value
                 is RemoteFileResult.Error -> failRemoteError(st, hostLabel, remotePath)
             }
@@ -281,6 +281,7 @@ object GroupWorkingDirTools {
                     outputStream = out,
                     maxBytes = maxBytes,
                     verifySha256 = verifyFull,
+                    scopeRoot = remoteRoot,
                 )
             ) {
                 is RemoteFileResult.Ok -> Unit
@@ -353,7 +354,7 @@ object GroupWorkingDirTools {
             val remotePath = resolveRemotePath(remoteRoot, relRemote)
             val localFile = resolveLocalPath(localCwd, relLocal, requireExists = false)
 
-            val stat = when (val st = client.statDevice(deviceId, remotePath, includeSha256 = true)) {
+            val stat = when (val st = client.statDevice(deviceId, remotePath, includeSha256 = true, scopeRoot = remoteRoot)) {
                 is RemoteFileResult.Ok -> st.value
                 is RemoteFileResult.Error -> failRemoteError(st, hostLabel, remotePath)
             }
@@ -377,6 +378,7 @@ object GroupWorkingDirTools {
                             outputStream = out,
                             maxBytes = RemoteFileClient.MAX_TRANSFER_BYTES,
                             verifySha256 = true,
+                            scopeRoot = remoteRoot,
                         )
                     }
                 }
@@ -481,6 +483,7 @@ object GroupWorkingDirTools {
                         overwrite = !createOnly,
                         expectedBaseSha256 = baseSha256,
                         createOnly = createOnly,
+                        scopeRoot = remoteRoot,
                     )
                 }
             }

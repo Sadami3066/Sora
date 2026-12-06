@@ -8,9 +8,9 @@ outline: deep
 
 Android 和桌面宿主共享 Kotlin Multiplatform 运行时，分别提供各自的文件、系统和界面能力。自部署中继负责配对、远程任务路由与记忆同步。Android 支持签名插件，客户端也可通过技能和 MCP 扩展能力。
 
-## 从 Bot 到 Orch
+## 从 Bot 到 Sora
 
-Bot 的会话由选定的助手直接执行，使用该助手的工作区和工具策略。Orch 使用独立的协调会话，负责分派任务、跟进进展、汇总结果。每个 Worker 有自己的执行会话，运行在本机或所属的已配对设备上。这个分工借鉴了 DeepSeek Super-agent 将协调和执行分开的设计，Sora 将它用在个人助手与个人设备协作上。详见 [DeepSeek 原型设计说明](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)。
+Bot 的会话由选定的助手直接执行，使用该助手的工作区和工具策略。Sora 使用独立的协调会话，负责分派任务、跟进进展、汇总结果。每个被调度的成员Bot 在各自本机或所属已配对设备的单会话中执行。这个分工借鉴了 DeepSeek Super-agent 将协调和执行分开的设计，Sora 将它用在个人助手与个人设备协作上。详见 [DeepSeek 原型设计说明](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)。
 
 ```mermaid
 flowchart LR
@@ -68,8 +68,8 @@ flowchart LR
 | 路径 | 技术栈 | 职责 |
 |---|---|---|
 | `core/runtime-api/` | Kotlin JVM | 只放契约：会话与运行类型、工具审批、工具目录、记忆作用域、任务、定时器、Super/Worker 载荷 |
-| `core/runtime/` | Kotlin Multiplatform（`JvmCommon` + `Android`） | Agent 循环、JSONL 会话引擎、Memory v3 SQLite/FTS5、技能、MCP、任务、定时器、压缩、Orchestrator |
-| `core/relay/` | Kotlin Multiplatform | 中继 WebSocket/HTTP 客户端、记忆同步、远程 Worker 网关、Orch 主机交接 |
+| `core/runtime/` | Kotlin Multiplatform（`JvmCommon` + `Android`） | Agent 循环、JSONL 会话引擎、Memory v3 SQLite/FTS5、技能、MCP、任务、定时器、压缩、Sora 调度器 |
+| `core/relay/` | Kotlin Multiplatform | 中继 WebSocket/HTTP 客户端、记忆同步、远程分派与群组协作、Sora 主机交接 |
 | `apps/android/` | Kotlin · Compose · Gradle | Android 客户端（`:app`）、Shell（`:shell`）、设计系统（`:design`）、插件 SDK（`:plugin-api`） |
 | `apps/host/` | Kotlin JVM · Ktor · Clikt | 本地 HTTP/SSE 守护进程与 `sora` CLI；桥接桌面浏览器并提供工作区 API |
 | `apps/web/` | React 19 · TypeScript · Vite | 桌面端与浏览器使用的工作台 UI |
@@ -124,11 +124,11 @@ flowchart TD
 - **Agent 循环**——基于 Sora Kotlin SDK（`pi-ai`、`pi-agent`、`pi-coding-agent`、`pi-mcp`）。`SessionEngine` 与 `PiSessionEngine` 把模型输出和工具调用转换为会话事件。
 - **JSONL 会话**——`SessionJsonlHistoryOps`、`SessionCatalog`、`SessionIndex`、`SessionMetaStore`。`~/.sora` 下的会话 JSONL 是唯一事实来源；列表、置顶、归档和未读数都是派生投影。
 - **Memory v3**——`MemoryDatabase`（SQLite WAL + FTS5）、`MemoryBlockStorage`、`MemoryGraphStorage`、`MemoryRetriever`、`MemoryContextRenderer`、`MemoryAgentService`、`MemorySyncStorage`。四类预算、提案、审计历史、整合租约与增量同步游标都在这里。
-- **多端编排**——`SuperOrchestrator`、`SuperTaskStore`、`SuperThreadEngine`、`LocalWorkerPool`、`RemoteWorkerGateway` 为协调者提供独立 Worker 会话，各自拥有 JSONL 历史与审批。
+- **多端编排**——`SuperOrchestrator`、`BotDispatchTracker`、`SuperThreadEngine` 与 `RemoteBotDispatchClient` 将任务直接分派至本机或远程单会话 Bot。
 - **执行设施**——`JobRegistry`、`TimerService`/`TimerCron`、`RuntimeMcp`/`McpServices`、`SkillCatalog` 与上下文压缩都在核心内，保证各终端语义一致。
 - **宿主环境**——`HostEnvironmentProvider` 与 `DynamicHostAccess` 在每次工具调用时解析执行档位（`LOCAL`、`ADB`、`ROOT`）及对应的文件系统与 Shell 执行器，而不是在会话创建时固定快照。
 
-`core/relay` 在其上增加 `RelayClient`、`RelaySocket`（WSS、CA 固定、设备级令牌）、`RelayController`、`RelayMemorySync` 与远程 Worker 网关。`RelayFrames.kt` 镜像 TypeScript 侧的协议结构。
+`core/relay` 在其上增加 `RelayClient`、`RelaySocket`（WSS、CA 固定、设备级令牌）、`RelayController`、`RelayMemorySync`、`GroupCoordinator` 与远程分派/文件网关。`RelayFrames.kt` 镜像 TypeScript 侧的协议结构。
 
 ## Android 应用模块
 
@@ -138,7 +138,7 @@ flowchart TD
 |---|---|
 | `conversation/`、`ui/chat/` | 会话、流式轮次、工具卡片、审批、队列与插话 |
 | `floating/` | 星云极光悬浮层与悬浮球 |
-| `ui/superagent/` | Orch 协调者与 Worker 监控 |
+| `ui/superagent/` | Sora 协调者与任务分派监控 |
 | `screen/`、`vscreen/` | 屏幕采集/控制与后台虚拟显示 |
 | `adb/` | 无线调试 Shell 守护进程客户端，使用 HMAC-SHA256 挑战应答 |
 | `plugin/` | 插件加载、API 级别校验、`.ddp` 安装与生命周期 |
@@ -214,7 +214,7 @@ sequenceDiagram
 - **会话**先追加 JSONL，再由 UI 投影读取。
 - **审批**会在运行时内部暂停工具调用，把待审批项显示到 UI，只有用户明确选择后才继续。
 - **记忆**异步写入：每轮上下文从存储渲染，整合由独立 Agent 执行并持有跨设备租约。
-- **多端**流量是同一套事件流外层包上中继帧；远程会话与 Worker 由拥有它们的设备托管，Orch 交接通过快照转移主机所有权。
+- **多端**流量是同一套事件流外层包上中继帧；远程 Bot 直接运行在所属设备上，Sora 主机交接通过快照和单调轮次（epoch）转移协调权。
 
 ## 需要保持的不变量
 
@@ -222,7 +222,7 @@ sequenceDiagram
 - **动态环境**：每次工具调用都重新解析 Shell 档位与文件系统；回退状态必须对用户和模型可见。
 - **过程不是答案**：工具调用以执行记录流式呈现，交付物以卡片或产物呈现。
 - **浏览器安全**：桌面浏览器操作遵守站点策略（`allow` / `ask` / `deny`）、暂停/接管状态，且不信任模型传入的 `approved` 标记。
-- **Orch 隔离**：协调者状态（`super/router`）与 Worker 会话是独立引擎；交接导出有界快照，并显式吊销旧主机。
-- **更新契约**：只有 Android `vX.Y.Z` 标签会成为 "Latest"；其他组件以 `--latest=false` 发布，应用内更新器因此不会误取非 Android 产物。
+- **Sora 隔离**：协调者状态（`super/router`）直接向各单会话 Bot 分派（`BotDispatchTracker`）；交接导出受 32 MiB 解压上限约束的快照，若切换中止可通过 `super.cancel_handover` 恢复原主宿主。
+- **更新契约**：统一的 `vX.Y.Z` 发布将 Android、桌面端、Host 与中继一起发布为 "Latest"，应用内更新会对 Android APK 校验 SHA-256 摘要。
 
 接下来可阅读[工具执行层](/zh/architecture/tool-harness)、[线协议](/zh/architecture/protocol)或[参与贡献](/zh/architecture/contributing)。

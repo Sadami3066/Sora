@@ -519,6 +519,43 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         for (const [bId, list] of Object.entries(s.archivesByBot)) {
           if (valid.has(bId)) nextArchives[bId] = list;
         }
+        const nextLoadingBotIds: Record<string, true> = {};
+        for (const bId of Object.keys(s.loadingBotIds)) {
+          if (valid.has(bId)) nextLoadingBotIds[bId] = true;
+        }
+        const nextBotLoadErrors: Record<string, string> = {};
+        for (const [bId, msg] of Object.entries(s.botLoadErrors)) {
+          if (valid.has(bId)) nextBotLoadErrors[bId] = msg;
+        }
+        const nextLoadingEarlier: Record<string, true> = {};
+        for (const bId of Object.keys(s.loadingEarlierByBot)) {
+          if (valid.has(bId)) nextLoadingEarlier[bId] = true;
+        }
+        const nextLoadEarlierError: Record<string, string> = {};
+        for (const [bId, msg] of Object.entries(s.loadEarlierErrorByBot)) {
+          if (valid.has(bId)) nextLoadEarlierError[bId] = msg;
+        }
+        const removedSids = new Set<string>();
+        for (const sId of Object.keys(s.botIdBySessionId)) {
+          if (!nextBotIdBySessionId[sId]) removedSids.add(sId);
+        }
+        const pruneSessionRecord = <V,>(rec: Record<string, V>): Record<string, V> => {
+          const out: Record<string, V> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            if (!removedSids.has(k)) out[k] = v;
+          }
+          return out;
+        };
+        const nextPendingQuestions =
+          removedSids.size > 0
+            ? s.pendingQuestions.filter((q) => !removedSids.has(q.sessionId))
+            : s.pendingQuestions;
+        if (removedSids.size > 0) {
+          const streamStore = useStreamStore.getState();
+          for (const sid of removedSids) {
+            if (streamStore.activeBySession[sid]) streamStore.clearRun(sid);
+          }
+        }
         return {
           activeBotId: nextActive,
           sessionIdByBot: nextSessionIdByBot,
@@ -528,6 +565,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
           busyByBot: nextBusy,
           unreadByBot: nextUnread,
           archivesByBot: nextArchives,
+          loadingBotIds: nextLoadingBotIds,
+          botLoadErrors: nextBotLoadErrors,
+          loadingEarlierByBot: nextLoadingEarlier,
+          loadEarlierErrorByBot: nextLoadEarlierError,
+          slashStatusBySession: pruneSessionRecord(s.slashStatusBySession),
+          quotedTextBySession: pruneSessionRecord(s.quotedTextBySession),
+          elementCommentsBySession: pruneSessionRecord(s.elementCommentsBySession),
+          pendingQuestions: nextPendingQuestions,
+          archivedDetail:
+            nextActive !== curActive || !valid.has(curActive) ? null : s.archivedDetail,
         };
       });
       if (client && nextActive && nextActive !== curActive) {

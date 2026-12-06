@@ -13,6 +13,9 @@ import {
   type BotInfo,
   type ClientFrame,
   type DeviceInfo,
+  type DevicePlatform,
+  type DeviceRemovedFrame,
+  type DeviceRemovedReason,
   type GroupMessageWire,
   type GroupRecordWire,
   type GroupReplyWire,
@@ -42,7 +45,7 @@ export interface RealtimeHub {
   broadcastGroupsChanged(groups: GroupRecordWire[]): void
   broadcastGroupMessageChanged(groupId: string, message: GroupMessageWire, excludeDeviceId?: string): void
   broadcastGroupReplyChanged(groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string): void
-  disconnectDevice(deviceId: string): void
+  removeDevice(deviceId: string, reason: DeviceRemovedReason, replacedByDeviceId?: string): void
   notifyDeviceRenamed(deviceId: string, name: string): void
 }
 
@@ -65,8 +68,13 @@ interface Connection {
 }
 
 interface PendingRoute {
+  key: string
+  responderKey: string
+  id: string
   from: string
+  requester: Connection
   to: string
+  responder: Connection
   method: InboundRouteFrame['method']
   sessionKey?: string
   at: number
@@ -104,26 +112,56 @@ export function createRealtimeHub(
   const connections = new Map<string, Connection>()
   const pendingSockets = new Map<WebSocket, string>()
   const pendingRoutes = new Map<string, PendingRoute>()
+  const pendingByResponder = new Map<string, PendingRoute>()
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
   const heartbeatDeadlineMs = heartbeatIntervalMs + heartbeatTimeoutMs
+
+  function routeKey(requesterId: string, id: string): string {
+    return `${requesterId}\u0000${id}`
+  }
+
+  function deletePendingRoute(pending: PendingRoute): void {
+    pendingRoutes.delete(pending.key)
+    if (pendingByResponder.get(pending.responderKey) === pending) {
+      pendingByResponder.delete(pending.responderKey)
+    }
+  }
+
+  function terminateConnection(connection: Connection, code: number, reason: string, dropReason?: string): void {
+    if (connection.state === 'closed' && connections.get(connection.deviceId) !== connection) return
+    connection.state = 'closed'
+    const wasActive = connections.get(connection.deviceId) === connection
+    if (wasActive) {
+      connections.delete(connection.deviceId)
+    }
+    safeClose(connection.socket, code, reason)
+    const forceTimer = setTimeout(() => {
+      try {
+        if (connection.socket.readyState !== WebSocket.CLOSED) connection.socket.terminate()
+      } catch {}
+    }, 250)
+    forceTimer.unref?.()
+    if (wasActive) {
+      dropConnection(connection, dropReason ?? reason, { emitPresence: true, touchStore: true })
+    }
+  }
 
   const sweeper = setInterval(() => {
     const current = now()
     const idleCutoff = current - ROUTE_TTL_MS
     const hardCutoff = current - MAX_ROUTE_LIFETIME_MS
-    for (const [id, pending] of pendingRoutes) {
+    for (const pending of [...pendingRoutes.values()]) {
       if (isPersistentSubscriptionMethod(pending.method) && pending.accepted) {
-        const requesterAlive = connections.get(pending.from)?.state === 'active'
-        const targetAlive = connections.get(pending.to)?.state === 'active'
+        const requesterAlive = pending.requester.state === 'active' && connections.get(pending.from) === pending.requester
+        const targetAlive = pending.responder.state === 'active' && connections.get(pending.to) === pending.responder
         if (requesterAlive && targetAlive) continue
       }
       if (pending.at > idleCutoff && pending.createdAt > hardCutoff) continue
-      pendingRoutes.delete(id)
+      deletePendingRoute(pending)
       if (pending.streaming && pending.accepted && pending.at <= idleCutoff) continue
-      const requester = connections.get(pending.from)
-      if (requester) {
-        send(requester, { type: 'route_error', id, code: 'internal', message: 'request timed out' })
+      if (pending.requester.state === 'active') {
+        send(pending.requester, { type: 'route_error', id: pending.id, code: 'internal', message: 'request timed out' })
       }
     }
   }, options.sweeperIntervalMs ?? 60_000)
@@ -136,7 +174,7 @@ export function createRealtimeHub(
         connection.state = 'closed'
         if (connections.get(connection.deviceId) === connection) {
           connections.delete(connection.deviceId)
-          dropDevice(connection.deviceId, `device ${connection.deviceId} timed out`)
+          dropConnection(connection, `device ${connection.deviceId} timed out`, { emitPresence: true, touchStore: true })
         }
         try {
           connection.socket.terminate()
@@ -171,36 +209,53 @@ export function createRealtimeHub(
       })
   }
 
-  function send(connection: Connection, frame: ServerFrame): void {
-    if (connection.state === 'closed') return
-    if (connection.socket.readyState !== WebSocket.OPEN) return
+  function send(connection: Connection, frame: ServerFrame): boolean {
+    if (connection.state === 'closed') return false
+    if (connection.socket.readyState !== WebSocket.OPEN) return false
     if (connection.socket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
-      connection.state = 'closed'
-      if (connections.get(connection.deviceId) === connection) {
-        connections.delete(connection.deviceId)
-        dropDevice(connection.deviceId, `device ${connection.deviceId} backpressure exceeded`)
-      }
-      safeClose(connection.socket, 1001, 'backpressure exceeded')
-      return
+      terminateConnection(connection, 1001, 'backpressure exceeded', `device ${connection.deviceId} backpressure exceeded`)
+      return false
     }
-    connection.socket.send(encodeFrame(frame))
+    try {
+      connection.socket.send(encodeFrame(frame))
+      return true
+    } catch {
+      terminateConnection(connection, 1006, 'send failed', `device ${connection.deviceId} disconnected`)
+      return false
+    }
   }
 
-  function dropDevice(deviceId: string, reason: string): void {
+  function dropConnection(
+    connection: Connection,
+    reason: string,
+    opts: { emitPresence: boolean; touchStore: boolean },
+  ): void {
+    const deviceId = connection.deviceId
     const seenAt = now()
-    try {
-      store.touchDevice(deviceId, seenAt)
-    } catch {}
-    const offline: PresenceFrame = { type: 'presence', deviceId, online: false, lastSeen: seenAt }
-    for (const entry of connections.values()) send(entry, offline)
-    for (const [id, pending] of pendingRoutes) {
-      if (pending.to === deviceId || pending.from === deviceId) {
-        pendingRoutes.delete(id)
-        const requester = connections.get(pending.from)
-        if (requester && pending.to === deviceId) {
-          send(requester, {
+    if (opts.touchStore) {
+      try {
+        store.touchDevice(deviceId, seenAt)
+      } catch {}
+    }
+    if (opts.emitPresence) {
+      const device = store.listDevices().find((entry) => entry.id === deviceId)
+      const offline: PresenceFrame = {
+        type: 'presence',
+        deviceId,
+        online: false,
+        lastSeen: seenAt,
+        ...(device?.name ? { name: device.name } : {}),
+        ...(device?.platform ? { platform: device.platform as DevicePlatform } : {}),
+      }
+      for (const entry of connections.values()) send(entry, offline)
+    }
+    for (const pending of [...pendingRoutes.values()]) {
+      if (pending.requester === connection || pending.responder === connection) {
+        deletePendingRoute(pending)
+        if (pending.responder === connection && pending.requester.state === 'active') {
+          send(pending.requester, {
             type: 'route_error',
-            id,
+            id: pending.id,
             code: 'device_offline',
             message: reason,
           })
@@ -224,6 +279,7 @@ export function createRealtimeHub(
       lastSeen: device?.lastSeen ?? now(),
     }
     if (device?.name) frame.name = device.name
+    if (device?.platform) frame.platform = device.platform as DevicePlatform
     if (reconnected) frame.reconnected = true
     if (bots) frame.bots = bots
     if (capabilities) frame.capabilities = capabilities
@@ -235,19 +291,16 @@ export function createRealtimeHub(
   function handleHello(connection: Connection, frame: HelloFrame): void {
     if (connection.state === 'closed' || connection.socket.readyState !== WebSocket.OPEN) return
     if (frame.deviceId !== connection.deviceId) {
-      connection.state = 'closed'
-      safeClose(connection.socket, 1008, 'device mismatch')
+      terminateConnection(connection, 1008, 'device mismatch')
       return
     }
     if (frame.protocolVersion !== PROTOCOL_VERSION) {
-      connection.state = 'closed'
-      safeClose(connection.socket, 1008, 'protocol mismatch')
+      terminateConnection(connection, 1008, 'protocol mismatch')
       return
     }
     const record = store.listDevices().find((entry) => entry.id === connection.deviceId)
     if (!record || record.revoked) {
-      connection.state = 'closed'
-      safeClose(connection.socket, 4001, 'device revoked')
+      terminateConnection(connection, 4001, 'device revoked')
       return
     }
     const seenAt = now()
@@ -265,6 +318,17 @@ export function createRealtimeHub(
     if (previous && previous !== connection) {
       previous.state = 'closed'
       safeClose(previous.socket, 1000, 'replaced by new connection')
+      for (const pending of [...pendingRoutes.values()]) {
+        if (pending.requester === previous) {
+          deletePendingRoute(pending)
+        } else if (pending.responder === previous) {
+          if (isPersistentSubscriptionMethod(pending.method)) {
+            deletePendingRoute(pending)
+          } else {
+            pending.responder = connection
+          }
+        }
+      }
     }
     const digest = JSON.stringify({ bots: frame.bots, capabilities: frame.capabilities })
     const isReplacementOrFirst = previous !== connection
@@ -312,12 +376,24 @@ export function createRealtimeHub(
       })
       return
     }
-    if (pendingRoutes.has(frame.id)) {
+    const reqKey = routeKey(connection.deviceId, frame.id)
+    const respKey = routeKey(frame.to, frame.id)
+    if (pendingRoutes.has(reqKey) || pendingByResponder.has(respKey)) {
       send(connection, {
         type: 'route_error',
         id: frame.id,
         code: 'bad_request',
         message: 'duplicate route id',
+      })
+      return
+    }
+    const target = connections.get(frame.to)
+    if (!target || target.state !== 'active') {
+      send(connection, {
+        type: 'route_error',
+        id: frame.id,
+        code: 'device_offline',
+        message: `device ${frame.to} is offline`,
       })
       return
     }
@@ -327,28 +403,30 @@ export function createRealtimeHub(
         : frame.method === 'super.subscribe'
           ? 'super:thread'
           : undefined
-    if (sessionKey !== undefined) {
-      const resumeEntries: Array<[string, PendingRoute]> = []
-      for (const [existingId, existingRoute] of pendingRoutes) {
-        if (existingRoute.from !== connection.deviceId || existingRoute.method !== frame.method) continue
-        if (existingRoute.to === frame.to && existingRoute.sessionKey === sessionKey) {
-          pendingRoutes.delete(existingId)
-        } else {
-          resumeEntries.push([existingId, existingRoute])
-        }
-      }
-      while (resumeEntries.length >= MAX_RESUME_ROUTES_PER_DEVICE) {
-        let oldestIdx = 0
-        for (let i = 1; i < resumeEntries.length; i += 1) {
-          if (resumeEntries[i]![1].at < resumeEntries[oldestIdx]![1].at) {
-            oldestIdx = i
-          }
-        }
-        const [evictId] = resumeEntries.splice(oldestIdx, 1)[0]!
-        pendingRoutes.delete(evictId)
+
+    const toReplace: PendingRoute[] = []
+    const evictableResume: PendingRoute[] = []
+    let senderCount = 0
+    for (const existingRoute of pendingRoutes.values()) {
+      if (existingRoute.requester !== connection) continue
+      senderCount += 1
+      if (sessionKey === undefined || existingRoute.method !== frame.method) continue
+      if (
+        frame.method === 'super.subscribe' ||
+        (existingRoute.to === frame.to && existingRoute.sessionKey === sessionKey)
+      ) {
+        toReplace.push(existingRoute)
+      } else {
+        evictableResume.push(existingRoute)
       }
     }
-    if (pendingRoutes.size >= MAX_PENDING_ROUTES) {
+    const willEvictResumeCount =
+      frame.method === 'bot.resume' && evictableResume.length >= MAX_RESUME_ROUTES_PER_DEVICE
+        ? evictableResume.length - MAX_RESUME_ROUTES_PER_DEVICE + 1
+        : 0
+    const projectedTotal = pendingRoutes.size - toReplace.length - willEvictResumeCount
+    const projectedSender = senderCount - toReplace.length - willEvictResumeCount
+    if (projectedTotal >= MAX_PENDING_ROUTES) {
       send(connection, {
         type: 'route_error',
         id: frame.id,
@@ -357,11 +435,7 @@ export function createRealtimeHub(
       })
       return
     }
-    let senderCount = 0
-    for (const pending of pendingRoutes.values()) {
-      if (pending.from === connection.deviceId) senderCount += 1
-    }
-    if (senderCount >= MAX_ROUTES_PER_DEVICE) {
+    if (projectedSender >= MAX_ROUTES_PER_DEVICE) {
       send(connection, {
         type: 'route_error',
         id: frame.id,
@@ -370,17 +444,14 @@ export function createRealtimeHub(
       })
       return
     }
-    const target = connections.get(frame.to)
-    if (!target || target.state !== 'active') {
-      const error: RouteErrorFrame = {
-        type: 'route_error',
-        id: frame.id,
-        code: 'device_offline',
-        message: `device ${frame.to} is offline`,
+    for (const item of toReplace) deletePendingRoute(item)
+    if (frame.method === 'bot.resume') {
+      evictableResume.sort((a, b) => a.at - b.at)
+      for (let i = 0; i < willEvictResumeCount; i += 1) {
+        deletePendingRoute(evictableResume[i]!)
       }
-      send(connection, error)
-      return
     }
+
     const streaming =
       frame.method === 'bot.prompt' ||
       frame.method === 'bot.dispatch' ||
@@ -388,16 +459,23 @@ export function createRealtimeHub(
       frame.method === 'bot.retry' ||
       frame.method === 'super.subscribe'
     const current = now()
-    pendingRoutes.set(frame.id, {
+    const pending: PendingRoute = {
+      key: reqKey,
+      responderKey: respKey,
+      id: frame.id,
       from: connection.deviceId,
+      requester: connection,
       to: frame.to,
+      responder: target,
       method: frame.method as InboundRouteFrame['method'],
       ...(sessionKey !== undefined ? { sessionKey } : {}),
       at: current,
       createdAt: current,
       streaming,
       accepted: false,
-    })
+    }
+    pendingRoutes.set(reqKey, pending)
+    pendingByResponder.set(respKey, pending)
     const inbound: InboundRouteFrame = {
       type: 'route',
       id: frame.id,
@@ -410,28 +488,27 @@ export function createRealtimeHub(
   }
 
   function forwardRouteResult(connection: Connection, frame: { type: string; id: string } & Record<string, unknown>): void {
-    const pending = pendingRoutes.get(frame.id)
+    const respKey = routeKey(connection.deviceId, frame.id)
+    const pending = pendingByResponder.get(respKey)
     if (!pending) {
-      const error: RouteErrorFrame = {
+      send(connection, {
         type: 'route_error',
         id: frame.id,
         code: 'internal',
         message: 'no pending request for this response',
-      }
-      send(connection, error)
+      })
       return
     }
-    if (pending.to !== connection.deviceId) {
-      const error: RouteErrorFrame = {
+    if (pending.responder !== connection) {
+      send(connection, {
         type: 'route_error',
         id: frame.id,
         code: 'internal',
-        message: 'response did not come from the target device',
-      }
-      send(connection, error)
+        message: 'response did not come from the active target connection',
+      })
       return
     }
-    const requester = connections.get(pending.from)
+    const requester = pending.requester.state === 'active' ? pending.requester : null
     pending.at = now()
     if (frame.type === 'route_event') {
       if (!pending.streaming) {
@@ -443,10 +520,22 @@ export function createRealtimeHub(
         })
         return
       }
+      if (Buffer.byteLength(encodeFrame(frame as unknown as ServerFrame), 'utf8') > MAX_ROUTE_RESULT_BYTES) {
+        deletePendingRoute(pending)
+        if (requester) {
+          send(requester, {
+            type: 'route_error',
+            id: frame.id,
+            code: 'payload_too_large',
+            message: 'route event exceeds maximum size',
+          })
+        }
+        return
+      }
       if (requester) send(requester, frame as unknown as ServerFrame)
       const event = (frame as { event?: { type?: string } }).event
       if (event?.type === 'agent_settled' && !isPersistentSubscriptionMethod(pending.method)) {
-        pendingRoutes.delete(frame.id)
+        deletePendingRoute(pending)
       }
       return
     }
@@ -461,9 +550,8 @@ export function createRealtimeHub(
         return
       }
       const outFrame: ServerFrame = { type: 'route_ok', id: frame.id, result: frame.result }
-      const encoded = encodeFrame(outFrame)
-      if (Buffer.byteLength(encoded, 'utf8') > MAX_ROUTE_RESULT_BYTES) {
-        pendingRoutes.delete(frame.id)
+      if (Buffer.byteLength(encodeFrame(outFrame), 'utf8') > MAX_ROUTE_RESULT_BYTES) {
+        deletePendingRoute(pending)
         if (requester) {
           send(requester, {
             type: 'route_error',
@@ -475,13 +563,13 @@ export function createRealtimeHub(
         return
       }
       pending.accepted = true
-      if (requester && requester.state !== 'closed' && requester.socket.readyState === WebSocket.OPEN) {
-        requester.socket.send(encoded)
+      if (requester) {
+        send(requester, outFrame)
       }
-      if (!pending.streaming) pendingRoutes.delete(frame.id)
+      if (!pending.streaming) deletePendingRoute(pending)
       return
     }
-    pendingRoutes.delete(frame.id)
+    deletePendingRoute(pending)
     if (!requester) return
     const code = ALLOWED_ERROR_CODES.has(String(frame.code)) ? (frame.code as RouteErrorFrame['code']) : 'internal'
     send(requester, {
@@ -517,11 +605,12 @@ export function createRealtimeHub(
     if (frame.thinkingLevel !== undefined) outbound.thinkingLevel = frame.thinkingLevel
     if (frame.lastMessagePreview !== undefined) outbound.lastMessagePreview = frame.lastMessagePreview
     if (frame.lastMessageAt !== undefined) outbound.lastMessageAt = frame.lastMessageAt
-    if (frame.lastMessagePreview !== undefined || frame.lastMessageAt !== undefined) {
+    if (frame.lastMessagePreview !== undefined || frame.lastMessageAt !== undefined || frame.busy !== undefined) {
       connection.bots = connection.bots.map((bot) => {
         if (bot.id !== frame.botId) return bot
         return {
           ...bot,
+          ...(frame.busy !== undefined ? { busy: frame.busy } : {}),
           ...(frame.lastMessagePreview !== undefined ? { lastMessagePreview: frame.lastMessagePreview } : {}),
           ...(frame.lastMessageAt !== undefined ? { lastMessageAt: frame.lastMessageAt } : {}),
         }
@@ -610,15 +699,14 @@ export function createRealtimeHub(
               : 'internal'
             forwardRouteResult(connection, {
               type: 'route_error',
-              id: rec.id as string,
+              id: (rec.id as string).slice(0, 128),
               code: normalizedCode,
               message: (rec.message as string).slice(0, 2048),
             })
             return
           }
         }
-        connection.state = 'closed'
-        safeClose(socket, 1008, 'protocol error')
+        terminateConnection(connection, 1008, 'protocol error')
         return
       }
       if (frame.type === 'hello') {
@@ -650,13 +738,12 @@ export function createRealtimeHub(
       pendingSockets.delete(socket)
       if (connections.get(deviceId) === connection) {
         connections.delete(deviceId)
-        dropDevice(deviceId, `device ${deviceId} disconnected`)
+        dropConnection(connection, `device ${deviceId} disconnected`, { emitPresence: true, touchStore: true })
       }
     })
 
     socket.on('error', () => {
-      connection.state = 'closed'
-      safeClose(socket, 1006, '')
+      terminateConnection(connection, 1006, '')
     })
   }
 
@@ -705,6 +792,7 @@ export function createRealtimeHub(
       pendingSockets.clear()
       connections.clear()
       pendingRoutes.clear()
+      pendingByResponder.clear()
       for (const socket of allSockets) safeClose(socket, 1001, 'server shutting down')
       const terminator = setTimeout(() => {
         for (const socket of allSockets) {
@@ -763,24 +851,36 @@ export function createRealtimeHub(
         send(connection, { type: 'group_reply_changed', groupId, messageId, reply })
       }
     },
-    disconnectDevice(deviceId: string) {
+    removeDevice(deviceId: string, reason: DeviceRemovedReason, replacedByDeviceId?: string) {
       for (const [socket, pendingDeviceId] of [...pendingSockets.entries()]) {
         if (pendingDeviceId !== deviceId) continue
         pendingSockets.delete(socket)
         safeClose(socket, 4001, 'device revoked')
       }
       const connection = connections.get(deviceId)
-      if (!connection) return
-      connection.state = 'closed'
-      connections.delete(deviceId)
-      safeClose(connection.socket, 4001, 'device revoked')
-      const forceTimer = setTimeout(() => {
-        try {
-          if (connection.socket.readyState !== WebSocket.CLOSED) connection.socket.terminate()
-        } catch {}
-      }, 250)
-      forceTimer.unref?.()
-      dropDevice(deviceId, `device ${deviceId} revoked`)
+      if (connection) {
+        connection.state = 'closed'
+        connections.delete(deviceId)
+        safeClose(connection.socket, 4001, 'device revoked')
+        const forceTimer = setTimeout(() => {
+          try {
+            if (connection.socket.readyState !== WebSocket.CLOSED) connection.socket.terminate()
+          } catch {}
+        }, 250)
+        forceTimer.unref?.()
+        dropConnection(connection, `device ${deviceId} ${reason}`, { emitPresence: false, touchStore: false })
+      }
+      const removedFrame: DeviceRemovedFrame = {
+        type: 'device_removed',
+        deviceId,
+        reason,
+        ...(replacedByDeviceId !== undefined ? { replacedByDeviceId } : {}),
+      }
+      for (const other of connections.values()) {
+        if (other.deviceId !== deviceId) {
+          send(other, removedFrame)
+        }
+      }
     },
     notifyDeviceRenamed(deviceId: string, name: string) {
       const device = store.listDevices().find((entry) => entry.id === deviceId && !entry.revoked)
@@ -789,6 +889,7 @@ export function createRealtimeHub(
         type: 'presence',
         deviceId,
         name,
+        ...(device?.platform ? { platform: device.platform as DevicePlatform } : {}),
         online: activeConn !== undefined,
         lastSeen: device?.lastSeen ?? now(),
       }

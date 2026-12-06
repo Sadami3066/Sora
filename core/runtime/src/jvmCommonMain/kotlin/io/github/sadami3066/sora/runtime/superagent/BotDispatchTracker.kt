@@ -63,6 +63,7 @@ class BotDispatchTracker(
 
     private val artifactCache = ConcurrentHashMap<String, DispatchedArtifactRef>()
     private val cardCache = ConcurrentHashMap<String, DispatchedCardRef>()
+    private val recentlyRemovedDispatchIds = ArrayDeque<String>()
 
     suspend fun ensure() = withContext(ioDispatcher) {
         if (initialized.get()) return@withContext
@@ -141,6 +142,9 @@ class BotDispatchTracker(
     suspend fun upsertDispatch(record: BotDispatchRecord) = withContext(ioDispatcher) {
         ensure()
         mutex.withLock {
+            if (record.dispatchId in recentlyRemovedDispatchIds) {
+                return@withLock
+            }
             val current = _activeDispatches.value.toMutableList()
             val idx = current.indexOfFirst { it.dispatchId == record.dispatchId }
             if (idx >= 0) {
@@ -196,6 +200,7 @@ class BotDispatchTracker(
             mutex.withLock {
                 val current = _activeDispatches.value.toMutableList()
                 if (expectedDispatchId != null) {
+                    recordRecentlyRemovedLocked(expectedDispatchId)
                     val idx = current.indexOfFirst { it.dispatchId == expectedDispatchId }
                     if (idx < 0) return@withLock null
                     val removed = current.removeAt(idx)
@@ -205,6 +210,7 @@ class BotDispatchTracker(
                 }
                 val matching = current.filter { it.botRef == botRef }
                 if (matching.isEmpty()) return@withLock null
+                matching.forEach { recordRecentlyRemovedLocked(it.dispatchId) }
                 current.removeAll { it.botRef == botRef }
                 _activeDispatches.value = current
                 writeDispatchesLocked(current)
@@ -215,8 +221,44 @@ class BotDispatchTracker(
     suspend fun clearAllDispatches() = withContext(ioDispatcher) {
         ensure()
         mutex.withLock {
+            _activeDispatches.value.forEach { recordRecentlyRemovedLocked(it.dispatchId) }
             _activeDispatches.value = emptyList()
             writeDispatchesLocked(emptyList())
+        }
+    }
+
+    suspend fun pruneRemovedDevice(deviceId: String) = withContext(ioDispatcher) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isEmpty()) return@withContext
+        ensure()
+        val prefix = "bot:$cleanId:"
+        mutex.withLock {
+            val currentWhitelist = _whitelist.value
+            val nextWhitelist = currentWhitelist.filterKeys { !it.startsWith(prefix) }
+            if (nextWhitelist.size != currentWhitelist.size) {
+                _whitelist.value = nextWhitelist
+                writeWhitelistLocked(nextWhitelist)
+            }
+            val currentDispatches = _activeDispatches.value
+            val removed = currentDispatches.filter { it.deviceId == cleanId || it.botRef.startsWith(prefix) }
+            if (removed.isNotEmpty()) {
+                removed.forEach { recordRecentlyRemovedLocked(it.dispatchId) }
+                val nextDispatches = currentDispatches.filterNot { it.deviceId == cleanId || it.botRef.startsWith(prefix) }
+                _activeDispatches.value = nextDispatches
+                writeDispatchesLocked(nextDispatches)
+            }
+        }
+        artifactCache.entries.removeIf { it.value.remoteDeviceId == cleanId || it.value.botRef.startsWith(prefix) }
+        cardCache.entries.removeIf { it.value.botRef.startsWith(prefix) }
+    }
+
+    private fun recordRecentlyRemovedLocked(dispatchId: String) {
+        val clean = dispatchId.trim()
+        if (clean.isEmpty()) return
+        recentlyRemovedDispatchIds.remove(clean)
+        recentlyRemovedDispatchIds.addLast(clean)
+        while (recentlyRemovedDispatchIds.size > MAX_RECENTLY_REMOVED_DISPATCHES) {
+            recentlyRemovedDispatchIds.removeFirst()
         }
     }
 
@@ -429,6 +471,7 @@ class BotDispatchTracker(
 
     companion object {
         private const val TAG = "BotDispatchTracker"
+        private const val MAX_RECENTLY_REMOVED_DISPATCHES = 256
         private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

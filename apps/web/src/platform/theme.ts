@@ -477,7 +477,7 @@ export function applyThemeTokens(
   root.style.colorScheme = dark ? "dark" : "light";
 
   const canvasBg = dark
-    ? palette.surface
+    ? `color-mix(in oklab, ${palette.surface} 55%, ${palette.paper})`
     : presetId === "minimal"
       ? "#F8F9FB"
       : `color-mix(in oklab, ${palette.surface} 72%, ${palette.paper})`;

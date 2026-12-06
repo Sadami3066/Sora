@@ -1,6 +1,6 @@
 {
   "type": "hello",
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "deviceId": "dev-phone",
   "platform": "android",
   "appVersion": "2.0.1",

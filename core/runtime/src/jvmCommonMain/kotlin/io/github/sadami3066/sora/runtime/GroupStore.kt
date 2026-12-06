@@ -46,6 +46,18 @@ class GroupStore(
         writeGroupsLocked(groups)
     }
 
+    suspend fun clearAll() = mutex.withLock {
+        feedCache.clear()
+        if (groupsFile.exists()) {
+            runCatching { groupsFile.delete() }
+        }
+        rootDir.listFiles().orEmpty().forEach { child ->
+            if (child.isDirectory && (GROUP_ID_REGEX.matches(child.name) || child.name == "pending_notices")) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
+
     suspend fun createGroup(
         id: String? = null,
         name: String,
@@ -321,6 +333,76 @@ class GroupStore(
         resolved
     }
 
+    suspend fun markDeviceRepliesOffline(
+        deviceId: String,
+        now: Long,
+    ): List<GroupReply> = mutex.withLock {
+        val cleanId = deviceId.trim()
+        if (cleanId.isEmpty()) return@withLock emptyList()
+        val groups = readGroupsLocked()
+        val updatedReplies = mutableListOf<GroupReply>()
+        for (group in groups) {
+            if (!GROUP_ID_REGEX.matches(group.id)) continue
+            val messages = readMessagesLocked(group.id).toMutableList()
+            var dirty = false
+            for (mIdx in messages.indices) {
+                val msg = messages[mIdx]
+                var msgDirty = false
+                val nextReplies = msg.replies.map { reply ->
+                    val ownsReply = reply.deviceId == cleanId || reply.botRef.startsWith("bot:$cleanId:")
+                    if (ownsReply && !reply.status.isTerminal) {
+                        msgDirty = true
+                        val updated = reply.copy(
+                            status = GroupReplyStatus.OFFLINE,
+                            pendingQuestion = null,
+                            stage = null,
+                            revision = maxOf(1L, reply.revision + 1L),
+                            updatedAt = maxOf(now, reply.updatedAt + 1L),
+                        )
+                        updatedReplies += updated
+                        updated
+                    } else {
+                        reply
+                    }
+                }
+                if (msgDirty) {
+                    messages[mIdx] = msg.copy(replies = nextReplies)
+                    dirty = true
+                }
+            }
+            if (dirty) {
+                writeMessagesLocked(group.id, messages)
+            }
+        }
+        updatedReplies
+    }
+
+    suspend fun stripRemovedDeviceFromGroups(deviceId: String, now: Long): List<ProjectGroup> = mutex.withLock {
+        val cleanId = deviceId.trim()
+        if (cleanId.isEmpty()) return@withLock readGroupsLocked()
+        val prefix = "bot:$cleanId:"
+        val current = readGroupsLocked()
+        var changed = false
+        val next = current.map { group ->
+            val filteredMembers = group.memberBotRefs.filterNot { it.startsWith(prefix) }
+            val nextWorkingDir = group.workingDir?.takeUnless { it.deviceId == cleanId }
+            if (filteredMembers != group.memberBotRefs || nextWorkingDir != group.workingDir) {
+                changed = true
+                group.copy(
+                    memberBotRefs = filteredMembers,
+                    workingDir = nextWorkingDir,
+                    updatedAt = maxOf(now, group.updatedAt),
+                )
+            } else {
+                group
+            }
+        }
+        if (changed) {
+            writeGroupsLocked(next)
+        }
+        next
+    }
+
     suspend fun markStaleLocalRepliesAborted(
         selfDeviceId: String,
         now: Long,
@@ -419,25 +501,8 @@ class GroupStore(
         )
     }
 
-    private fun shouldKeepCurrentReply(cur: GroupReply, incoming: GroupReply): Boolean {
-        if (incoming.attempt < cur.attempt) return true
-        if (incoming.attempt > cur.attempt) return false
-        if (cur.status.isTerminal && !incoming.status.isTerminal) return true
-        if (incoming.revision > 0L && cur.revision > 0L) {
-            if (incoming.revision != cur.revision) return incoming.revision < cur.revision
-            if (cur.status.isTerminal && incoming.status.isTerminal) {
-                return cur.text.length > incoming.text.length && incoming.updatedAt <= cur.updatedAt
-            }
-            return cur.updatedAt > incoming.updatedAt
-        }
-        if (incoming.revision == 0L && cur.revision > 0L && !incoming.status.isTerminal) {
-            return true
-        }
-        if (cur.status.isTerminal && incoming.status.isTerminal && cur.updatedAt >= incoming.updatedAt) {
-            return cur.updatedAt > incoming.updatedAt || cur.text.length > incoming.text.length
-        }
-        return cur.updatedAt > incoming.updatedAt && !(incoming.status.isTerminal && !cur.status.isTerminal)
-    }
+    private fun shouldKeepCurrentReply(cur: GroupReply, incoming: GroupReply): Boolean =
+        !shouldPreferIncomingReply(cur, incoming)
 
     private fun validateRefsAvailableLocked(targetGroupId: String, refs: List<String>, allGroups: List<ProjectGroup>) {
         for (ref in refs) {
@@ -476,6 +541,25 @@ class GroupStore(
         val existing = readNoticesLocked(file)
         val next = (existing + notice).takeLast(GroupLifecycleNotices.MAX_PENDING_PER_BOT)
         atomicWrite(file, GroupLifecycleNotices.encodeNotices(next).toString())
+    }
+
+    suspend fun peekLifecycleNotices(botId: String): List<GroupLifecycleNotice> = mutex.withLock {
+        val file = noticeFileLocked(botId) ?: return@withLock emptyList()
+        readNoticesLocked(file)
+    }
+
+    suspend fun ackLifecycleNotices(botId: String, consumedCount: Int) = mutex.withLock {
+        if (consumedCount <= 0) return@withLock
+        val file = noticeFileLocked(botId) ?: return@withLock
+        val existing = readNoticesLocked(file)
+        val remaining = existing.drop(consumedCount)
+        if (remaining.isEmpty()) {
+            if (file.exists()) {
+                runCatching { file.delete() }
+            }
+        } else {
+            atomicWrite(file, GroupLifecycleNotices.encodeNotices(remaining).toString())
+        }
     }
 
     suspend fun drainLifecycleNotices(botId: String): List<GroupLifecycleNotice> = mutex.withLock {
@@ -563,22 +647,33 @@ class GroupStore(
     }
 
     private fun atomicWrite(target: File, content: String) {
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
-        try {
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        AtomicFileIo.writeTextAtomicallySync(target, content)
     }
 
     companion object {
+        fun shouldPreferIncomingReply(current: GroupReply, incoming: GroupReply): Boolean =
+            !shouldKeepCurrentReplyStatic(current, incoming)
+
+        private fun shouldKeepCurrentReplyStatic(cur: GroupReply, incoming: GroupReply): Boolean {
+            if (incoming.attempt < cur.attempt) return true
+            if (incoming.attempt > cur.attempt) return false
+            if (cur.status.isTerminal && !incoming.status.isTerminal) return true
+            if (incoming.revision > 0L && cur.revision > 0L) {
+                if (incoming.revision != cur.revision) return incoming.revision < cur.revision
+                if (cur.status.isTerminal && incoming.status.isTerminal) {
+                    return cur.text.length > incoming.text.length && incoming.updatedAt <= cur.updatedAt
+                }
+                return cur.updatedAt > incoming.updatedAt
+            }
+            if (incoming.revision == 0L && cur.revision > 0L && !incoming.status.isTerminal) {
+                return true
+            }
+            if (cur.status.isTerminal && incoming.status.isTerminal && cur.updatedAt >= incoming.updatedAt) {
+                return cur.updatedAt > incoming.updatedAt || cur.text.length > incoming.text.length
+            }
+            return cur.updatedAt > incoming.updatedAt && !(incoming.status.isTerminal && !cur.status.isTerminal)
+        }
+
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         private val GROUP_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         private const val MAX_LOCAL_FEED_MESSAGES = 2000

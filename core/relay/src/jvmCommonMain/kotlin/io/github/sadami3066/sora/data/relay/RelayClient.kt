@@ -46,6 +46,11 @@ class RelayClient(
             throw RelayException(RelayFailure.CertificateRejected, cause = error)
         } catch (error: IOException) {
             throw RelayException(RelayFailure.Unreachable, cause = error)
+        } finally {
+            if (capture != null) {
+                runCatching { client.dispatcher.executorService.shutdown() }
+                runCatching { client.connectionPool.evictAll() }
+            }
         }
     }
 
@@ -55,11 +60,11 @@ class RelayClient(
         deviceName: String,
         pairCode: String?,
         loginSecret: String?,
+        installId: String,
     ): RelayEnrollment = withContext(Dispatchers.IO) {
-        val pin = caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(caPem, remote = true)
         val body = RelayProtocol
-            .enrollRequest(deviceName, platform, appVersion, pairCode, loginSecret)
+            .enrollRequest(deviceName, platform, appVersion, pairCode, loginSecret, installId)
             .toRequestBody(JSON)
         val request = Request.Builder().url("$origin/v1/pair/enroll").post(body).build()
         try {
@@ -83,8 +88,7 @@ class RelayClient(
 
     override suspend fun createPairCode(account: RelayAccount, token: String): RelayPairCode =
         withContext(Dispatchers.IO) {
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            val client = RelayTls.client(pin = pin, remote = true)
+            val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
             val request = Request.Builder()
                 .url("${account.origin}/v1/pair/code")
                 .header("authorization", "Bearer $token")
@@ -111,8 +115,7 @@ class RelayClient(
 
     override suspend fun revokeDevice(account: RelayAccount, token: String, deviceId: String) =
         withContext(Dispatchers.IO) {
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            val client = RelayTls.client(pin = pin, remote = true)
+            val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
             val url = account.origin.toHttpUrlOrNull()
                 ?.newBuilder()
                 ?.addPathSegment("v1")
@@ -129,8 +132,13 @@ class RelayClient(
                 client.newCall(request).execute().use { response ->
                     when {
                         response.isSuccessful -> Unit
-                        response.code == 401 || response.code == 403 -> throw RelayException(RelayFailure.Unauthorized)
-                        else -> throw RelayException(RelayFailure.BadResponse)
+                        response.code == 401 || response.code == 403 ->
+                            throw RelayException(RelayFailure.Unauthorized, httpStatus = response.code)
+                        else -> throw RelayException(
+                            RelayFailure.BadResponse,
+                            "revoke failed (${response.code})",
+                            httpStatus = response.code,
+                        )
                     }
                 }
             } catch (error: RelayException) {
@@ -148,8 +156,7 @@ class RelayClient(
         deviceId: String,
         name: String,
     ) = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val url = account.origin.toHttpUrlOrNull()
             ?.newBuilder()
             ?.addPathSegment("v1")
@@ -168,7 +175,7 @@ class RelayClient(
                 when {
                     response.isSuccessful -> Unit
                     response.code == 401 || response.code == 403 -> throw RelayException(RelayFailure.Unauthorized)
-                    else -> throw RelayException(RelayFailure.BadResponse)
+                    else -> throw RelayException(RelayFailure.BadResponse, httpStatus = response.code)
                 }
             }
         } catch (error: RelayException) {
@@ -182,8 +189,7 @@ class RelayClient(
 
     override suspend fun fetchSuperHost(account: RelayAccount, token: String): RelaySuperHostInfo? =
         withContext(Dispatchers.IO) {
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            val client = RelayTls.client(pin = pin, remote = true)
+            val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
             val request = Request.Builder()
                 .url(RelayProtocol.superHostUrl(account.origin))
                 .header("authorization", "Bearer $token")
@@ -214,8 +220,7 @@ class RelayClient(
         targetDeviceId: String,
         expectedEpoch: Long?,
     ): RelaySuperHostInfo = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val body = RelayProtocol.setSuperHostRequest(targetDeviceId, expectedEpoch).toRequestBody(JSON)
         val request = Request.Builder()
             .url(RelayProtocol.superHostUrl(account.origin))
@@ -254,8 +259,7 @@ class RelayClient(
         epoch: Long,
         gzipBytes: ByteArray,
     ): RelaySuperSnapshotResult = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val request = Request.Builder()
             .url(RelayProtocol.superSnapshotUrl(account.origin))
             .header("authorization", "Bearer $token")
@@ -292,8 +296,7 @@ class RelayClient(
         account: RelayAccount,
         token: String,
     ): RelaySuperSnapshotDownload? = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val request = Request.Builder()
             .url(RelayProtocol.superSnapshotUrl(account.origin))
             .header("authorization", "Bearer $token")
@@ -304,7 +307,25 @@ class RelayClient(
                 when {
                     response.code == 204 || response.code == 404 -> null
                     response.isSuccessful -> {
-                        val bytes = response.body.bytes()
+                        val contentLength = response.body.contentLength()
+                        if (contentLength > MAX_SUPER_SNAPSHOT_BYTES) {
+                            throw RelayException(RelayFailure.BadResponse, "snapshot exceeds 32 MiB limit")
+                        }
+                        val bytes = response.body.byteStream().use { stream ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_SUPER_SNAPSHOT_BYTES) {
+                                    throw RelayException(RelayFailure.BadResponse, "snapshot exceeds 32 MiB limit")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                            out.toByteArray()
+                        }
                         if (bytes.isEmpty()) return@withContext null
                         RelaySuperSnapshotDownload(
                             epoch = response.header("x-super-epoch")?.toLongOrNull() ?: 1L,
@@ -335,8 +356,7 @@ class RelayClient(
 
     override suspend fun fetchUserProfile(account: RelayAccount, token: String): RelayUserProfile? =
         withContext(Dispatchers.IO) {
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            val client = RelayTls.client(pin = pin, remote = true)
+            val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
             val request = Request.Builder()
                 .url(RelayProtocol.profileUrl(account.origin))
                 .header("authorization", "Bearer $token")
@@ -372,8 +392,7 @@ class RelayClient(
         clearAvatar: Boolean,
         updatedAt: Long?,
     ): RelayUserProfile = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val body = RelayProtocol
             .updateUserProfileRequest(nickname, avatarDataUrl, clearAvatar, updatedAt)
             .toRequestBody(JSON)
@@ -525,8 +544,7 @@ class RelayClient(
         builder: Request.Builder,
         parse: (String) -> T,
     ): T = withContext(Dispatchers.IO) {
-        val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-        val client = RelayTls.client(pin = pin, remote = true)
+        val client = RelayTls.pinnedClientForPem(account.caPem, remote = true)
         val request = builder.header("authorization", "Bearer $token").build()
         try {
             client.newCall(request).execute().use { response ->
@@ -552,6 +570,7 @@ class RelayClient(
     }
 
     companion object {
+        private const val MAX_SUPER_SNAPSHOT_BYTES = 32L * 1024 * 1024
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private val GZIP = "application/gzip".toMediaType()
     }

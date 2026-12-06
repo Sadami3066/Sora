@@ -223,10 +223,11 @@ export class MemoryStore {
           .prepare('SELECT device_id FROM memory_v3_idempotency WHERE op_id = ?')
           .get(op.opId) as { device_id: string } | undefined
         if (seen) {
-          if (seen.device_id !== deviceId) {
-            throw new MemoryRequestError('opId was already used by another device')
+          if (seen.device_id === deviceId || this.isSameOriginOrRevokedDevice(seen.device_id, deviceId)) {
+            skippedCount += 1
+            continue
           }
-          skippedCount += 1
+          rejected.push({ opId: op.opId, reason: 'opId was already used by another device' })
           continue
         }
 
@@ -495,8 +496,11 @@ export class MemoryStore {
     const winnerAttrs = parseJsonObjectMap(winner.attributesJson)
     const loserAttrs = parseJsonObjectMap(loser.attributesJson)
     const existingAttrs = parseJsonObjectMap(existing.attributesJson)
-    const mergedAttrs: Record<string, unknown> = { ...loserAttrs, ...winnerAttrs }
-    const mergedAttributesJson = JSON.stringify(mergedAttrs)
+    const candidateMergedAttrs: Record<string, unknown> = { ...loserAttrs, ...winnerAttrs }
+    const candidateMergedJson = JSON.stringify(candidateMergedAttrs)
+    const mergedAttrs = candidateMergedJson.length <= MAX_JSON_OBJECT_CHARS ? candidateMergedAttrs : winnerAttrs
+    const mergedAttributesJson =
+      candidateMergedJson.length <= MAX_JSON_OBJECT_CHARS ? candidateMergedJson : winner.attributesJson
 
     const winnerSummary = cleanNullableText(winner.summary)
     const loserSummary = cleanNullableText(loser.summary)
@@ -553,6 +557,22 @@ export class MemoryStore {
       .run(JSON.stringify(merged), merged.updatedAt, nextDevice, merged.deletedAt ?? null, nextSeq, merged.id)
     this.upsertCompactedOp(nextSeq, 'entity', merged.id, deviceId, now)
     return true
+  }
+
+  private isSameOriginOrRevokedDevice(seenDeviceId: string, currentDeviceId: string): boolean {
+    const hasDevicesTable = this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'devices' LIMIT 1")
+      .get()
+    if (!hasDevicesTable) return false
+    const seen = this.db
+      .prepare('SELECT revoked, install_id FROM devices WHERE id = ?')
+      .get(seenDeviceId) as { revoked: number; install_id: string } | undefined
+    if (!seen) return true
+    if (seen.revoked !== 0) return true
+    const current = this.db
+      .prepare('SELECT install_id FROM devices WHERE id = ?')
+      .get(currentDeviceId) as { install_id: string } | undefined
+    return Boolean(current && seen.install_id && current.install_id === seen.install_id)
   }
 
   private upsertCompactedOp(seq: number, kind: MemoryV3OpKind, targetId: string, deviceId: string, now: number): void {

@@ -6,24 +6,24 @@ outline: deep
 
 # 线协议
 
-`@sora/protocol`（`packages/protocol`，版本 `0.1.0`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
+`@sora/protocol`（`packages/protocol`，版本 `0.1.2`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
 
 ## 传输与握手
 
 - **基于 TLS 的 WebSocket**，路径 `/v1/ws`（默认 `wss://<relay-host>:8443/v1/ws`）。每条消息就是一个文本帧里的 JSON 对象，中继不会把多条帧塞进一条消息。
 - **基于 TLS 的 HTTP** 用于配对、设备管理与 Memory v3 同步。明文 HTTP 只用于本地开发。
 - 客户端在 WebSocket 升级请求中携带 `Authorization: Bearer <device-token>`。
-- 客户端的第一帧是 `hello`，中继回复 `hello_ok`；版本不匹配或令牌无效都会关闭连接。客户端为握手设置超时，并以退避策略重连。
+- 客户端的第一帧是 `hello`（`protocolVersion: 2`），中继回复 `hello_ok`；版本不匹配或令牌无效都会关闭连接。客户端为握手设置超时，并以退避策略重连。
 - TLS 身份可固定：中继在 `GET /v1/ca` 公布 CA，配对链接携带 CA 的 SHA-256 指纹（`#fp=...`）。客户端固定该 CA，而不是只信任系统证书库。
 
 Schema 固定的常量：
 
 | 常量 | 值 |
 |---|---|
-| `PROTOCOL_VERSION` | `1` |
-| `RELAY_CAPABILITIES` 数量 | 17（`remote-bot`、`super-worker`、`mesh-v2`、`memory-v3` 等） |
+| `PROTOCOL_VERSION` | `2` |
+| `RELAY_CAPABILITIES` 数量 | 16（`remote-bot`、`groups-v1`、`device-fs`、`mesh-v2`、`memory-v3` 等） |
 | 记忆访问作用域 | `PERSONAL`、`WORK_ONLY`、`OFF` |
-| 路由方法数 | 81 |
+| 路由方法数 | 82 |
 | 错误码数 | 14 |
 
 ## 帧类型
@@ -46,11 +46,15 @@ Schema 固定的常量：
 |---|---|---|
 | `hello_ok` | 接受设备并返回账号快照 | `accountId`、`devices[]`、`memoryVersion`、`capabilities[]?`、`superHost?`、`profile?` |
 | `presence` | 设备上线/下线或 Bot 变化 | `deviceId`、`online`、`lastSeen`、`bots?`、`capabilities?` |
+| `device_removed` | 设备被吊销或替换 | `deviceId`、`reason`（`revoked` / `replaced`）、`replacedByDeviceId?` |
 | `route` | 来自其他设备的入站路由 | 在客户端路由结构上增加 `from` |
 | `route_ok` / `route_error` / `route_event` | 响应与流式事件 | 同上 |
 | `sync_event` | 其他设备的变更通知 | 必须带 `deviceId` |
 | `memory_changed` | 记忆图版本变化 | `version` |
-| `super_host_changed` | Orch 主机所有者变化 | `superHost`、`reason`（`init` / `switch` / `failover_revoke`） |
+| `groups_changed` | 群组列表或成员变化 | `groups[]` |
+| `group_message_changed` | 群消息新增或更新 | `groupId`、`message` |
+| `group_reply_changed` | 群成员回复更新 | `groupId`、`reply` |
+| `super_host_changed` | Sora 主机所有者变化 | `superHost`、`reason`（`init` / `switch` / `failover_revoke`） |
 | `profile_changed` | 账号资料更新 | `profile` |
 | `pong` | 保活回复 | — |
 
@@ -62,20 +66,19 @@ Schema 固定的常量：
 
 | 家族 | 数量 | 示例 |
 |---|---|---|
-| `bot.*` | 21 | `bot.prompt`、`bot.steer`、`bot.follow_up`、`bot.abort`、`bot.approval`、`bot.sessions`、`bot.history`、`bot.set_model`、`bot.commands`、`bot.capabilities.set` |
-| `session.*` | 6 | `session.create`、`session.rename`、`session.delete`、`session.compact`、`session.retry`、`session.update_meta` |
-| `file.*` | 7 | `file.list`、`file.stat`、`file.read_chunk`、`file.write_chunk`、`file.mkdir`、`file.rename`、`file.delete` |
+| `bot.*` | 32 | `bot.prompt`、`bot.steer`、`bot.follow_up`、`bot.abort`、`bot.approval`、`bot.history`、`bot.archives`、`bot.reset`、`bot.state`、`bot.set_model`、`bot.commands`、`bot.capabilities.set` |
+| `group.*` | 4 | `group.send_reply`、`group.cancel_reply`、`group.dir.list`、`group.dir.stat` |
+| `file.*` | 8 | `file.list`、`file.stat`、`file.read_chunk`、`file.write_chunk`、`file.write_cancel`、`file.mkdir`、`file.rename`、`file.delete` |
+| `fs.*` | 9 | `fs.roots`、`fs.list`、`fs.stat`、`fs.read_chunk`、`fs.write_chunk`、`fs.write_cancel`、`fs.mkdir`、`fs.rename`、`fs.delete` |
 | `artifact.*` | 1 | `artifact.read_chunk` |
-| `worker.*` | 12 | `worker.start`、`worker.continue`、`worker.steer`、`worker.inspect`、`worker.approval`、`worker.set_model`、`worker.tool_approval` |
-| `super.*` | 34 | `super.prompt`、`super.state`、`super.subscribe`、`super.team.set`、`super.prepare_handover`、`super.worker.*`、`super.timers.*`、`super.settings.*` |
+| `super.*` | 28 | `super.prompt`、`super.state`、`super.subscribe`、`super.team.set`、`super.prepare_handover`、`super.cancel_handover`、`super.dispatch.*`、`super.timers.*`、`super.settings.*` |
 
 校验是方法感知的，不是通用校验。例如：
 
 - `bot.prompt` 要求 `provider` 与 `modelId` 同时出现；图片按魔数校验（JPEG/PNG/WebP/GIF），单次最多 4 张且总载荷有上限。
 - `bot.instructions.set` 与 `super.instructions.set` 内容上限 64 KiB。
-- 文件与产物分片每次上限 256 KiB，单次传输上限 50 MiB；相对路径拒绝绝对路径、`..`、`\`、`:` 与 NUL。
-- `worker.*` 与 `super.worker.*` 的标识符有长度上限，`tail` 为 1–200，切换模型必须给 `providerId` + `modelId` 或思考级别。
-- `super.*` 的写操作可携带可选的 `expectedEpoch`，拒绝来自过期 Orch 主机的写入。
+- 文件与产物分片每次上限 256 KiB，单次传输上限 50 MiB；`file.*` 禁止路径逃逸，`fs.*` 支持 `scopeRoot` 目录隔离与系统/主目录保护。
+- `super.*` 的写操作可携带可选的 `expectedEpoch` 拒绝过期 Sora 主机写入；切主中止可通过 `super.cancel_handover` 恢复原主宿主。
 
 ## Bot 事件
 
@@ -89,7 +92,7 @@ Schema 固定的常量：
 | 交互 | `approval_request`（可携带 `questions[]`）、`user_message`、`queue_update` |
 | 插件 | `plugin_custom_message` |
 | 维护 | `compaction_start` / `compaction_end`、`retry_start` / `retry_end` |
-| Orch | `super_event`（`kind` 不超过 64 字符） |
+| Sora | `super_event`（`kind` 不超过 64 字符） |
 
 ## 同步事件
 
@@ -124,14 +127,16 @@ already_exists · payload_too_large · conflict · internal
 |---|---|---|---|
 | `GET` | `/v1/health` | 无 | 版本、协议版本、CA 指纹、能力 |
 | `GET` | `/v1/ca` | 无 | 用于固定的 CA PEM |
-| `POST` | `/v1/pair/enroll` | 登录密钥或配对码 | 首台设备注册：返回 `deviceId`、Bearer 令牌、账号 id 与配对入口 |
+| `POST` | `/v1/pair/enroll` | 登录密钥或配对码 | 设备注册（持久 `installId` 自动替换同安装旧设备） |
 | `POST` | `/v1/pair/code` | 设备令牌 | 为另一台设备生成短期配对码（TTL 10 分钟） |
 | `GET` | `/v1/devices` | 设备令牌 | 设备列表，含在线状态与 Bot |
+| `PATCH`/`DELETE` | `/v1/devices/:id` | 设备令牌 | 重命名或吊销设备（广播 `device_removed`） |
 | `GET`/`PUT` | `/v1/profile` | 设备令牌 | 账号资料 |
-| `GET`/`PUT` | `/v1/super/host` | 设备令牌 | 当前 Orch 主机所有者 |
-| `POST`/`GET` | `/v1/super/snapshot` | 设备令牌 | 推送/读取 Orch 交接快照（上限 8 MiB） |
+| `GET`/`POST`/`PUT`/`DELETE` | `/v1/groups*` | 设备令牌 | 跨端群组增删改、邀请/移出成员与消息同步 |
+| `GET`/`PUT` | `/v1/super/host` | 设备令牌 | 当前 Sora 主机所有者（单调轮次） |
+| `POST`/`GET` | `/v1/super/snapshot` | 设备令牌 | 推送/读取 Sora 交接快照（上限 8 MiB） |
 
-请求体限制：普通 JSON 64 KiB，记忆推送 4 MiB，Orch 快照 8 MiB；注册请求体 15 秒超时，注册失败默认在 15 分钟窗口内限流 10 次。
+请求体限制：普通 JSON 64 KiB，记忆推送 4 MiB，Sora 快照 8 MiB；注册请求体 15 秒超时，注册失败默认在 15 分钟窗口内限流 10 次。
 
 ## 限制与约束
 

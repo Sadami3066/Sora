@@ -2,12 +2,15 @@ package io.github.sadami3066.sora.remote
 
 import io.github.sadami3066.sora.data.relay.RemoteCallCodes
 import io.github.sadami3066.sora.data.relay.RemoteCallOutcome
+import io.github.sadami3066.sora.data.relay.deletePathTreeNoFollow
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,7 +59,13 @@ class RemoteArtifactClient(
         expectedSize: Long? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): RemoteArtifactResult {
-        cachedFile(workspaceRoot, artifactId, name, expectedSize)?.let { existing ->
+        if (expectedSize != null && expectedSize > MAX_ARTIFACT_BYTES) {
+            return RemoteArtifactResult.Error("payload_too_large", "artifact exceeds 50 MiB limit")
+        }
+        val cached = withContext(Dispatchers.IO) {
+            cachedFile(workspaceRoot, artifactId, name, expectedSize)
+        }
+        cached?.let { existing ->
             val size = expectedSize ?: existing.length()
             onProgress(size, size)
             return RemoteArtifactResult.Ok(existing)
@@ -64,7 +73,7 @@ class RemoteArtifactClient(
         val safeId = sanitizeId(artifactId)
             ?: return RemoteArtifactResult.Error("bad_request", "invalid artifact id")
         checkReady(deviceId)?.let { return it }
-        val key = "$deviceId:$botId:$safeId:${sanitizeName(name)}"
+        val key = "$deviceId:$botId:${workspaceRoot.absolutePath}:$safeId:${sanitizeName(name)}"
         val (deferred, isLeader) = inflightLock.withLock {
             val existing = inflight[key]
             if (existing != null) {
@@ -98,9 +107,11 @@ class RemoteArtifactClient(
             deferred.complete(failure)
             failure
         } finally {
-            inflightLock.withLock {
-                if (inflight[key] === deferred) {
-                    inflight.remove(key)
+            withContext(NonCancellable) {
+                inflightLock.withLock {
+                    if (inflight[key] === deferred) {
+                        inflight.remove(key)
+                    }
                 }
             }
         }
@@ -143,10 +154,10 @@ class RemoteArtifactClient(
             }
             RemoteArtifactResult.Ok(target)
         } catch (cancelled: CancellationException) {
-            temp.delete()
+            withContext(Dispatchers.IO + NonCancellable) { temp.delete() }
             throw cancelled
         } catch (error: Exception) {
-            temp.delete()
+            withContext(Dispatchers.IO + NonCancellable) { temp.delete() }
             RemoteArtifactResult.Error("internal", error.message ?: "artifact download failed")
         }
     }
@@ -174,44 +185,70 @@ class RemoteArtifactClient(
                 val outcome = transport.callWithOutcome(deviceId, "artifact.read_chunk", params)
                 when (outcome) {
                     is RemoteCallOutcome.Failed -> {
-                        output.close()
-                        temp.delete()
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            runCatching { output.close() }
+                            temp.delete()
+                        }
                         return RemoteArtifactResult.Error(outcome.error.code, outcome.error.message)
                     }
                     is RemoteCallOutcome.Ok -> {
                         val json = outcome.result ?: run {
-                            output.close()
-                            temp.delete()
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                runCatching { output.close() }
+                                temp.delete()
+                            }
                             return RemoteArtifactResult.Error("bad_response", "missing chunk payload")
                         }
                         val encoded = (json["dataBase64"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                             ?: run {
-                                output.close()
-                                temp.delete()
+                                withContext(Dispatchers.IO + NonCancellable) {
+                                    runCatching { output.close() }
+                                    temp.delete()
+                                }
                                 return RemoteArtifactResult.Error("bad_response", "missing dataBase64")
                             }
                         val reportedSize = (json["size"] as? JsonPrimitive)?.longOrNull ?: total
+                        if (reportedSize > MAX_ARTIFACT_BYTES) {
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                runCatching { output.close() }
+                                temp.delete()
+                            }
+                            return RemoteArtifactResult.Error("payload_too_large", "artifact exceeds 50 MiB limit")
+                        }
                         if (reportedSize >= 0L) total = reportedSize
                         val eof = (json["eof"] as? JsonPrimitive)?.booleanOrNull ?: false
                         val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: run {
-                            output.close()
-                            temp.delete()
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                runCatching { output.close() }
+                                temp.delete()
+                            }
                             return RemoteArtifactResult.Error("bad_response", "invalid chunk encoding")
+                        }
+                        if (offset + bytes.size > MAX_ARTIFACT_BYTES) {
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                runCatching { output.close() }
+                                temp.delete()
+                            }
+                            return RemoteArtifactResult.Error("payload_too_large", "artifact exceeds 50 MiB limit")
                         }
                         withContext(Dispatchers.IO) { output.write(bytes) }
                         offset += bytes.size
                         onProgress(offset, maxOf(total, offset))
                         if (eof) break
                         if (bytes.isEmpty()) {
-                            output.close()
-                            temp.delete()
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                runCatching { output.close() }
+                                temp.delete()
+                            }
                             return RemoteArtifactResult.Error("bad_response", "unexpected empty chunk")
                         }
                     }
                 }
             }
         } finally {
-            runCatching { output.close() }
+            withContext(Dispatchers.IO + NonCancellable) {
+                runCatching { output.close() }
+            }
         }
         return null
     }
@@ -260,8 +297,11 @@ class RemoteArtifactClient(
                 val artifacts = File(botDir, ARTIFACTS_DIR)
                 if (artifacts.isDirectory) {
                     artifacts.listFiles().orEmpty().forEach { dir ->
-                        if (dir.isDirectory) {
-                            val bytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
+                            val bytes = dir.walkTopDown()
+                                .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                                .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
+                                .sumOf { it.length() }
                             artifactDirs += dir to bytes
                         }
                     }
@@ -276,7 +316,7 @@ class RemoteArtifactClient(
         }
         for ((dir, size) in sorted) {
             if (totalBytes <= maxCacheBytes) break
-            if (dir.deleteRecursively()) {
+            if (deletePathTreeNoFollow(dir)) {
                 totalBytes -= size
             }
         }
@@ -285,6 +325,7 @@ class RemoteArtifactClient(
     companion object {
         const val CAP_PRESENT_ARTIFACTS = "present-artifacts"
         const val CHUNK_SIZE = 256 * 1024
+        const val MAX_ARTIFACT_BYTES = 50L * 1024L * 1024L
         const val MAX_CACHE_BYTES = 100L * 1024L * 1024L
         private const val ARTIFACTS_DIR = "artifacts"
     }

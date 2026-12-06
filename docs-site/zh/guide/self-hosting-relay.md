@@ -6,7 +6,7 @@ outline: deep
 
 # 自部署中继
 
-中继（`apps/relay`）是一个可选的 Node.js 服务，让多台 Sora 设备像一个助手一样协同：维护在线状态、路由 Bot 会话与 Worker 任务、支持 Orch 宿主热切换、传输工作区文件与媒体分块，并保存共享的 Memory v3 状态。
+中继（`apps/relay`）是一个可选的 Node.js 服务，让多台 Sora 设备像一个助手一样协同：维护在线状态、路由 Bot 会话与多端群组协作、支持 Sora 宿主热切换、传输工作区与设备文件、同步定时任务，并保存共享的 Memory v3 状态。
 
 模型和工具由客户端调用。中继会处理配对、任务转发、附件传输与已配置的记忆同步，部署的数据目录因此需要持久化。模型服务商的 API Key 由客户端保存。
 
@@ -16,7 +16,7 @@ outline: deep
 | --- | --- |
 | **账号与设备** | 一个部署对应一个账号，设备 token 可吊销，支持短时效配对码与扫码/链接入网。 |
 | **在线状态** | 在线状态完全由 WebSocket 活跃连接推导，不采信客户端自报。 |
-| **路由** | 远程 Bot 操作、会话管理、持久 Worker 调度、工作区附件、产物分块与 Orch 宿主热切换。 |
+| **路由** | 远程 Bot 操作、多端群组协作（`groups-v1`）、工作区与设备文件传输（`device-fs`）、产物分块与 Sora 宿主热切换。 |
 | **共享记忆** | Memory v3 增量同步（档案、实体、事件、关系与建议），最后写入优先合并，并带整理租约。 |
 | **传输安全** | HTTPS 与 WSS，使用 CA SHA-256 指纹固定。 |
 
@@ -149,13 +149,14 @@ sudo journalctl -u sora-relay -f
 | --- | --- | --- |
 | `/v1/health` | GET | 返回版本、协议版本、CA 指纹与能力列表。 |
 | `/v1/ca` | GET | 返回 CA 证书 PEM，用于指纹固定。 |
-| `/v1/pair/enroll` | POST | 使用登录密钥或配对码让设备入网。 |
+| `/v1/pair/enroll` | POST | 使用登录密钥或配对码让设备入网（通过持久化 `installId` 自动替换同安装旧设备）。 |
 | `/v1/pair/code` | POST | 生成短时效配对码（需认证）。 |
 | `/v1/profile` | GET / PUT | 多设备共享的账号资料。 |
+| `/v1/groups*` | GET / POST / PUT / DELETE | 多端共享群组、成员管理与消息/回复同步。 |
 | `/v1/devices` | GET | 列出已配对设备、在线状态与 Bot。 |
-| `/v1/devices/<id>` | PATCH / DELETE | 重命名或吊销设备。 |
-| `/v1/super/host` | GET / PUT | 读取或切换 Orch 主宿主。 |
-| `/v1/super/snapshot` | POST / GET | 上传或获取 Orch 宿主快照。 |
+| `/v1/devices/<id>` | PATCH / DELETE | 重命名或吊销设备（广播 `device_removed`）。 |
+| `/v1/super/host` | GET / PUT | 读取或切换 Sora 主宿主。 |
+| `/v1/super/snapshot` | POST / GET | 上传或获取 Sora 宿主快照。 |
 | `/v3/memory/push` | POST | 推送 Memory v3 增量变更。 |
 | `/v3/memory/pull` | GET | 按序号拉取 Memory v3 变更。 |
 | `/v3/memory/consolidation-lease` | POST / DELETE | 获取或释放记忆整理租约。 |
@@ -192,5 +193,5 @@ WebSocket 走同一来源，用于在线状态、Bot 与 Worker 路由以及实�
 ## 相关阅读
 
 - [快速开始](/zh/guide/getting-started) —— 配对前两台设备。
-- [Orch 多端协同](/zh/guide/orchestration) —— 把已配对设备当作 Worker。
+- [Sora 多端协同](/zh/guide/orchestration) —— 在多台配对设备之间协同调度 Bot。
 - [Memory v3 记忆](/zh/guide/memory) —— 设备之间同步什么。

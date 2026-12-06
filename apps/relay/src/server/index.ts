@@ -36,7 +36,7 @@ const relay = createRelayServer({
     hub.broadcastGroupMessageChanged(groupId, message, excludeDeviceId),
   onGroupReplyChanged: (groupId, messageId, reply, excludeDeviceId) =>
     hub.broadcastGroupReplyChanged(groupId, messageId, reply, excludeDeviceId),
-  onDeviceRevoked: (id) => hub.disconnectDevice(id),
+  onDeviceRevoked: (id, reason, replacedByDeviceId) => hub.removeDevice(id, reason, replacedByDeviceId),
   onDeviceRenamed: (id, name) => hub.notifyDeviceRenamed(id, name),
   online: (deviceId) => hub.isOnline(deviceId),
   botsOf: (deviceId) => hub.botsOf(deviceId),

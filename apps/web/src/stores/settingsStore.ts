@@ -141,6 +141,21 @@ const initialBrowserHomepage = (() => {
   }
 })();
 
+async function syncMeshStoresAfterDeviceChange(client: HostClient, locale: ResolvedLocale): Promise<void> {
+  await Promise.allSettled([
+    import("./botStore").then(async ({ useBotStore }) => {
+      const bots = await useBotStore.getState().refreshBots(client);
+      const { useSessionStore } = await import("./sessionStore");
+      useSessionStore.getState().syncBots(bots, locale, client);
+    }),
+    import("./groupStore").then(({ useGroupStore }) => useGroupStore.getState().refreshGroups(client)),
+    import("./superStore").then(({ useSuperStore }) => {
+      const sup = useSuperStore.getState();
+      return Promise.allSettled([sup.refreshHost(client), sup.refreshState(client), sup.refreshTeam(client)]);
+    }),
+  ]);
+}
+
 export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   themePreset: normalizeThemePresetId(readStored<string>("sora:themePreset", "minimal")),
   appearance: readStored<AppearanceMode>("sora:appearance", "system"),
@@ -342,6 +357,11 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   logoutRelay: async (client) => {
     await client.logoutRelay();
     await get().refreshRelay(client);
+    await syncMeshStoresAfterDeviceChange(client, get().locale);
+    void import("./workbenchStore").then(({ useWorkbenchStore }) => {
+      const wb = useWorkbenchStore.getState();
+      if (wb.workbenchDeviceId) wb.setWorkbenchTarget("", "");
+    });
   },
 
   renameRelayDevice: async (client, deviceId, name) => {
@@ -352,6 +372,11 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   revokeRelayDevice: async (client, deviceId) => {
     await client.revokeRelayDevice(deviceId);
     await get().refreshRelay(client);
+    await syncMeshStoresAfterDeviceChange(client, get().locale);
+    void import("./workbenchStore").then(({ useWorkbenchStore }) => {
+      const wb = useWorkbenchStore.getState();
+      if (wb.workbenchDeviceId === deviceId) wb.setWorkbenchTarget("", "");
+    });
   },
 
   setRelayAllowRemote: async (client, allowRemote) => {

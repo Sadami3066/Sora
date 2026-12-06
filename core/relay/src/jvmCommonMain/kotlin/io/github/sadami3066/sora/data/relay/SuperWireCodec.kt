@@ -616,6 +616,10 @@ object SuperWireCodec {
                                     buildJsonArray { t.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
                                 )
                             }
+                            t.id?.takeIf { it.isNotBlank() }?.let { put("id", it) }
+                            t.zoneId?.takeIf { it.isNotBlank() }?.let { put("zoneId", it) }
+                            t.lastDeliveredAt?.let { put("lastDeliveredAt", it) }
+                            if (t.createdAt > 0L) put("createdAt", t.createdAt)
                         },
                     )
                 }
@@ -663,6 +667,10 @@ object SuperWireCodec {
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
                     ?.distinct()
                     .orEmpty(),
+                id = tObj.str("id"),
+                zoneId = tObj.str("zoneId"),
+                lastDeliveredAt = tObj.long("lastDeliveredAt"),
+                createdAt = tObj.long("createdAt") ?: 0L,
             )
         }.orEmpty()
         return SuperHostSnapshotData(
@@ -695,9 +703,23 @@ object SuperWireCodec {
         return out.toByteArray()
     }
 
+    private const val MAX_DECOMPRESSED_SNAPSHOT_BYTES = 32 * 1024 * 1024
+
     private fun gunzip(bytes: ByteArray): ByteArray {
         GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
-            return input.readBytes()
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_DECOMPRESSED_SNAPSHOT_BYTES) {
+                    throw IllegalStateException("Decompressed snapshot exceeds 32 MiB safety limit")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 

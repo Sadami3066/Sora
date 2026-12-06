@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -61,6 +62,9 @@ class RemoteBotDispatchClient(
     private val _milestones = MutableSharedFlow<BotDispatchMilestone>(extraBufferCapacity = 128)
     override val milestones: SharedFlow<BotDispatchMilestone> = _milestones.asSharedFlow()
 
+    private val _deviceLinkEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 64)
+    override val deviceLinkEvents: Flow<Pair<String, Boolean>> = _deviceLinkEvents.asSharedFlow()
+
     private val activeRoutes = ConcurrentHashMap<String, TrackedRoute>()
     private val resumeRoutes = ConcurrentHashMap<String, TrackedRoute>()
     private val trackedDispatches = ConcurrentHashMap<String, BotDispatchRecord>()
@@ -91,7 +95,12 @@ class RemoteBotDispatchClient(
                             }
                         }
                     }
-                    RemoteStreamClosed.TransportDisconnected -> Unit
+                    RemoteStreamClosed.TransportDisconnected -> {
+                        activeRoutes.clear()
+                        resumeRoutes.clear()
+                        val affectedDevices = trackedDispatches.values.map { it.deviceId }.distinct()
+                        affectedDevices.forEach { devId -> markDeviceOffline(devId) }
+                    }
                 }
             }
         }
@@ -314,19 +323,34 @@ class RemoteBotDispatchClient(
     }
 
     override fun markDeviceOffline(deviceId: String) {
+        var matched = false
         trackedDispatches.forEach { (id, rec) ->
             if (rec.deviceId == deviceId) {
+                matched = true
                 trackedDispatches[id] = rec.copy(linkOffline = true, updatedAt = clock())
             }
+        }
+        if (matched) {
+            _deviceLinkEvents.tryEmit(deviceId to true)
         }
     }
 
     override fun markDeviceOnline(deviceId: String) {
+        var matched = false
         trackedDispatches.forEach { (id, rec) ->
             if (rec.deviceId == deviceId && rec.linkOffline) {
+                matched = true
                 trackedDispatches[id] = rec.copy(linkOffline = false, updatedAt = clock())
             }
         }
+        if (matched) {
+            _deviceLinkEvents.tryEmit(deviceId to false)
+        }
+    }
+
+    override suspend fun probeDispatchState(record: BotDispatchRecord) {
+        trackedDispatches.putIfAbsent(record.dispatchId, record)
+        checkDispatchState(record)
     }
 
     private suspend fun checkDispatchState(record: BotDispatchRecord) {
@@ -343,6 +367,26 @@ class RemoteBotDispatchClient(
             )
         }.getOrElse { err ->
             if (err is CancellationException) throw err
+            return
+        }
+        if (outcome is RemoteCallOutcome.Failed) {
+            if (outcome.error.code in ORPHAN_ERROR_CODES) {
+                emitTerminalMilestone(
+                    TrackedRoute(
+                        routeId = "",
+                        dispatchId = record.dispatchId,
+                        deviceId = record.deviceId,
+                        botId = record.botId,
+                        botRef = record.botRef,
+                        botName = record.botName,
+                    ),
+                    "failed",
+                    buildJsonObject {
+                        put("error", outcome.error.message.ifBlank { "Remote bot or session no longer exists" })
+                        put("timestamp", clock())
+                    },
+                )
+            }
             return
         }
         val res = (outcome as? RemoteCallOutcome.Ok)?.result ?: return
@@ -376,6 +420,23 @@ class RemoteBotDispatchClient(
                     status = record.status,
                     activeStepText = activeStepText,
                 ),
+            )
+        } else {
+            // Remote bot is idle and has no active/recent result for this dispatchId -> clean up orphan dispatch.
+            emitTerminalMilestone(
+                TrackedRoute(
+                    routeId = "",
+                    dispatchId = record.dispatchId,
+                    deviceId = record.deviceId,
+                    botId = record.botId,
+                    botRef = record.botRef,
+                    botName = record.botName,
+                ),
+                "failed",
+                buildJsonObject {
+                    put("error", "Remote dispatch is no longer running on target device")
+                    put("timestamp", clock())
+                },
             )
         }
     }
@@ -424,6 +485,26 @@ class RemoteBotDispatchClient(
                 put("dispatchId", record.dispatchId)
             },
         )
+        if (outcome is RemoteCallOutcome.Failed) {
+            if (outcome.error.code in ORPHAN_ERROR_CODES) {
+                emitTerminalMilestone(
+                    TrackedRoute(
+                        routeId = "",
+                        dispatchId = record.dispatchId,
+                        deviceId = record.deviceId,
+                        botId = record.botId,
+                        botRef = record.botRef,
+                        botName = record.botName,
+                    ),
+                    "failed",
+                    buildJsonObject {
+                        put("error", outcome.error.message.ifBlank { "Remote bot or session no longer exists" })
+                        put("timestamp", clock())
+                    },
+                )
+            }
+            return
+        }
         val res = (outcome as? RemoteCallOutcome.Ok)?.result ?: return
         val resultObj = res["dispatchResult"] as? JsonObject
         if (resultObj != null) {
@@ -440,6 +521,26 @@ class RemoteBotDispatchClient(
                 ),
                 kind,
                 payload,
+            )
+            return
+        }
+        val dispatchActive = (res["dispatchActive"] as? JsonPrimitive)?.booleanOrNull == true
+        val busy = (res["busy"] as? JsonPrimitive)?.booleanOrNull == true
+        if (!dispatchActive && !busy) {
+            emitTerminalMilestone(
+                TrackedRoute(
+                    routeId = "",
+                    dispatchId = record.dispatchId,
+                    deviceId = record.deviceId,
+                    botId = record.botId,
+                    botRef = record.botRef,
+                    botName = record.botName,
+                ),
+                "failed",
+                buildJsonObject {
+                    put("error", "Remote dispatch is no longer running on target device")
+                    put("timestamp", clock())
+                },
             )
         }
     }
@@ -648,5 +749,6 @@ class RemoteBotDispatchClient(
         private const val DISPATCH_CALL_TIMEOUT_MS = 20_000L
         private const val COMPACT_TIMEOUT_MS = 60_000L
         private const val MAX_PROMPT_PREVIEW = 180
+        private val ORPHAN_ERROR_CODES = setOf("bot_not_found", "session_not_found", "not_found")
     }
 }

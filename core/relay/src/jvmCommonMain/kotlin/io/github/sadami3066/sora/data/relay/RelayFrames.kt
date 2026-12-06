@@ -158,7 +158,14 @@ sealed interface RelayServerFrame {
         val bots: List<RelayBot>?,
         val capabilities: List<String>? = null,
         val name: String? = null,
+        val platform: String = "",
         val reconnected: Boolean = false,
+    ) : RelayServerFrame
+
+    data class DeviceRemoved(
+        val deviceId: String,
+        val reason: String,
+        val replacedByDeviceId: String? = null,
     ) : RelayServerFrame
 
     data class Route(
@@ -247,7 +254,7 @@ sealed interface RelayServerFrame {
 }
 
 object RelayFrames {
-    private const val PROTOCOL_VERSION = 1
+    private const val PROTOCOL_VERSION = 2
     const val MAX_IMAGES = 4
     const val MAX_IMAGE_BASE64_CHARS = 2_000_000
     const val MAX_IMAGES_TOTAL_BASE64_CHARS = 2_900_000
@@ -456,7 +463,14 @@ object RelayFrames {
                 bots = json["bots"]?.let(::parseBots),
                 capabilities = json["capabilities"]?.let(::parseStrings),
                 name = json.string("name")?.trim()?.takeIf { it.isNotEmpty() },
+                platform = json.string("platform")?.trim().orEmpty(),
                 reconnected = json["reconnected"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+
+            "device_removed" -> RelayServerFrame.DeviceRemoved(
+                deviceId = json.string("deviceId") ?: return null,
+                reason = json.string("reason") ?: "revoked",
+                replacedByDeviceId = json.string("replacedByDeviceId"),
             )
 
             "route" -> RelayServerFrame.Route(

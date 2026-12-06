@@ -48,26 +48,29 @@ function reconcileAllBots(client: HostClient): void {
   void settingsStore.refreshSettingsData(client);
   void sStore.refreshQuestions(client);
   void botStore.refreshBots(client).then((freshBots) => {
-    sStore.syncBots(freshBots, loc, client);
-    const activeBotId = useSessionStore.getState().activeBotId;
+    const activeState = useSessionStore.getState();
+    const validIds = new Set(freshBots.map((b) => b.id));
+    activeState.syncBots(freshBots, loc, client);
+    const syncedState = useSessionStore.getState();
+    const activeBotId = syncedState.activeBotId;
     if (activeBotId) {
       void botStore.loadBotCommands(client, activeBotId);
     }
-  });
-  const botsToRefresh = new Set<string>();
-  if (sStore.activeBotId) {
-    botsToRefresh.add(sStore.activeBotId);
-  }
-  const botBySession = sStore.botIdBySessionId;
-  for (const sid of Object.keys(useStreamStore.getState().activeBySession)) {
-    if (sid && sid !== SUPER_SESSION_ID) {
-      const botId = botBySession[sid];
-      if (botId) botsToRefresh.add(botId);
+    const botsToRefresh = new Set<string>();
+    if (activeBotId && validIds.has(activeBotId)) {
+      botsToRefresh.add(activeBotId);
     }
-  }
-  for (const botId of botsToRefresh) {
-    void sStore.loadBotSession(client, botId, loc);
-  }
+    const botBySession = syncedState.botIdBySessionId;
+    for (const sid of Object.keys(useStreamStore.getState().activeBySession)) {
+      if (sid && sid !== SUPER_SESSION_ID) {
+        const botId = botBySession[sid];
+        if (botId && validIds.has(botId)) botsToRefresh.add(botId);
+      }
+    }
+    for (const botId of botsToRefresh) {
+      void syncedState.loadBotSession(client, botId, loc);
+    }
+  });
   const sup = useSuperStore.getState();
   void sup.refreshHost(client);
   void sup.refreshState(client);
@@ -551,8 +554,12 @@ function handleHostSseEvent(client: HostClient, ev: HostSseEvent): void {
         }
       }
     });
-    void useSuperStore.getState().refreshTeam(client);
-    void useSuperStore.getState().refreshState(client);
+    const sup = useSuperStore.getState();
+    void sup.refreshHost(client);
+    void sup.refreshSuperModels(client);
+    void sup.refreshTeam(client);
+    void sup.refreshState(client);
+    void useGroupStore.getState().refreshGroups(client);
     void settingsStore.refreshRelay(client);
     if (ev.status === "state:online") {
       const selectedGroupId = useGroupStore.getState().selectedGroupId;

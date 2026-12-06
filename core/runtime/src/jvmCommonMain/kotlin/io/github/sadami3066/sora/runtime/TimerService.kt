@@ -185,22 +185,28 @@ class TimerService(
 
     suspend fun replaceMatchingTargets(predicate: (String) -> Boolean, timers: List<NewTimer>) {
         withContext(ioDispatcher) {
-            store.deleteByTargets(predicate)
-            timers.forEach { item ->
-                if (predicate(item.targetBotId)) {
-                    store.create(item)
-                }
-            }
+            store.replaceMatchingTargets(predicate, timers)
         }
         transientRetryCounts.clear()
         refresh()
         wake.trySend(Unit)
     }
 
+    suspend fun pruneGroupMemberRefs(groupId: String, remainingMemberRefs: List<String>): Boolean {
+        val changed = withContext(ioDispatcher) {
+            store.pruneGroupMemberRefs(groupId, remainingMemberRefs)
+        }
+        if (changed) {
+            refresh()
+            wake.trySend(Unit)
+        }
+        return changed
+    }
+
     suspend fun runNow(id: String): Result<Unit> = deliveryMutex.withLock {
         val timer = readTimers().firstOrNull { it.id == id }
             ?: return@withLock Result.failure(IllegalArgumentException("timer not found"))
-        val intent = intentFor(timer, clock.millis())
+        val intent = intentFor(timer, clock.millis(), isManualRunNow = true)
         addIntent(intent)
         val error = deliverTimers(listOf(timer))
         val now = clock.millis()
@@ -241,6 +247,10 @@ class TimerService(
         val timers = readTimers().associateBy { it.id }
         val deliverable = mutableListOf<DeliveryIntent>()
         intents.forEach { intent ->
+            if (intent.isManualRunNow) {
+                removeIntent(intent.dedupeKey)
+                return@forEach
+            }
             val timer = timers[intent.timerId]
             val covered = timer?.lastDeliveredAt?.let { it >= intent.createdAt } == true
             if (timer == null || !timer.enabled || covered) {
@@ -305,13 +315,14 @@ class TimerService(
     private fun isTransientError(error: TimerError): Boolean =
         error == TimerError.OPEN_FAILED || error == TimerError.DELIVERY_FAILED
 
-    private fun intentFor(timer: Timer, now: Long): DeliveryIntent {
+    private fun intentFor(timer: Timer, now: Long, isManualRunNow: Boolean = false): DeliveryIntent {
         val runAt = timer.nextRunAt
         return DeliveryIntent(
-            dedupeKey = "${timer.id}@${runAt ?: "run-now-$now"}",
+            dedupeKey = "${timer.id}@${if (isManualRunNow || runAt == null) "run-now-$now" else runAt}",
             timerId = timer.id,
             targetBotId = timer.targetBotId,
             createdAt = now,
+            isManualRunNow = isManualRunNow,
         )
     }
 
@@ -352,8 +363,6 @@ class TimerService(
 
     private fun persistIntents(intents: List<DeliveryIntent>) {
         val file = intentsFile ?: return
-        val directory = file.parentFile ?: return
-        if (!directory.exists() && !directory.mkdirs()) return
         val root = buildJsonObject {
             put("schemaVersion", INTENT_SCHEMA_VERSION)
             putJsonArray("intents") {
@@ -363,24 +372,12 @@ class TimerService(
                         put("timerId", intent.timerId)
                         put("targetBotId", intent.targetBotId)
                         put("createdAt", intent.createdAt)
+                        if (intent.isManualRunNow) put("isManualRunNow", true)
                     })
                 }
             }
         }
-        val temp = File(directory, "$FILE_NAME.tmp")
-        runCatching {
-            temp.writeText(root.toString())
-            try {
-                Files.move(
-                    temp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        }
+        runCatching { AtomicFileIo.writeTextAtomicallySync(file, root.toString()) }
     }
 
     private suspend fun deliverTimers(group: List<Timer>): TimerError? {
@@ -477,6 +474,7 @@ private data class DeliveryIntent(
     val timerId: String,
     val targetBotId: String,
     val createdAt: Long,
+    val isManualRunNow: Boolean = false,
 )
 
 private fun intentFromJson(json: JsonObject): DeliveryIntent = DeliveryIntent(
@@ -484,6 +482,7 @@ private fun intentFromJson(json: JsonObject): DeliveryIntent = DeliveryIntent(
     timerId = json.requiredIntentString("timerId"),
     targetBotId = json.requiredIntentString("targetBotId"),
     createdAt = json.requiredIntentLong("createdAt"),
+    isManualRunNow = (json["isManualRunNow"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false,
 )
 
 private fun JsonObject.requiredIntentString(name: String): String =

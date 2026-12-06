@@ -1127,6 +1127,15 @@ class MemorySyncV3Test {
             store.commitPullCursor("acct-1", nextSince = 12L, remoteLastConsolidationAt = nowMs - 500L)
             assertEquals(25L, store.readPullCursor("acct-1"))
             assertEquals(nowMs, store.remoteLastConsolidationAt("acct-1"))
+
+            store.resolveAccountSwitch(
+                accountKey = "acct-2",
+                accountIdentity = "id-2",
+                mode = MemoryAccountSwitchMode.REPLACE_LOCAL,
+            )
+            assertEquals(0L, store.readPullCursor("acct-1"))
+            assertEquals(0, store.listEvents(MemoryEventFilter(limit = 50)).size)
+            assertEquals(0, store.listProposals().size)
         } finally {
             store.close()
         }

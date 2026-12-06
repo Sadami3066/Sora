@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class RelayError {
     InvalidLink,
@@ -74,6 +76,9 @@ class RelayController(
         _state.update { state -> state.copy(signingIn = true, error = null) }
         scope.launch {
             try {
+                val previousAccount = store.read() ?: _state.value.account
+                val previousToken = runCatching { store.token() }.getOrNull()
+                val installId = store.readOrCreateInstallId()
                 val caPem = if (secure) fetchCa(parsed) else null
                 val enrollment = enroller.enroll(
                     origin = parsed.origin,
@@ -81,6 +86,7 @@ class RelayController(
                     deviceName = deviceName.trim().ifEmpty { DEFAULT_DEVICE_NAME },
                     pairCode = parsed.pairCode,
                     loginSecret = secret,
+                    installId = installId,
                 )
                 val enrollmentFingerprint = enrollment.fingerprint?.let(RelayPairingLink::normalizeFingerprint)
                 val fingerprint = parsed.fingerprint ?: enrollmentFingerprint
@@ -100,6 +106,22 @@ class RelayController(
                     _state.update { state -> state.copy(signingIn = false) }
                     return@launch
                 }
+                if (previousAccount != null &&
+                    !previousToken.isNullOrBlank() &&
+                    previousAccount.deviceId != enrollment.deviceId &&
+                    (previousAccount.origin != account.origin || previousAccount.accountId != account.accountId)
+                ) {
+                    runCatching { beforeSignOut?.invoke() }
+                    runCatching {
+                        withTimeout(SIGN_OUT_REVOKE_TIMEOUT_MILLIS) {
+                            enroller.revokeDevice(previousAccount, previousToken, previousAccount.deviceId)
+                        }
+                    }
+                }
+                if (accountGeneration.get() != attemptGeneration) {
+                    _state.update { state -> state.copy(signingIn = false) }
+                    return@launch
+                }
                 store.save(account, enrollment.token)
                 _state.update { state ->
                     state.copy(account = account, signingIn = false, error = null)
@@ -108,21 +130,34 @@ class RelayController(
                 _state.update { state -> state.copy(signingIn = false) }
                 throw cancelled
             } catch (error: RelayException) {
-                fail(error.failure.toRelayError())
+                if (accountGeneration.get() == attemptGeneration) {
+                    fail(error.failure.toRelayError())
+                } else {
+                    _state.update { state -> state.copy(signingIn = false) }
+                }
             } catch (_: IOException) {
-                fail(RelayError.Unreachable)
+                if (accountGeneration.get() == attemptGeneration) {
+                    fail(RelayError.Unreachable)
+                } else {
+                    _state.update { state -> state.copy(signingIn = false) }
+                }
             } catch (_: Exception) {
-                fail(RelayError.BadResponse)
+                if (accountGeneration.get() == attemptGeneration) {
+                    fail(RelayError.BadResponse)
+                } else {
+                    _state.update { state -> state.copy(signingIn = false) }
+                }
             }
         }
     }
 
     fun signOut() {
-        val current = _state.value.account
+        val fallbackAccount = _state.value.account
         val signOutGeneration = accountGeneration.incrementAndGet()
         _state.update { state ->
             state.copy(
                 account = null,
+                signingIn = false,
                 error = null,
                 pairLink = null,
                 pairExpiresAt = null,
@@ -132,15 +167,20 @@ class RelayController(
             )
         }
         scope.launch {
-            runCatching { beforeSignOut?.invoke() }
+            val current = runCatching { store.read() }.getOrNull() ?: fallbackAccount
             val token = runCatching { store.token() }.getOrNull()
+            runCatching { beforeSignOut?.invoke() }
+            if (current != null && !token.isNullOrBlank()) {
+                runCatching {
+                    withTimeoutOrNull(SIGN_OUT_REVOKE_TIMEOUT_MILLIS) {
+                        enroller.revokeDevice(current, token, current.deviceId)
+                    }
+                }
+            }
             withContext(NonCancellable) {
                 if (accountGeneration.get() == signOutGeneration) {
                     store.clear()
                 }
-            }
-            if (current != null && !token.isNullOrBlank()) {
-                runCatching { enroller.revokeDevice(current, token, current.deviceId) }
             }
         }
     }
@@ -148,11 +188,16 @@ class RelayController(
     fun generatePairCode() {
         val current = _state.value.account ?: return
         if (_state.value.generatingPairCode) return
+        val opGeneration = accountGeneration.get()
         _state.update { state -> state.copy(generatingPairCode = true, error = null) }
         scope.launch {
             try {
                 val token = store.token() ?: throw RelayException(RelayFailure.Unauthorized)
                 val issued = enroller.createPairCode(current, token)
+                if (accountGeneration.get() != opGeneration) {
+                    _state.update { state -> state.copy(generatingPairCode = false) }
+                    return@launch
+                }
                 val origin = issued.entries.firstOrNull { it.kind == RelayEntryKind.Public }?.origin
                     ?: issued.entries.firstOrNull()?.origin
                     ?: current.origin
@@ -177,15 +222,27 @@ class RelayController(
                 throw cancelled
             } catch (error: RelayException) {
                 _state.update { state ->
-                    state.copy(generatingPairCode = false, error = error.failure.toRelayError())
+                    if (accountGeneration.get() == opGeneration) {
+                        state.copy(generatingPairCode = false, error = error.failure.toRelayError())
+                    } else {
+                        state.copy(generatingPairCode = false)
+                    }
                 }
             } catch (_: IOException) {
                 _state.update { state ->
-                    state.copy(generatingPairCode = false, error = RelayError.Unreachable)
+                    if (accountGeneration.get() == opGeneration) {
+                        state.copy(generatingPairCode = false, error = RelayError.Unreachable)
+                    } else {
+                        state.copy(generatingPairCode = false)
+                    }
                 }
             } catch (_: Exception) {
                 _state.update { state ->
-                    state.copy(generatingPairCode = false, error = RelayError.BadResponse)
+                    if (accountGeneration.get() == opGeneration) {
+                        state.copy(generatingPairCode = false, error = RelayError.BadResponse)
+                    } else {
+                        state.copy(generatingPairCode = false)
+                    }
                 }
             }
         }
@@ -195,15 +252,22 @@ class RelayController(
         _state.update { state -> state.copy(pairLink = null, pairExpiresAt = null) }
     }
 
-    fun revokeDevice(deviceId: String, onRevoked: (String) -> Unit = {}) {
+    fun revokeDevice(deviceId: String, onRevoked: suspend (String) -> Unit = {}) {
         val current = _state.value.account ?: return
         if (_state.value.revokingDeviceId != null) return
+        val opGeneration = accountGeneration.get()
         _state.update { state -> state.copy(revokingDeviceId = deviceId, error = null) }
         scope.launch {
             try {
                 val token = store.token() ?: throw RelayException(RelayFailure.Unauthorized)
-                enroller.revokeDevice(current, token, deviceId)
-                onRevoked(deviceId)
+                try {
+                    enroller.revokeDevice(current, token, deviceId)
+                } catch (err: RelayException) {
+                    if (err.httpStatus != 404) throw err
+                }
+                if (accountGeneration.get() == opGeneration) {
+                    onRevoked(deviceId)
+                }
                 _state.update { state -> state.copy(revokingDeviceId = null, error = null) }
             } catch (cancelled: CancellationException) {
                 _state.update { state -> state.copy(revokingDeviceId = null) }
@@ -227,16 +291,21 @@ class RelayController(
     fun renameDevice(
         deviceId: String,
         name: String,
-        onRenamed: (deviceId: String, name: String) -> Unit = { _, _ -> },
+        onRenamed: suspend (deviceId: String, name: String) -> Unit = { _, _ -> },
     ) {
         val current = _state.value.account ?: return
         val cleanName = name.trim().take(MAX_DEVICE_NAME_LENGTH)
         if (cleanName.isEmpty() || _state.value.renamingDeviceId != null) return
+        val opGeneration = accountGeneration.get()
         _state.update { state -> state.copy(renamingDeviceId = deviceId, error = null) }
         scope.launch {
             try {
                 val token = store.token() ?: throw RelayException(RelayFailure.Unauthorized)
                 enroller.renameDevice(current, token, deviceId, cleanName)
+                if (accountGeneration.get() != opGeneration) {
+                    _state.update { state -> state.copy(renamingDeviceId = null) }
+                    return@launch
+                }
                 if (deviceId == current.deviceId && current.deviceName != cleanName) {
                     val updatedAccount = current.copy(deviceName = cleanName)
                     store.save(updatedAccount, token)
@@ -296,5 +365,6 @@ class RelayController(
     private companion object {
         private const val DEFAULT_DEVICE_NAME = "Android"
         private const val MAX_DEVICE_NAME_LENGTH = 128
+        private const val SIGN_OUT_REVOKE_TIMEOUT_MILLIS = 5_000L
     }
 }

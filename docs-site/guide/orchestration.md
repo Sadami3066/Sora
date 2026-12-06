@@ -1,25 +1,25 @@
 ---
-title: Orch Orchestration
-description: Turn one conversation into a multi-device orchestrator — teams, persistent workers, queued follow-ups, and live host handover.
+title: Sora Coordination
+description: Turn one conversation into a multi-device coordinator — teams, cross-device bot dispatch, queued follow-ups, and live host handover.
 outline: deep
 ---
 
-# Orch Orchestration
+# Sora Coordination
 
-Orch mode turns a single conversation into a coordinator that plans a multi-step goal, splits it into tasks, and runs those tasks on persistent workers across your devices. You keep talking to one thread; the work happens in parallel behind it.
+Sora mode turns a single conversation into a coordinator that plans a multi-step goal, splits it into tasks, and dispatches them to direct single-session bots across your devices. You keep talking to one thread; the work happens in parallel behind it.
 
-## Bot mode and Orch mode
+## Bot mode and Sora mode
 
-Use the **Bot / Orch** switch to open the relevant workspace.
+Use the **Bot / Sora** switch to open the relevant workspace.
 
 - **Bot** — talk to one assistant with its own tools and workspace.
-- **Orch** — talk to the coordinator. You describe the goal; it decides what to delegate and keeps you informed.
+- **Sora** — talk to the coordinator. You describe the goal; it decides what to delegate and keeps you informed.
 
-Bot and Orch keep their own conversation histories. Open Orch and describe a goal. Delegated work appears in the task list.
+Bot and Sora keep their own conversation histories. Open Sora and describe a goal. Dispatched work appears in the task list.
 
 ## Set up a team
 
-Open **Team** in an Orch conversation to choose who can execute work.
+Open **Team** in a Sora conversation to choose who can execute work.
 
 - **This device** — local bots that can serve as workers.
 - **Paired devices** — bots on phones and desktops connected through the same Relay.
@@ -35,7 +35,7 @@ When you hand over a goal, the coordinator creates workers:
 
 - Each worker is a **persistent task** with its own session, model, and tool policy.
 - Status is always visible: **Queued**, **Running**, **Needs confirmation**, **No recent progress**, **Completed**, **Failed**, or **Stopped**.
-- Progress cards, tool calls, and artifacts stream back into the Orch thread as they happen, so deliverables appear where you are already reading.
+- Progress cards, tool calls, and artifacts stream back into the Sora thread as they happen, so deliverables appear where you are already reading.
 
 Open a worker to:
 
@@ -58,31 +58,31 @@ Limits keep a long-running team predictable:
 
 ## Host handover (`mesh-v2`)
 
-Orch is hosted by one device at a time — the **Primary Host**. All linked devices talk to that host, so the coordinator sees the same team, tasks, and timers.
+Sora coordination is hosted by one device at a time — the **Primary Host**. All linked devices talk to that host, so the coordinator sees the same team, tasks, and timers.
 
-- Open **Primary Host** in Orch settings to see the active host and switch it.
+- Open **Primary Host** in Sora settings to see the active host and switch it.
 - Switching moves the conversation and settings to the new device; if the current host is replying, Sora asks before stopping that reply.
 - The new host must be online and running a compatible Sora version.
 - If the previous host goes offline, you can **take over from the most recently synced state** and continue on this device.
 - If the previous host's model is not configured on the new device, Sora falls back to that device's default model and says so.
 
-After switching hosts, check task status and timers in Orch on the new host. A remote worker runs on its assigned device.
+After switching hosts, check task status and timers in Sora on the new host. A remote dispatch runs on its assigned device.
 
-## What workers need
+## What members need
 
-- **Relay pairing** for any remote member. Without a Relay, Orch still works with local bots on one device.
-- **Trust** for local bots, because workers can run tools on your hardware. Keep destructive tools at `ask` unless you know the bot's policy.
-- **Stable presence.** On Android, exempt Sora from battery optimization so the Relay WebSocket stays up; otherwise remote workers show as offline.
+- **Relay pairing** for any remote member. Without a Relay, Sora still works with local bots on one device.
+- **Trust** for local bots, because dispatched tasks can run tools on your hardware. Keep destructive tools at `ask` unless you know the bot's policy.
+- **Stable presence.** On Android, exempt Sora from battery optimization so the Relay WebSocket stays up; otherwise remote bots show as offline.
 
 ## Good patterns
 
-- **One goal per Orch thread.** Archive and reset when the goal is done; the old conversation is preserved in the archive.
+- **One goal per Sora thread.** Archive and reset when the goal is done; the old conversation is preserved in the archive.
 - **Give each member a clear role.** A worker with a focused bot instruction produces fewer surprises than a generalist with access to everything.
 - **Use Team Rules for cross-cutting constraints** ("never push to main", "ask before sending mail") instead of repeating them per task.
 - **Keep an eye on needs-confirmation cards.** A blocked worker sits idle until you answer, and its slot stays occupied.
 
 ## Related
 
-- [Desktop guide](/guide/desktop) — using remote bots and the browser from a desktop worker.
+- [Desktop guide](/guide/desktop) — using remote bots and the browser from a desktop client.
 - [Memory v3](/guide/memory) — memory scopes and what workers can remember.
 - [Self-Hosting Relay](/guide/self-hosting-relay) — pairing devices so they can form a team.

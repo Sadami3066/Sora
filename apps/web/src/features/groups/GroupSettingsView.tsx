@@ -52,6 +52,7 @@ export function GroupSettingsView({
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [savingWd, setSavingWd] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
+  const [disbanding, setDisbanding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,6 +61,7 @@ export function GroupSettingsView({
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
     setEnabledInSuper(group.enabledInSuper !== false);
+    setDisbanding(false);
     setError(null);
   }, [group.id]);
 
@@ -81,7 +83,7 @@ export function GroupSettingsView({
     serializedKey: draftMetaKey,
     baselineKey: baselineMetaKey,
     resetKey: group.id,
-    enabled: Boolean(client) && name.trim().length > 0,
+    enabled: Boolean(client) && !disbanding && name.trim().length > 0,
     debounceMs: 450,
     onSave: async (draft) => {
       if (!client) return;
@@ -473,12 +475,14 @@ export function GroupSettingsView({
           danger
           onConfirm={async () => {
             if (!client) return;
+            setDisbanding(true);
             setError(null);
             try {
               await deleteGroup(client, group.id);
               await refreshBots(client);
               onDisbanded();
             } catch (err) {
+              setDisbanding(false);
               setError(err instanceof Error ? err.message : String(err));
               throw err;
             }

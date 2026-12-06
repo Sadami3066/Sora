@@ -1,12 +1,12 @@
 ---
 title: 参与贡献
-description: Sora v0.1.0 的工具链、构建与测试命令、模块边界、PR 规范以及插件贡献路径。
+description: Sora v0.1.2 的工具链、构建与测试命令、模块边界、PR 规范以及插件贡献路径。
 outline: deep
 ---
 
 # 参与贡献
 
-Sora `v0.1.0` 是一个包含多套构建系统的单仓库：Kotlin Multiplatform 核心与 Android 应用使用 Gradle，TypeScript 工作区使用 pnpm，文档使用一个小型 VitePress 站点。本页说明贡献流程；先读[架构总览](/zh/architecture/overview)了解仓库全貌。
+Sora `v0.1.2` 是一个包含多套构建系统的单仓库：Kotlin Multiplatform 核心与 Android 应用使用 Gradle，TypeScript 工作区使用 pnpm，文档使用一个小型 VitePress 站点。本页说明贡献流程；先读[架构总览](/zh/architecture/overview)了解仓库全貌。
 
 ## 工具链
 

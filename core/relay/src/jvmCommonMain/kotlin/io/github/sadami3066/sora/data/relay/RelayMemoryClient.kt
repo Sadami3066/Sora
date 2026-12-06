@@ -166,7 +166,11 @@ open class RelayMemoryClient(
         request: Request,
         parser: (String) -> T?,
     ): RelayMemoryOutcome<T> {
-        val client = clientFactory(account)
+        val client = try {
+            clientFactory(account)
+        } catch (_: RelayException) {
+            return RelayMemoryOutcome.Unauthorized
+        }
         return try {
             client.newCall(request).execute().use { response ->
                 val text = readBoundedBody(response.body)
@@ -676,9 +680,7 @@ open class RelayMemoryClient(
         private const val DEFAULT_LEASE_TTL_MS = 10 * 60 * 1_000L
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        private fun defaultHttpClient(account: RelayAccount): OkHttpClient {
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            return RelayTls.client(pin = pin, remote = true)
-        }
+        private fun defaultHttpClient(account: RelayAccount): OkHttpClient =
+            RelayTls.pinnedClientForPem(account.caPem, remote = true)
     }
 }

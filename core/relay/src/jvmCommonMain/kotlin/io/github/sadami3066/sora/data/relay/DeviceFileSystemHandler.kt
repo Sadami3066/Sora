@@ -20,27 +20,33 @@ interface DeviceFileSystemHandler {
         path: String? = null,
         query: String? = null,
         limit: Int = DEFAULT_LIMIT,
+        scopeRoot: String? = null,
     ): Pair<String, List<RemoteFileEntryDto>>
 
     fun stat(path: String): RemoteFileEntryDto
 
-    fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto = stat(path)
+    fun stat(
+        path: String,
+        includeSha256: Boolean,
+        scopeRoot: String? = null,
+    ): RemoteFileEntryDto = stat(path)
 
     fun readChunk(
         path: String,
         offset: Long,
         length: Int,
+        scopeRoot: String? = null,
     ): RemoteFileChunkReadResult
 
     fun writeChunk(input: RemoteFileWriteChunkInput): RemoteFileWriteChunkResult
 
     fun cancelWrite(transferId: String): Boolean = false
 
-    fun mkdir(path: String): Pair<String, Boolean>
+    fun mkdir(path: String, scopeRoot: String? = null): Pair<String, Boolean>
 
-    fun rename(from: String, to: String): Pair<String, String>
+    fun rename(from: String, to: String, scopeRoot: String? = null): Pair<String, String>
 
-    fun delete(path: String, recursive: Boolean = false): Pair<Boolean, String>
+    fun delete(path: String, recursive: Boolean = false, scopeRoot: String? = null): Pair<Boolean, String>
 
     fun dispose() {}
 
@@ -97,13 +103,18 @@ class JvmDeviceFileSystemHandler(
         path: String?,
         query: String?,
         limit: Int,
+        scopeRoot: String?,
     ): Pair<String, List<RemoteFileEntryDto>> {
+        val cleanScope = normalizeAndValidateScopeRoot(scopeRoot)
         val resolvedTarget = if (path.isNullOrBlank()) {
-            val preferred = if (userHomeDir.isDirectory) userHomeDir else soraHomeDir
-            RelayFrames.validateAbsoluteDevicePath(preferred.absolutePath)
+            cleanScope?.let { RelayFrames.validateAbsoluteDevicePath(it) }
+                ?: RelayFrames.validateAbsoluteDevicePath(
+                    (if (userHomeDir.isDirectory) userHomeDir else soraHomeDir).absolutePath,
+                )
         } else {
             RelayFrames.validateAbsoluteDevicePath(path)
         }
+        val scopeCanon = assertInsideScopeRoot(resolvedTarget, cleanScope)
         val dirFile = toLocalFile(resolvedTarget)
         if (!dirFile.exists()) {
             throw RemoteFileException("not_found", "Directory not found: $resolvedTarget")
@@ -114,7 +125,7 @@ class JvmDeviceFileSystemHandler(
         val cleanQuery = query?.trim()?.lowercase().orEmpty()
         val effectiveLimit = limit.coerceIn(1, DeviceFileSystemHandler.DEFAULT_LIMIT)
         if (cleanQuery.isNotEmpty()) {
-            return resolvedTarget to searchEntries(dirFile, cleanQuery, effectiveLimit)
+            return resolvedTarget to searchEntries(dirFile, cleanQuery, effectiveLimit, scopeCanon)
         }
         val children = dirFile.listFiles()
             ?: throw RemoteFileException("permission_denied", "Cannot read directory")
@@ -123,6 +134,14 @@ class JvmDeviceFileSystemHandler(
                 val name = file.name
                 name != ".DS_Store" && !isReservedFileTempName(name)
             }
+            .filter { file ->
+                if (scopeCanon == null) {
+                    true
+                } else {
+                    val canon = runCatching { file.canonicalFile }.getOrNull()
+                    canon != null && isInsideOrEqualCanonicalDir(scopeCanon, canon)
+                }
+            }
             .mapNotNull { file -> toEntry(file) }
             .sortedWith(compareBy<RemoteFileEntryDto> { if (it.type == "directory") 0 else 1 }.thenBy { it.name.lowercase() })
             .take(effectiveLimit)
@@ -130,24 +149,26 @@ class JvmDeviceFileSystemHandler(
         return resolvedTarget to entries
     }
 
-    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false)
+    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false, scopeRoot = null)
 
-    override fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto {
+    override fun stat(path: String, includeSha256: Boolean, scopeRoot: String?): RemoteFileEntryDto {
         val safePath = RelayFrames.validateAbsoluteDevicePath(path)
         assertNotReservedTemp(safePath)
+        assertInsideScopeRoot(safePath, normalizeAndValidateScopeRoot(scopeRoot))
         val target = toLocalFile(safePath)
         if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
             throw RemoteFileException("not_found", "Path not found: $safePath")
         }
         val entry = toEntry(target)
             ?: throw RemoteFileException("bad_request", "Unsupported path entry: $safePath")
-        if (!includeSha256 || entry.type != "file") return entry
+        if (!includeSha256 || entry.type != "file" || entry.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) return entry
         return entry.copy(sha256 = computeFileSha256OrNull(target))
     }
 
-    override fun readChunk(path: String, offset: Long, length: Int): RemoteFileChunkReadResult {
+    override fun readChunk(path: String, offset: Long, length: Int, scopeRoot: String?): RemoteFileChunkReadResult {
         val safePath = RelayFrames.validateAbsoluteDevicePath(path)
         assertNotReservedTemp(safePath)
+        assertInsideScopeRoot(safePath, normalizeAndValidateScopeRoot(scopeRoot))
         if (offset < 0L) {
             throw RemoteFileException("bad_request", "offset must be a non-negative integer")
         }
@@ -163,6 +184,7 @@ class JvmDeviceFileSystemHandler(
         pruneStaleUploadsLocked()
         val safePath = RelayFrames.validateAbsoluteDevicePath(input.path)
         assertNotReservedTemp(safePath)
+        assertInsideScopeRoot(safePath, normalizeAndValidateScopeRoot(input.scopeRoot))
         if (input.offset < 0L) {
             throw RemoteFileException("bad_request", "offset must be a non-negative integer")
         }
@@ -199,6 +221,9 @@ class JvmDeviceFileSystemHandler(
                         encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
                     )
                 }
+                if (targetFile.length() > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                    throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
+                }
                 val actualSha = computeFileSha256(targetFile)
                 val actualMtime = targetFile.lastModified()
                 if (actualSha != normalizedBaseSha) {
@@ -214,16 +239,27 @@ class JvmDeviceFileSystemHandler(
                 }
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
-            uploads[transferId]?.let { existing ->
+            val existing = uploads[transferId]
+            val existingBytes = if (existing != null) {
                 if (existing.normalizedPath != safePath) {
                     throw RemoteFileException("conflict", "transferId is already in use for another file")
                 }
+                existing.written
+            } else {
+                0L
+            }
+            if (existing == null && uploads.size >= DEVICE_MAX_CONCURRENT_UPLOADS) {
+                throw RemoteFileException("payload_too_large", "Too many concurrent uploads in progress")
+            }
+            val totalBuffered = uploads.values.sumOf { it.written } - existingBytes
+            if (totalBuffered + chunk.size > DEVICE_MAX_TOTAL_UPLOAD_BYTES) {
+                throw RemoteFileException("payload_too_large", "Active upload buffer limit exceeded")
+            }
+            if (existing != null) {
                 cleanupUpload(existing)
                 uploads.remove(transferId)
             }
-            val safeToken = transferId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifEmpty {
-                UUID.randomUUID().toString()
-            }
+            val safeToken = uploadTempToken(transferId)
             val tmpFile = File(parentDir, "$DEVICE_UPLOAD_TMP_PREFIX$safeToken$DEVICE_UPLOAD_TMP_SUFFIX")
             FileOutputStream(tmpFile, false).close()
             ActiveUpload(
@@ -252,7 +288,9 @@ class JvmDeviceFileSystemHandler(
             existing
         }
 
-        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES ||
+            uploads.values.sumOf { it.written } + chunk.size > DEVICE_MAX_TOTAL_UPLOAD_BYTES
+        ) {
             uploads.remove(upload.id)
             cleanupUpload(upload)
             throw RemoteFileException("payload_too_large", "file exceeds maximum transfer size")
@@ -301,6 +339,10 @@ class JvmDeviceFileSystemHandler(
                     encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
                 )
             }
+            if (upload.targetFile.length() > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                cleanupUpload(upload)
+                throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
+            }
             val actualSha = computeFileSha256(upload.targetFile)
             val actualMtime = upload.targetFile.lastModified()
             if (actualSha != expectedBase) {
@@ -316,7 +358,12 @@ class JvmDeviceFileSystemHandler(
                 )
             }
         }
-        moveReplacingFile(upload.tmpFile, upload.targetFile)
+        try {
+            moveReplacingFile(upload.tmpFile, upload.targetFile)
+        } catch (failure: Exception) {
+            cleanupUpload(upload)
+            throw failure
+        }
         return RemoteFileWriteChunkResult(
             transferId = upload.id,
             written = upload.written,
@@ -336,9 +383,10 @@ class JvmDeviceFileSystemHandler(
         return true
     }
 
-    override fun mkdir(path: String): Pair<String, Boolean> {
+    override fun mkdir(path: String, scopeRoot: String?): Pair<String, Boolean> {
         val safePath = RelayFrames.validateAbsoluteDevicePath(path)
         assertNotReservedTemp(safePath)
+        assertInsideScopeRoot(safePath, normalizeAndValidateScopeRoot(scopeRoot))
         val target = toLocalFile(safePath)
         if (target.exists()) {
             if (target.isDirectory) return safePath to false
@@ -350,11 +398,15 @@ class JvmDeviceFileSystemHandler(
         return safePath to true
     }
 
-    override fun rename(from: String, to: String): Pair<String, String> {
+    override fun rename(from: String, to: String, scopeRoot: String?): Pair<String, String> {
         val safeFrom = RelayFrames.validateAbsoluteDevicePath(from)
         val safeTo = RelayFrames.validateAbsoluteDevicePath(to)
         assertNotReservedTemp(safeFrom)
         assertNotReservedTemp(safeTo)
+        val cleanScope = normalizeAndValidateScopeRoot(scopeRoot)
+        assertInsideScopeRoot(safeFrom, cleanScope)
+        assertInsideScopeRoot(safeTo, cleanScope)
+        assertNotProtectedPath(safeFrom, allowSymlinkLeaf = false)
         val src = toLocalFile(safeFrom)
         if (!src.exists() && !Files.isSymbolicLink(src.toPath())) {
             throw RemoteFileException("not_found", "Source not found: $safeFrom")
@@ -370,21 +422,22 @@ class JvmDeviceFileSystemHandler(
         return safeFrom to safeTo
     }
 
-    override fun delete(path: String, recursive: Boolean): Pair<Boolean, String> {
+    override fun delete(path: String, recursive: Boolean, scopeRoot: String?): Pair<Boolean, String> {
         val safePath = RelayFrames.validateAbsoluteDevicePath(path)
         assertNotReservedTemp(safePath)
-        if (safePath == "/" || safePath.matches(Regex("^[A-Z]:/$"))) {
-            throw RemoteFileException("permission_denied", "Cannot delete filesystem root")
-        }
+        assertInsideScopeRoot(safePath, normalizeAndValidateScopeRoot(scopeRoot))
+        assertNotProtectedPath(safePath, allowSymlinkLeaf = true)
         val target = toLocalFile(safePath)
         if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
             throw RemoteFileException("not_found", "Path not found: $safePath")
         }
-        val deleted = if (target.isDirectory && !Files.isSymbolicLink(target.toPath())) {
+        val deleted = if (Files.isSymbolicLink(target.toPath())) {
+            Files.deleteIfExists(target.toPath())
+        } else if (target.isDirectory) {
             if (!recursive && target.list()?.isNotEmpty() == true) {
                 throw RemoteFileException("conflict", "Directory is not empty: $safePath")
             }
-            target.deleteRecursively()
+            deletePathTreeNoFollow(target)
         } else {
             target.delete()
         }
@@ -420,9 +473,16 @@ class JvmDeviceFileSystemHandler(
         )
     }
 
-    private fun searchEntries(startDir: File, needle: String, limit: Int): List<RemoteFileEntryDto> {
+    private fun searchEntries(
+        startDir: File,
+        needle: String,
+        limit: Int,
+        scopeCanon: File?,
+    ): List<RemoteFileEntryDto> {
         val results = ArrayList<RemoteFileEntryDto>()
         val queue = ArrayDeque<File>()
+        val visitedRealDirs = HashSet<String>()
+        runCatching { startDir.canonicalPath }.getOrNull()?.let { visitedRealDirs.add(it) }
         queue.addLast(startDir)
         var scannedDirs = 0
         while (queue.isNotEmpty() && results.size < limit && scannedDirs < 350) {
@@ -434,8 +494,12 @@ class JvmDeviceFileSystemHandler(
                 if (name in SKIP_SEARCH_DIRS || name == ".DS_Store" || isReservedFileTempName(name)) continue
                 val norm = runCatching { RelayFrames.validateAbsoluteDevicePath(child.absolutePath) }.getOrNull() ?: continue
                 if (norm in SKIP_SEARCH_ABS_PATHS) continue
+                val canon = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                if (scopeCanon != null && !isInsideOrEqualCanonicalDir(scopeCanon, canon)) continue
                 if (child.isDirectory && !Files.isSymbolicLink(child.toPath())) {
-                    queue.addLast(child)
+                    if (visitedRealDirs.add(canon.path)) {
+                        queue.addLast(child)
+                    }
                 } else if (child.isFile && name.lowercase().contains(needle)) {
                     results += RemoteFileEntryDto(
                         name = name,
@@ -450,6 +514,52 @@ class JvmDeviceFileSystemHandler(
             }
         }
         return results
+    }
+
+    private fun normalizeAndValidateScopeRoot(scopeRoot: String?): String? {
+        val raw = scopeRoot?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            RelayFrames.validateAbsoluteDevicePath(raw)
+        } catch (err: IllegalArgumentException) {
+            throw RemoteFileException("bad_request", err.message ?: "Invalid scopeRoot")
+        }
+    }
+
+    private fun assertInsideScopeRoot(normalizedTarget: String, cleanScopeRoot: String?): File? {
+        if (cleanScopeRoot == null) return null
+        val scopeCanon = resolveCanonicalWithAncestor(toLocalFile(cleanScopeRoot))
+            ?: throw RemoteFileException("permission_denied", "Cannot resolve permitted scope root")
+        val targetCanon = resolveCanonicalWithAncestor(toLocalFile(normalizedTarget))
+            ?: throw RemoteFileException("permission_denied", "Cannot resolve target path within scope root")
+        if (!isInsideOrEqualCanonicalDir(scopeCanon, targetCanon)) {
+            throw RemoteFileException("permission_denied", "Path escapes permitted directory scope: $normalizedTarget")
+        }
+        return scopeCanon
+    }
+
+    private fun assertNotProtectedPath(normalizedPath: String, allowSymlinkLeaf: Boolean) {
+        if (normalizedPath == "/" || normalizedPath.matches(Regex("^[A-Z]:/$"))) {
+            throw RemoteFileException("permission_denied", "Cannot modify filesystem root")
+        }
+        val protectedDirs = listOfNotNull(
+            runCatching { RelayFrames.validateAbsoluteDevicePath(userHomeDir.absolutePath) }.getOrNull(),
+            runCatching { RelayFrames.validateAbsoluteDevicePath(soraHomeDir.absolutePath) }.getOrNull(),
+        )
+        if (normalizedPath in protectedDirs) {
+            throw RemoteFileException("permission_denied", "Cannot modify protected home directory: $normalizedPath")
+        }
+        val target = toLocalFile(normalizedPath)
+        if (allowSymlinkLeaf && Files.isSymbolicLink(target.toPath())) {
+            return
+        }
+        val targetCanon = resolveCanonicalWithAncestor(target) ?: return
+        val protectedCanons = listOfNotNull(
+            resolveCanonicalWithAncestor(userHomeDir),
+            resolveCanonicalWithAncestor(soraHomeDir),
+        )
+        if (protectedCanons.any { it.path == targetCanon.path }) {
+            throw RemoteFileException("permission_denied", "Cannot modify protected home directory: $normalizedPath")
+        }
     }
 
     private fun assertNotReservedTemp(normalizedPath: String) {

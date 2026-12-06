@@ -64,7 +64,7 @@ If `Sora-KotlinSDK` is checked out at `../Sora-KotlinSDK`, link source changes d
 
 ```bash
 cd plugins/official
-./scripts/check.sh                # unit tests + assemblePlugin + signPlugin + verifyPlugin (all 10 modules)
+./scripts/check.sh                # unit tests + assemblePlugin + signPlugin + verifyPlugin (all 9 modules)
 
 cd ../../plugins/sample
 ./gradlew verifyPlugin --no-daemon
@@ -104,7 +104,7 @@ If `keystore.properties` is absent, local `assembleRelease` falls back to debug 
 ## Conventions
 
 - Keep module and package boundaries clean (`:verifyModuleBoundaries`, `:verifyPackageBoundaries`).
-- Update `apps/web/src/__tests__/apiContract.test.ts` expectations cleanly whenever adding Host HTTP/SSE endpoints (`hostClient.ts` SSE subscriptions must cover every event in `SessionRoutes.kt`).
+- Update `apps/web/src/__tests__/apiContract.test.ts` expectations cleanly whenever adding Host HTTP/SSE endpoints (`hostClient.ts` SSE subscriptions must cover every event in `SseEventHub.kt`).
 - User-facing Android strings live in `apps/android/app/src/main/res/values*/strings_*.xml` (`values` zh + `values-en` en); Web strings live in `apps/web/src/i18n/{zh-CN,en}.ts`.
 - Keep `THIRD_PARTY_NOTICES.md` at repo root and `apps/android/app/src/main/assets/licenses/THIRD_PARTY_NOTICES.md` byte-identical (`verifyDocFacts` enforces this).
 - Prompt & context engineering map lives in [Prompt & Context Reference](context/README.md).

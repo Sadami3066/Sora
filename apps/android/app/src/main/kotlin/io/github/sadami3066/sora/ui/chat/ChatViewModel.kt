@@ -1108,6 +1108,12 @@ class ChatViewModel(
                 conversation = updatedConversation,
             )
         }
+        if (activeBot == null && activeBotId.startsWith("remote:")) {
+            val fallback = workspaces.firstOrNull { it.isHome } ?: workspaces.firstOrNull()
+            if (fallback != null && fallback.id != activeBotId) {
+                sessionOpener.selectWorkspace(fallback.id)
+            }
+        }
     }
 
     private fun applySessionModel(model: SessionModelSnapshot?) = modelController.applySessionModel(model)

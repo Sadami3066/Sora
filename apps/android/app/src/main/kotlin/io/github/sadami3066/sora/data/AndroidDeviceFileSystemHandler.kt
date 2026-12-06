@@ -1,5 +1,7 @@
 package io.github.sadami3066.sora.data
 
+import io.github.sadami3066.sora.data.relay.DEVICE_MAX_CONCURRENT_UPLOADS
+import io.github.sadami3066.sora.data.relay.DEVICE_MAX_TOTAL_UPLOAD_BYTES
 import io.github.sadami3066.sora.data.relay.DEVICE_UPLOAD_STALE_MS
 import io.github.sadami3066.sora.data.relay.DEVICE_UPLOAD_TMP_PREFIX
 import io.github.sadami3066.sora.data.relay.DEVICE_UPLOAD_TMP_SUFFIX
@@ -15,6 +17,7 @@ import io.github.sadami3066.sora.data.relay.decodeBase64FileChunk
 import io.github.sadami3066.sora.data.relay.encodeConflictMessage
 import io.github.sadami3066.sora.data.relay.guessFileMimeType
 import io.github.sadami3066.sora.data.relay.isReservedFileTempName
+import io.github.sadami3066.sora.data.relay.uploadTempToken
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import java.io.File
 import java.io.FileOutputStream
@@ -75,12 +78,15 @@ internal class AndroidDeviceFileSystemHandler(
         path: String?,
         query: String?,
         limit: Int,
+        scopeRoot: String?,
     ): Pair<String, List<RemoteFileEntryDto>> {
         val currentRoots = roots()
+        val cleanScope = normalizeScopeRoot(scopeRoot)
         val resolvedTarget = if (path.isNullOrBlank()) {
-            currentRoots.firstOrNull()?.path ?: RelayFrames.validateAbsoluteDevicePath(privateHomeDir.absolutePath)
+            val defaultPath = cleanScope ?: currentRoots.firstOrNull()?.path ?: privateHomeDir.absolutePath
+            requireAuthorizedPath(defaultPath, currentRoots, cleanScope)
         } else {
-            requireAuthorizedPath(path, currentRoots)
+            requireAuthorizedPath(path, currentRoots, cleanScope)
         }
         val dirFile = File(resolvedTarget)
         val meta = hostFiles.metadata(dirFile)
@@ -91,14 +97,23 @@ internal class AndroidDeviceFileSystemHandler(
         val cleanQuery = query?.trim()?.lowercase().orEmpty()
         val effectiveLimit = limit.coerceIn(1, DeviceFileSystemHandler.DEFAULT_LIMIT)
         if (cleanQuery.isNotEmpty()) {
-            return resolvedTarget to searchEntries(dirFile, currentRoots, cleanQuery, effectiveLimit)
+            return resolvedTarget to searchEntries(dirFile, currentRoots, cleanScope, cleanQuery, effectiveLimit)
         }
         val children = hostFiles.list(dirFile)
             ?: throw RemoteFileException("permission_denied", "Cannot read directory")
+        val canonScope = cleanScope?.let { resolveCanonicalWithAncestor(File(it)) }
         val entries = children.asSequence()
             .filter { file ->
                 val name = file.name
                 name != ".DS_Store" && !isReservedFileTempName(name)
+            }
+            .filter { file ->
+                if (canonScope == null) {
+                    true
+                } else {
+                    val childCanon = resolveCanonicalWithAncestor(file)
+                    childCanon != null && isInsideOrEqual(canonScope, childCanon)
+                }
             }
             .mapNotNull { file -> toEntry(file) }
             .sortedWith(compareBy<RemoteFileEntryDto> { if (it.type == "directory") 0 else 1 }.thenBy { it.name.lowercase() })
@@ -107,20 +122,20 @@ internal class AndroidDeviceFileSystemHandler(
         return resolvedTarget to entries
     }
 
-    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false)
+    override fun stat(path: String): RemoteFileEntryDto = stat(path, includeSha256 = false, scopeRoot = null)
 
-    override fun stat(path: String, includeSha256: Boolean): RemoteFileEntryDto {
-        val safePath = requireAuthorizedPath(path)
+    override fun stat(path: String, includeSha256: Boolean, scopeRoot: String?): RemoteFileEntryDto {
+        val safePath = requireAuthorizedPath(path, scopeRoot = scopeRoot)
         assertNotReservedTemp(safePath)
         val target = File(safePath)
         val entry = toEntry(target)
             ?: throw RemoteFileException("not_found", "Path not found: $safePath")
-        if (!includeSha256 || entry.type != "file") return entry
+        if (!includeSha256 || entry.type != "file" || entry.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) return entry
         return entry.copy(sha256 = hostFiles.sha256(target))
     }
 
-    override fun readChunk(path: String, offset: Long, length: Int): RemoteFileChunkReadResult {
-        val safePath = requireAuthorizedPath(path)
+    override fun readChunk(path: String, offset: Long, length: Int, scopeRoot: String?): RemoteFileChunkReadResult {
+        val safePath = requireAuthorizedPath(path, scopeRoot = scopeRoot)
         assertNotReservedTemp(safePath)
         if (offset < 0L) {
             throw RemoteFileException("bad_request", "offset must be a non-negative integer")
@@ -136,6 +151,9 @@ internal class AndroidDeviceFileSystemHandler(
             throw RemoteFileException("bad_request", "Path is not a file: $safePath")
         }
         val size = meta.size ?: 0L
+        if (size > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+            throw RemoteFileException("payload_too_large", "File exceeds maximum transfer size")
+        }
         if (offset > size) {
             throw RemoteFileException("bad_request", "offset exceeds file size")
         }
@@ -160,7 +178,7 @@ internal class AndroidDeviceFileSystemHandler(
     @Synchronized
     override fun writeChunk(input: RemoteFileWriteChunkInput): RemoteFileWriteChunkResult {
         pruneStaleUploadsLocked()
-        val safePath = requireAuthorizedPath(input.path)
+        val safePath = requireAuthorizedPath(input.path, scopeRoot = input.scopeRoot)
         assertNotReservedTemp(safePath)
         if (input.offset < 0L) {
             throw RemoteFileException("bad_request", "offset must be a non-negative integer")
@@ -193,6 +211,9 @@ internal class AndroidDeviceFileSystemHandler(
                         encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
                     )
                 }
+                if ((existingMeta.size ?: 0L) > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                    throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
+                }
                 val actualSha = hostFiles.sha256(targetFile)
                 val actualMtime = existingMeta.lastModifiedAtMillis ?: targetFile.lastModified()
                 if (actualSha != normalizedBaseSha) {
@@ -208,17 +229,28 @@ internal class AndroidDeviceFileSystemHandler(
                 }
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
-            uploads[transferId]?.let { existing ->
+            val existing = uploads[transferId]
+            val existingBytes = if (existing != null) {
                 if (existing.normalizedPath != safePath) {
                     throw RemoteFileException("conflict", "transferId is already in use for another file")
                 }
+                existing.written
+            } else {
+                0L
+            }
+            if (existing == null && uploads.size >= DEVICE_MAX_CONCURRENT_UPLOADS) {
+                throw RemoteFileException("payload_too_large", "Too many concurrent uploads in progress")
+            }
+            val totalBuffered = uploads.values.sumOf { it.written } - existingBytes
+            if (totalBuffered + chunk.size > DEVICE_MAX_TOTAL_UPLOAD_BYTES) {
+                throw RemoteFileException("payload_too_large", "Active upload buffer limit exceeded")
+            }
+            if (existing != null) {
                 cleanupUpload(existing)
                 uploads.remove(transferId)
             }
             stagingDir.mkdirs()
-            val safeToken = transferId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifEmpty {
-                UUID.randomUUID().toString()
-            }
+            val safeToken = uploadTempToken(transferId)
             val tmpFile = File(stagingDir, "$DEVICE_UPLOAD_TMP_PREFIX$safeToken$DEVICE_UPLOAD_TMP_SUFFIX")
             FileOutputStream(tmpFile, false).close()
             ActiveUpload(
@@ -246,7 +278,9 @@ internal class AndroidDeviceFileSystemHandler(
             existing
         }
 
-        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES ||
+            uploads.values.sumOf { it.written } + chunk.size > DEVICE_MAX_TOTAL_UPLOAD_BYTES
+        ) {
             uploads.remove(upload.id)
             cleanupUpload(upload)
             throw RemoteFileException("payload_too_large", "file exceeds maximum transfer size")
@@ -295,6 +329,10 @@ internal class AndroidDeviceFileSystemHandler(
                     encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safePath"),
                 )
             }
+            if ((existingFinal.size ?: 0L) > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                cleanupUpload(upload)
+                throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
+            }
             val actualSha = hostFiles.sha256(targetFile)
             val actualMtime = existingFinal.lastModifiedAtMillis ?: targetFile.lastModified()
             if (actualSha != expectedBase) {
@@ -310,10 +348,13 @@ internal class AndroidDeviceFileSystemHandler(
                 )
             }
         }
-        val writtenOk = upload.tmpFile.inputStream().use { input ->
-            hostFiles.write(targetFile, input, RelayFrames.MAX_FILE_TRANSFER_BYTES)
+        val writtenOk = try {
+            upload.tmpFile.inputStream().use { inputStream ->
+                hostFiles.write(targetFile, inputStream, RelayFrames.MAX_FILE_TRANSFER_BYTES)
+            }
+        } finally {
+            cleanupUpload(upload)
         }
-        cleanupUpload(upload)
         if (!writtenOk) {
             throw RemoteFileException("permission_denied", "Cannot write file: $safePath")
         }
@@ -330,8 +371,8 @@ internal class AndroidDeviceFileSystemHandler(
         return true
     }
 
-    override fun mkdir(path: String): Pair<String, Boolean> {
-        val safePath = requireAuthorizedPath(path)
+    override fun mkdir(path: String, scopeRoot: String?): Pair<String, Boolean> {
+        val safePath = requireAuthorizedPath(path, scopeRoot = scopeRoot)
         assertNotReservedTemp(safePath)
         val target = File(safePath)
         val existing = hostFiles.metadata(target)
@@ -345,11 +386,16 @@ internal class AndroidDeviceFileSystemHandler(
         return safePath to true
     }
 
-    override fun rename(from: String, to: String): Pair<String, String> {
-        val safeFrom = requireAuthorizedPath(from)
-        val safeTo = requireAuthorizedPath(to)
+    override fun rename(from: String, to: String, scopeRoot: String?): Pair<String, String> {
+        val currentRoots = roots()
+        val cleanScope = normalizeScopeRoot(scopeRoot)
+        val safeFrom = requireAuthorizedPath(from, currentRoots, cleanScope)
+        val safeTo = requireAuthorizedPath(to, currentRoots, cleanScope)
         assertNotReservedTemp(safeFrom)
         assertNotReservedTemp(safeTo)
+        if (safeFrom == "/" || currentRoots.any { it.path == safeFrom }) {
+            throw RemoteFileException("permission_denied", "Cannot rename filesystem root")
+        }
         val src = File(safeFrom)
         if (hostFiles.metadata(src) == null) {
             throw RemoteFileException("not_found", "Source not found: $safeFrom")
@@ -364,9 +410,9 @@ internal class AndroidDeviceFileSystemHandler(
         return safeFrom to safeTo
     }
 
-    override fun delete(path: String, recursive: Boolean): Pair<Boolean, String> {
+    override fun delete(path: String, recursive: Boolean, scopeRoot: String?): Pair<Boolean, String> {
         val currentRoots = roots()
-        val safePath = requireAuthorizedPath(path, currentRoots)
+        val safePath = requireAuthorizedPath(path, currentRoots, scopeRoot)
         assertNotReservedTemp(safePath)
         if (safePath == "/" || currentRoots.any { it.path == safePath }) {
             throw RemoteFileException("permission_denied", "Cannot delete filesystem root")
@@ -374,7 +420,11 @@ internal class AndroidDeviceFileSystemHandler(
         val target = File(safePath)
         val meta = hostFiles.metadata(target)
             ?: throw RemoteFileException("not_found", "Path not found: $safePath")
-        if (meta.isDirectory) {
+        if (meta.symlinkTarget != null) {
+            if (!hostFiles.delete(target)) {
+                throw RemoteFileException("permission_denied", "Cannot delete $safePath")
+            }
+        } else if (meta.isDirectory) {
             val children = hostFiles.list(target).orEmpty()
             if (!recursive && children.isNotEmpty()) {
                 throw RemoteFileException("conflict", "Directory is not empty: $safePath")
@@ -396,9 +446,16 @@ internal class AndroidDeviceFileSystemHandler(
     }
 
     private fun deleteRecursivelyViaHostFiles(dir: File): Boolean {
+        val dirMeta = hostFiles.metadata(dir) ?: return false
+        if (dirMeta.symlinkTarget != null) {
+            return hostFiles.delete(dir)
+        }
         val children = hostFiles.list(dir).orEmpty()
         for (child in children) {
-            if (hostFiles.isDirectory(child)) {
+            val childMeta = hostFiles.metadata(child)
+            if (childMeta?.symlinkTarget != null) {
+                if (!hostFiles.delete(child)) return false
+            } else if (childMeta?.isDirectory == true) {
                 if (!deleteRecursivelyViaHostFiles(child)) return false
             } else if (!hostFiles.delete(child)) {
                 return false
@@ -407,11 +464,58 @@ internal class AndroidDeviceFileSystemHandler(
         return hostFiles.delete(dir)
     }
 
+    private fun normalizeScopeRoot(scopeRoot: String?): String? {
+        val raw = scopeRoot?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            RelayFrames.validateAbsoluteDevicePath(raw)
+        } catch (err: IllegalArgumentException) {
+            throw RemoteFileException("bad_request", err.message ?: "Invalid scopeRoot")
+        }
+    }
+
+    private fun resolveCanonicalWithAncestor(target: File): String? {
+        var probe: File? = target
+        val trailing = ArrayList<String>()
+        while (probe != null && hostFiles.metadata(probe) == null) {
+            val name = probe.name
+            if (name == "..") return null
+            if (name.isNotEmpty() && name != ".") {
+                trailing.add(name)
+            }
+            probe = probe.parentFile
+        }
+        if (probe == null) return null
+        val canonBase = runCatching { hostFiles.canonical(probe)?.absolutePath }.getOrNull()
+            ?.let { runCatching { RelayFrames.validateAbsoluteDevicePath(it) }.getOrNull() }
+            ?: return null
+        var acc = canonBase
+        for (i in trailing.indices.reversed()) {
+            val seg = trailing[i]
+            acc = if (acc == "/") "/$seg" else "$acc/$seg"
+        }
+        return acc
+    }
+
     private fun requireAuthorizedPath(
         rawPath: String,
         currentRoots: List<DeviceFsRoot> = roots(),
+        scopeRoot: String? = null,
     ): String {
         val safePath = RelayFrames.validateAbsoluteDevicePath(rawPath)
+        val cleanScope = normalizeScopeRoot(scopeRoot)
+        if (cleanScope != null) {
+            if (!isInsideOrEqual(cleanScope, safePath)) {
+                throw RemoteFileException("permission_denied", "Path escapes permitted directory scope: $safePath")
+            }
+            val canonScope = resolveCanonicalWithAncestor(File(cleanScope))
+                ?: throw RemoteFileException("permission_denied", "Cannot resolve permitted directory scope")
+            val canonTarget = resolveCanonicalWithAncestor(File(safePath))
+                ?: throw RemoteFileException("permission_denied", "Cannot resolve path within permitted scope")
+            if (!isInsideOrEqual(canonScope, canonTarget)) {
+                throw RemoteFileException("permission_denied", "Symlink target escapes permitted directory scope")
+            }
+        }
+
         val hasFullRoot = currentRoots.any { it.path == "/" }
         if (hasFullRoot) return safePath
 
@@ -421,19 +525,15 @@ internal class AndroidDeviceFileSystemHandler(
         if (!isUnderRoot) {
             throw RemoteFileException("permission_denied", "Path is outside authorized directories: $safePath")
         }
-        // Prevent symlink escape outside authorized roots when non-root
-        val canonicalTarget = runCatching { hostFiles.canonical(File(safePath))?.absolutePath }.getOrNull()
-        if (canonicalTarget != null) {
-            val canonicalSafe = RelayFrames.validateAbsoluteDevicePath(canonicalTarget)
-            val canonicalAllowed = currentRoots.any { root ->
-                val canonRoot = runCatching { hostFiles.canonical(File(root.path))?.absolutePath }.getOrNull()
-                    ?.let { RelayFrames.validateAbsoluteDevicePath(it) }
-                    ?: root.path
-                isInsideOrEqual(canonRoot, canonicalSafe)
-            }
-            if (!canonicalAllowed) {
-                throw RemoteFileException("permission_denied", "Symlink target escapes authorized directory")
-            }
+        // Fail-closed canonical check walking up to nearest existing ancestor when non-root
+        val canonicalSafe = resolveCanonicalWithAncestor(File(safePath))
+            ?: throw RemoteFileException("permission_denied", "Cannot resolve canonical path under authorized directories")
+        val canonicalAllowed = currentRoots.any { root ->
+            val canonRoot = resolveCanonicalWithAncestor(File(root.path)) ?: return@any false
+            isInsideOrEqual(canonRoot, canonicalSafe)
+        }
+        if (!canonicalAllowed) {
+            throw RemoteFileException("permission_denied", "Symlink target escapes authorized directory")
         }
         return safePath
     }
@@ -462,11 +562,15 @@ internal class AndroidDeviceFileSystemHandler(
     private fun searchEntries(
         startDir: File,
         currentRoots: List<DeviceFsRoot>,
+        scopeRoot: String?,
         needle: String,
         limit: Int,
     ): List<RemoteFileEntryDto> {
         val results = ArrayList<RemoteFileEntryDto>()
         val queue = ArrayDeque<File>()
+        val visitedDirs = HashSet<String>()
+        val canonScope = scopeRoot?.let { resolveCanonicalWithAncestor(File(it)) }
+        resolveCanonicalWithAncestor(startDir)?.let { visitedDirs.add(it) }
         queue.addLast(startDir)
         var scannedDirs = 0
         while (queue.isNotEmpty() && results.size < limit && scannedDirs < 350) {
@@ -479,9 +583,16 @@ internal class AndroidDeviceFileSystemHandler(
                 val norm = runCatching { RelayFrames.validateAbsoluteDevicePath(child.absolutePath) }.getOrNull() ?: continue
                 if (norm in SKIP_SEARCH_ABS_PATHS) continue
                 if (!currentRoots.any { isInsideOrEqual(it.path, norm) }) continue
+                if (canonScope != null) {
+                    val canonChild = resolveCanonicalWithAncestor(child) ?: continue
+                    if (!isInsideOrEqual(canonScope, canonChild)) continue
+                }
                 val meta = hostFiles.metadata(child) ?: continue
                 if (meta.isDirectory && meta.symlinkTarget == null) {
-                    queue.addLast(child)
+                    val canonDir = resolveCanonicalWithAncestor(child) ?: norm
+                    if (visitedDirs.add(canonDir)) {
+                        queue.addLast(child)
+                    }
                 } else if (meta.isRegularFile && name.lowercase().contains(needle)) {
                     results += RemoteFileEntryDto(
                         name = name,

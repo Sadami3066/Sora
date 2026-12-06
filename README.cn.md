@@ -214,7 +214,7 @@ pnpm install
 
 * **JSONL + SQLite 本地权威**：会话以 JSONL 保存在本地（桌面端位于 `~/.sora`）；Memory v3 基于本地 SQLite（WAL + FTS5 + 实体关系图 + 可回滚审计日志），由 Fast Pass（HOT）和 Deep Dream（COLD）两档整理流程维护，开启 Relay 后以 LWW 与 `consolidation-lease` 租约做多端增量同步。
 
-* **无中心算力的单活 Sora（mesh-v2）**：Relay（`@sora/relay`，Node 24 + SQLite）负责配对、路由与共享状态。在同一组已配对设备内，一台设备托管 Sora。远程任务经 `RemoteWorkerGateway` 交给目标设备的 Worker，在独立会话中运行。切换宿主会移交协调会话和设置，任务执行位置仍由所属设备决定。
+* **无中心算力的单活 Sora（mesh-v2）**：Relay（`@sora/relay`，Node 24 + SQLite）负责配对、路由与共享状态。在同一组已配对设备内，一台设备托管 Sora；分派给远端成员的任务直接在该设备对应 Bot 的单会话中执行，切换宿主会平滑移交协调会话与设置。
 
 * **签名插件与通信安全**：插件是以 Kotlin 编写的 `.ddp` 包，基于受 ABI 门禁约束的 `plugin-api` 编译，插件包使用 Ed25519 验签，市场索引使用 ECDSA 验签。中继配对支持 CA 证书指纹固定。
 

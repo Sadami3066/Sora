@@ -32,7 +32,7 @@ Onboarding is a short sequence:
 - **Appearance** — theme and reading preferences.
 - **Model provider** — add an API key, sign in with OAuth for a supported provider, or point Sora at a custom OpenAI-compatible endpoint.
 - **Web search (optional)** — add a search provider key if you want live results.
-- **Workspace mode** — start in **Bot** mode for normal conversations; **Orch** mode is for multi-step, multi-device work.
+- **Workspace mode** — start in **Bot** mode for normal conversations; **Sora** mode is for multi-step, multi-device work.
 
 Every onboarding step can be skipped and configured later in **Settings**.
 
@@ -110,7 +110,7 @@ If you run several Sora devices and want them to share bots, memory, and orchest
 
 ## First things to try
 
-- Ask for a multi-step task in **Orch** mode and watch workers appear as task cards.
+- Ask for a multi-step task in **Sora** mode and watch dispatched tasks appear as progress cards.
 - Create a **mini app** from a chat ("build me a small tracker") and add it to your home screen.
 - Install a signed plugin from **Sora-Market**, then enable it for one bot.
 - Schedule a **timer** — once, daily, weekdays, weekends, or weekly — that sends a prompt to a specific conversation.
@@ -123,6 +123,6 @@ Android and desktop check for updates through GitHub Releases. See the [Android 
 
 - [Android guide](/guide/android) — overlay, Linux, ADB, Root, mini apps.
 - [Desktop guide](/guide/desktop) — workbench, built-in browser, CLI.
-- [Orch orchestration](/guide/orchestration) — teams, workers, host handover.
+- [Sora coordination](/guide/orchestration) — teams, dispatched bots, host handover.
 - [Memory v3](/guide/memory) — what Sora remembers and how to control it.
 - [Self-Hosting Relay](/guide/self-hosting-relay) — Docker, systemd, TLS.

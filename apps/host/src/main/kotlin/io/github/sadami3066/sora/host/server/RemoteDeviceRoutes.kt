@@ -61,6 +61,11 @@ internal fun Route.installRemoteDeviceRoutes(controller: SoraController) {
             controller.relayClient.renameDevice(account, token, deviceId, cleanName)
             if (controller.isRelayLiveInitialized) {
                 controller.relayLive.updateDeviceName(deviceId, cleanName)
+            } else {
+                val updated = controller.relayStore.readDevices().map { dev ->
+                    if (dev.deviceId == deviceId) dev.copy(name = cleanName) else dev
+                }
+                controller.relayStore.saveDevices(updated)
             }
             if (deviceId == account.deviceId) {
                 controller.settingsStore.update { it.copy(deviceName = cleanName) }
@@ -92,12 +97,19 @@ internal fun Route.installRemoteDeviceRoutes(controller: SoraController) {
             if (deviceId == account.deviceId && controller.isSuperOrchestratorInitialized) {
                 runCatching { controller.superOrchestrator.prepareForSignOut() }
             }
-            controller.relayClient.revokeDevice(account, token, deviceId)
+            try {
+                controller.relayClient.revokeDevice(account, token, deviceId)
+            } catch (err: RelayException) {
+                if (err.httpStatus != 404) throw err
+            }
             if (deviceId == account.deviceId) {
                 controller.relayStore.clear()
                 controller.reloadAll()
             } else if (controller.isRelayLiveInitialized) {
                 controller.relayLive.removeDevice(deviceId)
+            } else {
+                val updated = controller.relayStore.readDevices().filterNot { it.deviceId == deviceId }
+                controller.relayStore.saveDevices(updated)
             }
             call.respond(HealthResponse(ok = true))
         } catch (cancelled: CancellationException) {

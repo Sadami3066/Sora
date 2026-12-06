@@ -4,7 +4,7 @@ export const RELEASE_REPO = "Sadami3066/Sora";
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
 export const LATEST_RELEASE_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`;
 
-const SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)/;
+const SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/;
 
 export interface GitHubReleaseAsset {
   name?: string;
@@ -51,7 +51,7 @@ export function selectPlatformAsset(
   );
   if (valid.length === 0) return null;
 
-  const archToken = arch === "arm64" ? "arm64" : "x64";
+  const archAliases = arch === "arm64" ? ["arm64", "aarch64"] : ["x64", "amd64", "x86_64"];
   const pickByExt = (exts: string[], excludeSubstrings: string[] = []): string | null => {
     for (const ext of exts) {
       const matching = valid.filter((a) => {
@@ -59,14 +59,22 @@ export function selectPlatformAsset(
         return lower.endsWith(ext) && !excludeSubstrings.some((ex) => lower.includes(ex));
       });
       if (matching.length === 0) continue;
-      const archHit = matching.find((a) => a.name.toLowerCase().includes(archToken));
+      const archHit = matching.find((a) => {
+        const lower = a.name.toLowerCase();
+        return archAliases.some((token) => lower.includes(token));
+      });
       return (archHit ?? matching[0]).browser_download_url;
     }
     return null;
   };
 
   if (platform === "linux") return pickByExt([".appimage", ".deb", ".rpm"]);
-  if (platform === "darwin") return pickByExt([".dmg", ".zip"]);
+  if (platform === "darwin") {
+    return (
+      pickByExt([".dmg"]) ??
+      pickByExt([".zip"], ["windows", "win32", "sora-host", "linux"])
+    );
+  }
   if (platform === "win32") {
     return pickByExt([".exe", ".msi"], ["portable"]) ?? pickByExt([".exe", ".msi"]);
   }

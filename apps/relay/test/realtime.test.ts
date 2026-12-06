@@ -73,7 +73,7 @@ async function startRelay(options?: { now?: () => number; hubOptions?: RealtimeH
     memory,
     now: options?.now,
     onMemoryChanged: (version, sourceDeviceId) => hub.broadcastMemoryChanged(version, sourceDeviceId),
-    onDeviceRevoked: (id) => hub.disconnectDevice(id),
+    onDeviceRevoked: (id, reason, replacedBy) => hub.removeDevice(id, reason, replacedBy),
     online: (deviceId) => hub.isOnline(deviceId),
     botsOf: (deviceId) => hub.botsOf(deviceId),
     capabilitiesOf: (deviceId) => hub.capabilitiesOf(deviceId),
@@ -93,11 +93,18 @@ async function startRelay(options?: { now?: () => number; hubOptions?: RealtimeH
   return harness
 }
 
-async function enrollDevice(harness: Harness, name: string, platform: 'android' | 'desktop' | 'cli'): Promise<EnrollResponse> {
+let enrollSeq = 0
+
+async function enrollDevice(
+  harness: Harness,
+  name: string,
+  platform: 'android' | 'desktop' | 'cli',
+  installId = `inst-${platform}-${++enrollSeq}`,
+): Promise<EnrollResponse> {
   const response = await fetch(`${harness.httpBase}/v1/pair/enroll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform }),
+    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform, installId }),
   })
   expect(response.status).toBe(200)
   return (await response.json()) as EnrollResponse
@@ -537,7 +544,7 @@ describe('realtime hub', () => {
 
     const received = [await desktopClient.next(), await desktopClient.next()]
     expect(received).toContainEqual(
-      expect.objectContaining({ type: 'presence', deviceId: phone.deviceId, online: false }),
+      expect.objectContaining({ type: 'device_removed', deviceId: phone.deviceId, reason: 'revoked' }),
     )
     expect(received).toContainEqual(
       expect.objectContaining({ type: 'route_error', id: 'req-revoke', code: 'device_offline' }),
@@ -1228,5 +1235,84 @@ describe('realtime hub', () => {
       id: 'healthy-after-oversize',
       result: { busy: false },
     })
+  })
+
+  it('broadcasts device_removed when revoking an offline device and isolates route IDs per device', async () => {
+    const harness = await startRelay()
+    const desktop = await enrollDevice(harness, 'Desktop', 'desktop', 'inst-desktop-iso')
+    const phone = await enrollDevice(harness, 'Phone', 'android', 'inst-phone-iso')
+    const tablet = await enrollDevice(harness, 'Tablet', 'android', 'inst-tablet-iso')
+
+    const desktopClient = await Client.open(harness.wsBase, desktop.token)
+    desktopClient.send(hello(desktop.deviceId))
+    await nextOf(desktopClient, 'hello_ok')
+
+    const tabletClient = await Client.open(harness.wsBase, tablet.token)
+    tabletClient.send(hello(tablet.deviceId))
+    await nextOf(tabletClient, 'hello_ok')
+    await nextOf(desktopClient, 'presence')
+
+    // Offline revoke of phone must STILL broadcast device_removed to connected peers
+    const revokeOffline = await fetch(`${harness.httpBase}/v1/devices/${phone.deviceId}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${desktop.token}` },
+    })
+    expect(revokeOffline.status).toBe(200)
+
+    const removedOnDesktop = await nextOf(desktopClient, 'device_removed')
+    expect(removedOnDesktop).toEqual({
+      type: 'device_removed',
+      deviceId: phone.deviceId,
+      reason: 'revoked',
+    })
+    const removedOnTablet = await nextOf(tabletClient, 'device_removed')
+    expect(removedOnTablet).toEqual({
+      type: 'device_removed',
+      deviceId: phone.deviceId,
+      reason: 'revoked',
+    })
+
+    // Re-enrolling tablet with the same installId revokes old tablet and emits device_removed(replaced)
+    const tabletRejoined = await enrollDevice(harness, 'Tablet', 'android', 'inst-tablet-iso')
+    expect(tabletRejoined.deviceId).not.toBe(tablet.deviceId)
+    const replacedFrame = await nextOf(desktopClient, 'device_removed')
+    expect(replacedFrame).toEqual({
+      type: 'device_removed',
+      deviceId: tablet.deviceId,
+      reason: 'replaced',
+      replacedByDeviceId: tabletRejoined.deviceId,
+    })
+
+    // Cross-device route ID isolation: desktop -> A and A -> desktop? No, two peers calling two distinct responders with same route id
+    const phoneA = await enrollDevice(harness, 'Phone A', 'android', 'inst-a-iso')
+    const phoneAClient = await Client.open(harness.wsBase, phoneA.token)
+    phoneAClient.send(hello(phoneA.deviceId))
+    await nextOf(phoneAClient, 'hello_ok')
+
+    const tabletReClient = await Client.open(harness.wsBase, tabletRejoined.token)
+    tabletReClient.send(hello(tabletRejoined.deviceId))
+    await nextOf(tabletReClient, 'hello_ok')
+
+    desktopClient.send({
+      type: 'route',
+      id: 'shared-req-1',
+      to: tabletRejoined.deviceId,
+      method: 'bot.state',
+      params: { botId: 'home' },
+    })
+    phoneAClient.send({
+      type: 'route',
+      id: 'shared-req-1',
+      to: desktop.deviceId,
+      method: 'bot.state',
+      params: { botId: 'home' },
+    })
+    expect(await nextOf(tabletReClient, 'route')).toMatchObject({ id: 'shared-req-1', from: desktop.deviceId })
+    expect(await nextOf(desktopClient, 'route')).toMatchObject({ id: 'shared-req-1', from: phoneA.deviceId })
+
+    tabletReClient.send({ type: 'route_ok', id: 'shared-req-1', result: { from: 'tablet' } })
+    desktopClient.send({ type: 'route_ok', id: 'shared-req-1', result: { from: 'desktop' } })
+    expect(await nextOf(desktopClient, 'route_ok')).toMatchObject({ id: 'shared-req-1', result: { from: 'tablet' } })
+    expect(await nextOf(phoneAClient, 'route_ok')).toMatchObject({ id: 'shared-req-1', result: { from: 'desktop' } })
   })
 })

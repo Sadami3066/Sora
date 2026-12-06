@@ -1147,19 +1147,20 @@ describe('protocol validation', () => {
     })
     expect(decodeFrameLine('server', encodeFrame(changed).trimEnd())).toEqual(changed)
 
-    for (const method of [
-      'super.timers.list',
-      'super.timers.save',
-      'super.timers.delete',
-      'super.timers.toggle',
-      'super.timers.run_now',
+    for (const [method, params] of [
+      ['super.timers.list', {}],
+      ['super.timers.save', { timer: { name: 'Daily', prompt: 'hi' } }],
+      ['super.timers.delete', { id: 'tmr-1' }],
+      ['super.timers.toggle', { id: 'tmr-1', enabled: false }],
+      ['super.timers.run_now', { id: 'tmr-1' }],
+      ['super.cancel_handover', { expectedEpoch: 2 }],
     ] as const) {
       const route = parseClientFrame({
         type: 'route',
         id: `rt-${method}`,
         to: 'dev-host',
         method,
-        params: {},
+        params,
       })
       expect(route).toMatchObject({ type: 'route', method })
     }
@@ -1639,6 +1640,52 @@ describe('protocol validation', () => {
             updatedAt: 1000,
           },
         ],
+      }),
+    ).toThrow(ProtocolError)
+  })
+
+  it('round-trips device_removed, PresenceFrame.platform, and rejects SVG profile avatars', () => {
+    expect(PROTOCOL_VERSION).toBe(2)
+
+    const removed = parseServerFrame({
+      type: 'device_removed',
+      deviceId: 'dev-old',
+      reason: 'replaced',
+      replacedByDeviceId: 'dev-new',
+    })
+    expect(removed).toEqual({
+      type: 'device_removed',
+      deviceId: 'dev-old',
+      reason: 'replaced',
+      replacedByDeviceId: 'dev-new',
+    })
+    expect(decodeFrameLine('server', encodeFrame(removed).trimEnd())).toEqual(removed)
+
+    expect(() =>
+      parseServerFrame({
+        type: 'device_removed',
+        deviceId: 'dev-old',
+        reason: 'other',
+      }),
+    ).toThrow(ProtocolError)
+
+    const presenceWithPlatform = parseServerFrame({
+      type: 'presence',
+      deviceId: 'dev-phone',
+      platform: 'android',
+      online: true,
+      lastSeen: 1000,
+    })
+    expect(presenceWithPlatform).toMatchObject({ type: 'presence', platform: 'android' })
+
+    expect(() =>
+      parseServerFrame({
+        type: 'profile_changed',
+        profile: {
+          nickname: 'Sora',
+          avatarDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          updatedAt: 1000,
+        },
       }),
     ).toThrow(ProtocolError)
   })

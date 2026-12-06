@@ -40,6 +40,7 @@ class RemoteSuperServer(
     private val currentEpoch: () -> Long,
     private val onPrepareHandover: suspend (abortIfBusy: Boolean) -> Pair<Long, Long>,
     private val deviceLookup: (String) -> RelayDevice? = { null },
+    private val onCancelHandover: suspend () -> Unit = {},
 ) {
     private val subLock = Any()
     private val mainSubscribers = ConcurrentHashMap<String, Subscriber>()
@@ -60,6 +61,19 @@ class RemoteSuperServer(
     fun reset() {
         synchronized(subLock) {
             mainSubscribers.clear()
+        }
+        val staleUploads = synchronized(activeUploads) {
+            val copy = activeUploads.values.toList()
+            activeUploads.clear()
+            copy
+        }
+        if (staleUploads.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                staleUploads.forEach { file ->
+                    runCatching { file.delete() }
+                    file.parentFile?.let { dir -> runCatching { if (dir.list()?.isEmpty() == true) dir.delete() } }
+                }
+            }
         }
     }
 
@@ -85,12 +99,21 @@ class RemoteSuperServer(
 
     suspend fun handle(frame: RelayServerFrame.Route) {
         try {
+            val expectedEpoch = frame.params["expectedEpoch"]?.let { it as? JsonPrimitive }?.longOrNull
+            val epoch = currentEpoch()
+            if (frame.method == "super.cancel_handover") {
+                if (expectedEpoch != null && epoch > 0L && expectedEpoch != epoch) {
+                    reject(frame, "conflict", "super_host_changed: expected epoch $expectedEpoch, active $epoch")
+                    return
+                }
+                onCancelHandover()
+                respondOk(frame.id, buildJsonObject { put("ok", true) })
+                return
+            }
             if (!isActiveHost()) {
                 reject(frame, "conflict", "super_host_changed")
                 return
             }
-            val expectedEpoch = frame.params["expectedEpoch"]?.let { it as? JsonPrimitive }?.longOrNull
-            val epoch = currentEpoch()
             if (expectedEpoch != null && epoch > 0L && expectedEpoch != epoch) {
                 reject(frame, "conflict", "super_host_changed: expected epoch $expectedEpoch, active $epoch")
                 return
@@ -283,9 +306,18 @@ class RemoteSuperServer(
             .substringAfterLast('/')
             .ifBlank { "attachment" }
         val offset = frame.params.long("offset") ?: 0L
+        require(offset >= 0L && offset <= RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+            "attachment offset out of bounds"
+        }
         val eof = frame.params.bool("eof") ?: false
         val data = frame.params.str("data").orEmpty()
         val bytes = if (data.isEmpty()) ByteArray(0) else Base64.getDecoder().decode(data)
+        require(bytes.size <= RelayFrames.MAX_FILE_CHUNK_BYTES) {
+            "attachment chunk exceeds maximum size"
+        }
+        require(offset + bytes.size <= RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+            "attachment exceeds 50 MiB limit"
+        }
 
         val target = withContext(Dispatchers.IO) {
             uploadMutex.withLock {
@@ -300,7 +332,17 @@ class RemoteSuperServer(
                 require(candidate.toPath().startsWith(baseDir.toPath()) && candidate != baseDir) {
                     "invalid attachment path"
                 }
-                val file = activeUploads.getOrPut(transferId) { candidate }
+                val file = synchronized(activeUploads) {
+                    val existing = activeUploads[transferId]
+                    if (existing != null) {
+                        existing
+                    } else {
+                        require(activeUploads.size < MAX_ACTIVE_UPLOADS) {
+                            "too many concurrent attachment uploads"
+                        }
+                        candidate.also { activeUploads[transferId] = it }
+                    }
+                }
                 require(file.canonicalFile.toPath().startsWith(baseDir.toPath())) {
                     "attachment path escaped upload root"
                 }
@@ -309,7 +351,9 @@ class RemoteSuperServer(
                     raf.seek(offset)
                     if (bytes.isNotEmpty()) raf.write(bytes)
                 }
-                if (eof) activeUploads.remove(transferId)
+                if (eof) {
+                    synchronized(activeUploads) { activeUploads.remove(transferId) }
+                }
                 file
             }
         }
@@ -584,6 +628,7 @@ class RemoteSuperServer(
 
     companion object {
         private const val STREAM_COALESCE_MS = 120L
+        private const val MAX_ACTIVE_UPLOADS = 16
         private val SAFE_TRANSFER_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
     }
 }

@@ -94,6 +94,8 @@ internal class RuntimeRuns(
     private val refreshBotPreviewFromDisk: (String) -> Unit = {},
     private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
     private val groupTurnLabelProvider: (String) -> String? = { null },
+    private val peekPendingGroupNotices: (suspend (String) -> List<GroupLifecycleNotice>)? = null,
+    private val ackPendingGroupNotices: (suspend (String, Int) -> Unit)? = null,
 ) {
     private val dispatchQueueLock = Any()
     private val pendingDispatches = ConcurrentHashMap<String, ArrayDeque<PendingSoraDispatch>>()
@@ -1005,17 +1007,24 @@ internal class RuntimeRuns(
 
     private suspend fun publishPendingGroupLifecycleNotices(handle: RuntimeHandle) {
         val botId = handle.botId?.takeIf { it.isNotBlank() } ?: return
+        val peekFn = peekPendingGroupNotices
+        val ackFn = ackPendingGroupNotices
         val notices = try {
-            drainPendingGroupNotices(botId)
+            if (peekFn != null) peekFn(botId) else drainPendingGroupNotices(botId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            logWarn(TAG, "drain group lifecycle notices failed bot=$botId", error)
+            logWarn(TAG, "read group lifecycle notices failed bot=$botId", error)
             return
         }
         if (notices.isEmpty()) return
         val message = GroupLifecycleNotices.formatNoticeMessage(notices)
-        if (message.isBlank()) return
+        if (message.isBlank()) {
+            if (peekFn != null && ackFn != null) {
+                runCatching { ackFn(botId, notices.size) }
+            }
+            return
+        }
         try {
             handle.session.appendCustomMessage(
                 GROUP_LIFECYCLE_NOTICE_CUSTOM_TYPE,
@@ -1023,6 +1032,9 @@ internal class RuntimeRuns(
                 message,
                 display = false,
             )
+            if (peekFn != null && ackFn != null) {
+                runCatching { ackFn(botId, notices.size) }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

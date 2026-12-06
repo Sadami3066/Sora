@@ -877,12 +877,14 @@ private fun ShareCard(
                                     .clip(CircleShape)
                                     .background(if (device.online) colors.success else colors.hairline),
                             )
-                            DdTextAction(
-                                text = stringResource(R.string.relay_device_remove),
-                                onClick = { onRequestRevokeDevice(device) },
-                                enabled = revokingDeviceId == null,
-                                color = colors.danger,
-                            )
+                            if (device.deviceId != selfDeviceId) {
+                                DdTextAction(
+                                    text = stringResource(R.string.relay_device_remove),
+                                    onClick = { onRequestRevokeDevice(device) },
+                                    enabled = revokingDeviceId == null,
+                                    color = colors.danger,
+                                )
+                            }
                         }
                     },
                 )

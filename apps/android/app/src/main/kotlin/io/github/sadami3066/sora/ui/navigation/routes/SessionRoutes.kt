@@ -517,6 +517,10 @@ internal fun WorkspaceSettingsRoute(
                 {
                     when (val res = dependencies.remoteBotAdminClient.deleteBot(remote.deviceId, remote.botId)) {
                         is RemoteAdminResult.Ok -> {
+                            runCatching {
+                                dependencies.groupCoordinator?.removeBotReferences("bot:${remote.deviceId}:${remote.botId}")
+                            }
+                            dependencies.relayLive.pruneRemoteBot(remote.deviceId, remote.botId)
                             chatViewModel.onRemoteBotDeleted(workspaceId)
                             navigator.pop()
                             Result.success(Unit)

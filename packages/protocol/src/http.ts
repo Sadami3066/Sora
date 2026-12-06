@@ -25,6 +25,7 @@ export interface EnrollRequest {
   loginSecret?: string
   deviceName: string
   platform: DevicePlatform
+  installId: string
   appVersion?: string
 }
 

@@ -153,4 +153,44 @@ class DeviceFileSystemHandlerTest {
             homeDir.listFiles { _, name -> isReservedFileTempName(name) }?.size ?: 0,
         )
     }
+
+    @Test
+    fun enforcesScopeRootProtectedRootsAndSymlinkSafeDelete() {
+        val homeDir = temp.newFolder("scoped-home")
+        val soraDir = temp.newFolder("scoped-sora")
+        val scopedRoot = File(homeDir, "workspace").apply { mkdirs() }
+        val insideFile = File(scopedRoot, "ok.txt").apply { writeText("ok") }
+        val outsideFile = File(homeDir, "secret.txt").apply { writeText("secret") }
+        val outsideTargetDir = temp.newFolder("outside-target")
+        val outsideKeep = File(outsideTargetDir, "keep.txt").apply { writeText("keep") }
+
+        val handler = JvmDeviceFileSystemHandler(soraHomeDir = soraDir, userHomeDir = homeDir)
+
+        val escaped = assertThrows(RemoteFileException::class.java) {
+            handler.list(homeDir.absolutePath, scopeRoot = scopedRoot.absolutePath)
+        }
+        assertEquals("permission_denied", escaped.code)
+
+        val scopedList = handler.list(scopedRoot.absolutePath, scopeRoot = scopedRoot.absolutePath)
+        assertEquals(listOf("ok.txt"), scopedList.second.map { it.name })
+        assertTrue(insideFile.exists())
+        assertTrue(outsideFile.exists())
+
+        val deleteHome = assertThrows(RemoteFileException::class.java) {
+            handler.delete(homeDir.absolutePath)
+        }
+        assertEquals("permission_denied", deleteHome.code)
+
+        val renameSora = assertThrows(RemoteFileException::class.java) {
+            handler.rename(soraDir.absolutePath, "${homeDir.absolutePath}/moved-sora")
+        }
+        assertEquals("permission_denied", renameSora.code)
+
+        val container = File(scopedRoot, "to-delete").apply { mkdirs() }
+        val nestedLink = File(container, "link-out").toPath()
+        java.nio.file.Files.createSymbolicLink(nestedLink, outsideTargetDir.toPath())
+        assertTrue(handler.delete(container.absolutePath, recursive = true, scopeRoot = scopedRoot.absolutePath).first)
+        assertFalse(container.exists())
+        assertTrue(outsideKeep.exists())
+    }
 }

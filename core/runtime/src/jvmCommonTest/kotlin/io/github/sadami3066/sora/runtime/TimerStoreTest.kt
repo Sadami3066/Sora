@@ -510,4 +510,57 @@ class TimerStoreTest {
         }.exceptionOrNull()
         assertTrue(failure is IllegalArgumentException)
     }
+
+    @Test
+    fun replaceMatchingTargetsDisablesPastOnceAndPruneGroupMembersWorks() = runTest {
+        val store = store()
+        val groupTarget = SuperRuntime.groupTimerTarget("grp-prune")
+        val kept = store.create(
+            NewTimer(
+                name = "Keep",
+                prompt = "Summarize my day",
+                trigger = TimerTrigger.Daily(LocalTime.of(8, 0)),
+                enabled = true,
+                targetBotId = groupTarget,
+                targetMemberBotRefs = listOf("bot:pc:a", "bot:phone:b"),
+            ),
+        )
+        assertTrue(kept.enabled)
+
+        store.replaceMatchingTargets(
+            predicate = { it == "super" },
+            replacements = listOf(
+                NewTimer(
+                    name = "Expired Once",
+                    prompt = "past",
+                    trigger = TimerTrigger.Once(LocalDate.of(2026, 10, 20), LocalTime.of(9, 0)),
+                    enabled = true,
+                    targetBotId = "super",
+                ),
+                NewTimer(
+                    name = "Valid Daily",
+                    prompt = "still valid",
+                    trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
+                    enabled = true,
+                    targetBotId = "super",
+                ),
+            ),
+        )
+        val afterReplace = store.list()
+        val expired = afterReplace.first { it.name == "Expired Once" }
+        val valid = afterReplace.first { it.name == "Valid Daily" }
+        assertFalse(expired.enabled)
+        assertNull(expired.nextRunAt)
+        assertTrue(valid.enabled)
+        assertNotNull(valid.nextRunAt)
+
+        assertTrue(store.pruneGroupMemberRefs("grp-prune", listOf("bot:pc:a")))
+        val updatedGroupTimer = store.list().first { it.id == kept.id }
+        assertEquals(listOf("bot:pc:a"), updatedGroupTimer.targetMemberBotRefs)
+        assertTrue(updatedGroupTimer.enabled)
+
+        assertTrue(store.pruneGroupMemberRefs("grp-prune", emptyList()))
+        val disabledGroupTimer = store.list().first { it.id == kept.id }
+        assertFalse(disabledGroupTimer.enabled)
+    }
 }

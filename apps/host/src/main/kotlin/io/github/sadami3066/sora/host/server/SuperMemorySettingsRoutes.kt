@@ -866,7 +866,11 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
             return@post
         }
         try {
-            withTimeoutOrNull(1_000L) { controller.relayController.state.first { !it.signingIn } }
+            val settledPrior = withTimeoutOrNull(5_000L) { controller.relayController.state.first { !it.signingIn } }
+            if (settledPrior == null) {
+                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Relay pairing is already in progress"))
+                return@post
+            }
             controller.relayController.signIn(link, req.loginSecret?.trim()?.takeIf { it.isNotEmpty() }, deviceName)
             val settled = withTimeoutOrNull(20_000L) {
                 controller.relayController.state.first { !it.signingIn && (it.error != null || it.account != null) }
@@ -900,15 +904,18 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         try {
             val account = controller.relayStore.read()
             if (account != null) {
-                if (controller.isSuperOrchestratorInitialized) {
-                    runCatching { controller.superOrchestrator.prepareForSignOut() }
+                controller.relayController.beforeSignOut = {
+                    if (controller.isSuperOrchestratorInitialized) {
+                        controller.superOrchestrator.prepareForSignOut()
+                    }
                 }
-                val token = runCatching { controller.relayStore.token() }.getOrNull()
-                if (!token.isNullOrBlank()) {
-                    runCatching { controller.relayClient.revokeDevice(account, token, account.deviceId) }
+                controller.relayController.signOut()
+                withTimeoutOrNull(6_000L) {
+                    controller.relayStore.account.first { it == null }
                 }
-                controller.relayStore.clear()
                 controller.reloadAll()
+            } else {
+                controller.relayController.signOut()
             }
             call.respond(HealthResponse(ok = true))
         } finally {

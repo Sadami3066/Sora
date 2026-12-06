@@ -92,5 +92,5 @@ Memory is stored in the Sora data directory as a SQLite database (`memory.db`) i
 ## Related
 
 - [Getting Started](/guide/getting-started) — choose a memory scope during bot setup.
-- [Orch orchestration](/guide/orchestration) — which memory each worker inherits.
+- [Sora coordination](/guide/orchestration) — which memory each dispatched bot inherits.
 - [Self-Hosting Relay](/guide/self-hosting-relay) — enabling cross-device sync.

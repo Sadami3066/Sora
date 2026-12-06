@@ -83,12 +83,12 @@ async function start(now?: () => number): Promise<Harness> {
   hub.attach(relay.server)
   const address = await relay.listen()
   const baseUrl = `http://127.0.0.1:${address.port}`
-  const enroll = async (name: string): Promise<DeviceClient> => {
+  const enroll = async (name: string, installId = `mem-inst-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`): Promise<DeviceClient> => {
     const enrolled = (await (
       await fetch(`${baseUrl}/v1/pair/enroll`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform: 'android' }),
+        body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform: 'android', installId }),
       })
     ).json()) as EnrollResponse
     return { deviceId: enrolled.deviceId, token: enrolled.token }
@@ -335,7 +335,12 @@ describe('memory v3 sync server', () => {
     const crossDeviceReplay = await push(harness, harness.phoneB, {
       ops: [{ opId: 'op-ev1', kind: 'event', event: makeEvent('evt-1', 'Hijack', 9_000) }],
     })
-    expect(crossDeviceReplay.status).toBe(400)
+    expect(crossDeviceReplay.status).toBe(200)
+    expect((await crossDeviceReplay.json()) as MemoryV3PushResponse).toMatchObject({
+      appliedCount: 0,
+      rejectedCount: 1,
+      rejected: [{ opId: 'op-ev1', reason: 'opId was already used by another device' }],
+    })
 
     const pulled = await pull(harness, harness.phoneB, 0, 200)
     expect(pulled.serverSeq).toBe(6)
@@ -583,5 +588,50 @@ describe('memory v3 sync server', () => {
     expect(entity?.aliases).toEqual(['Boss', 'Founder'])
     expect(JSON.parse(entity?.attributesJson ?? '{}')).toEqual({ city: 'Shanghai', role: 'lead' })
     expect(entity?.summary).toBe('New summary')
+  })
+
+  it('acks retried opId across revoked/same-installId device and rejects active cross-device collision per-item', async () => {
+    const harness = await start(() => 800_000)
+    const firstPush = await push(harness, harness.phoneA, {
+      ops: [{ opId: 'rejoin-op-1', kind: 'event', event: makeEvent('ev-rejoin', 'Saved before logout', 1_000) }],
+    })
+    expect(firstPush.status).toBe(200)
+
+    // Active peer B reusing opId gets per-op rejection (not 400 rollback)
+    const peerCollision = await push(harness, harness.phoneB, {
+      ops: [
+        { opId: 'rejoin-op-1', kind: 'event', event: makeEvent('ev-collision', 'Should reject', 1_100) },
+        { opId: 'peer-valid-1', kind: 'event', event: makeEvent('ev-peer-ok', 'Should commit', 1_200) },
+      ],
+    })
+    expect(peerCollision.status).toBe(200)
+    const collisionBody = (await peerCollision.json()) as MemoryV3PushResponse
+    expect(collisionBody.appliedCount).toBe(1)
+    expect(collisionBody.rejected).toEqual([{ opId: 'rejoin-op-1', reason: 'opId was already used by another device' }])
+
+    // Re-enroll phoneA with same installId -> new deviceId, old revoked; retry opId succeeds idempotently
+    const rejoinRes = await fetch(`${harness.baseUrl}/v1/pair/enroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        loginSecret: LOGIN_SECRET,
+        deviceName: 'Phone A',
+        platform: 'android',
+        installId: 'mem-inst-phone-a',
+      }),
+    })
+    expect(rejoinRes.status).toBe(200)
+    const rejoined = (await rejoinRes.json()) as EnrollResponse
+    const retryAfterRejoin = await push(harness, { deviceId: rejoined.deviceId, token: rejoined.token }, {
+      ops: [
+        { opId: 'rejoin-op-1', kind: 'event', event: makeEvent('ev-rejoin', 'Saved before logout', 1_000) },
+        { opId: 'rejoin-op-2', kind: 'event', event: makeEvent('ev-after', 'Saved after rejoin', 2_000) },
+      ],
+    })
+    expect(retryAfterRejoin.status).toBe(200)
+    const retryBody = (await retryAfterRejoin.json()) as MemoryV3PushResponse
+    expect(retryBody.skippedCount).toBe(1)
+    expect(retryBody.appliedCount).toBe(1)
+    expect(retryBody.rejected).toBeUndefined()
   })
 })

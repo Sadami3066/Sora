@@ -62,6 +62,7 @@ export function BotSettingsView({
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const immediateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestBotRef = useRef(bot);
@@ -137,7 +138,7 @@ export function BotSettingsView({
     serializedKey: `${name.trim()}\u0000${intro.trim()}`,
     baselineKey: `${bot.name.trim()}\u0000${(bot.intro ?? "").trim()}`,
     resetKey: bot.id,
-    enabled: Boolean(client) && detailsStatus === "ready" && name.trim().length > 0,
+    enabled: Boolean(client) && !deleting && detailsStatus === "ready" && name.trim().length > 0,
     debounceMs: 450,
     onSave: async (draft) => {
       if (!client) return;
@@ -154,7 +155,7 @@ export function BotSettingsView({
     serializedKey: agentsDoc,
     baselineKey: agentsDocBaseline,
     resetKey: bot.id,
-    enabled: Boolean(client) && detailsStatus === "ready",
+    enabled: Boolean(client) && !deleting && detailsStatus === "ready",
     debounceMs: 500,
     onSave: async (content) => {
       if (!client) return;
@@ -584,6 +585,7 @@ export function BotSettingsView({
         danger
         onConfirm={() => {
           if (!client) return;
+          setDeleting(true);
           setBusy(true);
           void deleteBot(client, bot.id)
             .then(() => {
@@ -592,6 +594,7 @@ export function BotSettingsView({
               onBack();
             })
             .catch((err) => {
+              setDeleting(false);
               setSaveError(err instanceof Error ? err.message : "Failed to delete bot");
               setConfirmDelete(false);
             })

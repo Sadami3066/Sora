@@ -459,8 +459,30 @@ class SuperOrchestrator(
         emitDirtyIfActive()
     }
 
+    suspend fun pruneRemovedDevice(deviceId: String) {
+        dispatchTracker.pruneRemovedDevice(deviceId)
+        rebuildBlueprints()
+    }
+
+    suspend fun enableRestoredSuperTimers() {
+        val toRestore = pausedTimerIdsForHandover
+        pausedTimerIdsForHandover = emptyList()
+        if (toRestore.isEmpty()) return
+        val service = timerService?.invoke() ?: return
+        for (timerId in toRestore) {
+            runCatching { service.update(timerId, TimerPatch(enabled = true)) }
+        }
+    }
+
     suspend fun disableSuperTimers() {
         val service = timerService?.invoke() ?: return
+        if (pausedTimerIdsForHandover.isEmpty()) {
+            pausedTimerIdsForHandover = runCatching {
+                service.list()
+                    .filter { SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) && it.enabled }
+                    .map { it.id }
+            }.getOrDefault(emptyList())
+        }
         runCatching { service.disableMatchingTargets(SuperRuntime::isSuperManagedTimerTarget) }
     }
 
@@ -546,6 +568,10 @@ class SuperOrchestrator(
                     enabled = t.enabled,
                     targetBotId = cleanTarget,
                     targetMemberBotRefs = t.targetMemberBotRefs,
+                    idOverride = t.id,
+                    zoneId = t.zoneId,
+                    lastDeliveredAt = t.lastDeliveredAt,
+                    createdAt = t.createdAt.takeIf { it > 0L },
                 )
             }
             runCatching {
@@ -583,6 +609,7 @@ class SuperOrchestrator(
                 deviceName = bp.deviceName.ifBlank { if (bpDeviceId == selfDeviceId) selfDeviceName else bpDeviceId },
             )
         }
+        val currentZoneId = java.time.ZoneId.systemDefault().id
         val timers = timerService?.invoke()?.let { service ->
             runCatching {
                 service.list()
@@ -595,6 +622,10 @@ class SuperOrchestrator(
                             enabled = timer.enabled,
                             targetBotId = timer.targetBotId,
                             targetMemberBotRefs = timer.targetMemberBotRefs,
+                            id = timer.id,
+                            zoneId = currentZoneId,
+                            lastDeliveredAt = timer.lastDeliveredAt,
+                            createdAt = timer.createdAt,
                         )
                     }
             }.getOrDefault(emptyList())
@@ -798,10 +829,17 @@ class SuperOrchestrator(
         ensureStarted()
         val bp = resolveBlueprintOrThrow(botQuery)
         if (bp.isRemoteToHost()) {
-            if (!bp.online) {
-                throw IllegalStateException("Remote device '${bp.deviceName.ifBlank { bp.deviceId }}' is currently offline.")
+            if (bp.online) {
+                runCatching { requireRemoteGateway().stop(bp) }
+                    .onFailure { err ->
+                        val msg = err.message.orEmpty().lowercase()
+                        val isOfflineOrGone = msg.contains("offline") ||
+                            msg.contains("not_connected") ||
+                            msg.contains("timeout") ||
+                            msg.contains("not_found")
+                        if (!isOfflineOrGone) throw err
+                    }
             }
-            requireRemoteGateway().stop(bp)
         } else {
             runtimeHost.stopBot(bp.botId, cancelQueuedDispatches = true)
         }
@@ -1055,8 +1093,11 @@ class SuperOrchestrator(
             }
         }
         service.groupReminderHandler = groupReminder@{ groupId, targetMemberBotRefs, prompt, reminderName ->
-            if (!hostActive.get()) return@groupReminder false
-            val delivery = groupReminderDelivery ?: return@groupReminder false
+            if (!hostActive.get()) {
+                throw IllegalStateException("Super host is currently inactive")
+            }
+            val delivery = groupReminderDelivery
+                ?: throw IllegalStateException("Group reminder delivery is unavailable")
             delivery(groupId, targetMemberBotRefs, prompt, reminderName)
         }
     }
@@ -1093,6 +1134,11 @@ class SuperOrchestrator(
             scope.launch {
                 remote.milestones.collect { milestone ->
                     handleRemoteMilestone(milestone)
+                }
+            }
+            scope.launch {
+                remote.deviceLinkEvents.collect { (deviceId, offline) ->
+                    dispatchTracker.setDeviceLinkOffline(deviceId, offline)
                 }
             }
         }
@@ -1464,6 +1510,63 @@ class SuperOrchestrator(
                 }
             }
         }
+        val activeRemote = dispatchTracker.activeDispatches.value.filter { !it.isOnDevice(selfId) }
+        for (dispatch in activeRemote) {
+            if (dispatch.linkOffline) continue
+            if (dispatch.status == BotDispatchStatus.RUNNING &&
+                stallTimeoutMs > 0L &&
+                now - dispatch.lastProgressAt >= stallTimeoutMs
+            ) {
+                runCatching { remoteDispatchGateway?.probeDispatchState(dispatch) }
+                val latest = dispatchTracker.activeDispatchById(dispatch.dispatchId) ?: continue
+                if (latest.status == BotDispatchStatus.RUNNING &&
+                    clock() - latest.lastProgressAt >= stallTimeoutMs &&
+                    stalledAlerted.add(latest.dispatchId)
+                ) {
+                    dispatchTracker.updateDispatchById(latest.dispatchId) { record ->
+                        record.copy(status = BotDispatchStatus.STALLED, updatedAt = clock())
+                    }
+                    _dispatchProgress.tryEmit(
+                        BotDispatchProgressEvent.StatusChanged(
+                            botRef = latest.botRef,
+                            dispatchId = latest.dispatchId,
+                            status = BotDispatchStatus.STALLED,
+                            activeStepText = latest.activeStepText,
+                        ),
+                    )
+                    enqueueMilestone(
+                        BotDispatchMilestone.Stalled(
+                            dispatchId = latest.dispatchId,
+                            botRef = latest.botRef,
+                            botName = latest.botName,
+                            elapsedMs = clock() - latest.lastProgressAt,
+                            lastStepText = latest.activeStepText,
+                            timestamp = clock(),
+                        ),
+                    )
+                }
+            }
+            val pq = dispatch.pendingQuestion
+            if (dispatch.status == BotDispatchStatus.WAITING_INPUT && pq != null && questionTimeoutMs > 0L) {
+                val startedAt = questionStartedAt.getOrPut(pq.requestId) {
+                    dispatch.updatedAt.takeIf { it > 0L } ?: now
+                }
+                val waited = now - startedAt
+                if (waited >= questionTimeoutMs && escalatedQuestionIds.add(pq.requestId)) {
+                    enqueueMilestone(
+                        BotDispatchMilestone.WaitingInputTimeout(
+                            dispatchId = dispatch.dispatchId,
+                            botRef = dispatch.botRef,
+                            botName = dispatch.botName,
+                            requestId = pq.requestId,
+                            questions = pq.questions,
+                            waitedMs = waited,
+                            timestamp = now,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun enqueueMilestone(milestone: BotDispatchMilestone) {
@@ -1618,41 +1721,39 @@ class SuperOrchestrator(
         val busySessions = runtimeHost.busySessionIds.value
         val activeByRef = dispatchTracker.activeDispatches.value.groupBy { it.botRef }
 
-        val merged = buildList {
-            local.forEach { bot ->
-                val resolvedDevice = bot.deviceId
-                    .trim()
-                    .takeIf { it.isNotEmpty() && it != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
-                    ?: selfId
-                val canonicalRef = SuperRuntime.canonicalBotRef(resolvedDevice, bot.botId)
-                val sessionId = runtimeHost.botSessionId(bot.botId)
-                val busy = (sessionId != null && sessionId in busySessions) ||
-                    activeByRef[canonicalRef].orEmpty().isNotEmpty()
-                add(
-                    bot.copy(
-                        ref = canonicalRef,
-                        deviceId = resolvedDevice,
-                        enabledInSuper = dispatchTracker.isBotEnabled(canonicalRef, selfId) && bot.enabledInSuper,
-                        busy = busy,
-                    ),
-                )
+        val byRef = LinkedHashMap<String, BotBlueprint>()
+        local.forEach { bot ->
+            val resolvedDevice = bot.deviceId
+                .trim()
+                .takeIf { it.isNotEmpty() && it != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+                ?: selfId
+            val canonicalRef = SuperRuntime.canonicalBotRef(resolvedDevice, bot.botId)
+            val sessionId = runtimeHost.botSessionId(bot.botId)
+            val busy = (sessionId != null && sessionId in busySessions) ||
+                activeByRef[canonicalRef].orEmpty().isNotEmpty()
+            byRef[canonicalRef] = bot.copy(
+                ref = canonicalRef,
+                deviceId = resolvedDevice,
+                enabledInSuper = dispatchTracker.isBotEnabled(canonicalRef, selfId) && bot.enabledInSuper,
+                busy = busy,
+            )
+        }
+        remote.forEach { bot ->
+            val resolvedDevice = bot.deviceId.trim().ifEmpty {
+                SuperRuntime.parseAnyBotRef(bot.ref)?.first ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
             }
-            remote.forEach { bot ->
-                val resolvedDevice = bot.deviceId.trim().ifEmpty {
-                    SuperRuntime.parseAnyBotRef(bot.ref)?.first ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
-                }
-                val canonicalRef = SuperRuntime.canonicalBotRef(resolvedDevice, bot.botId)
+            val canonicalRef = SuperRuntime.canonicalBotRef(resolvedDevice, bot.botId)
+            if (!byRef.containsKey(canonicalRef)) {
                 val busy = bot.busy || activeByRef[canonicalRef].orEmpty().isNotEmpty()
-                add(
-                    bot.copy(
-                        ref = canonicalRef,
-                        deviceId = resolvedDevice,
-                        enabledInSuper = dispatchTracker.isBotEnabled(canonicalRef, selfId) && bot.enabledInSuper,
-                        busy = busy,
-                    ),
+                byRef[canonicalRef] = bot.copy(
+                    ref = canonicalRef,
+                    deviceId = resolvedDevice,
+                    enabledInSuper = dispatchTracker.isBotEnabled(canonicalRef, selfId) && bot.enabledInSuper,
+                    busy = busy,
                 )
             }
         }
+        val merged = byRef.values.toList()
         _blueprints.value = merged
         threadEngine.updateBlueprints(merged)
     }

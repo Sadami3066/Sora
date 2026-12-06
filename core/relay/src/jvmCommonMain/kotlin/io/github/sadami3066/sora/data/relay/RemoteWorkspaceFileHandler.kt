@@ -36,6 +36,7 @@ data class RemoteFileWriteChunkInput(
     val expectedSha256: String? = null,
     val expectedBaseSha256: String? = null,
     val createOnly: Boolean? = null,
+    val scopeRoot: String? = null,
 )
 
 data class RemoteFileWriteChunkResult(
@@ -110,7 +111,7 @@ class RemoteWorkspaceFileHandler(
         }
         val entry = toRemoteEntry(rootReal, target, safeRel.substringAfterLast('/'))
             ?: throw RemoteFileException("bad_request", "Path points outside workspace boundary")
-        if (!includeSha256 || entry.type != "file") return entry
+        if (!includeSha256 || entry.type != "file" || entry.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) return entry
         val sha = computeFileSha256(target)
         return entry.copy(sha256 = sha)
     }
@@ -177,6 +178,9 @@ class RemoteWorkspaceFileHandler(
                         encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safeRel"),
                     )
                 }
+                if (targetFile.length() > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                    throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
+                }
                 val actualSha = computeFileSha256(targetFile)
                 val actualMtime = targetFile.lastModified()
                 if (actualSha != normalizedBaseSha) {
@@ -193,16 +197,26 @@ class RemoteWorkspaceFileHandler(
             }
             val transferId = input.transferId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val existing = uploads[transferId]
-            if (existing != null) {
+            val existingBytes = if (existing != null) {
                 if (existing.cwdReal != rootReal || existing.relPath != safeRel) {
                     throw RemoteFileException("conflict", "transferId is already in use for another file")
                 }
+                existing.written
+            } else {
+                0L
+            }
+            if (existing == null && uploads.size >= MAX_CONCURRENT_UPLOADS) {
+                throw RemoteFileException("payload_too_large", "Too many concurrent uploads in progress")
+            }
+            val totalBuffered = uploads.values.sumOf { it.written } - existingBytes
+            if (totalBuffered + chunk.size > MAX_TOTAL_UPLOAD_BYTES) {
+                throw RemoteFileException("payload_too_large", "Active upload buffer limit exceeded")
+            }
+            if (existing != null) {
                 cleanupUpload(existing)
                 uploads.remove(transferId)
             }
-            val safeToken = transferId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifEmpty {
-                UUID.randomUUID().toString()
-            }
+            val safeToken = uploadTempToken(transferId)
             val tmpFile = File(parentReal, "$UPLOAD_TMP_PREFIX$safeToken$UPLOAD_TMP_SUFFIX")
             FileOutputStream(tmpFile, false).close()
             ActiveUpload(
@@ -236,7 +250,9 @@ class RemoteWorkspaceFileHandler(
             existing
         }
 
-        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+        if (upload.written + chunk.size > RelayFrames.MAX_FILE_TRANSFER_BYTES ||
+            uploads.values.sumOf { it.written } + chunk.size > MAX_TOTAL_UPLOAD_BYTES
+        ) {
             uploads.remove(upload.id)
             cleanupUpload(upload)
             throw RemoteFileException("payload_too_large", "file exceeds maximum transfer size")
@@ -296,6 +312,10 @@ class RemoteWorkspaceFileHandler(
                     "conflict",
                     encodeConflictMessage("missing", null, 0L, "Target file no longer exists: $safeRel"),
                 )
+            }
+            if (upload.targetFile.length() > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+                cleanupUpload(upload)
+                throw RemoteFileException("payload_too_large", "Target file exceeds maximum transfer size")
             }
             val actualSha = computeFileSha256(upload.targetFile)
             val actualMtime = upload.targetFile.lastModified()
@@ -553,6 +573,8 @@ class RemoteWorkspaceFileHandler(
     ): List<RemoteFileEntryDto> {
         val results = ArrayList<RemoteFileEntryDto>()
         val queue = ArrayDeque<File>()
+        val visitedDirs = HashSet<String>()
+        canonicalOrNull(startDir)?.path?.let { visitedDirs.add(it) }
         queue.addLast(startDir)
         var scannedDirs = 0
         val rootPrefix = rootReal.path + File.separator
@@ -567,7 +589,9 @@ class RemoteWorkspaceFileHandler(
                 if (!isInsideRoot(rootReal, real)) continue
                 val rel = child.path.removePrefix(rootPrefix).replace(File.separatorChar, '/')
                 if (real.isDirectory) {
-                    queue.addLast(real)
+                    if (visitedDirs.add(real.path)) {
+                        queue.addLast(real)
+                    }
                 } else if (real.isFile && rel.lowercase().contains(needle)) {
                     results += RemoteFileEntryDto(
                         name = name,
@@ -626,6 +650,8 @@ class RemoteWorkspaceFileHandler(
         const val UPLOAD_TMP_PREFIX = ".sora-upload-"
         const val UPLOAD_TMP_SUFFIX = ".tmp"
         const val UPLOAD_STALE_MS = 15L * 60L * 1000L
+        const val MAX_CONCURRENT_UPLOADS = 16
+        const val MAX_TOTAL_UPLOAD_BYTES = 200L * 1024L * 1024L
         const val DEFAULT_LIST_LIMIT = 500
         val IGNORED_DIRS = setOf(".git", "node_modules", ".gradle", ".kotlin", "build", "dist", ".next", "target", "__pycache__")
     }
@@ -634,6 +660,59 @@ class RemoteWorkspaceFileHandler(
 const val DEVICE_UPLOAD_TMP_PREFIX = ".sora-upload-"
 const val DEVICE_UPLOAD_TMP_SUFFIX = ".tmp"
 const val DEVICE_UPLOAD_STALE_MS = 15L * 60L * 1000L
+const val DEVICE_MAX_CONCURRENT_UPLOADS = 16
+const val DEVICE_MAX_TOTAL_UPLOAD_BYTES = 200L * 1024L * 1024L
+
+fun uploadTempToken(transferId: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(transferId.toByteArray(Charsets.UTF_8))
+    return digest.take(16).joinToString("") { "%02x".format(it) }
+}
+
+internal fun resolveCanonicalWithAncestor(file: File): File? {
+    var probe: File? = file
+    val trailing = ArrayList<String>()
+    while (probe != null && !probe.exists() && !Files.isSymbolicLink(probe.toPath())) {
+        val name = probe.name
+        if (name == "..") return null
+        if (name.isNotEmpty() && name != ".") {
+            trailing.add(name)
+        }
+        probe = probe.parentFile
+    }
+    if (probe == null) return null
+    var resolved = runCatching { probe.canonicalFile }.getOrNull() ?: return null
+    for (i in trailing.indices.reversed()) {
+        resolved = File(resolved, trailing[i])
+    }
+    return resolved
+}
+
+internal fun isInsideOrEqualCanonicalDir(rootCanonical: File, targetCanonical: File): Boolean {
+    val rootPath = rootCanonical.path.trimEnd(File.separatorChar).ifEmpty { File.separator }
+    val targetPath = targetCanonical.path.trimEnd(File.separatorChar).ifEmpty { File.separator }
+    if (rootPath == File.separator) return true
+    val sep = if (rootPath.endsWith(File.separatorChar)) "" else File.separator
+    return targetPath == rootPath || targetPath.startsWith("$rootPath$sep")
+}
+
+internal fun deletePathTreeNoFollow(target: File): Boolean = runCatching {
+    val p = target.toPath()
+    if (Files.isSymbolicLink(p)) {
+        return@runCatching Files.deleteIfExists(p)
+    }
+    if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
+        return@runCatching false
+    }
+    if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+        val children = target.listFiles() ?: return@runCatching false
+        for (child in children) {
+            if (!deletePathTreeNoFollow(child)) return@runCatching false
+        }
+    }
+    Files.deleteIfExists(p)
+    true
+}.getOrDefault(false)
 
 fun isReservedFileTempName(name: String): Boolean =
     name.startsWith(DEVICE_UPLOAD_TMP_PREFIX) && name.endsWith(DEVICE_UPLOAD_TMP_SUFFIX)
@@ -683,6 +762,9 @@ fun readFileChunkFromFile(
         throw RemoteFileException("bad_request", "Path is not a file: $displayPath")
     }
     val size = target.length()
+    if (size > RelayFrames.MAX_FILE_TRANSFER_BYTES) {
+        throw RemoteFileException("payload_too_large", "File exceeds maximum transfer size")
+    }
     if (offset > size) {
         throw RemoteFileException("bad_request", "offset exceeds file size")
     }

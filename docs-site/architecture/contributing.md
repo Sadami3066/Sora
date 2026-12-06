@@ -1,12 +1,12 @@
 ---
 title: Contributing
-description: Toolchains, build and test commands, module boundaries, PR standards, and the plugin contribution path for Sora v0.1.0.
+description: Toolchains, build and test commands, module boundaries, PR standards, and the plugin contribution path for Sora v0.1.2.
 outline: deep
 ---
 
 # Contributing
 
-Sora `v0.1.0` is one monorepo with several build systems: Gradle for the Kotlin Multiplatform core and Android app, pnpm for the TypeScript workspace, and a small VitePress site for documentation. This page covers the contributor workflow. For the product view of the repo, read [Architecture Overview](/architecture/overview) first.
+Sora `v0.1.2` is one monorepo with several build systems: Gradle for the Kotlin Multiplatform core and Android app, pnpm for the TypeScript workspace, and a small VitePress site for documentation. This page covers the contributor workflow. For the product view of the repo, read [Architecture Overview](/architecture/overview) first.
 
 ## Toolchains
 

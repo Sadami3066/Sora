@@ -1,9 +1,12 @@
 package io.github.sadami3066.sora.data.relay
 
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -64,7 +67,16 @@ class RelaySocket(
     private var running = false
 
     @Volatile
+    private var activeAccount: RelayAccount? = null
+
+    @Volatile
+    private var activeToken: String? = null
+
+    @Volatile
     private var retryWake: CompletableDeferred<Unit>? = null
+
+    @Volatile
+    private var probeJob: Job? = null
 
     @Volatile
     private var forceImmediateRetry = false
@@ -75,8 +87,14 @@ class RelaySocket(
         hello: suspend () -> String?,
     ) {
         synchronized(lifecycleLock) {
-            if (running) return
+            if (running && activeAccount == account && activeToken == token) return
+        }
+        stop()
+        synchronized(lifecycleLock) {
+            if (running && activeAccount == account && activeToken == token) return
             running = true
+            activeAccount = account
+            activeToken = token
             job = scope.launch(io) { connectLoop(account, token) { hello() } }
         }
     }
@@ -84,26 +102,30 @@ class RelaySocket(
     fun stop() {
         val activeSocket: WebSocket?
         val wasOnline: Boolean
-        val currentClient: OkHttpClient?
         val currentJob: Job?
         val currentAttemptJob: Job?
+        val currentProbeJob: Job?
         val wake: CompletableDeferred<Unit>?
         synchronized(lifecycleLock) {
             running = false
+            activeAccount = null
+            activeToken = null
             generation.incrementAndGet()
             wake = retryWake
             retryWake = null
             activeSocket = socket
             socket = null
             wasOnline = _state.value == RelaySocketState.Online
-            currentClient = client
             client = null
+            currentProbeJob = probeJob
+            probeJob = null
             currentAttemptJob = attemptJob
             attemptJob = null
             currentJob = job
             job = null
         }
         wake?.complete(Unit)
+        currentProbeJob?.cancel()
         if (activeSocket != null) {
             if (wasOnline) {
                 val closedCleanly = runCatching { activeSocket.close(1000, "closed") }.getOrDefault(false)
@@ -112,7 +134,6 @@ class RelaySocket(
                 runCatching { activeSocket.cancel() }
             }
         }
-        currentClient?.let(::shutdownClient)
         currentAttemptJob?.cancel()
         currentJob?.cancel()
         _state.value = RelaySocketState.Stopped
@@ -122,11 +143,26 @@ class RelaySocket(
         if (!running) return
         forceImmediateRetry = true
         retryWake?.complete(Unit)
-        val now = System.currentTimeMillis()
-        val staleAfterIdle = lastFrameAt > 0L && (now - lastFrameAt) > STALE_IDLE_MILLIS
-        if (forceCycle || staleAfterIdle) {
-            val activeSocket = synchronized(lifecycleLock) { socket }
-            if (activeSocket != null) {
+        val activeSocket = synchronized(lifecycleLock) { socket } ?: return
+        if (forceCycle) {
+            runCatching { activeSocket.cancel() }
+            return
+        }
+        val probeSentAt = System.currentTimeMillis()
+        if (!activeSocket.send("""{"type":"ping"}""")) {
+            runCatching { activeSocket.cancel() }
+            return
+        }
+        val activeGen = generation.get()
+        probeJob?.cancel()
+        probeJob = scope.launch(io) {
+            delay(PROBE_TIMEOUT_MILLIS)
+            val currentSocket = synchronized(lifecycleLock) { socket }
+            if (running &&
+                generation.get() == activeGen &&
+                currentSocket === activeSocket &&
+                lastFrameAt < probeSentAt
+            ) {
                 runCatching { activeSocket.cancel() }
             }
         }
@@ -154,13 +190,19 @@ class RelaySocket(
                     _frames.emit(frame)
                 }
             }
-            val pin = account.caPem?.let { RelayTls.decodeBytes(it.toByteArray(Charsets.UTF_8)) }
-            val http = RelayTls.client(pin = pin, remote = true).newBuilder()
+            val baseHttp = try {
+                RelayTls.pinnedClientForPem(account.caPem, remote = true)
+            } catch (_: RelayException) {
+                attemptSupervisor.cancel()
+                _state.value = RelaySocketState.Unauthorized
+                running = false
+                break
+            }
+            val http = baseHttp.newBuilder()
                 .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
                 .build()
             if (!running || generation.get() != activeGen) {
                 attemptSupervisor.cancel()
-                shutdownClient(http)
                 break
             }
             client = http
@@ -236,7 +278,7 @@ class RelaySocket(
                     helloTimeoutJob.getAndSet(null)?.cancel()
                     if (generation.get() != activeGen) return
                     val code = response?.code
-                    if (code == 401 || code == 403) {
+                    if (code == 401 || code == 403 || isPermanentTlsFailure(t)) {
                         _state.value = RelaySocketState.Unauthorized
                         running = false
                     }
@@ -265,11 +307,11 @@ class RelaySocket(
             } finally {
                 helloTimeoutJob.getAndSet(null)?.cancel()
                 inboundChannel.close()
+                withTimeoutOrNull(250L) { frameForwarder.join() }
                 frameForwarder.cancel()
                 attemptSupervisor.cancel()
                 if (attemptJob === attemptSupervisor) attemptJob = null
                 if (socket === active) socket = null
-                shutdownClient(http)
                 if (client === http) client = null
             }
             if (!running) break
@@ -296,9 +338,18 @@ class RelaySocket(
         return (baseMillis * factor).toLong().coerceAtLeast(1L)
     }
 
-    private fun shutdownClient(http: OkHttpClient) {
-        runCatching { http.dispatcher.executorService.shutdown() }
-        runCatching { http.connectionPool.evictAll() }
+    private fun isPermanentTlsFailure(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is SSLPeerUnverifiedException ||
+                cur is CertPathValidatorException ||
+                cur is CertificateException
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     private fun webSocketUrl(origin: String): String {
@@ -313,7 +364,7 @@ class RelaySocket(
         private const val FRAME_BUFFER_CAPACITY = 2_048
         private const val PING_INTERVAL_SECONDS = 20L
         private const val HELLO_TIMEOUT_MILLIS = 20_000L
-        private const val STALE_IDLE_MILLIS = 35_000L
+        private const val PROBE_TIMEOUT_MILLIS = 4_000L
         private val BACKOFF = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000)
     }
 }

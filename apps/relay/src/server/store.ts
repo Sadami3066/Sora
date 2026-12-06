@@ -36,15 +36,48 @@ export interface DeviceRecord {
   id: string
   name: string
   platform: string
+  installId: string
   tokenHash: string
   createdAt: number
   lastSeen: number
   revoked: boolean
 }
 
+export interface RevokeDeviceResult {
+  status: 'revoked' | 'already_revoked' | 'not_found'
+  updatedGroups: GroupRecordWire[]
+  updatedReplies: Array<{ groupId: string; messageId: string; reply: GroupReplyWire }>
+  superHostChanged: boolean
+  nextSuperHost: SuperHostInfo | null
+}
+
+export interface EnrollDeviceInput {
+  id: string
+  name: string
+  platform: string
+  installId: string
+  tokenHash: string
+  now: number
+  pairCode?: string
+  eligibleFallbackIds?: ReadonlySet<string>
+}
+
+export type EnrollDeviceResult =
+  | {
+      ok: true
+      device: DeviceRecord
+      replacedDeviceIds: string[]
+      updatedGroups: GroupRecordWire[]
+      updatedReplies: Array<{ groupId: string; messageId: string; reply: GroupReplyWire }>
+      superHostChanged: boolean
+      nextSuperHost: SuperHostInfo | null
+    }
+  | { ok: false; code: 'invalid_pair_code' }
+
 export type PairCodeStatus = 'ok' | 'missing' | 'used' | 'expired' | 'too_many_attempts'
 
 const PAIR_CODE_ATTEMPTS = 5
+const EXPIRED_PAIR_CODE_RETENTION_MS = 24 * 60 * 60 * 1000
 const SAFE_GROUP_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 export class RelayStore {
@@ -53,6 +86,7 @@ export class RelayStore {
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true })
     this.db = new DatabaseSync(path.join(dataDir, 'relay.db'))
+    this.db.exec('PRAGMA busy_timeout = 5000')
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS accounts (
@@ -64,11 +98,14 @@ export class RelayStore {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         platform TEXT NOT NULL,
+        install_id TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
         created_at INTEGER NOT NULL,
         last_seen INTEGER NOT NULL,
         revoked INTEGER NOT NULL DEFAULT 0
       );
+      CREATE INDEX IF NOT EXISTS idx_devices_install_active
+        ON devices(install_id) WHERE revoked = 0;
       CREATE TABLE IF NOT EXISTS pair_codes (
         code TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -84,7 +121,7 @@ export class RelayStore {
       );
       CREATE TABLE IF NOT EXISTS super_host (
         singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-        device_id TEXT NOT NULL,
+        device_id TEXT,
         epoch INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         updated_by TEXT
@@ -215,9 +252,78 @@ export class RelayStore {
 
   createDevice(device: Omit<DeviceRecord, 'revoked'>, _now: number): DeviceRecord {
     this.db
-      .prepare('INSERT INTO devices (id, name, platform, token_hash, created_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, 0)')
-      .run(device.id, device.name, device.platform, device.tokenHash, device.createdAt, device.lastSeen)
+      .prepare(
+        'INSERT INTO devices (id, name, platform, install_id, token_hash, created_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
+      )
+      .run(device.id, device.name, device.platform, device.installId, device.tokenHash, device.createdAt, device.lastSeen)
     return { ...device, revoked: false }
+  }
+
+  enrollDevice(input: EnrollDeviceInput): EnrollDeviceResult {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (input.pairCode !== undefined) {
+        const status = this.consumePairCodeLocked(input.pairCode, input.now)
+        if (status !== 'ok') {
+          this.registerPairCodeFailureLocked(input.pairCode)
+          this.db.exec('COMMIT')
+          return { ok: false, code: 'invalid_pair_code' }
+        }
+      }
+
+      const activeSameInstall = this.db
+        .prepare('SELECT id FROM devices WHERE install_id = ? AND revoked = 0 ORDER BY created_at ASC')
+        .all(input.installId) as Array<{ id: string }>
+
+      const replacedDeviceIds: string[] = []
+      const updatedGroupsById = new Map<string, GroupRecordWire>()
+      const updatedReplies: Array<{ groupId: string; messageId: string; reply: GroupReplyWire }> = []
+      let superHostChanged = false
+      let nextSuperHost: SuperHostInfo | null = null
+
+      for (const oldDev of activeSameInstall) {
+        const res = this.revokeDeviceLocked(oldDev.id, input.now, input.eligibleFallbackIds)
+        if (res.status !== 'revoked') continue
+        replacedDeviceIds.push(oldDev.id)
+        for (const grp of res.updatedGroups) updatedGroupsById.set(grp.id, grp)
+        updatedReplies.push(...res.updatedReplies)
+        if (res.superHostChanged) {
+          superHostChanged = true
+          nextSuperHost = res.nextSuperHost
+        }
+      }
+
+      this.db
+        .prepare(
+          'INSERT INTO devices (id, name, platform, install_id, token_hash, created_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
+        )
+        .run(input.id, input.name, input.platform, input.installId, input.tokenHash, input.now, input.now)
+
+      this.db.exec('COMMIT')
+      return {
+        ok: true,
+        device: {
+          id: input.id,
+          name: input.name,
+          platform: input.platform,
+          installId: input.installId,
+          tokenHash: input.tokenHash,
+          createdAt: input.now,
+          lastSeen: input.now,
+          revoked: false,
+        },
+        replacedDeviceIds,
+        updatedGroups: [...updatedGroupsById.values()],
+        updatedReplies,
+        superHostChanged,
+        nextSuperHost,
+      }
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
   }
 
   ensureSuperHostIfUnset(deviceId: string, now: number): { superHost: SuperHostInfo; assigned: boolean } | null {
@@ -231,9 +337,9 @@ export class RelayStore {
         return null
       }
       const existingHost = this.db
-        .prepare('SELECT device_id FROM super_host WHERE singleton_id = 1')
-        .get() as { device_id: string } | undefined
-      if (existingHost) {
+        .prepare('SELECT device_id, epoch FROM super_host WHERE singleton_id = 1')
+        .get() as { device_id: string | null; epoch: number } | undefined
+      if (existingHost && existingHost.device_id !== null) {
         this.db.exec('COMMIT')
         const current = this.superHost()
         return current ? { superHost: current, assigned: false } : null
@@ -241,9 +347,18 @@ export class RelayStore {
       const snapshot = this.db
         .prepare('SELECT epoch FROM super_state_snapshots WHERE singleton_id = 1')
         .get() as { epoch: number } | undefined
-      const nextEpoch = snapshot ? Math.max(1, snapshot.epoch + 1) : 1
+      const baseEpoch = Math.max(existingHost?.epoch ?? 0, snapshot?.epoch ?? 0)
+      const nextEpoch = baseEpoch + 1
       this.db
-        .prepare('INSERT INTO super_host (singleton_id, device_id, epoch, updated_at, updated_by) VALUES (1, ?, ?, ?, ?)')
+        .prepare(
+          `INSERT INTO super_host (singleton_id, device_id, epoch, updated_at, updated_by)
+           VALUES (1, ?, ?, ?, ?)
+           ON CONFLICT(singleton_id) DO UPDATE SET
+             device_id = excluded.device_id,
+             epoch = excluded.epoch,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by`,
+        )
         .run(deviceId, nextEpoch, now, deviceId)
       this.db.exec('COMMIT')
       const current = this.superHost()
@@ -258,14 +373,14 @@ export class RelayStore {
 
   deviceByTokenHash(tokenHash: string): DeviceRecord | null {
     const row = this.db
-      .prepare('SELECT id, name, platform, token_hash, created_at, last_seen, revoked FROM devices WHERE token_hash = ?')
+      .prepare('SELECT id, name, platform, install_id, token_hash, created_at, last_seen, revoked FROM devices WHERE token_hash = ?')
       .get(tokenHash) as DeviceRow | undefined
     return row ? toDevice(row) : null
   }
 
   listDevices(): DeviceRecord[] {
     const rows = this.db
-      .prepare('SELECT id, name, platform, token_hash, created_at, last_seen, revoked FROM devices ORDER BY created_at')
+      .prepare('SELECT id, name, platform, install_id, token_hash, created_at, last_seen, revoked FROM devices ORDER BY created_at')
       .all() as unknown as DeviceRow[]
     return rows.map(toDevice)
   }
@@ -274,42 +389,12 @@ export class RelayStore {
     id: string,
     now: number,
     eligibleFallbackIds?: ReadonlySet<string>,
-  ): 'revoked' | 'already_revoked' | 'not_found' {
+  ): RevokeDeviceResult {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const existing = this.db
-        .prepare('SELECT id, revoked FROM devices WHERE id = ?')
-        .get(id) as { id: string; revoked: number } | undefined
-      if (!existing) {
-        this.db.exec('COMMIT')
-        return 'not_found'
-      }
-      if (existing.revoked !== 0) {
-        this.db.exec('COMMIT')
-        return 'already_revoked'
-      }
-      this.db.prepare('UPDATE devices SET revoked = 1, last_seen = ? WHERE id = ? AND revoked = 0').run(now, id)
-      this.db.prepare('DELETE FROM memory_leases WHERE device_id = ?').run(id)
-      const currentHost = this.db
-        .prepare('SELECT device_id, epoch FROM super_host WHERE singleton_id = 1')
-        .get() as { device_id: string; epoch: number } | undefined
-      if (currentHost && currentHost.device_id === id) {
-        const candidates = this.db
-          .prepare('SELECT id FROM devices WHERE revoked = 0 ORDER BY created_at ASC, rowid ASC')
-          .all() as unknown as Array<{ id: string }>
-        const fallback = eligibleFallbackIds
-          ? candidates.find((c) => eligibleFallbackIds.has(c.id))
-          : candidates[0]
-        if (fallback) {
-          this.db
-            .prepare('UPDATE super_host SET device_id = ?, epoch = ?, updated_at = ?, updated_by = NULL WHERE singleton_id = 1')
-            .run(fallback.id, currentHost.epoch + 1, now)
-        } else {
-          this.db.prepare('DELETE FROM super_host WHERE singleton_id = 1').run()
-        }
-      }
+      const result = this.revokeDeviceLocked(id, now, eligibleFallbackIds)
       this.db.exec('COMMIT')
-      return 'revoked'
+      return result
     } catch (error) {
       try {
         this.db.exec('ROLLBACK')
@@ -318,13 +403,156 @@ export class RelayStore {
     }
   }
 
-  renameDevice(id: string, name: string, now: number): DeviceRecord | null {
+  private revokeDeviceLocked(
+    id: string,
+    now: number,
+    eligibleFallbackIds?: ReadonlySet<string>,
+  ): RevokeDeviceResult {
+    const existing = this.db
+      .prepare('SELECT id, revoked FROM devices WHERE id = ?')
+      .get(id) as { id: string; revoked: number } | undefined
+    if (!existing) {
+      return {
+        status: 'not_found',
+        updatedGroups: [],
+        updatedReplies: [],
+        superHostChanged: false,
+        nextSuperHost: null,
+      }
+    }
+    if (existing.revoked !== 0) {
+      return {
+        status: 'already_revoked',
+        updatedGroups: [],
+        updatedReplies: [],
+        superHostChanged: false,
+        nextSuperHost: null,
+      }
+    }
+
+    this.db.prepare('UPDATE devices SET revoked = 1, last_seen = ? WHERE id = ? AND revoked = 0').run(now, id)
+    this.db.prepare('DELETE FROM memory_leases WHERE device_id = ?').run(id)
+
+    let superHostChanged = false
+    let nextSuperHost: SuperHostInfo | null = null
+    const currentHost = this.db
+      .prepare('SELECT device_id, epoch FROM super_host WHERE singleton_id = 1')
+      .get() as { device_id: string | null; epoch: number } | undefined
+    if (currentHost && currentHost.device_id === id) {
+      const candidates = this.db
+        .prepare('SELECT id FROM devices WHERE revoked = 0 AND id != ? ORDER BY created_at ASC, rowid ASC')
+        .all(id) as unknown as Array<{ id: string }>
+      const fallback = eligibleFallbackIds
+        ? candidates.find((c) => eligibleFallbackIds.has(c.id))
+        : candidates[0]
+      const snap = this.db
+        .prepare('SELECT epoch FROM super_state_snapshots WHERE singleton_id = 1')
+        .get() as { epoch: number } | undefined
+      const nextEpoch = Math.max(currentHost.epoch, snap?.epoch ?? 0) + 1
+      this.db
+        .prepare('UPDATE super_host SET device_id = ?, epoch = ?, updated_at = ?, updated_by = NULL WHERE singleton_id = 1')
+        .run(fallback ? fallback.id : null, nextEpoch, now)
+      superHostChanged = true
+      nextSuperHost = this.superHost()
+    }
+
+    const updatedGroups: GroupRecordWire[] = []
+    const prefix = `bot:${id}:`
+    const groupRows = this.db
+      .prepare('SELECT id, working_dir_device_id, member_bot_refs_json, version, updated_at FROM groups WHERE deleted_at IS NULL')
+      .all() as Array<{
+      id: string
+      working_dir_device_id: string | null
+      member_bot_refs_json: string
+      version: number
+      updated_at: number
+    }>
+    const updateGroupMembers = this.db.prepare(
+      'UPDATE groups SET member_bot_refs_json = ?, working_dir_device_id = ?, working_dir_path = ?, version = ?, updated_at = ? WHERE id = ?',
+    )
+    const selectFullGroup = this.db.prepare(
+      `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, enabled_in_super, version, created_at, updated_at, last_message_preview, last_message_at
+       FROM groups WHERE id = ?`,
+    )
+    for (const grp of groupRows) {
+      const members = safeParseStringArray(grp.member_bot_refs_json)
+      const filteredMembers = members.filter((ref) => !ref.startsWith(prefix))
+      const membersChanged = filteredMembers.length !== members.length
+      const wdChanged = grp.working_dir_device_id === id
+      if (!membersChanged && !wdChanged) continue
+      const nextVersion = grp.version + 1
+      const nextUpdatedAt = Math.max(now, grp.updated_at)
+      if (wdChanged) {
+        updateGroupMembers.run(JSON.stringify(filteredMembers), null, null, nextVersion, nextUpdatedAt, grp.id)
+      } else {
+        const wdRow = this.db
+          .prepare('SELECT working_dir_device_id, working_dir_path FROM groups WHERE id = ?')
+          .get(grp.id) as { working_dir_device_id: string | null; working_dir_path: string | null }
+        updateGroupMembers.run(
+          JSON.stringify(filteredMembers),
+          wdRow.working_dir_device_id,
+          wdRow.working_dir_path,
+          nextVersion,
+          nextUpdatedAt,
+          grp.id,
+        )
+      }
+      const updatedRow = selectFullGroup.get(grp.id) as GroupRow | undefined
+      if (updatedRow) updatedGroups.push(toGroupRecord(updatedRow))
+    }
+
+    const activeReplyRows = this.db
+      .prepare(
+        `SELECT gr.message_id, gr.group_id, gr.bot_ref, gr.revision, gr.updated_at
+         FROM group_replies gr
+         JOIN groups g ON g.id = gr.group_id
+         WHERE g.deleted_at IS NULL AND gr.device_id = ? AND gr.status IN ('pending', 'queued', 'running')`,
+      )
+      .all(id) as Array<{
+      message_id: string
+      group_id: string
+      bot_ref: string
+      revision: number
+      updated_at: number
+    }>
+    const updatedReplies: Array<{ groupId: string; messageId: string; reply: GroupReplyWire }> = []
+    if (activeReplyRows.length > 0) {
+      const updateReply = this.db.prepare(
+        `UPDATE group_replies
+         SET status = 'offline', pending_question_json = NULL, error = 'device revoked', revision = ?, updated_at = ?, stage = NULL
+         WHERE message_id = ? AND bot_ref = ?`,
+      )
+      const selectReply = this.db.prepare(
+        `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
+         FROM group_replies WHERE message_id = ? AND bot_ref = ?`,
+      )
+      for (const rr of activeReplyRows) {
+        const nextTs = rr.updated_at >= now ? rr.updated_at + 1 : now
+        const nextRev = rr.revision + 1
+        updateReply.run(nextRev, nextTs, rr.message_id, rr.bot_ref)
+        const saved = selectReply.get(rr.message_id, rr.bot_ref) as GroupReplyRow | undefined
+        if (saved) {
+          updatedReplies.push({ groupId: rr.group_id, messageId: rr.message_id, reply: toGroupReply(saved) })
+        }
+      }
+    }
+
+    return {
+      status: 'revoked',
+      updatedGroups,
+      updatedReplies,
+      superHostChanged,
+      nextSuperHost,
+    }
+  }
+
+  renameDevice(id: string, name: string, _now: number): DeviceRecord | null {
     const result = this.db
-      .prepare('UPDATE devices SET name = ?, last_seen = ? WHERE id = ? AND revoked = 0')
-      .run(name, now, id)
+      .prepare('UPDATE devices SET name = ? WHERE id = ? AND revoked = 0')
+      .run(name, id)
     if (Number(result.changes) === 0) return null
     const row = this.db
-      .prepare('SELECT id, name, platform, token_hash, created_at, last_seen, revoked FROM devices WHERE id = ?')
+      .prepare('SELECT id, name, platform, install_id, token_hash, created_at, last_seen, revoked FROM devices WHERE id = ?')
       .get(id) as DeviceRow | undefined
     return row ? toDevice(row) : null
   }
@@ -334,6 +562,7 @@ export class RelayStore {
   }
 
   createPairCode(code: string, now: number, ttlMs: number): { expiresAt: number } {
+    this.db.prepare('DELETE FROM pair_codes WHERE expires_at < ?').run(now - EXPIRED_PAIR_CODE_RETENTION_MS)
     const expiresAt = now + ttlMs
     this.db
       .prepare('INSERT INTO pair_codes (code, created_at, expires_at, used_at, attempts) VALUES (?, ?, ?, NULL, 0)')
@@ -342,6 +571,10 @@ export class RelayStore {
   }
 
   consumePairCode(code: string, now: number): PairCodeStatus {
+    return this.consumePairCodeLocked(code, now)
+  }
+
+  private consumePairCodeLocked(code: string, now: number): PairCodeStatus {
     const row = this.db
       .prepare('SELECT code, expires_at, used_at, attempts FROM pair_codes WHERE code = ?')
       .get(code) as { code: string; expires_at: number; used_at: number | null; attempts: number } | undefined
@@ -354,6 +587,10 @@ export class RelayStore {
   }
 
   registerPairCodeFailure(code: string): void {
+    this.registerPairCodeFailureLocked(code)
+  }
+
+  private registerPairCodeFailureLocked(code: string): void {
     this.db.prepare('UPDATE pair_codes SET attempts = attempts + 1 WHERE code = ?').run(code)
   }
 
@@ -417,8 +654,8 @@ export class RelayStore {
   superHost(): SuperHostInfo | null {
     const row = this.db
       .prepare('SELECT device_id, epoch, updated_at, updated_by FROM super_host WHERE singleton_id = 1')
-      .get() as { device_id: string; epoch: number; updated_at: number; updated_by: string | null } | undefined
-    if (!row) return null
+      .get() as { device_id: string | null; epoch: number; updated_at: number; updated_by: string | null } | undefined
+    if (!row || !row.device_id) return null
     const snap = this.db
       .prepare('SELECT epoch, revision, updated_at FROM super_state_snapshots WHERE singleton_id = 1')
       .get() as { epoch: number; revision: number; updated_at: number } | undefined
@@ -452,13 +689,21 @@ export class RelayStore {
       }
       const existing = this.db
         .prepare('SELECT device_id, epoch, updated_at, updated_by FROM super_host WHERE singleton_id = 1')
-        .get() as { device_id: string; epoch: number; updated_at: number; updated_by: string | null } | undefined
+        .get() as { device_id: string | null; epoch: number; updated_at: number; updated_by: string | null } | undefined
       if (expectedEpoch !== undefined && existing && existing.epoch !== expectedEpoch) {
         this.db.exec('COMMIT')
         return {
           ok: false,
           code: 'conflict',
           message: `super host epoch mismatch: expected ${expectedEpoch}, current ${existing.epoch}`,
+        }
+      }
+      if (expectedEpoch !== undefined && !existing) {
+        this.db.exec('COMMIT')
+        return {
+          ok: false,
+          code: 'conflict',
+          message: `super host epoch mismatch: expected ${expectedEpoch}, current none`,
         }
       }
       if (existing && existing.device_id === targetDeviceId) {
@@ -624,13 +869,13 @@ export class RelayStore {
   private ensureValidExistingSuperHost(): void {
     const existing = this.db
       .prepare('SELECT device_id FROM super_host WHERE singleton_id = 1')
-      .get() as { device_id: string } | undefined
-    if (!existing) return
+      .get() as { device_id: string | null } | undefined
+    if (!existing || !existing.device_id) return
     const dev = this.db
       .prepare('SELECT id, revoked FROM devices WHERE id = ?')
       .get(existing.device_id) as { id: string; revoked: number } | undefined
     if (!dev || dev.revoked !== 0) {
-      this.db.prepare('DELETE FROM super_host WHERE singleton_id = 1').run()
+      this.db.prepare('UPDATE super_host SET device_id = NULL, updated_by = NULL WHERE singleton_id = 1').run()
     }
   }
 
@@ -690,6 +935,7 @@ export class RelayStore {
         throw new GroupStoreError(409, 'already_exists', `group already exists: ${id}`)
       }
       this.assertBotRefsAvailableLocked(id, initialRefs)
+      if (workingDir) this.assertDeviceActiveLocked(workingDir.deviceId)
       this.db
         .prepare(
           `INSERT INTO groups (id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, enabled_in_super, version, created_at, updated_at, deleted_at)
@@ -757,6 +1003,7 @@ export class RelayStore {
         patch.projectBrief !== undefined ? patch.projectBrief.slice(0, 32 * 1024) : current.projectBrief
       const nextWorkingDir =
         patch.workingDir !== undefined ? normalizeWorkingDirInput(patch.workingDir) : (current.workingDir ?? null)
+      if (nextWorkingDir) this.assertDeviceActiveLocked(nextWorkingDir.deviceId)
       const nextEnabledInSuper =
         patch.enabledInSuper !== undefined ? patch.enabledInSuper : (current.enabledInSuper ?? true)
       const nextVersion = current.version + 1
@@ -945,6 +1192,7 @@ export class RelayStore {
       throw new GroupStoreError(400, 'bad_request', 'invalid message id')
     }
     const id = rawMsgId || `gmsg_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const seenInitialBotRefs = new Set<string>()
     for (const r of input.initialReplies) {
       if (
         !r ||
@@ -956,6 +1204,10 @@ export class RelayStore {
       ) {
         throw new GroupStoreError(400, 'bad_request', 'invalid initial reply entry')
       }
+      if (seenInitialBotRefs.has(r.botRef)) {
+        throw new GroupStoreError(400, 'bad_request', `duplicate initial reply botRef: ${r.botRef}`)
+      }
+      seenInitialBotRefs.add(r.botRef)
     }
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -974,10 +1226,13 @@ export class RelayStore {
       const existingRow = this.db
         .prepare(
           `SELECT id, group_id, seq, sender_device_id, text, images_json, attachments_json, target_bot_refs_json, is_broadcast, created_at
-           FROM group_messages WHERE id = ? AND group_id = ?`,
+           FROM group_messages WHERE id = ?`,
         )
-        .get(id, groupId) as unknown as GroupMessageRow | undefined
+        .get(id) as unknown as GroupMessageRow | undefined
       if (existingRow) {
+        if (existingRow.group_id !== groupId) {
+          throw new GroupStoreError(409, 'conflict', `message id already belongs to another group: ${id}`)
+        }
         const replyRows = this.db
           .prepare(
             `SELECT message_id, group_id, bot_ref, bot_name, bot_avatar, device_id, session_id, run_id, status, text, cards_json, pending_question_json, error, updated_at, attempt, revision, stage
@@ -1124,18 +1379,19 @@ export class RelayStore {
           return { reply: toGroupReply(existing), changed: false }
         }
         if (incomingAttempt === existingAttempt) {
+          const terminalSupersedesNonTerminal = isTerminalStatus(input.status) && !isTerminalStatus(existing.status)
           if (isTerminalStatus(existing.status) && !isTerminalStatus(input.status)) {
             this.db.exec('COMMIT')
             return { reply: toGroupReply(existing), changed: false }
           }
-          if (incomingRev > 0 && incomingRev < existing.revision) {
+          if (!terminalSupersedesNonTerminal && incomingRev > 0 && incomingRev < existing.revision) {
             this.db.exec('COMMIT')
             return { reply: toGroupReply(existing), changed: false }
           }
           if (
+            !terminalSupersedesNonTerminal &&
             incomingRev === 0 &&
-            existing.updated_at > incomingTs &&
-            !(isTerminalStatus(input.status) && !isTerminalStatus(existing.status))
+            existing.updated_at > incomingTs
           ) {
             this.db.exec('COMMIT')
             return { reply: toGroupReply(existing), changed: false }
@@ -1218,6 +1474,15 @@ export class RelayStore {
     }
   }
 
+  private assertDeviceActiveLocked(deviceId: string): void {
+    const dev = this.db
+      .prepare('SELECT id, revoked FROM devices WHERE id = ?')
+      .get(deviceId) as { id: string; revoked: number } | undefined
+    if (!dev || dev.revoked !== 0) {
+      throw new GroupStoreError(400, 'bad_request', `unknown or revoked device: ${deviceId}`)
+    }
+  }
+
   private assertBotRefsAvailableLocked(targetGroupId: string, refs: string[]): void {
     if (refs.length === 0) return
     const activeGroups = this.db
@@ -1228,9 +1493,23 @@ export class RelayStore {
       const members = safeParseStringArray(grp.member_bot_refs_json)
       for (const m of members) ownerByRef.set(m, grp.name)
     }
+    const activeDevices = new Set(
+      (
+        this.db
+          .prepare('SELECT id FROM devices WHERE revoked = 0')
+          .all() as Array<{ id: string }>
+      ).map((d) => d.id),
+    )
     for (const ref of refs) {
       if (isHomeBotRef(ref)) {
         throw new GroupStoreError(400, 'bad_request', `default home bot cannot join a group: ${ref}`)
+      }
+      if (ref.startsWith('bot:')) {
+        const parts = ref.split(':')
+        const devId = parts[1]
+        if (devId && devId !== 'local' && !activeDevices.has(devId)) {
+          throw new GroupStoreError(400, 'bad_request', `bot ${ref} belongs to an unknown or revoked device`)
+        }
       }
       const existingGroup = ownerByRef.get(ref)
       if (existingGroup) {
@@ -1253,6 +1532,7 @@ interface DeviceRow {
   id: string
   name: string
   platform: string
+  install_id: string
   token_hash: string
   created_at: number
   last_seen: number
@@ -1264,6 +1544,7 @@ function toDevice(row: DeviceRow): DeviceRecord {
     id: row.id,
     name: row.name,
     platform: row.platform,
+    installId: row.install_id,
     tokenHash: row.token_hash,
     createdAt: row.created_at,
     lastSeen: row.last_seen,

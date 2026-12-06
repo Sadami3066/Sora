@@ -491,5 +491,30 @@ class RelayEventMapperTest {
         assertEquals(1700000009999L, changed.profile.updatedAt)
     }
 
+    @Test
+    fun encodesProtocolVersion2AndParsesDeviceRemovedFrame() {
+        val hello = RelayFrames.hello(
+            deviceId = "dev-1",
+            platform = "android",
+            appVersion = "0.1.2",
+            bots = emptyList(),
+        )
+        assertEquals(2, hello.getValue("protocolVersion").jsonPrimitive.content.toInt())
+
+        val removed = RelayFrames.parse(
+            """
+            {
+              "type": "device_removed",
+              "deviceId": "dev-2",
+              "reason": "replaced",
+              "replacedByDeviceId": "dev-3"
+            }
+            """.trimIndent(),
+        ) as RelayServerFrame.DeviceRemoved
+        assertEquals("dev-2", removed.deviceId)
+        assertEquals("replaced", removed.reason)
+        assertEquals("dev-3", removed.replacedByDeviceId)
+    }
+
     private fun JsonObject.string(key: String): String = getValue(key).jsonPrimitive.content
 }

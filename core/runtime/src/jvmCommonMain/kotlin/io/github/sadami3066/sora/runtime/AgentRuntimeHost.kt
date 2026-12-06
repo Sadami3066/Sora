@@ -49,6 +49,8 @@ class AgentRuntimeHost internal constructor(
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
     private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
     private val groupTurnLabelProvider: (String) -> String? = { null },
+    private val peekPendingGroupNotices: (suspend (String) -> List<GroupLifecycleNotice>)? = null,
+    private val ackPendingGroupNotices: (suspend (String, Int) -> Unit)? = null,
 ) : AgentRuntime {
     constructor(
         homeDir: File,
@@ -73,6 +75,8 @@ class AgentRuntimeHost internal constructor(
         resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
         drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
         groupTurnLabelProvider: (String) -> String? = { null },
+        peekPendingGroupNotices: (suspend (String) -> List<GroupLifecycleNotice>)? = null,
+        ackPendingGroupNotices: (suspend (String, Int) -> Unit)? = null,
     ) : this(
         homeDir = homeDir,
         botsDir = botsDir,
@@ -95,6 +99,8 @@ class AgentRuntimeHost internal constructor(
         resolveWorkingDir = resolveWorkingDir,
         drainPendingGroupNotices = drainPendingGroupNotices,
         groupTurnLabelProvider = groupTurnLabelProvider,
+        peekPendingGroupNotices = peekPendingGroupNotices,
+        ackPendingGroupNotices = ackPendingGroupNotices,
     )
 
     private val eventsBuffer = MutableSharedFlow<SessionRuntimeEvent>(
@@ -183,6 +189,8 @@ class AgentRuntimeHost internal constructor(
         refreshBotPreviewFromDisk = ::refreshBotPreviewAsync,
         drainPendingGroupNotices = drainPendingGroupNotices,
         groupTurnLabelProvider = groupTurnLabelProvider,
+        peekPendingGroupNotices = peekPendingGroupNotices,
+        ackPendingGroupNotices = ackPendingGroupNotices,
     )
 
     private val translator: RuntimeEventTranslator = RuntimeEventTranslator(
@@ -501,6 +509,19 @@ class AgentRuntimeHost internal constructor(
     suspend fun closeAllSessions() {
         handles.keys.toList().forEach { sid ->
             runCatching { pool.close(sid) }
+        }
+    }
+
+    suspend fun closeRemoteDeviceSessions(deviceId: String? = null) {
+        val cleanDeviceId = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+        val prefix = if (cleanDeviceId != null) "remote:$cleanDeviceId:" else "remote:"
+        val targets = handles.values.mapNotNull { handle ->
+            val bid = handle.botId ?: return@mapNotNull null
+            if (bid.startsWith(prefix)) handle.session.sessionId to bid else null
+        }
+        for ((sid, botId) in targets) {
+            runCatching { pool.close(sid, captureMemory = false) }
+            runCatching { botSessionIds.remove(botId, sid) }
         }
     }
 

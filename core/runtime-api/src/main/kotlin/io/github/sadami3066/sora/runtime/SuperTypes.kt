@@ -65,6 +65,10 @@ data class SuperTimerExport(
     val enabled: Boolean,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
     val targetMemberBotRefs: List<String> = emptyList(),
+    val id: String? = null,
+    val zoneId: String? = null,
+    val lastDeliveredAt: Long? = null,
+    val createdAt: Long = 0L,
 )
 
 data class SuperHostSnapshotData(

@@ -197,7 +197,7 @@ class AppGraph(context: Context) : AppDependencies {
 
     private val groupStore by lazy { GroupStore(File(agentDir, "groups")) }
 
-    private val groupCoordinatorLazy = lazy {
+    private val groupCoordinatorLazy: Lazy<GroupCoordinator> = lazy {
         GroupCoordinator(
             scope = scope,
             groupStore = groupStore,
@@ -266,6 +266,12 @@ class AppGraph(context: Context) : AppDependencies {
                         ?: relayLive.devices.value.firstOrNull { it.deviceId == devId }?.name?.takeIf { it.isNotBlank() }
                 }
             },
+            onDeleteGroupTimers = { groupId ->
+                runCatching { serviceGraph.timerService.deleteByTarget(SuperRuntime.groupTimerTarget(groupId)) }
+            },
+            onPruneGroupTimerMembers = { groupId, remainingRefs ->
+                runCatching { serviceGraph.timerService.pruneGroupMemberRefs(groupId, remainingRefs) }
+            },
         )
     }
 
@@ -309,7 +315,7 @@ class AppGraph(context: Context) : AppDependencies {
         )
     }
 
-    private val relayLiveLazy = lazy {
+    private val relayLiveLazy: Lazy<io.github.sadami3066.sora.data.relay.RelayLive> = lazy {
         io.github.sadami3066.sora.data.relay.RelayLive(
             scope = scope,
             accounts = dataGraph.relayStore,
@@ -445,8 +451,31 @@ class AppGraph(context: Context) : AppDependencies {
                     )
                 }
 
-                override fun readRange(file: File, offset: Long, length: Int): ByteArray? =
+                    override fun readRange(file: File, offset: Long, length: Int): ByteArray? =
                     dataGraph.hostFiles.readRange(file, offset, length)
+            },
+            allowedPresentedRoots = {
+                if (groupCoordinatorLazy.isInitialized()) {
+                    val selfId = currentSelfDeviceId()
+                    groupCoordinator.groups.value.mapNotNull { g ->
+                        g.workingDir?.takeIf {
+                            it.deviceId == selfId || it.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                        }?.path
+                    }
+                } else {
+                    emptyList()
+                }
+            },
+            onBotDeleted = { botId, _ ->
+                val selfId = currentSelfDeviceId()
+                val canonicalRef = SuperRuntime.canonicalBotRef(selfId, botId)
+                if (runtimeGraph.isBotDispatchTrackerInitialized) {
+                    runCatching { runtimeGraph.botDispatchTracker.setBotEnabled(canonicalRef, false, selfId) }
+                }
+                runCatching { groupCoordinator.removeBotReferences(canonicalRef) }
+                if (unifiedSuperRuntimeLazy.isInitialized() || runtimeGraph.isSuperRuntimeInitialized) {
+                    runCatching { superRuntime.refreshBlueprints() }
+                }
             },
         ).also { live ->
             scope.launch {
@@ -497,6 +526,29 @@ class AppGraph(context: Context) : AppDependencies {
                         runCatching {
                             withContext(Dispatchers.IO) { profileAvatarStore.saveFromDataUrl(profile.avatarDataUrl) }
                         }
+                    }
+                }
+            }
+            scope.launch {
+                live.removedDevices.collect { deviceId ->
+                    runCatching { host.closeRemoteDeviceSessions(deviceId) }
+                    runCatching { io.github.sadami3066.sora.data.relay.RemoteWorkspaces.pruneRemoteMirrorDir(remoteWorkspaceRoot, deviceId) }
+                    if (groupCoordinatorLazy.isInitialized()) {
+                        runCatching { groupCoordinator.onDeviceRemoved(deviceId) }
+                    }
+                    if (unifiedSuperRuntimeLazy.isInitialized()) {
+                        runCatching { unifiedSuperRuntime.pruneRemovedDevice(deviceId) }
+                    } else if (runtimeGraph.isBotDispatchTrackerInitialized) {
+                        runCatching { runtimeGraph.botDispatchTracker.pruneRemovedDevice(deviceId) }
+                    }
+                }
+            }
+            scope.launch {
+                live.signedOutEvents.collect {
+                    runCatching { host.closeRemoteDeviceSessions(null) }
+                    runCatching { io.github.sadami3066.sora.data.relay.RemoteWorkspaces.pruneRemoteMirrorDir(remoteWorkspaceRoot, null) }
+                    if (groupCoordinatorLazy.isInitialized()) {
+                        runCatching { groupCoordinator.onRelaySignedOut() }
                     }
                 }
             }
@@ -722,7 +774,7 @@ class AppGraph(context: Context) : AppDependencies {
         )
     }
 
-    private val unifiedSuperRuntimeLazy = lazy {
+    private val unifiedSuperRuntimeLazy: Lazy<io.github.sadami3066.sora.remote.UnifiedSuperRuntime> = lazy {
         io.github.sadami3066.sora.remote.UnifiedSuperRuntime(
             localOrchestrator = runtimeGraph.superRuntime,
             relayLive = relayLive,
@@ -896,11 +948,17 @@ class AppGraph(context: Context) : AppDependencies {
 
     init {
         scope.launch {
-            var reconciledStale = false
+            var lastDeviceIdForReconcile: String? = null
+            var reconciledNonNull = false
             dataGraph.relayStore.account.collect { account ->
-                cachedRelayDeviceId.set(account?.deviceId)
-                if (!reconciledStale) {
-                    reconciledStale = true
+                val newDevId = account?.deviceId
+                cachedRelayDeviceId.set(newDevId)
+                if (account != null && (!reconciledNonNull || lastDeviceIdForReconcile != newDevId)) {
+                    reconciledNonNull = true
+                    lastDeviceIdForReconcile = newDevId
+                    runCatching { groupCoordinator.reconcileStaleRepliesOnStartup() }
+                } else if (!reconciledNonNull && account == null) {
+                    // Also reconcile local bots while signed out on cold start
                     runCatching { groupCoordinator.reconcileStaleRepliesOnStartup() }
                 }
             }
@@ -1198,6 +1256,12 @@ class AppGraph(context: Context) : AppDependencies {
         },
         drainPendingGroupNotices = { botId ->
             groupStore.drainLifecycleNotices(botId)
+        },
+        peekPendingGroupNotices = { botId ->
+            groupStore.peekLifecycleNotices(botId)
+        },
+        ackPendingGroupNotices = { botId, count ->
+            groupStore.ackLifecycleNotices(botId, count)
         },
         groupSuperGateway = { groupSuperGateway },
         groupReminderDelivery = { groupId, targetMemberBotRefs, text, _ ->

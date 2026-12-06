@@ -51,7 +51,7 @@ pnpm dev:desktop
 The left sidebar holds:
 
 - **Bots** — local assistant identities, each with avatar, instructions, workspace folder, tool policy, and memory scope.
-- **Other Devices** — bots connected through a Relay, usable as remote assistants or Orch workers.
+- **Other Devices** — bots connected through a Relay, usable as remote assistants or Sora dispatch targets.
 - **Chats** — sessions grouped by bot, with pin, archive, fork, rename, export, and delete.
 - **Features** — skills, MCP connectors, and schedules.
 - **Settings** — appearance, providers and models, remote pairing, archived chats, memory, schedules, skills, MCP, and diagnostics.
@@ -75,7 +75,7 @@ Open the **Browser** panel to browse alongside the conversation — a local dev 
 - Enter a URL or a search query in the address bar, with tabs, history, downloads, bookmarks, find-in-page, and zoom.
 - **Agent control** — when Sora drives the page (`navigate`, `click`, `type`, `scroll`, `screenshot`), a banner reads *Sora is controlling this page*.
 - **Take over / Resume** — click **Take over** to pause automation immediately and drive the page yourself; click **Resume Sora** to hand it back.
-- **Element capture** — activate the element picker, click any part of the page, optionally add a comment, and send the element with a screenshot straight into a bot chat or an Orch worker.
+- **Element capture** — activate the element picker, click any part of the page, optionally add a comment, and send the element with a screenshot straight into a bot chat or Sora.
 - **Permission modes** — per-site rules support `allow`, `ask`, and `deny`. In *Workspace Auto* or *Full Auto*, routine browsing proceeds without repeated prompts while explicit `deny` sites stay blocked.
 - **Quote page to chat** sends the current page context into the conversation.
 
@@ -108,7 +108,7 @@ The same host daemon ships a command line:
 | `sora memory status / sync` | Inspect and synchronize Memory v3. |
 | `sora service install / start / stop / status / logs` | Install the daemon as a background service. |
 
-Global options include `--home` (data directory), `--model provider/model`, `--thinking off|low|medium|high|xhigh|max`, `--bot`, `-p/--print` for one-shot prompts, `-c` to continue the latest session, and `--super` to target the Orch coordinator thread.
+Global options include `--home` (data directory), `--model provider/model`, `--thinking off|low|medium|high|xhigh|max`, `--bot`, `-p/--print` for one-shot prompts, `-c` to continue the latest session, and `--super` to target the Sora coordinator thread.
 
 ## Pairing with a Relay
 
@@ -116,7 +116,7 @@ With a self-hosted Relay, desktop becomes one device in a mesh:
 
 1. Deploy a Relay — see [Self-Hosting Relay](/guide/self-hosting-relay).
 2. In the app, open the pairing screen and paste the pairing link; the CA fingerprint in the link is enforced.
-3. Paired devices appear under **Other Devices**; their bots can be used directly or assigned as Orch workers.
+3. Paired devices appear under **Other Devices**; their bots can be used directly or assigned as Sora team members.
 
 Presence is derived from live WebSocket connections. When the daemon is stopped, the device simply appears offline to its peers.
 

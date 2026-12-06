@@ -6,7 +6,8 @@ import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useGroupStore } from "../stores/groupStore";
 import { useSessionStore } from "../stores/sessionStore";
-import { useWorkbenchStore } from "../stores/workbenchStore";
+import { useSettingsStore } from "../stores/settingsStore";
+import { previewTargetKey, useWorkbenchStore } from "../stores/workbenchStore";
 import { IconButton, Input, SplitHandle } from "../ui";
 import { BrandIcon } from "../features/shared/BrandAssets";
 import {
@@ -185,6 +186,11 @@ export function WorkbenchDock({
       ? groups.find((g) => g.id === selectedGroupId) ?? null
       : null;
   const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? null;
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const relayStatus = useSettingsStore((s) => s.relayStatus);
+  const workbenchDeviceId = useWorkbenchStore((s) => s.workbenchDeviceId);
+  const openFiles = useWorkbenchStore((s) => s.openFiles);
+  const closePreviewFile = useWorkbenchStore((s) => s.closePreviewFile);
   const useGroupWorkspace = Boolean(activeGroup && activeGroup.workingDir);
   const groupWdDevice = activeGroup?.workingDir?.deviceId ?? "";
   const groupWdPath = activeGroup?.workingDir?.path ?? "";
@@ -194,6 +200,9 @@ export function WorkbenchDock({
   useEffect(() => {
     if (!useGroupWorkspace || !groupIdKey || !groupWdPath) {
       lastSyncedGroupRef.current = "";
+      if (workbenchDeviceId) {
+        useWorkbenchStore.getState().setWorkbenchTarget("", "");
+      }
       return;
     }
     const syncKey = `${groupIdKey}:${groupWdDevice}:${groupWdPath}`;
@@ -204,7 +213,33 @@ export function WorkbenchDock({
         ? groupWdDevice
         : "";
     useWorkbenchStore.getState().setWorkbenchTarget(apiDev, groupWdPath);
-  }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace]);
+  }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace, workbenchDeviceId]);
+
+  useEffect(() => {
+    const enrolled = Boolean(relayStatus?.enrolled);
+    const activeRemoteDeviceIds = new Set(
+      enrolled ? relayDevices.filter((d) => !d.isSelf).map((d) => d.deviceId) : [],
+    );
+    if (
+      workbenchDeviceId &&
+      workbenchDeviceId !== "local" &&
+      workbenchDeviceId !== localDeviceId &&
+      !activeRemoteDeviceIds.has(workbenchDeviceId)
+    ) {
+      useWorkbenchStore.getState().setWorkbenchTarget("", "");
+    }
+    for (const file of openFiles) {
+      if (
+        file.source === "fs" &&
+        file.deviceId &&
+        file.deviceId !== "local" &&
+        file.deviceId !== localDeviceId &&
+        !activeRemoteDeviceIds.has(file.deviceId)
+      ) {
+        closePreviewFile(previewTargetKey(file));
+      }
+    }
+  }, [closePreviewFile, localDeviceId, openFiles, relayDevices, relayStatus?.enrolled, workbenchDeviceId]);
 
   const botId =
     activeView === "group" && activeGroup

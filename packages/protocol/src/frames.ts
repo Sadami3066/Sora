@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 export const RELAY_CAPABILITIES = [
   'remote-bot',
@@ -116,6 +116,7 @@ export const ROUTE_METHODS = [
   'super.upload_attachment',
   'super.artifact.read_chunk',
   'super.prepare_handover',
+  'super.cancel_handover',
   'super.timers.list',
   'super.timers.save',
   'super.timers.delete',
@@ -484,11 +485,21 @@ export interface PresenceFrame {
   type: 'presence'
   deviceId: string
   name?: string
+  platform?: DevicePlatform
   online: boolean
   lastSeen: number
   reconnected?: boolean
   bots?: BotInfo[]
   capabilities?: string[]
+}
+
+export type DeviceRemovedReason = 'revoked' | 'replaced'
+
+export interface DeviceRemovedFrame {
+  type: 'device_removed'
+  deviceId: string
+  reason: DeviceRemovedReason
+  replacedByDeviceId?: string
 }
 
 export interface InboundRouteFrame extends RouteFrame {
@@ -507,6 +518,7 @@ export interface PongFrame {
 export type ServerFrame =
   | HelloOkFrame
   | PresenceFrame
+  | DeviceRemovedFrame
   | InboundRouteFrame
   | RouteOkFrame
   | RouteErrorFrame
@@ -696,11 +708,29 @@ export function parseServerFrame(value: unknown): ServerFrame {
       if (value.name !== undefined) {
         frame.name = requireBoundedString(value, 'name', 128, true)
       }
+      if (value.platform !== undefined) {
+        frame.platform = requirePlatform(value, 'platform')
+      }
       if (value.reconnected !== undefined) {
         frame.reconnected = requireBoolean(value, 'reconnected')
       }
       if (bots) frame.bots = bots
       if (capabilities) frame.capabilities = capabilities
+      return frame
+    }
+    case 'device_removed': {
+      const reason = value.reason
+      if (reason !== 'revoked' && reason !== 'replaced') {
+        throw new ProtocolError('device_removed.reason must be revoked or replaced')
+      }
+      const frame: DeviceRemovedFrame = {
+        type: 'device_removed',
+        deviceId: requireIdentifier(value, 'deviceId'),
+        reason,
+      }
+      if (value.replacedByDeviceId !== undefined) {
+        frame.replacedByDeviceId = requireIdentifier(value, 'replacedByDeviceId')
+      }
       return frame
     }
     case 'route':
@@ -928,7 +958,7 @@ const MAX_ROUTE_IMAGE_BASE64_LENGTH = 2_000_000
 const MAX_ROUTE_IMAGES_TOTAL_LENGTH = 3_000_000
 const STRICT_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const SHA256_HEX_PATTERN = /^[a-fA-F0-9]{64}$/
-const SAFE_TRANSFER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const SAFE_TRANSFER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 
 function decodeAndCheckImageMagic(
   subtype: string,
@@ -1422,6 +1452,15 @@ function validateRouteParams(
       }
       return params
     }
+    case 'bot.steer': {
+      if (params.botId !== undefined && params.botId !== null) {
+        requireRouteBotId(params, routeId)
+      }
+      if (params.sessionId !== undefined && params.sessionId !== null) {
+        requireRouteIdentifier(params, 'sessionId', routeId)
+      }
+      return requireRouteBoundedTextOrImages(params, 'text', 64_000, routeId)
+    }
     case 'bot.follow_up': {
       if (params.groupId !== undefined && params.groupId !== null) {
         requireRouteIdentifier(params, 'groupId', routeId)
@@ -1444,6 +1483,40 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'cancelQueuedDispatches must be a boolean')
       }
       return params
+    case 'bot.state': {
+      const hasBotId = typeof params.botId === 'string' && params.botId.trim() !== ''
+      const hasSessionId = typeof params.sessionId === 'string' && params.sessionId.trim() !== ''
+      if (hasBotId) {
+        requireRouteBotId(params, routeId)
+      }
+      if (hasSessionId) {
+        requireRouteIdentifier(params, 'sessionId', routeId)
+      }
+      if (!hasBotId && !hasSessionId) {
+        throw new RouteValidationError(routeId, 'botId or sessionId is required')
+      }
+      return params
+    }
+    case 'bot.resume': {
+      const hasBotId = typeof params.botId === 'string' && params.botId.trim() !== ''
+      const hasSessionId = typeof params.sessionId === 'string' && params.sessionId.trim() !== ''
+      if (hasBotId) {
+        requireRouteBotId(params, routeId)
+      }
+      if (hasSessionId) {
+        requireRouteIdentifier(params, 'sessionId', routeId)
+      }
+      if (!hasBotId && !hasSessionId) {
+        throw new RouteValidationError(routeId, 'botId or sessionId is required')
+      }
+      if (
+        params.afterSeq !== undefined &&
+        (typeof params.afterSeq !== 'number' || !Number.isInteger(params.afterSeq) || params.afterSeq < 0)
+      ) {
+        throw new RouteValidationError(routeId, 'afterSeq must be a non-negative integer')
+      }
+      return params
+    }
     case 'bot.approval':
       validateBotApprovalParams(params, routeId)
       return params
@@ -1548,7 +1621,9 @@ function validateRouteParams(
       return validateFileWriteChunkParams(params, routeId)
     case 'file.write_cancel':
       requireRouteBotId(params, routeId)
-      requireRouteIdentifier(params, 'transferId', routeId)
+      if (!SAFE_TRANSFER_ID_PATTERN.test(requireRouteIdentifier(params, 'transferId', routeId))) {
+        throw new RouteValidationError(routeId, 'transferId must match ^[A-Za-z0-9_-]{1,128}$')
+      }
       return params
     case 'file.mkdir':
       requireRouteBotId(params, routeId)
@@ -1568,33 +1643,40 @@ function validateRouteParams(
       return { ...params, path: requireRoutePath(params.path, false, routeId) }
     case 'fs.roots':
       return params
-    case 'fs.list':
-      return validateDeviceFsListParams(params, routeId)
+    case 'fs.list': {
+      const next = validateDeviceFsListParams(params, routeId)
+      return withValidatedScopeRoot(next, routeId)
+    }
     case 'fs.stat':
       if (params.includeSha256 !== undefined && typeof params.includeSha256 !== 'boolean') {
         throw new RouteValidationError(routeId, 'includeSha256 must be a boolean')
       }
-      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+      return withValidatedScopeRoot({ ...params, path: requireDeviceRoutePath(params.path, routeId) }, routeId)
     case 'fs.read_chunk':
-      return validateFileReadChunkParams(params, routeId, { deviceScope: true })
+      return withValidatedScopeRoot(validateFileReadChunkParams(params, routeId, { deviceScope: true }), routeId)
     case 'fs.write_chunk':
-      return validateFileWriteChunkParams(params, routeId, { deviceScope: true })
+      return withValidatedScopeRoot(validateFileWriteChunkParams(params, routeId, { deviceScope: true }), routeId)
     case 'fs.write_cancel':
-      requireRouteIdentifier(params, 'transferId', routeId)
+      if (!SAFE_TRANSFER_ID_PATTERN.test(requireRouteIdentifier(params, 'transferId', routeId))) {
+        throw new RouteValidationError(routeId, 'transferId must match ^[A-Za-z0-9_-]{1,128}$')
+      }
       return params
     case 'fs.mkdir':
-      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+      return withValidatedScopeRoot({ ...params, path: requireDeviceRoutePath(params.path, routeId) }, routeId)
     case 'fs.rename':
-      return {
-        ...params,
-        from: requireDeviceRoutePath(params.from, routeId),
-        to: requireDeviceRoutePath(params.to, routeId),
-      }
+      return withValidatedScopeRoot(
+        {
+          ...params,
+          from: requireDeviceRoutePath(params.from, routeId),
+          to: requireDeviceRoutePath(params.to, routeId),
+        },
+        routeId,
+      )
     case 'fs.delete':
       if (params.recursive !== undefined && typeof params.recursive !== 'boolean') {
         throw new RouteValidationError(routeId, 'recursive must be a boolean')
       }
-      return { ...params, path: requireDeviceRoutePath(params.path, routeId) }
+      return withValidatedScopeRoot({ ...params, path: requireDeviceRoutePath(params.path, routeId) }, routeId)
     case 'artifact.read_chunk':
       return validateArtifactReadChunkParams(params, routeId)
     case 'super.state':
@@ -1694,13 +1776,16 @@ function validateRouteParams(
         throw new RouteValidationError(routeId, 'abortIfBusy must be a boolean')
       }
       return params
+    case 'super.cancel_handover':
+      validateOptionalExpectedEpoch(params, routeId)
+      return params
     case 'super.bot.stop':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'botRef', routeId)
+      requireRouteBoundedNonEmpty(params, 'botRef', 256, routeId)
       return params
     case 'super.bot.inspect':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'botRef', routeId)
+      requireRouteBoundedNonEmpty(params, 'botRef', 256, routeId)
       if (
         params.tail !== undefined &&
         (typeof params.tail !== 'number' || !Number.isInteger(params.tail) || params.tail < 1 || params.tail > 200)
@@ -1710,7 +1795,7 @@ function validateRouteParams(
       return params
     case 'super.bot.question':
       validateOptionalExpectedEpoch(params, routeId)
-      requireRouteIdentifier(params, 'botRef', routeId)
+      requireRouteBoundedNonEmpty(params, 'botRef', 256, routeId)
       requireRouteIdentifier(params, 'requestId', routeId)
       if (params.answers !== undefined) {
         if (!Array.isArray(params.answers) || params.answers.length > 16 || !params.answers.every(isBotQuestionAnswer)) {
@@ -1723,6 +1808,30 @@ function validateRouteParams(
       if (params.dismissed !== true && params.answers === undefined) {
         throw new RouteValidationError(routeId, 'answers or dismissed=true is required')
       }
+      return params
+    case 'super.timers.list':
+      validateOptionalExpectedEpoch(params, routeId)
+      return params
+    case 'super.timers.save':
+      validateOptionalExpectedEpoch(params, routeId)
+      if (!isRecord(params.timer)) {
+        throw new RouteValidationError(routeId, 'timer must be an object')
+      }
+      if (params.id !== undefined) {
+        requireRouteIdentifier(params, 'id', routeId)
+      }
+      return params
+    case 'super.timers.toggle':
+      validateOptionalExpectedEpoch(params, routeId)
+      requireRouteIdentifier(params, 'id', routeId)
+      if (typeof params.enabled !== 'boolean') {
+        throw new RouteValidationError(routeId, 'enabled must be a boolean')
+      }
+      return params
+    case 'super.timers.delete':
+    case 'super.timers.run_now':
+      validateOptionalExpectedEpoch(params, routeId)
+      requireRouteIdentifier(params, 'id', routeId)
       return params
     case 'bot.timers.list':
       return params
@@ -1953,7 +2062,10 @@ function validateFileWriteChunkParams(
     ? requireDeviceRoutePath(params.path, routeId)
     : requireRoutePath(params.path, false, routeId)
   if (params.transferId !== undefined) {
-    requireRouteIdentifier(params, 'transferId', routeId)
+    const transferId = requireRouteIdentifier(params, 'transferId', routeId)
+    if (!SAFE_TRANSFER_ID_PATTERN.test(transferId)) {
+      throw new RouteValidationError(routeId, 'transferId must match ^[A-Za-z0-9_-]{1,128}$')
+    }
   }
   const offset = params.offset
   if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
@@ -2091,6 +2203,11 @@ function requireDeviceRoutePath(value: unknown, routeId: string): string {
   }
 }
 
+function withValidatedScopeRoot(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
+  if (params.scopeRoot === undefined || params.scopeRoot === null) return params
+  return { ...params, scopeRoot: requireDeviceRoutePath(params.scopeRoot, routeId) }
+}
+
 function requireSyncEventKind(record: Record<string, unknown>, key: string): SyncEventKind {
   const value = record[key]
   if (typeof value !== 'string' || !(SYNC_EVENT_KINDS as readonly string[]).includes(value)) {
@@ -2172,7 +2289,7 @@ function parseUserProfile(value: unknown): UserProfileDto {
     }
     const clean = value.avatarDataUrl.trim()
     if (clean.length > 0) {
-      if (!clean.startsWith('data:image/') || clean.length > 65_536) {
+      if (!/^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(clean) || clean.length > 65_536) {
         throw new ProtocolError('profile.avatarDataUrl is invalid or too large')
       }
       avatarDataUrl = clean
@@ -2385,7 +2502,7 @@ function validateSuperUploadAttachmentParams(
 ): Record<string, unknown> {
   const transferId = requireRouteIdentifier(params, 'transferId', routeId)
   if (!SAFE_TRANSFER_ID_PATTERN.test(transferId)) {
-    throw new RouteValidationError(routeId, 'transferId must match ^[A-Za-z0-9_-]{1,64}$')
+    throw new RouteValidationError(routeId, 'transferId must match ^[A-Za-z0-9_-]{1,128}$')
   }
   const safeName = requireRoutePath(params.name, false, routeId)
   const offset = params.offset

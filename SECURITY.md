@@ -1,6 +1,6 @@
 # Security Policy
 
-Sora `v0.1.0` is local-first by default: conversations, memory, workspaces, provider credentials, and plugin state stay on your own devices. The only network peers are the model endpoints you configure and, optionally, a self-hosted Relay.
+Sora `v0.1.2` is local-first by default: conversations, memory, workspaces, provider credentials, and plugin state stay on your own devices. The only network peers are the model endpoints you configure and, optionally, a self-hosted Relay.
 
 ## Supported Versions
 
@@ -48,7 +48,7 @@ Security fixes land on the latest `0.1.x` release line and on `main`. Older buil
 
 ### Updates
 
-- The Android updater polls the public `Sadami3066/Sora` releases, selects `Sora-<version>.apk`, and verifies its SHA-256 digest before installing. Only Android tags (`vX.Y.Z`) are promoted to "Latest"; desktop, relay, plugin-api, and plugin releases are marked as pre-release/latest-excluded.
+- The Android updater polls the public `Sadami3066/Sora` releases, selects `Sora-<version>.apk`, and verifies its SHA-256 digest before installing. Unified app releases (`vX.Y.Z`) are promoted to "Latest" with Android APKs alongside Desktop, Host, and Relay packages; standalone `plugin-api` and plugin releases are published separately without replacing the app "Latest" release.
 - Plugin updates are accepted only after the same signature, `keyId`, and package-hash checks as a fresh install.
 
 ## Reporting a Vulnerability

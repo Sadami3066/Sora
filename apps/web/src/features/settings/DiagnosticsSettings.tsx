@@ -92,7 +92,7 @@ export function DiagnosticsSettings({
     }
   }, [autoCheckUpdateTick, handleCheckUpdate, isElectron]);
 
-  const currentVersion = desktopEnv?.version || report?.version || "2.0.3";
+  const currentVersion = desktopEnv?.version || report?.version || "";
 
   return (
     <div className="space-y-6">

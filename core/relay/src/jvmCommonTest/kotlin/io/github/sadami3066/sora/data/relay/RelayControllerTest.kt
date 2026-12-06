@@ -209,7 +209,43 @@ class RelayControllerTest {
         assertEquals(RelayError.BadResponse, controller.state.value.error)
     }
 
-    private class FakeStore(initial: RelayAccount? = null, initialToken: String? = null) : RelayAccountStore {
+    @Test
+    fun signOutRevokesRemoteBeforeClearingStoreAndReusesInstallIdOnReEnroll() = runTest {
+        val events = mutableListOf<String>()
+        val store = FakeStore(
+            initial = account("tok-1"),
+            initialToken = "tok-1",
+            installId = "install-stable-01",
+            onClear = { events += "clear" },
+        )
+        val enroller = FakeEnroller(
+            caPem = "PEM",
+            fingerprint = "ab".repeat(32),
+            onRevoke = { id -> events += "revoke:$id" },
+        )
+        val controller = controller(store, enroller)
+
+        controller.signOut()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("revoke:dev", "clear"), events)
+
+        controller.signIn(link, loginSecret = null, deviceName = "Pixel")
+        testScheduler.advanceUntilIdle()
+        assertEquals("install-stable-01", enroller.lastInstallId)
+
+        controller.signOut()
+        testScheduler.advanceUntilIdle()
+        controller.signIn(link, loginSecret = null, deviceName = "Pixel 2")
+        testScheduler.advanceUntilIdle()
+        assertEquals("install-stable-01", enroller.lastInstallId)
+    }
+
+    private class FakeStore(
+        initial: RelayAccount? = null,
+        initialToken: String? = null,
+        private val installId: String = "install-test-default",
+        private val onClear: () -> Unit = {},
+    ) : RelayAccountStore {
         private val values = MutableStateFlow(initial)
         var savedToken: String? = initialToken
             private set
@@ -227,10 +263,13 @@ class RelayControllerTest {
             values.value = account
         }
 
+        override suspend fun readOrCreateInstallId(): String = installId
+
         override suspend fun clear() {
             cleared = true
             savedToken = null
             values.value = null
+            onClear()
         }
     }
 
@@ -238,6 +277,7 @@ class RelayControllerTest {
         private val caPem: String,
         private val fingerprint: String,
         private val enrollmentFingerprint: String? = fingerprint,
+        private val onRevoke: (String) -> Unit = {},
     ) : RelayEnroller {
         var failure: Exception? = null
         var fetchedOrigin: String? = null
@@ -257,17 +297,22 @@ class RelayControllerTest {
             return caPem
         }
 
+        var lastInstallId: String? = null
+            private set
+
         override suspend fun enroll(
             origin: String,
             caPem: String?,
             deviceName: String,
             pairCode: String?,
             loginSecret: String?,
+            installId: String,
         ): RelayEnrollment {
             failure?.let { throw it }
             enrolledOrigin = origin
             this.pairCode = pairCode
             this.loginSecret = loginSecret
+            this.lastInstallId = installId
             return RelayEnrollment(
                 deviceId = origin.substringAfter("//").substringBefore(":"),
                 token = "tok",
@@ -289,6 +334,7 @@ class RelayControllerTest {
 
         override suspend fun revokeDevice(account: RelayAccount, token: String, deviceId: String) {
             failure?.let { throw it }
+            onRevoke(deviceId)
             revokedDevices += deviceId
         }
 

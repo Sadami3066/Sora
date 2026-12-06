@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2
+
+- **Relay Protocol v2 & Stable Device Identity**: Added required persistent `installId` on `/v1/pair/enroll` so leaving and rejoining Relay on the same installation cleanly replaces its previous device record instead of leaving offline duplicate bots. Added Relay-broadcast `device_removed` frames (both online and offline revokes/replacements), nullable monotonic `super_host` epochs, and automatic cleanup of orphaned group memberships, working directory bindings, pending dispatches, and remote sessions.
+- **Cross-Device Sync & Safety Hardening**: Enforced fail-closed SHA-256 verification and `scopeRoot` confinement across workspace and device file handlers, protected OS home/system/Sora roots from accidental deletion or rename, symlink-safe recursive deletion, 32 MiB decompressed cap on Super host snapshot import, `super.cancel_handover` with a 30 s fallback resume timer, and atomic `REPLACE_LOCAL` memory resets across all sync tables.
+- **Groups, Timers & UI Consistency**: Filtered removed group members out of timer drafts and pruned group timers automatically on member kick or disband; preserved timer metadata across Super host migrations without aborting batches on expired `Once` triggers; cleared stale UI state across Android, Web, and Desktop stores on sign-out or device removal; and refined dark-mode surface elevation and desktop updater platform matching.
+
+## 0.1.1
+
+- **Single-Session Direct Bots**: One continuous direct chat session per bot with archived snapshot inspection (`bot.archives` & `bot.history`).
+- **Multi-Device Groups & Team Orchestration**: Cross-device bot groups with `@` mentions, copy/quote/forward, cross-device `present` artifact access, structured lifecycle prompts, and optional Sora team orchestration.
+- **Group Scheduled Timers & Unified File Views**: Target-specific group member delivery with last-delivery persistence, custom bot working directories, compact Android floating overlay with live Sora avatar sync, and `Minimal` set as the default theme.
+
 ## 0.1.0
 
 Initial release. Sora is one product line at `0.1.0`: the Android app, the Desktop client, the self-hosted Relay, the shared Kotlin Multiplatform runtime, `@sora/protocol`, and the signed `.ddp` plugin platform.

@@ -85,6 +85,8 @@ internal class RuntimeGraphDeps(
     val groupExtraTools: (botId: String, localCwd: String) -> List<CodingTool> = { _, _ -> emptyList() },
     val groupInfoForBotRef: (botRef: String) -> ProjectGroup? = { null },
     val drainPendingGroupNotices: suspend (botId: String) -> List<io.github.sadami3066.sora.runtime.GroupLifecycleNotice> = { emptyList() },
+    val peekPendingGroupNotices: (suspend (botId: String) -> List<io.github.sadami3066.sora.runtime.GroupLifecycleNotice>)? = null,
+    val ackPendingGroupNotices: (suspend (botId: String, count: Int) -> Unit)? = null,
     val groupSuperGateway: () -> io.github.sadami3066.sora.runtime.superagent.GroupSuperGateway? = { null },
     val groupReminderDelivery: (suspend (groupId: String, targetMemberBotRefs: List<String>, text: String, reminderName: String?) -> Boolean)? = null,
 )

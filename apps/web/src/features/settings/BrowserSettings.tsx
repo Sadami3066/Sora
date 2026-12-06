@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAutoSave } from "../../hooks/useAutoSave";
 import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import {
@@ -168,9 +168,24 @@ export function BrowserSettings() {
     return list.filter((s) => s.domain.toLowerCase().includes(q));
   }, [siteQuery, summary?.sites]);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 2400);
+    if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice((cur) => (cur === msg ? null : cur));
+    }, 2400);
   };
 
   const handleAddSiteRule = () => {

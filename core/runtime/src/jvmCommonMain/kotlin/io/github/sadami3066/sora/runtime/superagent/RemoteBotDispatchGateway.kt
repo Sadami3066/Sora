@@ -9,7 +9,9 @@ import io.github.sadami3066.sora.runtime.DispatchedArtifactRef
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import java.io.File
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Bridge for Sora to dispatch and control remote paired-device Bots over Relay
@@ -18,6 +20,8 @@ import kotlinx.coroutines.flow.SharedFlow
 interface RemoteBotDispatchGateway {
     val progressEvents: SharedFlow<BotDispatchProgressEvent>
     val milestones: SharedFlow<BotDispatchMilestone>
+    val deviceLinkEvents: Flow<Pair<String, Boolean>>
+        get() = emptyFlow()
 
     suspend fun dispatch(
         blueprint: BotBlueprint,
@@ -58,6 +62,8 @@ interface RemoteBotDispatchGateway {
     suspend fun resolveArtifactFile(artifact: DispatchedArtifactRef): File? = null
 
     suspend fun reattachActiveDispatches(dispatches: List<BotDispatchRecord>) {}
+
+    suspend fun probeDispatchState(record: BotDispatchRecord) {}
 
     fun markDeviceOffline(deviceId: String) {}
 

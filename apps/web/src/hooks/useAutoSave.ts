@@ -20,6 +20,23 @@ export interface UseAutoSaveResult<T> {
   resetError: () => void;
 }
 
+export interface AutoSaveUnmountCheck {
+  enabled: boolean;
+  serializedKey: string;
+  lastSavedKey: string;
+  baselineKey: string;
+  inFlightKey: string | null;
+}
+
+export function shouldFlushAutoSaveOnUnmount(check: AutoSaveUnmountCheck): boolean {
+  return (
+    check.enabled &&
+    check.serializedKey !== check.lastSavedKey &&
+    check.serializedKey !== check.baselineKey &&
+    check.inFlightKey !== check.serializedKey
+  );
+}
+
 export function useAutoSave<T>({
   value,
   serializedKey,
@@ -40,7 +57,10 @@ export function useAutoSave<T>({
   const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const inFlightRef = useRef<Promise<void> | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+  const resetGenerationRef = useRef(0);
   const rerunRequestedRef = useRef(false);
+  const pendingOverrideRef = useRef<{ value?: T; key?: string } | null>(null);
 
   const clearDebounce = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -67,6 +87,10 @@ export function useAutoSave<T>({
 
   // Reset tracking state when switching the edited entity (e.g. bot.id or group.id).
   useEffect(() => {
+    resetGenerationRef.current += 1;
+    rerunRequestedRef.current = false;
+    pendingOverrideRef.current = null;
+    inFlightKeyRef.current = null;
     clearDebounce();
     clearSavedTimer();
     lastSavedKeyRef.current = latestRef.current.baselineKey;
@@ -93,41 +117,55 @@ export function useAutoSave<T>({
 
       if (inFlightRef.current) {
         rerunRequestedRef.current = true;
+        if (overrideValue !== undefined || overrideKey !== undefined) {
+          pendingOverrideRef.current = { value: overrideValue, key: overrideKey };
+        }
         await inFlightRef.current;
         return;
       }
 
+      const gen = resetGenerationRef.current;
       const run = async () => {
         clearSavedTimer();
+        inFlightKeyRef.current = targetKey;
         if (mountedRef.current) {
           setStatus("saving");
           setError(null);
         }
         try {
           await latestRef.current.onSave(targetValue);
+          if (gen !== resetGenerationRef.current) return;
           lastSavedKeyRef.current = targetKey;
           if (mountedRef.current) {
             setStatus("saved");
             setError(null);
             savedResetTimerRef.current = setTimeout(() => {
-              if (mountedRef.current) {
+              if (mountedRef.current && gen === resetGenerationRef.current) {
                 setStatus((prev) => (prev === "saved" ? "idle" : prev));
               }
             }, 1800);
           }
         } catch (err) {
+          if (gen !== resetGenerationRef.current) return;
           if (mountedRef.current) {
             setStatus("error");
             setError(err instanceof Error ? err.message : String(err));
           }
         } finally {
           inFlightRef.current = null;
-          if (rerunRequestedRef.current) {
+          inFlightKeyRef.current = null;
+          if (rerunRequestedRef.current && gen === resetGenerationRef.current) {
             rerunRequestedRef.current = false;
+            const pending = pendingOverrideRef.current;
+            pendingOverrideRef.current = null;
             const cur = latestRef.current;
-            if (cur.enabled && cur.serializedKey !== lastSavedKeyRef.current) {
-              void executeSave();
+            const rerunKey = pending?.key ?? cur.serializedKey;
+            if (cur.enabled && rerunKey !== lastSavedKeyRef.current) {
+              void executeSave(pending?.value, pending?.key);
             }
+          } else {
+            rerunRequestedRef.current = false;
+            pendingOverrideRef.current = null;
           }
         }
       };
@@ -177,12 +215,16 @@ export function useAutoSave<T>({
     return () => {
       const cur = latestRef.current;
       if (
-        cur.enabled &&
-        cur.serializedKey !== lastSavedKeyRef.current &&
-        cur.serializedKey !== cur.baselineKey
+        shouldFlushAutoSaveOnUnmount({
+          enabled: cur.enabled,
+          serializedKey: cur.serializedKey,
+          lastSavedKey: lastSavedKeyRef.current,
+          baselineKey: cur.baselineKey,
+          inFlightKey: inFlightKeyRef.current,
+        })
       ) {
         clearDebounce();
-        void cur.onSave(cur.value);
+        void Promise.resolve(cur.onSave(cur.value)).catch(() => {});
       }
     };
   }, [clearDebounce]);

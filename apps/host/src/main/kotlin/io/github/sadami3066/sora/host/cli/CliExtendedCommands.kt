@@ -385,9 +385,19 @@ private class RelayDevicesRevokeCommand : CliktCommand(name = "revoke") {
                 return@withController 2
             }
             try {
-                controller.relayClient.revokeDevice(account, token, cleanId)
+                if (cleanId == account.deviceId && controller.isSuperOrchestratorInitialized) {
+                    runCatching { controller.superOrchestrator.prepareForSignOut() }
+                }
+                try {
+                    controller.relayClient.revokeDevice(account, token, cleanId)
+                } catch (err: RelayException) {
+                    if (err.httpStatus != 404) throw err
+                }
                 if (cleanId == account.deviceId) {
                     controller.relayStore.clear()
+                } else {
+                    val updated = controller.relayStore.readDevices().filterNot { it.deviceId == cleanId }
+                    controller.relayStore.saveDevices(updated)
                 }
                 LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
                 holder.env.out.println("Revoked device $cleanId.")

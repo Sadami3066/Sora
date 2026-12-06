@@ -241,4 +241,42 @@ class SuperWireCodecTest {
         assertNotNull(normalized)
         assertTrue(normalized!!.length <= AvatarCodec.MAX_AVATAR_DATA_URL_CHARS)
     }
+
+    @Test
+    fun snapshotRejectsZipBombAndPreservesTimerExportMetadata() {
+        val bombBytes = ByteArray(1024 * 1024)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(baos).use { gz ->
+            repeat(34) { gz.write(bombBytes) }
+        }
+        assertEquals(null, SuperWireCodec.decodeSnapshotGzip(baos.toByteArray()))
+
+        val snapshot = SuperHostSnapshotData(
+            schemaVersion = 1,
+            exportedAt = 1_700_000_000_000L,
+            sourceDeviceId = "dev-pc",
+            sourceDeviceName = "PC",
+            epoch = 5L,
+            router = SuperRouterExport(sessionJsonl = ""),
+            timers = listOf(
+                SuperTimerExport(
+                    id = "tmr-preserve-1",
+                    name = "Synced Timer",
+                    prompt = "Ping",
+                    triggerJson = """{"type":"daily","time":"09:00"}""",
+                    enabled = true,
+                    targetBotId = "home",
+                    zoneId = "Asia/Tokyo",
+                    lastDeliveredAt = 1_699_999_000_000L,
+                    createdAt = 1_699_000_000_000L,
+                ),
+            ),
+        )
+        val decoded = SuperWireCodec.decodeSnapshotGzip(SuperWireCodec.encodeSnapshotGzip(snapshot))!!
+        val restored = decoded.timers.single()
+        assertEquals("tmr-preserve-1", restored.id)
+        assertEquals("Asia/Tokyo", restored.zoneId)
+        assertEquals(1_699_999_000_000L, restored.lastDeliveredAt)
+        assertEquals(1_699_000_000_000L, restored.createdAt)
+    }
 }

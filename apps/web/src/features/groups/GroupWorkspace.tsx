@@ -413,12 +413,7 @@ function GroupReplyBlock({
                     <IconArrowForwardUp size={12.5} stroke={1.8} />
                   </button>
                   {forwardMenuOpen && (
-                    <div
-                      className="pi-popover absolute top-full left-0 z-30 mt-1 w-48 p-1"
-                      style={{
-                        background: "var(--pi-surface)",
-                      }}
-                    >
+                    <div className="pi-popover absolute top-full left-0 z-30 mt-1 w-48 p-1">
                       <div
                         className="px-2 py-1 text-[10.5px] font-medium"
                         style={{ color: "var(--pi-ink-tertiary)" }}

@@ -82,6 +82,8 @@ async function startHarness(): Promise<Harness> {
       hub.broadcastGroupMessageChanged(groupId, message, excludeDeviceId),
     onGroupReplyChanged: (groupId, messageId, reply, excludeDeviceId) =>
       hub.broadcastGroupReplyChanged(groupId, messageId, reply, excludeDeviceId),
+    onSuperHostChanged: (superHost, reason) => hub.broadcastSuperHostChanged(superHost, reason),
+    onDeviceRevoked: (id, reason, replacedBy) => hub.removeDevice(id, reason, replacedBy),
     online: (deviceId) => hub.isOnline(deviceId),
     botsOf: (deviceId) => hub.botsOf(deviceId),
     capabilitiesOf: (deviceId) => hub.capabilitiesOf(deviceId),
@@ -101,11 +103,18 @@ async function startHarness(): Promise<Harness> {
   return harness
 }
 
-async function enrollDevice(harness: Harness, name: string, platform: 'desktop' | 'android'): Promise<EnrollResponse> {
+let groupEnrollSeq = 0
+
+async function enrollDevice(
+  harness: Harness,
+  name: string,
+  platform: 'desktop' | 'android',
+  installId = `grp-inst-${platform}-${++groupEnrollSeq}`,
+): Promise<EnrollResponse> {
   const res = await fetch(`${harness.baseUrl}/v1/pair/enroll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform }),
+    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform, installId }),
   })
   expect(res.status).toBe(200)
   return (await res.json()) as EnrollResponse
@@ -751,5 +760,69 @@ describe('relay groups-v1', () => {
       store.close()
       rmSync(legacyDir, { recursive: true, force: true })
     }
+  })
+
+  it('strips revoked device bots, clears its workingDir, and marks active replies offline', async () => {
+    const harness = await startHarness()
+    const pc = await enrollDevice(harness, 'PC Host', 'desktop', 'grp-cascade-pc')
+    const phone = await enrollDevice(harness, 'Phone', 'android', 'grp-cascade-phone')
+    const { frames: pcFrames } = await connectWs(harness, pc.token, pc.deviceId)
+
+    const pcBot = `bot:${pc.deviceId}:planner`
+    const phoneBot = `bot:${phone.deviceId}:coder`
+    const createRes = await fetch(`${harness.baseUrl}/v1/groups`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${pc.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Team',
+        workingDir: { deviceId: phone.deviceId, path: '/sdcard/proj' },
+        memberBotRefs: [pcBot, phoneBot],
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const { group } = (await createRes.json()) as { group: { id: string } }
+
+    const msgRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${pc.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: 'go',
+        targetBotRefs: [phoneBot],
+        isBroadcast: false,
+        initialReplies: [
+          {
+            botRef: phoneBot,
+            botName: 'Coder',
+            deviceId: phone.deviceId,
+            status: 'running',
+          },
+        ],
+      }),
+    })
+    expect(msgRes.status).toBe(201)
+    const { message } = (await msgRes.json()) as { message: { id: string } }
+
+    // Revoke phone via installId re-enroll (or DELETE)
+    const revokeRes = await fetch(`${harness.baseUrl}/v1/devices/${phone.deviceId}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${pc.token}` },
+    })
+    expect(revokeRes.status).toBe(200)
+
+    await waitFor(() =>
+      pcFrames.some((f) => f.type === 'groups_changed') &&
+      pcFrames.some((f) => f.type === 'group_reply_changed'),
+    )
+    const latestGroup = harness.store.getGroup(group.id)
+    expect(latestGroup?.memberBotRefs).toEqual([pcBot])
+    expect(latestGroup?.workingDir).toBeNull()
+
+    const feedRes = await fetch(`${harness.baseUrl}/v1/groups/${group.id}/messages`, {
+      headers: { authorization: `Bearer ${pc.token}` },
+    })
+    const feed = (await feedRes.json()) as { messages: Array<{ id: string; replies: Array<{ status: string; error: string | null }> }> }
+    const msg = feed.messages.find((m) => m.id === message.id)
+    expect(msg?.replies[0]?.status).toBe('offline')
+    expect(msg?.replies[0]?.error).toBe('device revoked')
   })
 })

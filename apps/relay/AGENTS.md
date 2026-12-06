@@ -12,7 +12,7 @@ pnpm dev      # 监听重启
 pnpm start    # 生产启动
 ```
 
-环境变量：`SORA_HOST`、`SORA_PORT`、`SORA_DATA_DIR`、`SORA_CERT`、`SORA_KEY`、`SORA_CA`、`SORA_PUBLIC_ORIGIN`、`SORA_LAN_ORIGIN`。旧部署可继续使用 `SUPERPI_*`（仅在 `SORA_*` 未设置时回退读取）。
+环境变量：`SORA_HOST`、`SORA_PORT`、`SORA_DATA_DIR`、`SORA_CERT`、`SORA_KEY`、`SORA_CA`、`SORA_PUBLIC_ORIGIN`、`SORA_LAN_ORIGIN`。
 
 ## 关键事实
 

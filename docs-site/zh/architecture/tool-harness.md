@@ -78,7 +78,7 @@ flowchart LR
 - 每个待审批项是一个 `PendingToolApproval`（会话 id、可选 Worker id、工具调用 id、工具名、风险、原因、命令/路径、工作区根、详情），由 UI 展示并作出决定。
 - 会话级授权会持久化并可安全恢复；`DESTRUCTIVE` 审批永远不会被会话授权自动放行。
 - 中断的审批在重启后仍可查看，而不是静默失败。
-- Worker 拥有独立审批通道（`worker.tool_approval` / `worker.approval`），协调者能看到远程提示而不必接管。
+- 被分派的 Bot 遵循其自身的审批策略（`bot.approval`），将待确认提示回传至 Sora 而不接管该 Bot 会话。
 - 宿主 UI 未连接时，受保护调用会返回可读的失败说明，绝不自动放行。
 
 ## 权限模式
@@ -111,23 +111,9 @@ flowchart LR
 
 运行开始时会冻结当次生效的 Hook 集合：运行中启用或禁用插件只影响下一次运行；被冻结的插件仍可能收到本次运行剩余事件。
 
-## Worker 与子 Agent
+## 分派 Bot 与子 Agent
 
-Orch 模式由一个协调者会话加多个持久 Worker 会话组成。协调者调用 `worker` 工具：
-
-| 动作 | 效果 |
-|---|---|
-| `list` | 查看本地与远程 Worker、目标 Bot、状态与会话 |
-| `start` | 创建 Worker，可指定任务、标题/名称、模型与思考级别 |
-| `continue` | 向等待中的 Worker 发送后续输入 |
-| `steer` | 向运行中的 Worker 注入指引 |
-| `inspect` | 读取 Worker 最近步骤与当前状态 |
-| `stop` / `delete` | 停止运行或删除 Worker 记录 |
-| `compact` | 压缩 Worker 上下文 |
-| `set_model` | 切换 Worker 的 provider/model/思考级别 |
-| `answer` / `dismiss` | 回答或关闭 Worker 提出的问题 |
-
-实现分工：`LocalWorkerPool` 管理进程内 Worker，各自拥有会话引擎与 JSONL 历史；`RemoteWorkerGateway` 通过中继代理已配对设备上的 Worker；`SuperOrchestrator` 统一协调二者，跟踪阶段、卡片与产物，并支持 `mesh-v2` 实时主机交接。同一套 Worker 能力同时暴露为 `worker.*` 与 `super.worker.*` 路由方法，手机可以驱动桌面托管的 Worker，反之亦然。
+Sora 模式通过 `BotDispatchTracker` 与 `RemoteBotDispatchClient` 将协调线程与各地设备上的单会话 Bot 直接相连，并通过 `bot.*` 与 `super.dispatch.*` 中继路由方法实现跨端分派与主宿主切换（`mesh-v2`）。
 
 ## Shell 档位与隔离边界
 

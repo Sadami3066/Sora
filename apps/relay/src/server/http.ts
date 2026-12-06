@@ -12,6 +12,7 @@ import type {
   DeviceInfo,
   DeviceListResponse,
   DevicePlatform,
+  DeviceRemovedReason,
   EnrollRequest,
   EnrollResponse,
   ErrorCode,
@@ -67,7 +68,7 @@ export interface RelayServerOptions {
   onGroupsChanged?: (groups: GroupRecordWire[]) => void
   onGroupMessageChanged?: (groupId: string, message: GroupMessageWire, excludeDeviceId?: string) => void
   onGroupReplyChanged?: (groupId: string, messageId: string, reply: GroupReplyWire, excludeDeviceId?: string) => void
-  onDeviceRevoked?: (deviceId: string) => void
+  onDeviceRevoked?: (deviceId: string, reason: DeviceRemovedReason, replacedByDeviceId?: string) => void
   onDeviceRenamed?: (deviceId: string, name: string) => void
   enrollRateLimit?: EnrollRateLimitOptions
   now?: () => number
@@ -94,6 +95,8 @@ const DEFAULT_ENROLL_MAX_FAILURES = 10
 const DEFAULT_ENROLL_WINDOW_MS = 15 * 60 * 1000
 const MAX_FAILURE_KEYS = 4_096
 const MAX_DEVICE_NAME_LENGTH = 128
+const INSTALL_ID_PATTERN = /^[A-Za-z0-9._-]{8,128}$/
+const PROFILE_AVATAR_DATA_URL_PATTERN = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i
 const DEFAULT_CONSOLIDATION_LEASE_TTL_MS = 10 * 60 * 1000
 const MIN_CONSOLIDATION_LEASE_TTL_MS = 30 * 1000
 const MAX_CONSOLIDATION_LEASE_TTL_MS = 30 * 60 * 1000
@@ -220,11 +223,13 @@ async function handle(
     }
 
     if (method === 'POST' && url.pathname === '/v3/memory/consolidation-lease') {
-      const currentNow = now()
-      const device = authenticate(options, currentNow, request, response)
+      const device = authenticate(options, now(), request, response)
       if (!device || response.writableEnded) return
       const memory = requireMemory(options)
       const body = await readJson(request, BODY_LIMIT)
+      const currentDevice = requireActiveDevice(options, device.tokenHash)
+      const currentNow = now()
+      options.store.touchDevice(currentDevice.id, currentNow)
       if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -250,7 +255,7 @@ async function handle(
       const lastConsolidationAt = memory.lastConsolidationAt()
       const lease = options.store.acquireLease(
         'consolidation',
-        device.id,
+        currentDevice.id,
         randomToken(),
         currentNow,
         ttlMs,
@@ -278,12 +283,7 @@ async function handle(
     }
 
     if (method === 'POST' && url.pathname === '/v1/pair/enroll') {
-      const prevHost = options.store.superHost()
       const body = await enroll(options, now, rateLimiter, request)
-      const nextHost = options.store.superHost()
-      if (!prevHost && nextHost) {
-        options.onSuperHostChanged?.(nextHost, 'init')
-      }
       sendJson(response, 200, body)
       return
     }
@@ -312,10 +312,12 @@ async function handle(
     }
 
     if (method === 'PUT' && url.pathname === '/v1/profile') {
-      const currentNow = now()
-      authenticate(options, currentNow, request, response)
-      if (response.writableEnded) return
+      const device = authenticate(options, now(), request, response)
+      if (!device || response.writableEnded) return
       const payload = await readJson(request, 128 * 1024)
+      const currentDevice = requireActiveDevice(options, device.tokenHash)
+      const currentNow = now()
+      options.store.touchDevice(currentDevice.id, currentNow)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -326,6 +328,9 @@ async function handle(
           throw new HttpError(400, 'bad_request', 'nickname must be a string')
         }
         nickname = req.nickname.trim().slice(0, 64)
+        if (nickname === '') {
+          throw new HttpError(400, 'bad_request', 'nickname must not be empty')
+        }
       }
       let avatarDataUrl: string | null | undefined
       if (req.avatarDataUrl !== undefined) {
@@ -333,8 +338,8 @@ async function handle(
           avatarDataUrl = null
         } else if (typeof req.avatarDataUrl === 'string') {
           const clean = req.avatarDataUrl.trim()
-          if (!clean.startsWith('data:image/') || clean.length > 65_536) {
-            throw new HttpError(400, 'bad_request', 'avatarDataUrl must be a bounded data:image/ URL')
+          if (!PROFILE_AVATAR_DATA_URL_PATTERN.test(clean) || clean.length > 65_536) {
+            throw new HttpError(400, 'bad_request', 'avatarDataUrl must be a bounded PNG/JPEG/WEBP/GIF data URL')
           }
           avatarDataUrl = clean
         } else {
@@ -382,39 +387,13 @@ async function handle(
       if (id === '' || id.includes('/') || id.includes('\\') || id === '.' || id === '..') {
         throw new HttpError(400, 'bad_request', 'invalid device id')
       }
-      const prevHost = options.store.superHost()
-      let eligibleFallbackIds: Set<string> | undefined
-      if (options.online && options.capabilitiesOf) {
-        eligibleFallbackIds = new Set(
-          options.store
-            .listDevices()
-            .filter(
-              (d) =>
-                !d.revoked &&
-                d.id !== id &&
-                options.online!(d.id) &&
-                Boolean(options.capabilitiesOf!(d.id)?.includes('super-host')),
-            )
-            .map((d) => d.id),
-        )
-      } else if (options.online) {
-        eligibleFallbackIds = new Set(
-          options.store
-            .listDevices()
-            .filter((d) => !d.revoked && d.id !== id && options.online!(d.id))
-            .map((d) => d.id),
-        )
-      }
-      const revokeStatus = options.store.revokeDevice(id, now(), eligibleFallbackIds)
-      if (revokeStatus === 'not_found') {
+      const eligibleFallbackIds = computeEligibleFallbackIds(options, new Set([id]))
+      const revokeResult = options.store.revokeDevice(id, now(), eligibleFallbackIds)
+      if (revokeResult.status === 'not_found') {
         throw new HttpError(404, 'not_found', `unknown device: ${id}`)
       }
-      if (revokeStatus === 'revoked') {
-        options.onDeviceRevoked?.(id)
-        const nextHost = options.store.superHost()
-        if (prevHost?.deviceId === id && prevHost.epoch !== nextHost?.epoch) {
-          options.onSuperHostChanged?.(nextHost, 'failover_revoke')
-        }
+      if (revokeResult.status === 'revoked') {
+        emitRevokeSideEffects(options, id, 'revoked', undefined, revokeResult)
       }
       const body: RevokeResponse = { revoked: id }
       sendJson(response, 200, body)
@@ -430,10 +409,12 @@ async function handle(
     }
 
     if (method === 'PUT' && url.pathname === '/v1/super/host') {
-      const currentNow = now()
-      const caller = authenticate(options, currentNow, request, response)
+      const caller = authenticate(options, now(), request, response)
       if (!caller || response.writableEnded) return
       const payload = await readJson(request, BODY_LIMIT)
+      const currentCaller = requireActiveDevice(options, caller.tokenHash)
+      const currentNow = now()
+      options.store.touchDevice(currentCaller.id, currentNow)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -460,7 +441,7 @@ async function handle(
       if (targetCaps !== undefined && !targetCaps.includes('super-host')) {
         throw new HttpError(400, 'bad_request', `target device ${targetDeviceId} does not support super-host`)
       }
-      const result = options.store.setSuperHost(targetDeviceId, expectedEpoch, caller.id, currentNow)
+      const result = options.store.setSuperHost(targetDeviceId, expectedEpoch, currentCaller.id, currentNow)
       if (!result.ok) {
         throw new HttpError(result.code === 'not_found' ? 404 : 409, result.code, result.message)
       }
@@ -473,21 +454,23 @@ async function handle(
     }
 
     if (method === 'POST' && url.pathname === '/v1/super/snapshot') {
-      const currentNow = now()
-      const caller = authenticate(options, currentNow, request, response)
+      const caller = authenticate(options, now(), request, response)
       if (!caller || response.writableEnded) return
       const rawEpoch = request.headers['x-super-epoch']
       const epochStr = Array.isArray(rawEpoch) ? rawEpoch[0] : rawEpoch
-      const epoch = epochStr ? Number.parseInt(epochStr, 10) : Number.NaN
+      const epoch = epochStr && /^\d+$/.test(epochStr) ? Number.parseInt(epochStr, 10) : Number.NaN
       if (!Number.isSafeInteger(epoch) || epoch < 1) {
         throw new HttpError(400, 'bad_request', 'X-Super-Epoch header must be a positive integer')
       }
       const buf = await readRawBuffer(request, SUPER_SNAPSHOT_BODY_LIMIT)
+      const currentCaller = requireActiveDevice(options, caller.tokenHash)
+      const currentNow = now()
+      options.store.touchDevice(currentCaller.id, currentNow)
       if (buf.byteLength === 0) {
         throw new HttpError(400, 'bad_request', 'snapshot body must not be empty')
       }
       const digest = createHash('sha256').update(buf).digest('hex')
-      const saved = options.store.saveSuperSnapshot(caller.id, epoch, buf, digest, currentNow)
+      const saved = options.store.saveSuperSnapshot(currentCaller.id, epoch, buf, digest, currentNow)
       if (!saved.ok) {
         throw new HttpError(409, saved.code, saved.message)
       }
@@ -524,9 +507,8 @@ async function handle(
     }
 
     if (method === 'PATCH' && url.pathname.startsWith('/v1/devices/')) {
-      const currentNow = now()
-      authenticate(options, currentNow, request, response)
-      if (response.writableEnded) return
+      const device = authenticate(options, now(), request, response)
+      if (!device || response.writableEnded) return
       let id: string
       try {
         id = decodeURIComponent(url.pathname.slice('/v1/devices/'.length))
@@ -537,6 +519,9 @@ async function handle(
         throw new HttpError(400, 'bad_request', 'invalid device id')
       }
       const payload = await readJson(request, BODY_LIMIT)
+      const currentDevice = requireActiveDevice(options, device.tokenHash)
+      const currentNow = now()
+      options.store.touchDevice(currentDevice.id, currentNow)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -602,41 +587,63 @@ async function enroll(
     throw new HttpError(400, 'bad_request', 'deviceName is required')
   }
   if (!isPlatform(payload.platform)) throw new HttpError(400, 'bad_request', 'platform is required')
+  const installId = typeof payload.installId === 'string' ? payload.installId.trim() : ''
+  if (!INSTALL_ID_PATTERN.test(installId)) {
+    throw new HttpError(400, 'bad_request', 'installId must match ^[A-Za-z0-9._-]{8,128}$')
+  }
 
   const account = options.store.account()
   if (!account) throw new HttpError(500, 'internal', 'account is not initialized')
 
   const currentNow = nowFn()
+  let pairCode: string | undefined
   if (typeof payload.loginSecret === 'string' && payload.loginSecret !== '') {
     if (!verifySecret(payload.loginSecret, account.secretHash)) {
       rateLimiter.recordFailure(ip, currentNow)
       throw new HttpError(401, 'unauthorized', 'invalid login secret')
     }
   } else if (typeof payload.pairCode === 'string' && payload.pairCode.trim() !== '') {
-    const code = payload.pairCode.trim().toUpperCase()
-    const status = options.store.consumePairCode(code, currentNow)
-    if (status !== 'ok') {
-      options.store.registerPairCodeFailure(code)
-      rateLimiter.recordFailure(ip, currentNow)
-      throw new HttpError(401, 'unauthorized', 'invalid or expired pair code')
-    }
+    pairCode = payload.pairCode.trim().toUpperCase()
   } else {
     throw new HttpError(400, 'bad_request', 'loginSecret or pairCode is required')
   }
 
   const deviceId = newDeviceId()
   const token = randomToken()
-  options.store.createDevice(
-    {
-      id: deviceId,
-      name: deviceName,
-      platform: payload.platform,
-      tokenHash: sha256(token),
-      createdAt: currentNow,
-      lastSeen: currentNow,
-    },
-    currentNow,
+  const sameInstallIds = new Set(
+    options.store
+      .listDevices()
+      .filter((d) => !d.revoked && d.installId === installId)
+      .map((d) => d.id),
   )
+  const eligibleFallbackIds = computeEligibleFallbackIds(options, sameInstallIds)
+  const enrollResult = options.store.enrollDevice({
+    id: deviceId,
+    name: deviceName,
+    platform: payload.platform,
+    installId,
+    tokenHash: sha256(token),
+    now: currentNow,
+    pairCode,
+    eligibleFallbackIds,
+  })
+  if (!enrollResult.ok) {
+    rateLimiter.recordFailure(ip, currentNow)
+    throw new HttpError(401, 'unauthorized', 'invalid or expired pair code')
+  }
+
+  for (const oldId of enrollResult.replacedDeviceIds) {
+    safeCallback(() => options.onDeviceRevoked?.(oldId, 'replaced', deviceId))
+  }
+  if (enrollResult.updatedGroups.length > 0) {
+    safeCallback(() => options.onGroupsChanged?.(options.store.listGroups()))
+  }
+  for (const updated of enrollResult.updatedReplies) {
+    safeCallback(() => options.onGroupReplyChanged?.(updated.groupId, updated.messageId, updated.reply))
+  }
+  if (enrollResult.superHostChanged) {
+    safeCallback(() => options.onSuperHostChanged?.(enrollResult.nextSuperHost, 'failover_revoke'))
+  }
 
   return {
     deviceId,
@@ -645,6 +652,75 @@ async function enroll(
     entries: options.entries,
     fingerprint: options.fingerprint,
   }
+}
+
+function safeCallback(fn: () => void): void {
+  try {
+    fn()
+  } catch (error) {
+    console.error('relay broadcast callback failed', error)
+  }
+}
+
+function computeEligibleFallbackIds(
+  options: RelayServerOptions,
+  excludedDeviceIds: ReadonlySet<string>,
+): Set<string> | undefined {
+  if (options.online && options.capabilitiesOf) {
+    return new Set(
+      options.store
+        .listDevices()
+        .filter(
+          (d) =>
+            !d.revoked &&
+            !excludedDeviceIds.has(d.id) &&
+            options.online!(d.id) &&
+            Boolean(options.capabilitiesOf!(d.id)?.includes('super-host')),
+        )
+        .map((d) => d.id),
+    )
+  }
+  if (options.online) {
+    return new Set(
+      options.store
+        .listDevices()
+        .filter((d) => !d.revoked && !excludedDeviceIds.has(d.id) && options.online!(d.id))
+        .map((d) => d.id),
+    )
+  }
+  return undefined
+}
+
+function emitRevokeSideEffects(
+  options: RelayServerOptions,
+  revokedDeviceId: string,
+  reason: DeviceRemovedReason,
+  replacedByDeviceId: string | undefined,
+  result: {
+    updatedGroups: GroupRecordWire[]
+    updatedReplies: Array<{ groupId: string; messageId: string; reply: GroupReplyWire }>
+    superHostChanged: boolean
+    nextSuperHost: SuperHostInfo | null
+  },
+): void {
+  safeCallback(() => options.onDeviceRevoked?.(revokedDeviceId, reason, replacedByDeviceId))
+  if (result.updatedGroups.length > 0) {
+    safeCallback(() => options.onGroupsChanged?.(options.store.listGroups()))
+  }
+  for (const updated of result.updatedReplies) {
+    safeCallback(() => options.onGroupReplyChanged?.(updated.groupId, updated.messageId, updated.reply))
+  }
+  if (result.superHostChanged) {
+    safeCallback(() => options.onSuperHostChanged?.(result.nextSuperHost, 'failover_revoke'))
+  }
+}
+
+function requireActiveDevice(options: RelayServerOptions, tokenHash: string): DeviceRecord {
+  const current = options.store.deviceByTokenHash(tokenHash)
+  if (!current || current.revoked) {
+    throw new HttpError(401, 'unauthorized', 'unknown or revoked device')
+  }
+  return current
 }
 
 function sanitizeDeviceName(raw: string): string {
@@ -774,7 +850,7 @@ function readJson(request: IncomingMessage, limit = BODY_LIMIT, timeoutMs = 30_0
         settled = true
         cleanup()
         request.pause()
-        reject(new HttpError(413, 'bad_request', 'body too large', true))
+        reject(new HttpError(413, 'payload_too_large', 'body too large', true))
         return
       }
       chunks.push(chunk)
@@ -928,6 +1004,9 @@ async function handleGroupRoutes(
 
   if (url.pathname === '/v1/groups' && method === 'POST') {
     const payload = await readJson(request, GROUP_META_BODY_LIMIT)
+    const activeDevice = requireActiveDevice(options, device.tokenHash)
+    const writeNow = now()
+    options.store.touchDevice(activeDevice.id, writeNow)
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       throw new HttpError(400, 'bad_request', 'body must be an object')
     }
@@ -944,7 +1023,7 @@ async function handleGroupRoutes(
         memberBotRefs: Array.isArray(req.memberBotRefs) ? req.memberBotRefs : undefined,
         enabledInSuper: req.enabledInSuper,
       },
-      currentNow,
+      writeNow,
     )
     const groups = options.store.listGroups()
     options.onGroupsChanged?.(groups)
@@ -967,11 +1046,14 @@ async function handleGroupRoutes(
     }
     if (method === 'PATCH') {
       const payload = await readJson(request, GROUP_META_BODY_LIMIT)
+      const activeDevice = requireActiveDevice(options, device.tokenHash)
+      const writeNow = now()
+      options.store.touchDevice(activeDevice.id, writeNow)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
       const req = payload as UpdateGroupRequest
-      const group = options.store.updateGroup(groupId, req, currentNow)
+      const group = options.store.updateGroup(groupId, req, writeNow)
       const groups = options.store.listGroups()
       options.onGroupsChanged?.(groups)
       const body: GroupResponse = { group, groups }
@@ -993,6 +1075,9 @@ async function handleGroupRoutes(
   if (parts.length === 2 && parts[1] === 'members' && method === 'POST') {
     const groupId = decodeGroupSegment(parts[0]!, 'group id')
     const payload = await readJson(request, BODY_LIMIT)
+    const activeDevice = requireActiveDevice(options, device.tokenHash)
+    const writeNow = now()
+    options.store.touchDevice(activeDevice.id, writeNow)
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       throw new HttpError(400, 'bad_request', 'body must be an object')
     }
@@ -1000,7 +1085,7 @@ async function handleGroupRoutes(
     if (!Array.isArray(req.botRefs)) {
       throw new HttpError(400, 'bad_request', 'botRefs array is required')
     }
-    const group = options.store.inviteGroupMembers(groupId, req.botRefs, currentNow)
+    const group = options.store.inviteGroupMembers(groupId, req.botRefs, writeNow)
     const groups = options.store.listGroups()
     options.onGroupsChanged?.(groups)
     const body: GroupResponse = { group, groups }
@@ -1024,12 +1109,12 @@ async function handleGroupRoutes(
     if (method === 'GET') {
       const limitRaw = url.searchParams.get('limit')
       const beforeRaw = url.searchParams.get('before')
-      const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 40
-      const before = beforeRaw ? Number.parseInt(beforeRaw, 10) : null
-      if (limitRaw && (!Number.isFinite(limit) || limit < 1)) {
+      const limit = limitRaw ? (/^\d+$/.test(limitRaw) ? Number.parseInt(limitRaw, 10) : Number.NaN) : 40
+      const before = beforeRaw ? (/^-?\d+$/.test(beforeRaw) ? Number.parseInt(beforeRaw, 10) : Number.NaN) : null
+      if (limitRaw && (!Number.isSafeInteger(limit) || limit < 1)) {
         throw new HttpError(400, 'bad_request', 'invalid limit parameter')
       }
-      if (beforeRaw && !Number.isFinite(before)) {
+      if (beforeRaw && (before === null || !Number.isSafeInteger(before))) {
         throw new HttpError(400, 'bad_request', 'invalid before parameter')
       }
       const page: GroupFeedPageResponse = options.store.listGroupMessages(groupId, limit, before)
@@ -1038,6 +1123,9 @@ async function handleGroupRoutes(
     }
     if (method === 'POST') {
       const payload = await readJson(request, GROUP_MESSAGE_BODY_LIMIT)
+      const activeDevice = requireActiveDevice(options, device.tokenHash)
+      const writeNow = now()
+      options.store.touchDevice(activeDevice.id, writeNow)
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new HttpError(400, 'bad_request', 'body must be an object')
       }
@@ -1049,7 +1137,7 @@ async function handleGroupRoutes(
         groupId,
         {
           id: typeof req.id === 'string' ? req.id : undefined,
-          senderDeviceId: device.id,
+          senderDeviceId: activeDevice.id,
           text: req.text,
           images: Array.isArray(req.images) ? req.images : [],
           attachments: Array.isArray(req.attachments) ? req.attachments : [],
@@ -1057,10 +1145,10 @@ async function handleGroupRoutes(
           isBroadcast: Boolean(req.isBroadcast),
           initialReplies: Array.isArray(req.initialReplies) ? req.initialReplies : [],
         },
-        currentNow,
+        writeNow,
       )
       if (result.created) {
-        options.onGroupMessageChanged?.(groupId, result.message, device.id)
+        options.onGroupMessageChanged?.(groupId, result.message, activeDevice.id)
       }
       const body: GroupMessageResponse = { message: result.message }
       sendJson(response, 201, body)
@@ -1074,6 +1162,9 @@ async function handleGroupRoutes(
     const messageId = decodeGroupSegment(parts[2]!, 'message id')
     const botRef = decodeGroupSegment(parts[4]!, 'botRef', true)
     const payload = await readJson(request, GROUP_REPLY_BODY_LIMIT)
+    const activeDevice = requireActiveDevice(options, device.tokenHash)
+    const writeNow = now()
+    options.store.touchDevice(activeDevice.id, writeNow)
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       throw new HttpError(400, 'bad_request', 'body must be an object')
     }
@@ -1101,10 +1192,10 @@ async function handleGroupRoutes(
         revision: req.revision,
         stage: req.stage,
       },
-      currentNow,
+      writeNow,
     )
     if (result.changed) {
-      options.onGroupReplyChanged?.(groupId, messageId, result.reply, device.id)
+      options.onGroupReplyChanged?.(groupId, messageId, result.reply, activeDevice.id)
     }
     const body: GroupReplyResponse = { reply: result.reply }
     sendJson(response, 200, body)

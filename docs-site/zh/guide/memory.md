@@ -92,5 +92,5 @@ Memory v3 是 Sora 的长期记忆：助手在单次对话之外对你的了解�
 ## 相关阅读
 
 - [快速开始](/zh/guide/getting-started) —— 配置 Bot 时选择记忆范围。
-- [Orch 多端协同](/zh/guide/orchestration) —— Worker 继承哪些记忆。
+- [Sora 多端协同](/zh/guide/orchestration) —— 各协作成员继承哪些记忆。
 - [自部署中继](/zh/guide/self-hosting-relay) —— 开启跨设备同步。

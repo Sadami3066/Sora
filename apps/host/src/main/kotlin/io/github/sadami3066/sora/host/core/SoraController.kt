@@ -596,6 +596,12 @@ class SoraController(
             drainPendingGroupNotices = { botId ->
                 groupStore.drainLifecycleNotices(botId)
             },
+            peekPendingGroupNotices = { botId ->
+                groupStore.peekLifecycleNotices(botId)
+            },
+            ackPendingGroupNotices = { botId, count ->
+                groupStore.ackLifecycleNotices(botId, count)
+            },
             groupTurnLabelProvider = { botId ->
                 if (groupCoordinatorLazy.isInitialized()) {
                     val selfId = currentSelfDeviceId()
@@ -673,6 +679,12 @@ class SoraController(
                 } else {
                     null
                 }
+            },
+            onDeleteGroupTimers = { groupId ->
+                runCatching { timerService.deleteByTarget(SuperRuntime.groupTimerTarget(groupId)) }
+            },
+            onPruneGroupTimerMembers = { groupId, remainingRefs ->
+                runCatching { timerService.pruneGroupMemberRefs(groupId, remainingRefs) }
             },
         )
     }
@@ -1036,6 +1048,32 @@ class SoraController(
                 groupCoordinator.handleIncomingRemoteGroupQueuePromote(gid, msgId, botId, attempt)
             },
             deviceFileHandler = deviceFileSystemHandler,
+            allowedPresentedRoots = {
+                if (groupCoordinatorLazy.isInitialized()) {
+                    val selfId = currentSelfDeviceId()
+                    groupCoordinator.groups.value.mapNotNull { g ->
+                        g.workingDir?.takeIf {
+                            it.deviceId == selfId || it.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+                        }?.path
+                    }
+                } else {
+                    emptyList()
+                }
+            },
+            onBotDeleted = { botId, sessionIds ->
+                sessionIds.forEach { sid -> autoRetryController.cancel(sid) }
+                val selfId = currentSelfDeviceId()
+                val canonicalRef = SuperRuntime.canonicalBotRef(selfId, botId)
+                runCatching { groupCoordinator.removeBotReferences(canonicalRef) }
+                runCatching {
+                    botDispatchTracker.ensure()
+                    botDispatchTracker.setBotEnabled(canonicalRef, false, selfId)
+                }
+                if (superOrchestratorLazy.isInitialized()) {
+                    runCatching { superOrchestrator.refreshBlueprints() }
+                }
+                notifyBotsChanged("remote-deleted:$botId")
+            },
         ).also { live ->
             scope.launch {
                 live.remoteBots.collect { bots ->
@@ -1139,6 +1177,37 @@ class SoraController(
                     if (evt.lastMessagePreview != null || evt.lastMessageAt != null) {
                         notifyBotsChanged("remote-preview")
                     }
+                }
+            }
+            scope.launch {
+                live.removedDevices.collect { deviceId ->
+                    if (runtimeHostLazy.isInitialized()) {
+                        runCatching { runtimeHost.closeRemoteDeviceSessions(deviceId) }
+                    }
+                    runCatching { RemoteWorkspaces.pruneRemoteMirrorDir(remoteWorkspaceRoot, deviceId) }
+                    if (groupCoordinatorLazy.isInitialized()) {
+                        runCatching { groupCoordinator.onDeviceRemoved(deviceId) }
+                    }
+                    if (superOrchestratorLazy.isInitialized()) {
+                        runCatching { superOrchestrator.pruneRemovedDevice(deviceId) }
+                    } else if (botDispatchTrackerLazy.isInitialized()) {
+                        runCatching { botDispatchTracker.pruneRemovedDevice(deviceId) }
+                    }
+                    _relayDevicesChangedBridge.tryEmit("removed:$deviceId")
+                    notifyBotsChanged("device-removed")
+                }
+            }
+            scope.launch {
+                live.signedOutEvents.collect {
+                    if (runtimeHostLazy.isInitialized()) {
+                        runCatching { runtimeHost.closeRemoteDeviceSessions(null) }
+                    }
+                    runCatching { RemoteWorkspaces.pruneRemoteMirrorDir(remoteWorkspaceRoot, null) }
+                    if (groupCoordinatorLazy.isInitialized()) {
+                        runCatching { groupCoordinator.onRelaySignedOut() }
+                    }
+                    _relayDevicesChangedBridge.tryEmit("signed-out")
+                    notifyBotsChanged("relay-signed-out")
                 }
             }
         }

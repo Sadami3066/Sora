@@ -64,8 +64,8 @@ flowchart LR
 | Path | Stack | Responsibility |
 |---|---|---|
 | `core/runtime-api/` | Kotlin JVM | Contracts only: session and run types, tool approvals, tool catalog, memory scopes, jobs, timers, super/worker payloads |
-| `core/runtime/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | Agent loop, JSONL session engine, Memory v3 SQLite/FTS5, skills, MCP, jobs, timers, compaction, Orchestrator |
-| `core/relay/` | Kotlin Multiplatform | Relay WebSocket/HTTP client, memory sync, remote worker gateway, Orch host handover |
+| `core/runtime/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | Agent loop, JSONL session engine, Memory v3 SQLite/FTS5, skills, MCP, jobs, timers, compaction, Sora Orchestrator |
+| `core/relay/` | Kotlin Multiplatform | Relay WebSocket/HTTP client, memory sync, remote dispatch & groups, Sora host handover |
 | `apps/android/` | Kotlin · Compose · Gradle | Android client (`:app`), shell (`:shell`), design system (`:design`), plugin SDK (`:plugin-api`) |
 | `apps/host/` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE daemon and `sora` CLI; bridges the Desktop browser and exposes the workspace API |
 | `apps/web/` | React 19 · TypeScript · Vite | UI workbench used by the Desktop client and a browser |
@@ -120,11 +120,11 @@ flowchart TD
 - **Agent loop** — built on the Sora Kotlin SDK (`pi-ai`, `pi-agent`, `pi-coding-agent`, `pi-mcp`). `SessionEngine` and `PiSessionEngine` turn model responses and tool calls into session events.
 - **JSONL sessions** — `SessionJsonlHistoryOps`, `SessionCatalog`, `SessionIndex`, and `SessionMetaStore`. Session JSONL files under `~/.sora` are the single source of truth; lists, pins, archives, and unread counts are projections.
 - **Memory v3** — `MemoryDatabase` (SQLite WAL + FTS5), `MemoryBlockStorage`, `MemoryGraphStorage`, `MemoryRetriever`, `MemoryContextRenderer`, `MemoryAgentService`, and `MemorySyncStorage`. Four budgets, proposals, audit history, consolidation leases, and incremental sync cursors.
-- **Orchestration** — `SuperOrchestrator`, `SuperTaskStore`, `SuperThreadEngine`, `LocalWorkerPool`, and `RemoteWorkerGateway` give the coordinator separate worker sessions with their own JSONL history and approvals.
+- **Coordination** — `SuperOrchestrator`, `BotDispatchTracker`, `SuperThreadEngine`, and `RemoteBotDispatchClient` dispatch tasks directly to single-session local or remote bots.
 - **Execution plumbing** — `JobRegistry`, `TimerService`/`TimerCron`, `RuntimeMcp`/`McpServices`, `SkillCatalog`, and compaction live here so every surface gets the same semantics.
 - **Host environments** — `HostEnvironmentProvider` and `DynamicHostAccess` resolve the execution tier (`LOCAL`, `ADB`, `ROOT`) and the matching file system and shell executor for each tool call instead of caching a snapshot at session creation.
 
-`core/relay` adds `RelayClient`, `RelaySocket` (WSS with CA pinning and per-device tokens), `RelayController`, `RelayMemorySync`, and the remote worker gateway. `RelayFrames.kt` mirrors the TypeScript protocol shapes for the Kotlin side.
+`core/relay` adds `RelayClient`, `RelaySocket` (WSS with CA pinning and per-device tokens), `RelayController`, `RelayMemorySync`, `GroupCoordinator`, and remote dispatch/file gateways. `RelayFrames.kt` mirrors the TypeScript protocol shapes for the Kotlin side.
 
 ## Android app modules
 
@@ -134,7 +134,7 @@ flowchart TD
 |---|---|
 | `conversation/`, `ui/chat/` | Sessions, streaming turns, tool cards, approvals, queue and steering |
 | `floating/` | Nebula Aura overlay and floating bubble |
-| `ui/superagent/` | Orch coordinator and worker monitor |
+| `ui/superagent/` | Sora coordinator and task dispatch monitor |
 | `screen/`, `vscreen/` | Screen capture/control and the background virtual display |
 | `adb/` | Wireless-debugging shell daemon client with HMAC-SHA256 challenge-response |
 | `plugin/` | Plugin loading, API-level checks, `.ddp` install and lifecycle |
@@ -210,7 +210,7 @@ sequenceDiagram
 - **Sessions** are appended as JSONL first; UI projections read from that log.
 - **Approvals** pause a tool call inside the runtime, surface a pending approval to the UI, and resume only after an explicit decision.
 - **Memory** is written asynchronously: per-turn context is rendered from storage, and consolidation runs as its own agent with a cross-device lease.
-- **Multi-device** traffic is the same event flow wrapped in Relay frames; remote sessions and workers are hosted by the device that owns them, and Orch handover transfers host ownership with a snapshot.
+- **Multi-device** traffic is the same event flow wrapped in Relay frames; remote bots run directly on the device that owns them, and Sora host handover transfers coordination ownership with a snapshot and monotonic epoch.
 
 ## Invariants worth preserving
 
@@ -218,7 +218,7 @@ sequenceDiagram
 - **Dynamic environment**: resolve shell mode and filesystem per tool call; fallbacks must be visible to the user and the model.
 - **Process steps are not answers**: tool calls stream as execution records; deliverables render as cards or artifacts.
 - **Browser safety**: Desktop browser actions respect site policy (`allow` / `ask` / `deny`), pause/take-over state, and never trust an `approved` flag supplied by the model.
-- **Orch isolation**: coordinator state (`super/router`) and worker sessions are separate engines; handover exports a bounded snapshot, and the previous host is revoked explicitly.
-- **Update contract**: only Android `vX.Y.Z` tags are "Latest"; other components publish with `--latest=false` so the in-app updater never picks a non-Android artifact.
+- **Sora isolation**: coordinator state (`super/router`) dispatches directly to single-session bots (`BotDispatchTracker`); handover exports a bounded snapshot (capped at 32 MiB decompressed) and `super.cancel_handover` restores the previous host if switching aborts.
+- **Update contract**: unified `vX.Y.Z` app releases promote Android, Desktop, Host, and Relay together under "Latest", with SHA-256 verification on APK updates.
 
 Continue with the [Tool Harness](/architecture/tool-harness), [Wire Protocol](/architecture/protocol), or [Contributing](/architecture/contributing) pages.

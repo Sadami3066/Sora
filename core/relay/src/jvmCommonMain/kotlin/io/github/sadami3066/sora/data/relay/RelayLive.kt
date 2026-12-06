@@ -92,11 +92,15 @@ class RelayLive(
     onGroupRemoteQueuePromote: (suspend (groupId: String, groupMessageId: String, botId: String, attempt: Int) -> Boolean)? = null,
     deviceFileHandler: DeviceFileSystemHandler? = null,
     artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
+    allowedPresentedRoots: () -> List<String> = { emptyList() },
+    onBotDeleted: suspend (botId: String, sessionIds: List<String>) -> Unit = { _, _ -> },
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
     private val devicesMutex = Mutex()
     private val calls = RemoteCallTracker()
+    private val avatarDataCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String?>>()
+    private val botCache = java.util.concurrent.ConcurrentHashMap<String, CachedRelayBot>()
     private val server = RemoteAgentServer(
         host = host,
         bots = ::bots,
@@ -124,6 +128,8 @@ class RelayLive(
         allowRemote = { _allowRemote.value },
         deviceFileHandler = deviceFileHandler,
         artifactFileAccessor = artifactFileAccessor,
+        allowedPresentedRoots = allowedPresentedRoots,
+        onBotDeleted = onBotDeleted,
     )
 
     private val serverHasDeviceFs: Boolean = deviceFileHandler != null
@@ -151,6 +157,12 @@ class RelayLive(
 
     private val _groupPushEvents = MutableSharedFlow<GroupRelayPushEvent>(extraBufferCapacity = SYNC_EVENT_BUFFER)
     override val relayGroupPushEvents: SharedFlow<GroupRelayPushEvent> = _groupPushEvents.asSharedFlow()
+
+    private val _removedDevices = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val removedDevices: SharedFlow<String> = _removedDevices.asSharedFlow()
+
+    private val _signedOutEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val signedOutEvents: SharedFlow<Unit> = _signedOutEvents.asSharedFlow()
 
     @Volatile
     private var superServer: RemoteSuperServer? = null
@@ -277,10 +289,12 @@ class RelayLive(
                     hydrated = false
                     hydratedAccountId = null
                     _userProfile.value = null
+                    _groups.value = emptyList()
+                    _superHost.value = null
                     devicesMutex.withLock {
                         _devices.value = emptyList()
                     }
-                    runCatching { accounts.saveDevices(emptyList()) }
+                    _signedOutEvents.tryEmit(Unit)
                 }
                 reconcile()
             }
@@ -326,10 +340,14 @@ class RelayLive(
         }
         socket.stop()
         server.reset()
+        superServer?.reset()
+        botCache.clear()
+        avatarDataCache.clear()
         calls.failAll(RemoteCallError(RemoteCallCodes.DISCONNECTED, "relay stopped"))
         _streamClosures.tryEmit(RemoteStreamClosed.TransportDisconnected)
         _relayCapabilities.value = emptyList()
         _devices.value = emptyList()
+        _superHost.value = null
         _userProfile.value = null
         _groups.value = emptyList()
         _state.value = RelayLiveState.Disabled
@@ -451,40 +469,73 @@ class RelayLive(
     fun isRemoteControlledSession(sessionId: String): Boolean = server.isRemoteControlledSession(sessionId)
 
     fun refreshBots() {
+        botCache.clear()
         if (!started || account == null) return
         scope.launch { reconcile() }
     }
 
-    fun removeDevice(deviceId: String) {
-        scope.launch {
-            devicesMutex.withLock {
-                val updated = _devices.value.filterNot { it.deviceId == deviceId }
-                if (updated.size == _devices.value.size) return@withLock
-                _devices.value = updated
-                persistDevicesLocked(updated)
+    suspend fun pruneRemoteBot(deviceId: String, botId: String) {
+        val cleanDevice = deviceId.trim()
+        val cleanBot = botId.trim()
+        if (cleanDevice.isEmpty() || cleanBot.isEmpty()) return
+        val changed = devicesMutex.withLock {
+            var updatedAny = false
+            val next = _devices.value.map { dev ->
+                if (dev.deviceId != cleanDevice) {
+                    dev
+                } else {
+                    val filteredBots = dev.bots.filterNot { it.id == cleanBot }
+                    if (filteredBots.size != dev.bots.size) {
+                        updatedAny = true
+                        dev.copy(bots = filteredBots)
+                    } else {
+                        dev
+                    }
+                }
             }
+            if (updatedAny) {
+                _devices.value = next
+            }
+            updatedAny
+        }
+        if (changed) {
+            persistDevicesAsync()
         }
     }
 
-    fun updateDeviceName(deviceId: String, name: String) {
+    suspend fun removeDevice(deviceId: String) {
+        val removed = devicesMutex.withLock {
+            val updated = _devices.value.filterNot { it.deviceId == deviceId }
+            if (updated.size == _devices.value.size) return@withLock false
+            _devices.value = updated
+            runCatching { accounts.saveDevices(updated) }
+            true
+        }
+        if (removed) {
+            server.onPeerOffline(deviceId)
+            superServer?.onPeerOffline(deviceId)
+            _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(deviceId))
+            _removedDevices.tryEmit(deviceId)
+        }
+    }
+
+    suspend fun updateDeviceName(deviceId: String, name: String) {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
-        scope.launch {
-            devicesMutex.withLock {
-                val current = _devices.value
-                var changed = false
-                val updated = current.map { device ->
-                    if (device.deviceId == deviceId && device.name != cleanName) {
-                        changed = true
-                        device.copy(name = cleanName)
-                    } else {
-                        device
-                    }
+        devicesMutex.withLock {
+            val current = _devices.value
+            var changed = false
+            val updated = current.map { device ->
+                if (device.deviceId == deviceId && device.name != cleanName) {
+                    changed = true
+                    device.copy(name = cleanName)
+                } else {
+                    device
                 }
-                if (changed) {
-                    _devices.value = updated
-                    persistDevicesLocked(updated)
-                }
+            }
+            if (changed) {
+                _devices.value = updated
+                runCatching { accounts.saveDevices(updated) }
             }
         }
     }
@@ -625,7 +676,7 @@ class RelayLive(
         timeoutMillis: Long,
         onRouteId: (String) -> Unit,
     ): RemoteCallOutcome {
-        if (socket.state.value != RelaySocketState.Online) {
+        if (socket.state.value != RelaySocketState.Online || !helloApplied) {
             val error = RemoteCallError(RemoteCallCodes.NOT_CONNECTED, "relay is not connected")
             _lastCallError.value = error
             return RemoteCallOutcome.Failed(error)
@@ -678,15 +729,12 @@ class RelayLive(
 
     private fun mergePresenceLocked(frame: RelayServerFrame.Presence, existing: List<RelayDevice>): List<RelayDevice> {
         val previous = existing.firstOrNull { it.deviceId == frame.deviceId }
-        if (previous != null && frame.lastSeen > 0L && previous.lastSeen > frame.lastSeen) {
-            return existing
-        }
         val merged = RelayDevice(
             deviceId = frame.deviceId,
             name = frame.name?.takeIf { it.isNotBlank() } ?: previous?.name ?: frame.deviceId,
-            platform = previous?.platform.orEmpty(),
+            platform = frame.platform.ifEmpty { previous?.platform.orEmpty() },
             online = frame.online,
-            lastSeen = frame.lastSeen,
+            lastSeen = if (frame.lastSeen > 0L) frame.lastSeen else (previous?.lastSeen ?: 0L),
             bots = if (frame.online) frame.bots ?: previous?.bots.orEmpty() else previous?.bots.orEmpty(),
             capabilities = frame.capabilities ?: previous?.capabilities.orEmpty(),
         )
@@ -708,7 +756,7 @@ class RelayLive(
             }
         }
 
-    private fun persistDevicesLocked(snapshot: List<RelayDevice>) {
+    private fun persistDevicesAsync() {
         val expectedEpoch = runEpoch.get()
         val expectedAccountId = account?.accountId ?: return
         scope.launch {
@@ -716,36 +764,72 @@ class RelayLive(
                 if (!started || runEpoch.get() != expectedEpoch || account?.accountId != expectedAccountId) {
                     return@withLock
                 }
-                runCatching { accounts.saveDevices(snapshot) }
+                runCatching { accounts.saveDevices(_devices.value) }
             }
         }
     }
 
+    private data class CachedRelayBot(
+        val cwd: String,
+        val name: String,
+        val avatarPath: String?,
+        val intro: String?,
+        val enabledInSuper: Boolean,
+        val customCwd: String?,
+        val capabilities: RelayBotCapabilities?,
+        val encodedAvatar: String?,
+    )
+
     private suspend fun bots(): List<RelayBot> = runCatching {
         val policyStore = workspaceToolPolicies()
         val busyIds = host.busySessionIds.value
-        host.workspaces()
-            .filter { workspace -> workspace.remote == null }
-            .map { workspace ->
+        val localWorkspaces = host.workspaces().filter { workspace -> workspace.remote == null }
+        val activeIds = localWorkspaces.mapTo(HashSet()) { it.id }
+        botCache.keys.retainAll(activeIds)
+        localWorkspaces.map { workspace ->
+            val cached = botCache[workspace.id]
+            val cacheHit = cached != null &&
+                cached.cwd == workspace.cwd &&
+                cached.name == workspace.name &&
+                cached.avatarPath == workspace.avatar &&
+                cached.intro == workspace.intro &&
+                cached.enabledInSuper == workspace.enabledInSuper &&
+                cached.customCwd == workspace.customCwd &&
+                (cached.capabilities != null || policyStore == null)
+            val resolved = if (cacheHit) {
+                cached!!
+            } else {
                 val summary = if (policyStore != null) {
                     buildBotCapabilities(workspace, policyStore)
                 } else {
                     null
                 }
-                val activeSid = host.botSessionId(workspace.id)
-                RelayBot(
-                    id = workspace.id,
+                val encodedAvatar = encodeBotAvatar(workspace.avatar)
+                CachedRelayBot(
+                    cwd = workspace.cwd,
                     name = workspace.name,
-                    avatar = encodeBotAvatar(workspace.avatar),
-                    intro = workspace.intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH).orEmpty(),
+                    avatarPath = workspace.avatar,
+                    intro = workspace.intro,
                     enabledInSuper = workspace.enabledInSuper,
-                    busy = activeSid != null && activeSid in busyIds,
-                    lastMessagePreview = workspace.lastMessagePreview,
-                    lastMessageAt = workspace.lastMessageAt,
-                    capabilities = summary,
                     customCwd = workspace.customCwd,
-                )
+                    capabilities = summary,
+                    encodedAvatar = encodedAvatar,
+                ).also { botCache[workspace.id] = it }
             }
+            val activeSid = host.botSessionId(workspace.id)
+            RelayBot(
+                id = workspace.id,
+                name = workspace.name,
+                avatar = resolved.encodedAvatar,
+                intro = workspace.intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH).orEmpty(),
+                enabledInSuper = workspace.enabledInSuper,
+                busy = activeSid != null && activeSid in busyIds,
+                lastMessagePreview = workspace.lastMessagePreview,
+                lastMessageAt = workspace.lastMessageAt,
+                capabilities = resolved.capabilities,
+                customCwd = workspace.customCwd,
+            )
+        }
     }.getOrDefault(emptyList())
 
     private suspend fun buildBotCapabilities(
@@ -782,7 +866,20 @@ class RelayLive(
         )
     }
 
-    private fun encodeBotAvatar(path: String?): String? = AvatarCodec.normalizeToDataUrl(path)
+    private fun encodeBotAvatar(path: String?): String? {
+        val clean = path?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (clean.startsWith("data:", ignoreCase = true)) {
+            return AvatarCodec.normalizeToDataUrl(clean)
+        }
+        val mtime = runCatching { java.io.File(clean).lastModified() }.getOrDefault(0L)
+        val cached = avatarDataCache[clean]
+        if (cached != null && cached.first == mtime) {
+            return cached.second
+        }
+        val encoded = AvatarCodec.normalizeToDataUrl(clean)
+        avatarDataCache[clean] = mtime to encoded
+        return encoded
+    }
 
     private fun send(frame: JsonObject): Boolean = socket.send(frame.toString())
 
@@ -857,6 +954,13 @@ class RelayLive(
             server.reset()
             superServer?.reset()
         }
+        if (value == RelaySocketState.Unauthorized) {
+            _superHost.value = null
+            _userProfile.value = null
+            _groups.value = emptyList()
+            _devices.value = emptyList()
+            _signedOutEvents.tryEmit(Unit)
+        }
         _state.value = when (value) {
             RelaySocketState.Stopped -> if (!started || account == null) {
                 RelayLiveState.Disabled
@@ -874,36 +978,40 @@ class RelayLive(
     private suspend fun onFrame(frame: RelayServerFrame) {
         when (frame) {
             is RelayServerFrame.HelloOk -> {
+                val frameEpoch = runEpoch.get()
+                val currentAccount = account ?: return
+                if (!started) return
                 _relayCapabilities.value = frame.capabilities
                 _superHost.value = frame.superHost
                 _userProfile.value = frame.profile
                 frame.groups?.let { synced ->
                     _groups.value = synced
                 }
-                val currentAccount = account
-                val self = currentAccount?.deviceId
+                val self = currentAccount.deviceId
                 val selfDevice = frame.devices.firstOrNull { it.deviceId == self }
-                if (currentAccount != null && selfDevice != null && selfDevice.name.isNotBlank() && selfDevice.name != currentAccount.deviceName) {
+                if (selfDevice != null && selfDevice.name.isNotBlank() && selfDevice.name != currentAccount.deviceName) {
                     scope.launch(io) {
+                        if (!started || runEpoch.get() != frameEpoch || account != currentAccount) return@launch
+                        val stored = runCatching { accounts.read() }.getOrNull()
                         val token = accounts.token()
-                        if (!token.isNullOrBlank()) {
+                        if (stored?.deviceId == currentAccount.deviceId && !token.isNullOrBlank()) {
                             runCatching { accounts.save(currentAccount.copy(deviceName = selfDevice.name), token) }
                         }
                     }
                 }
                 devicesMutex.withLock {
+                    if (!started || runEpoch.get() != frameEpoch || account != currentAccount) return
                     val updated = mergeDevices(
                         incoming = frame.devices.filter { device -> device.deviceId != self },
                         previous = _devices.value,
                     )
                     _devices.value = updated
-                    persistDevicesLocked(updated)
+                    persistDevicesAsync()
                 }
+                if (!started || runEpoch.get() != frameEpoch || account != currentAccount) return
                 helloApplied = true
                 if (pendingOnline || socket.state.value == RelaySocketState.Online) {
-                    if (started && account != null) {
-                        _state.value = RelayLiveState.Online
-                    }
+                    _state.value = RelayLiveState.Online
                 }
                 if ("groups-v1" in frame.capabilities) {
                     val ev = GroupRelayPushEvent.RelayOnline(frame.groups)
@@ -915,35 +1023,61 @@ class RelayLive(
             }
 
             is RelayServerFrame.Presence -> {
+                val frameEpoch = runEpoch.get()
                 val currentAccount = account
                 val self = currentAccount?.deviceId
                 if (frame.deviceId == self) {
                     val newName = frame.name?.takeIf { it.isNotBlank() }
                     if (currentAccount != null && newName != null && newName != currentAccount.deviceName) {
                         scope.launch(io) {
+                            if (!started || runEpoch.get() != frameEpoch || account != currentAccount) return@launch
+                            val stored = runCatching { accounts.read() }.getOrNull()
                             val token = accounts.token()
-                            if (!token.isNullOrBlank()) {
+                            if (stored?.deviceId == currentAccount.deviceId && !token.isNullOrBlank()) {
                                 runCatching { accounts.save(currentAccount.copy(deviceName = newName), token) }
                             }
                         }
                     }
                     return
                 }
+                var transitionedOnline = false
+                devicesMutex.withLock {
+                    val existing = _devices.value
+                    val previousOnline = existing.firstOrNull { it.deviceId == frame.deviceId }?.online == true
+                    transitionedOnline = frame.online && (frame.reconnected || !previousOnline)
+                    val updated = mergePresenceLocked(frame, existing)
+                    if (updated !== existing) {
+                        _devices.value = updated
+                        persistDevicesAsync()
+                    }
+                }
                 if (!frame.online) {
                     server.onPeerOffline(frame.deviceId)
                     superServer?.onPeerOffline(frame.deviceId)
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(frame.deviceId))
-                } else if (frame.reconnected) {
+                } else if (transitionedOnline) {
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerReconnected(frame.deviceId))
+                }
+            }
+
+            is RelayServerFrame.DeviceRemoved -> {
+                val removedId = frame.deviceId
+                if (removedId == account?.deviceId) {
+                    onSocketState(RelaySocketState.Unauthorized)
+                    return
                 }
                 devicesMutex.withLock {
                     val existing = _devices.value
-                    val updated = mergePresenceLocked(frame, existing)
-                    if (updated !== existing) {
+                    val updated = existing.filterNot { it.deviceId == removedId }
+                    if (updated.size != existing.size) {
                         _devices.value = updated
-                        persistDevicesLocked(updated)
+                        persistDevicesAsync()
                     }
                 }
+                server.onPeerOffline(removedId)
+                superServer?.onPeerOffline(removedId)
+                _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(removedId))
+                _removedDevices.tryEmit(removedId)
             }
 
             is RelayServerFrame.MemoryChanged -> onRemoteMemoryChanged(frame.version)
@@ -975,7 +1109,8 @@ class RelayLive(
                 }
             }
             is RelayServerFrame.SyncEvent -> {
-                if (frame.lastMessagePreview != null || frame.lastMessageAt != null) {
+                if (frame.busy != null || frame.lastMessagePreview != null || frame.lastMessageAt != null) {
+                    val incomingBusy = frame.busy
                     val incomingPreview = frame.lastMessagePreview
                     val incomingTs = frame.lastMessageAt
                     devicesMutex.withLock {
@@ -989,6 +1124,7 @@ class RelayLive(
                                             bot
                                         } else {
                                             bot.copy(
+                                                busy = incomingBusy ?: bot.busy,
                                                 lastMessagePreview = incomingPreview ?: bot.lastMessagePreview,
                                                 lastMessageAt = incomingTs ?: bot.lastMessageAt,
                                             )

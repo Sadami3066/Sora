@@ -193,7 +193,31 @@ class RemoteSuperClient(
     fun clearHostBinding() {
         activeHostDeviceId = null
         activeEpoch = 0L
+        cachedModels = null
+        _pendingBotQuestions.value = emptyList()
+        _threadState.update { prev ->
+            prev.copy(
+                busy = false,
+                streamingText = "",
+                streamingReasoning = "",
+                activeToolText = null,
+            )
+        }
         disconnectLiveOnly()
+    }
+
+    fun resetAllCachedState() {
+        clearHostBinding()
+        cachePersistJob?.cancel()
+        cachePersistJob = null
+        _threadState.value = SuperThreadState()
+        _activeDispatches.value = emptyList()
+        _blueprints.value = emptyList()
+        cardCache.clear()
+        _lastSyncedAt.value = null
+        scope.launch(Dispatchers.IO) {
+            runCatching { cacheFile.delete() }
+        }
     }
 
     fun applyOfflineSnapshotFallback(snapshot: SuperHostSnapshotData, updatedAt: Long) {

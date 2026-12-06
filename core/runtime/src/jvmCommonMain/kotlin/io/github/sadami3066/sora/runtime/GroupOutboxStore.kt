@@ -133,6 +133,11 @@ class GroupOutboxStore(
         if (removed) writeLocked(list)
     }
 
+    suspend fun clearAll() = mutex.withLock {
+        cache = mutableListOf()
+        writeLocked(mutableListOf())
+    }
+
     fun decodeMessage(op: GroupOutboxOp): GroupMessage? {
         val raw = op.messageJson ?: return null
         val obj = runCatching { JSON.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
@@ -175,19 +180,7 @@ class GroupOutboxStore(
                 add(JSON.encodeToJsonElement(GroupOutboxOp.serializer(), op))
             }
         }
-        outboxFile.parentFile?.mkdirs()
-        val tmp = File(outboxFile.parentFile, "${outboxFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
-        tmp.writeText(arr.toString(), Charsets.UTF_8)
-        try {
-            Files.move(
-                tmp.toPath(),
-                outboxFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), outboxFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        AtomicFileIo.writeTextAtomicallySync(outboxFile, arr.toString())
     }
 
     companion object {

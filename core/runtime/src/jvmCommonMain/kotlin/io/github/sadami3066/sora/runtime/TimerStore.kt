@@ -28,6 +28,10 @@ data class NewTimer(
     val enabled: Boolean = true,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
     val targetMemberBotRefs: List<String> = emptyList(),
+    val idOverride: String? = null,
+    val zoneId: String? = null,
+    val lastDeliveredAt: Long? = null,
+    val createdAt: Long? = null,
 )
 
 data class TimerPatch(
@@ -250,6 +254,80 @@ class TimerStore(
         val remaining = current.filterNot { predicate(it.targetBotId) }
         if (remaining.size == current.size) return@withLock false
         persist(remaining)
+        true
+    }
+
+    suspend fun replaceMatchingTargets(predicate: (String) -> Boolean, replacements: List<NewTimer>) = mutex.withLock {
+        val current = load()
+        val preserved = current.filterNot { predicate(it.targetBotId) }
+        val now = clock.millis()
+        val currentZone = zoneProvider()
+        val nowZonedTime = nowZoned()
+        val nextList = ArrayList<Timer>(preserved.size + replacements.size)
+        nextList += preserved
+        for (item in replacements) {
+            if (!predicate(item.targetBotId)) continue
+            val cleanTarget = item.targetBotId.trim().ifEmpty { SuperRuntime.SORA_TIMER_TARGET }
+            val cleanMembers = normalizeTimerMemberRefs(cleanTarget, item.targetMemberBotRefs)
+            val validationErr = item.trigger.validationError(nowZonedTime)
+            val effectiveEnabled = if (validationErr != null) {
+                false
+            } else {
+                item.enabled
+            }
+            val effectiveZone = item.zoneId?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                ?: currentZone
+            val nextRunAt = if (effectiveEnabled) {
+                item.trigger.nextRun(ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), effectiveZone))
+                    ?.toInstant()?.toEpochMilli()
+            } else {
+                null
+            }
+            nextList += Timer(
+                id = item.idOverride?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
+                name = item.name,
+                prompt = item.prompt,
+                trigger = item.trigger,
+                enabled = effectiveEnabled,
+                targetBotId = cleanTarget,
+                targetMemberBotRefs = cleanMembers,
+                nextRunAt = nextRunAt,
+                lastDeliveredAt = item.lastDeliveredAt,
+                createdAt = item.createdAt?.takeIf { it > 0L } ?: now,
+                updatedAt = now,
+            )
+        }
+        persist(nextList)
+    }
+
+    suspend fun pruneGroupMemberRefs(groupId: String, remainingMemberRefs: List<String>): Boolean = mutex.withLock {
+        val target = SuperRuntime.groupTimerTarget(groupId)
+        val allowed = remainingMemberRefs.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val current = load()
+        val now = clock.millis()
+        var changed = false
+        val next = current.map { timer ->
+            if (timer.targetBotId == target && timer.targetMemberBotRefs.isNotEmpty()) {
+                val filtered = timer.targetMemberBotRefs.filter { it in allowed }
+                if (filtered != timer.targetMemberBotRefs) {
+                    changed = true
+                    val stillEnabled = timer.enabled && filtered.isNotEmpty()
+                    timer.copy(
+                        targetMemberBotRefs = filtered,
+                        enabled = stillEnabled,
+                        nextRunAt = if (stillEnabled) timer.nextRunAt else null,
+                        updatedAt = now,
+                    )
+                } else {
+                    timer
+                }
+            } else {
+                timer
+            }
+        }
+        if (!changed) return@withLock false
+        persist(next)
         true
     }
 

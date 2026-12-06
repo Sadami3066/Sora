@@ -7,7 +7,7 @@ Sora/
 ├── core/
 │   ├── runtime-api/    # Pure JVM contracts decoupling runtime engines from hosts
 │   ├── runtime/        # KMP agent runtime: JSONL sessions, Sora, Memory v3, timers, MCP
-│   └── relay/          # KMP relay client, remote bot/worker gateway, Sora live failover
+│   └── relay/          # KMP relay client, remote bot/group gateway, Sora live failover
 ├── apps/
 │   ├── android/        # Gradle Android app (:app) + :shell + :design + :plugin-api
 │   ├── host/           # JVM desktop host daemon & CLI (Ktor HTTP/SSE + Browser bridge)
@@ -17,7 +17,7 @@ Sora/
 ├── packages/
 │   └── protocol/       # Canonical wire frames, validation schemas, JSON test vectors
 └── plugins/
-    ├── official/       # Ten official .ddp modules + :cli-common
+    ├── official/       # Nine official .ddp modules + :cli-common
     ├── template/       # Standalone third-party plugin starter
     └── sample/         # Deterministic host E2E & binary compat fixture
 ```
@@ -57,9 +57,9 @@ flowchart TD
 | Module | Target | Responsibility |
 |---|---|---|
 | `:core:runtime-api` | Kotlin JVM | Pure interfaces for sessions, approvals, timers, memory scopes, and structured payloads |
-| `:core:runtime` | KMP (`JvmCommon` + `Android`) | Agent loop, JSONL history ops, Sora task store/pool, Memory v3 SQLite/FTS5, skills, MCP, compaction |
-| `:core:relay` | KMP (`JvmCommon` + `Android`) | CA-pinned Relay WSS transport, remote bot/session hosting, remote worker gateway, `UnifiedSuperRuntime` |
-| `:apps:host` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE server for Desktop/Web UI, `sora` CLI, worktree & checkpoint management, `DesktopBrowserTools` |
+| `:core:runtime` | KMP (`JvmCommon` + `Android`) | Agent loop, JSONL history ops, Sora coordination, Memory v3 SQLite/FTS5, skills, MCP, compaction |
+| `:core:relay` | KMP (`JvmCommon` + `Android`) | CA-pinned Relay WSS transport, remote bot/session hosting, remote dispatch & groups (`GroupCoordinator`), `UnifiedSuperRuntime` |
+| `:apps:host` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE server for Desktop/Web UI, `sora` CLI, local device FS, `DesktopBrowserTools` |
 | `:apps:android:app` | Android (`io.github.sadami3066.sora`) | Jetpack Compose client, Fluid Nebula Aura overlay, ADB/virtual screen engine, mini-apps, `.ddp` loader |
 | `:apps:android:shell` | Android Library | Bundled Alpine Linux / `proot` execution environment and Root chroot support |
 | `:apps:android:design` | Android / Published (`1.1.0`) | Shared typography, light/dark themes, icons, and components (`Design` & Sora palette) |
@@ -79,9 +79,9 @@ sequenceDiagram
     Host->>Sora: "Dispatch local & remote workers"
     Sora->>Host: "DesktopBrowserTools RPC (browser.navigate / click / type)"
     Host->>UI: "Electron WebContentsView action + live take-over banner"
-    Sora->>Relay: "worker.* / mesh-v2 frames over WSS"
-    Relay->>Phone: "Route task to paired Android bot worker"
-    Phone-->>UI: "Stream worker progress, approvals & artifacts"
+    Sora->>Relay: "bot.* / group.* / mesh-v2 frames over WSS"
+    Relay->>Phone: "Route task to paired Android bot"
+    Phone-->>UI: "Stream dispatch progress, approvals & artifacts"
 ```
 
 ## Runtime Invariants
@@ -90,13 +90,13 @@ sequenceDiagram
 - **Dynamic environment resolution**: `HostEnvironmentProvider` resolves Android execution tiers (`Normal` / `Wireless ADB` / `Root`) per tool call via `DynamicShellExecutor` / `DynamicFileSystem` rather than caching a fixed snapshot at session creation.
 - **Process steps vs Answer cards**: tool calls stream execution status/arguments/output inline, while rich structured deliverables from plugins (`present` / cards) render as clean cards in the response surface.
 - **Desktop Browser safety & live take-over**: `DesktopBrowserTools` strips model-supplied `"approved"` bypass flags, enforces per-site policies (`allow` / `ask` / `deny`) and user pause/take-over state (`userPaused`), and automatically allows routine browsing in `WORKSPACE_AUTO` / `FULL_AUTO` permission modes while still blocking `deny` sites.
-- **Sora isolation & Host Handover (`mesh-v2`)**: the coordinator conversation (`super/router/session.jsonl`) and persistent workers use separate session engines (`SuperTaskStore` + `LocalWorkerPool` + `RemoteWorkerGateway`). `UnifiedSuperRuntime` coordinates active Sora host ownership and safe snapshot export/rollback across paired devices.
+- **Sora isolation & Host Handover (`mesh-v2`)**: the coordinator conversation (`super/router/session.jsonl`) dispatches directly to single-session bots (`BotDispatchTracker` + `RemoteBotDispatchClient`). `UnifiedSuperRuntime` coordinates active Sora host ownership, `super.cancel_handover` recovery, and safe snapshot export/rollback across paired devices.
 - **In-app Android updater contract**: [`UpdatePolicy.kt`](../../apps/android/app/src/main/kotlin/io/github/sadami3066/sora/data/update/UpdatePolicy.kt) polls `/releases/latest` on `Sadami3066/Sora`, prefers `Sora-<version>.apk` and compares its GitHub asset SHA-256 digest when available. When there is no digest, it checks the advertised size if available. It also checks the APK application ID and version code before installation. The unified `vX.Y.Z` release is the latest app release. It includes the Android APK alongside desktop, Host, and Relay packages.
 
 ## Desktop Stack (`apps/desktop` & `apps/web`)
 
 - **Electron Shell (`apps/desktop`)**: manages window lifecycle, native menus/tray, `sora://` deep links, IPC bridge (`sora:*`), sidecar process lifecycle for `:apps:host:installDist`, and `EmbeddedBrowserManager` (`WebContentsView` tabs, persistent/ephemeral partitions, element picker screenshots, CDP gate).
-- **Web Workbench (`apps/web`)**: React 19 + Tailwind + Zustand client consuming the Host HTTP/SSE API (`/api/v1/events` stream + REST routes verified by `apiContract.test.ts`), providing split preview editors, git worktree diffs, terminal, management console, and embedded browser controls.
+- **Web Workbench (`apps/web`)**: React 19 + Tailwind + Zustand client consuming the Host HTTP/SSE API (`/api/v1/events` stream + REST routes verified by `apiContract.test.ts`), providing split preview editors, git diffs, terminal, management console, and embedded browser controls.
 
 ## Memory v3 (`core/runtime` & `core/relay`)
 
@@ -106,7 +106,7 @@ sequenceDiagram
 
 ## Relay & Protocol (`apps/relay`, `packages/protocol`)
 
-- **`@sora/protocol`**: canonical TypeScript definitions, runtime frame validators, `super.*` / `worker.*` / `mesh-v2` methods, Memory v3 schemas, and shared JSON test vectors under `vectors/`.
+- **`@sora/protocol`**: canonical TypeScript definitions, runtime frame validators, `bot.*` / `group.*` / `file.*` / `fs.*` / `artifact.*` / `super.*` / `mesh-v2` methods (Protocol v2), Memory v3 schemas, and shared JSON test vectors under `vectors/`.
 - **`@sora/relay`**: Node 24 HTTPS/WSS service with `node:sqlite`. Connection-derived device presence, CA fingerprint pinning (`#fp=...`), max 8 MiB WebSocket frames, 4 MiB route results (`payload_too_large` structured errors), 64 KiB JSON HTTP limit (4 MiB for Memory v3 push), 30 s body timeout. Configured via `SORA_*` environment variables.
 
 ## External Companion Repositories

@@ -72,7 +72,7 @@ async function startHarness(): Promise<Harness> {
     entries: config.entries,
     onSuperHostChanged: (superHost, reason) => hub.broadcastSuperHostChanged(superHost, reason),
     onProfileChanged: (profile) => hub.broadcastProfileChanged(profile),
-    onDeviceRevoked: (id) => hub.disconnectDevice(id),
+    onDeviceRevoked: (id, reason, replacedBy) => hub.removeDevice(id, reason, replacedBy),
     online: (deviceId) => hub.isOnline(deviceId),
     botsOf: (deviceId) => hub.botsOf(deviceId),
     capabilitiesOf: (deviceId) => hub.capabilitiesOf(deviceId),
@@ -92,11 +92,18 @@ async function startHarness(): Promise<Harness> {
   return harness
 }
 
-async function enrollDevice(h: Harness, name: string, platform: 'android' | 'desktop' = 'android'): Promise<EnrollResponse> {
+let superEnrollSeq = 0
+
+async function enrollDevice(
+  h: Harness,
+  name: string,
+  platform: 'android' | 'desktop' = 'android',
+  installId = `super-inst-${platform}-${++superEnrollSeq}`,
+): Promise<EnrollResponse> {
   const res = await fetch(`${h.baseUrl}/v1/pair/enroll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform }),
+    body: JSON.stringify({ loginSecret: LOGIN_SECRET, deviceName: name, platform, installId }),
   })
   expect(res.status).toBe(200)
   return (await res.json()) as EnrollResponse
@@ -464,5 +471,50 @@ describe('Super Host coordination and snapshots', () => {
     // Fresh WS connection receives current profile in hello_ok
     const { helloOk } = await connectWs(h, devA)
     expect(helloOk.profile).toEqual({ nickname: 'SoraUser', avatarDataUrl: avatar, updatedAt: 2000 })
+
+    // Reject empty nickname and image/svg+xml
+    const badNick = await fetch(`${h.baseUrl}/v1/profile`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${devA.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: '   ' }),
+    })
+    expect(badNick.status).toBe(400)
+
+    const badSvg = await fetch(`${h.baseUrl}/v1/profile`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${devA.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ avatarDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }),
+    })
+    expect(badSvg.status).toBe(400)
+  })
+
+  it('keeps super_host epoch monotonic even after failover leaves no online host', async () => {
+    const h = await startHarness()
+    const devA = await enrollDevice(h, 'Phone A', 'android', 'mono-inst-a')
+    const { helloOk } = await connectWs(h, devA)
+    expect(helloOk.superHost?.epoch).toBe(1)
+
+    const devB = await enrollDevice(h, 'Phone B', 'android', 'mono-inst-b')
+    await fetch(`${h.baseUrl}/v1/devices/${devA.deviceId}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    expect(h.store.superHost()).toBeNull()
+
+    // Stale expectedEpoch 1 must conflict even when superHost is currently null
+    await connectWs(h, devB)
+    const stalePut = await fetch(`${h.baseUrl}/v1/super/host`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${devB.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetDeviceId: devB.deviceId, expectedEpoch: 1 }),
+    })
+    expect(stalePut.status).toBe(409)
+
+    // devB connecting with super-host got epoch 3 (> 2 when devA revoked)
+    const hostAfter = (await (
+      await fetch(`${h.baseUrl}/v1/super/host`, { headers: { authorization: `Bearer ${devB.token}` } })
+    ).json()) as SuperHostResponse
+    expect(hostAfter.superHost?.deviceId).toBe(devB.deviceId)
+    expect(hostAfter.superHost?.epoch).toBeGreaterThanOrEqual(3)
   })
 })

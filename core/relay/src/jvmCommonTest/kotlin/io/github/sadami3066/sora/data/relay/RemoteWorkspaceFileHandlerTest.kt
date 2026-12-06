@@ -174,7 +174,8 @@ class RemoteWorkspaceFileHandlerTest {
                 eof = false,
             ),
         )
-        assertTrue(root.list().orEmpty().any { it.contains("stale-1") })
+        val staleToken = uploadTempToken("stale-1")
+        assertTrue(root.list().orEmpty().any { it.contains(staleToken) })
 
         now += 16L * 60L * 1000L
         handler.writeChunk(
@@ -186,7 +187,7 @@ class RemoteWorkspaceFileHandlerTest {
                 eof = true,
             ),
         )
-        assertFalse(root.list().orEmpty().any { it.contains("stale-1") })
+        assertFalse(root.list().orEmpty().any { it.contains(staleToken) })
     }
 
     @Test

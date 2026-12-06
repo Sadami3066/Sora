@@ -990,9 +990,12 @@ private class RelayLogoutCommand : CliktCommand(name = "logout") {
                 holder.env.out.println("Not paired to any Relay server.")
                 return@withController 0
             }
+            if (controller.isSuperOrchestratorInitialized) {
+                runCatching { controller.superOrchestrator.prepareForSignOut() }
+            }
             val token = runCatching { controller.relayStore.token() }.getOrNull()
             if (!token.isNullOrBlank()) {
-                runCatching { controller.relayClient.revokeDevice(account, token, account.deviceId) }
+                runCatching { kotlinx.coroutines.withTimeoutOrNull(5_000L) { controller.relayClient.revokeDevice(account, token, account.deviceId) } }
             }
             controller.relayStore.clear()
             LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }

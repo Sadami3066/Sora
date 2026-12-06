@@ -680,7 +680,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
               type="button"
               onClick={() => {
                 setMenuOpen(false);
-                window.dispatchEvent(new CustomEvent("orbit:open-management", { detail: "browser" }));
+                window.dispatchEvent(new CustomEvent("sora:open-management", { detail: "browser" }));
               }}
               className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left transition-colors hover:bg-[var(--pi-hover)]"
               style={{ color: "var(--pi-ink)" }}

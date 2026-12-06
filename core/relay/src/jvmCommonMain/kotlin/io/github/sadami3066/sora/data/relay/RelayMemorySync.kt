@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.runtime.memory.MemoryAccountSwitchMode
 import io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator
 import io.github.sadami3066.sora.runtime.memory.MemoryRemotePullEntry
 import io.github.sadami3066.sora.runtime.memory.MemoryStore
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -135,6 +136,7 @@ class RelayMemorySync(
 
     suspend fun syncNow(manual: Boolean = false): Boolean {
         var triggerOverlapConsolidation = false
+        var scheduleContinuation = false
         val synced = syncMutex.withLock {
             val account = accounts.read() ?: run {
                 _state.value = RelayMemorySyncUiState()
@@ -181,17 +183,25 @@ class RelayMemorySync(
                 return@withLock false
             }
 
-            pushOutcome.settledChangeVersion?.let { lastSettledChangeVersion.set(it) }
-            _state.value = RelayMemorySyncUiState(
-                status = RelayMemorySyncStatus.Synced,
-                lastSyncedAt = clock(),
-                lastErrorCode = null,
-                accountSwitchPrompt = null,
-            )
+            scheduleContinuation = pullOutcome.hasMore || pushOutcome.hasMore
+            if (!scheduleContinuation) {
+                pushOutcome.settledChangeVersion?.let { lastSettledChangeVersion.set(it) }
+                _state.value = RelayMemorySyncUiState(
+                    status = RelayMemorySyncStatus.Synced,
+                    lastSyncedAt = clock(),
+                    lastErrorCode = null,
+                    accountSwitchPrompt = null,
+                )
+            }
             true
         }
         if (synced && triggerOverlapConsolidation) {
             onConsolidationTrigger()
+        }
+        if (synced && scheduleContinuation && started.get()) {
+            scope.launch(ioDispatcher) {
+                syncNow(manual = false)
+            }
         }
         return synced
     }
@@ -213,80 +223,79 @@ class RelayMemorySync(
     override suspend fun prepareForConsolidation(
         forceManual: Boolean,
         minIntervalMs: Long,
-    ): ConsolidationLeaseResult {
-        val account = accounts.read() ?: return ConsolidationLeaseResult.Acquired(null)
+    ): ConsolidationLeaseResult = syncMutex.withLock {
+        val account = accounts.read() ?: return@withLock ConsolidationLeaseResult.Acquired(null)
         val caps = relayCapabilities()
         if (caps.isNotEmpty() && CAPABILITY_MEMORY_V3 !in caps) {
-            return if (forceManual) {
+            return@withLock if (forceManual) {
                 ConsolidationLeaseResult.Acquired(null)
             } else {
                 ConsolidationLeaseResult.Blocked("unsupported")
             }
         }
-        return syncMutex.withLock {
-            val key = accountKey(account)
-            val check = memory.inspectAccountSwitch(key)
-            if (check.requiresPrompt) {
-                _state.value = _state.value.copy(
-                    status = RelayMemorySyncStatus.AwaitingAccountSwitch,
-                    accountSwitchPrompt = RelayMemoryAccountSwitchPrompt(
-                        accountKey = key,
-                        accountIdentity = key,
-                        localRecordCount = check.localRecordCount,
-                    ),
-                )
-                return@withLock ConsolidationLeaseResult.Blocked("account_switch_pending")
+        val key = accountKey(account)
+        val check = memory.inspectAccountSwitch(key)
+        if (check.requiresPrompt) {
+            _state.value = _state.value.copy(
+                status = RelayMemorySyncStatus.AwaitingAccountSwitch,
+                accountSwitchPrompt = RelayMemoryAccountSwitchPrompt(
+                    accountKey = key,
+                    accountIdentity = key,
+                    localRecordCount = check.localRecordCount,
+                ),
+            )
+            return@withLock ConsolidationLeaseResult.Blocked("account_switch_pending")
+        }
+
+        when (val pull = pullCycleForLeaseLocked(account, key)) {
+            is LeasePullStep.Failed -> return@withLock pull.result
+            LeasePullStep.Ok -> Unit
+        }
+
+        when (val res = client.acquireConsolidationLease(account, minIntervalMs, forceManual)) {
+            is RelayMemoryOutcome.Ok -> {
+                val value = res.value
+                if (value.acquired) {
+                    value.leaseId?.let { id -> leaseAccounts[id] = key to account }
+                    ConsolidationLeaseResult.Acquired(value.leaseId)
+                } else if (value.holderDeviceId != null) {
+                    ConsolidationLeaseResult.Blocked("busy")
+                } else {
+                    value.lastConsolidationAt?.let { ts ->
+                        memory.recordRemoteConsolidationAt(key, ts)
+                    }
+                    ConsolidationLeaseResult.Blocked("cooldown")
+                }
             }
 
-            when (val pull = pullCycleForLeaseLocked(account, key)) {
-                is LeasePullStep.Failed -> return@withLock pull.result
-                LeasePullStep.Ok -> Unit
+            RelayMemoryOutcome.Offline -> ConsolidationLeaseResult.Offline
+            RelayMemoryOutcome.Unauthorized -> {
+                _state.value = _state.value.copy(status = RelayMemorySyncStatus.Error, lastErrorCode = "unauthorized")
+                ConsolidationLeaseResult.Unauthorized
             }
 
-            when (val res = client.acquireConsolidationLease(account, minIntervalMs, forceManual)) {
-                is RelayMemoryOutcome.Ok -> {
-                    val value = res.value
-                    if (value.acquired) {
-                        value.leaseId?.let { id -> leaseAccounts[id] = key to account }
-                        ConsolidationLeaseResult.Acquired(value.leaseId)
-                    } else if (value.holderDeviceId != null) {
-                        ConsolidationLeaseResult.Blocked("busy")
+            is RelayMemoryOutcome.Rejected -> {
+                if (res.code == "not_found") {
+                    _state.value = _state.value.copy(status = RelayMemorySyncStatus.Unsupported, lastErrorCode = null)
+                    if (forceManual) {
+                        ConsolidationLeaseResult.Acquired(null)
                     } else {
-                        value.lastConsolidationAt?.let { ts ->
-                            memory.recordRemoteConsolidationAt(key, ts)
-                        }
-                        ConsolidationLeaseResult.Blocked("cooldown")
+                        ConsolidationLeaseResult.Blocked("unsupported")
                     }
-                }
-
-                RelayMemoryOutcome.Offline -> ConsolidationLeaseResult.Offline
-                RelayMemoryOutcome.Unauthorized -> {
-                    _state.value = _state.value.copy(status = RelayMemorySyncStatus.Error, lastErrorCode = "unauthorized")
-                    ConsolidationLeaseResult.Unauthorized
-                }
-
-                is RelayMemoryOutcome.Rejected -> {
-                    if (res.code == "not_found") {
-                        _state.value = _state.value.copy(status = RelayMemorySyncStatus.Unsupported, lastErrorCode = null)
-                        if (forceManual) {
-                            ConsolidationLeaseResult.Acquired(null)
-                        } else {
-                            ConsolidationLeaseResult.Blocked("unsupported")
-                        }
-                    } else {
-                        ConsolidationLeaseResult.Rejected
-                    }
+                } else {
+                    ConsolidationLeaseResult.Rejected
                 }
             }
         }
     }
 
     override suspend fun onConsolidationCompleted(leaseId: String?, finishedAt: Long) {
-        val leased = leaseId?.let { leaseAccounts[it] }
-        val currentAccount = accounts.read()
-        val targetAccount = leased?.second ?: currentAccount ?: return
-        val targetKey = leased?.first ?: accountKey(targetAccount)
+        var scheduleContinuation = false
         syncMutex.withLock {
+            val leased = leaseId?.let { leaseAccounts[it] }
+            val currentAccount = accounts.read()
+            val targetAccount = leased?.second ?: currentAccount ?: return@withLock
+            val targetKey = leased?.first ?: accountKey(targetAccount)
             val accountMatches = currentAccount != null && accountKey(currentAccount) == targetKey
             val check = if (accountMatches) memory.inspectAccountSwitch(targetKey) else null
             val pushOutcome = if (accountMatches && check != null && !check.requiresPrompt) {
@@ -294,7 +303,7 @@ class RelayMemorySync(
             } else {
                 PushCycleOutcome(ok = false)
             }
-            if (pushOutcome.ok) {
+            if (pushOutcome.ok && !pushOutcome.hasMore) {
                 pushOutcome.settledChangeVersion?.let { lastSettledChangeVersion.set(it) }
                 memory.recordRemoteConsolidationAt(targetKey, finishedAt)
                 _state.value = _state.value.copy(
@@ -302,6 +311,8 @@ class RelayMemorySync(
                     lastSyncedAt = clock(),
                     lastErrorCode = null,
                 )
+            } else if (pushOutcome.ok && pushOutcome.hasMore) {
+                scheduleContinuation = true
             }
             if (leaseId != null) {
                 val released = client.releaseConsolidationLease(targetAccount, leaseId)
@@ -309,6 +320,11 @@ class RelayMemorySync(
                     completedLeases += leaseId
                     leaseAccounts.remove(leaseId)
                 }
+            }
+        }
+        if (scheduleContinuation && started.get()) {
+            scope.launch(ioDispatcher) {
+                syncNow(manual = false)
             }
         }
     }
@@ -323,7 +339,11 @@ class RelayMemorySync(
 
     private suspend fun pullCycleLocked(account: RelayAccount, accountKey: String): PullCycleOutcome =
         when (val result = pullPagesLocked(account, accountKey)) {
-            is InternalPullResult.Ok -> PullCycleOutcome(ok = true, hadOverlap = result.hadOverlap)
+            is InternalPullResult.Ok -> PullCycleOutcome(
+                ok = true,
+                hadOverlap = result.hadOverlap,
+                hasMore = result.hasMore,
+            )
             InternalPullResult.Offline -> {
                 _state.value = _state.value.copy(status = RelayMemorySyncStatus.Error, lastErrorCode = "offline")
                 PullCycleOutcome(ok = false, hadOverlap = false)
@@ -362,17 +382,31 @@ class RelayMemorySync(
         }
 
     private suspend fun pullPagesLocked(account: RelayAccount, accountKey: String): InternalPullResult {
-        val startCursor = memory.readPullCursor(accountKey)
+        var startCursor = memory.readPullCursor(accountKey)
         var cursor = startCursor
         var safeCursor = startCursor
         var latestRemoteConsolidationAt: Long? = null
         var hadOverlap = false
         var paginationCompleted = false
+        var lastProgressed = false
+        var resetRetried = false
         val deferred = ArrayList<MemoryRemotePullEntry>()
         for (pageIndex in 0 until MAX_PULL_PAGES) {
             when (val res = client.pull(account, since = cursor, limit = PULL_PAGE_LIMIT)) {
                 is RelayMemoryOutcome.Ok -> {
                     val page = res.value
+                    if (cursor > 0L && page.serverSeq < cursor && !resetRetried) {
+                        memory.resetPullCursor(accountKey)
+                        startCursor = 0L
+                        cursor = 0L
+                        safeCursor = 0L
+                        latestRemoteConsolidationAt = null
+                        hadOverlap = false
+                        deferred.clear()
+                        resetRetried = true
+                        lastProgressed = true
+                        continue
+                    }
                     page.lastConsolidationAt?.takeIf { it > 0L }?.let { latestRemoteConsolidationAt = it }
                     val applied = memory.applyRemotePullBatch(
                         accountKey = accountKey,
@@ -385,6 +419,7 @@ class RelayMemorySync(
                     if (applied.hadLocalAndRemoteOverlap) hadOverlap = true
                     if (applied.deferredEntries.isNotEmpty()) deferred += applied.deferredEntries
                     val progressed = page.nextSince > cursor
+                    lastProgressed = progressed
                     if (progressed) {
                         cursor = page.nextSince
                     }
@@ -437,7 +472,10 @@ class RelayMemorySync(
         if (finalCursor > startCursor || latestRemoteConsolidationAt != null) {
             memory.commitPullCursor(accountKey, finalCursor, latestRemoteConsolidationAt)
         }
-        return InternalPullResult.Ok(hadOverlap = hadOverlap)
+        return InternalPullResult.Ok(
+            hadOverlap = hadOverlap,
+            hasMore = !paginationCompleted && lastProgressed,
+        )
     }
 
     private suspend fun pushCycleLocked(
@@ -559,24 +597,34 @@ class RelayMemorySync(
                 }
             }
         }
-        return PushCycleOutcome(ok = true, settledChangeVersion = latestSettledVersion)
+        val hasMorePending = memory.collectPendingPushBatch(accountKey, account.deviceId, limit = 1).isNotEmpty()
+        return PushCycleOutcome(
+            ok = true,
+            settledChangeVersion = latestSettledVersion,
+            hasMore = hasMorePending,
+        )
     }
 
-    private fun accountKey(account: RelayAccount): String =
-        "${account.origin.trimEnd('/')}|${account.accountId}"
+    private fun accountKey(account: RelayAccount): String {
+        val raw = account.origin.trimEnd('/')
+        val normalized = runCatching { URI(raw).normalize().toString().trimEnd('/') }.getOrDefault(raw)
+        return "$normalized|${account.accountId}"
+    }
 
     private data class PullCycleOutcome(
         val ok: Boolean,
         val hadOverlap: Boolean,
+        val hasMore: Boolean = false,
     )
 
     private data class PushCycleOutcome(
         val ok: Boolean,
         val settledChangeVersion: Long? = null,
+        val hasMore: Boolean = false,
     )
 
     private sealed interface InternalPullResult {
-        data class Ok(val hadOverlap: Boolean) : InternalPullResult
+        data class Ok(val hadOverlap: Boolean, val hasMore: Boolean = false) : InternalPullResult
         data object Offline : InternalPullResult
         data object Unauthorized : InternalPullResult
         data class Rejected(val code: String) : InternalPullResult

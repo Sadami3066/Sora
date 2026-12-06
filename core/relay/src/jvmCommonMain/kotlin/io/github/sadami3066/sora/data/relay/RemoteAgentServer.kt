@@ -125,9 +125,12 @@ class RemoteAgentServer(
     private val allowRemote: () -> Boolean = { true },
     private val deviceFileHandler: DeviceFileSystemHandler? = null,
     artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
+    private val allowedPresentedRoots: () -> List<String> = { emptyList() },
+    private val onBotDeleted: suspend (botId: String, sessionIds: List<String>) -> Unit = { _, _ -> },
 ) {
     private val feeds = ConcurrentHashMap<String, Feed>()
     private val botWatchers = ConcurrentHashMap<String, BotWatcher>()
+    private val botPromptMutexes = ConcurrentHashMap<String, Mutex>()
     private val pendingOriginRouteId = ConcurrentHashMap<String, String>()
     private val pendingUserMessages = ConcurrentHashMap<String, JsonObject>()
     private val sessionBots = ConcurrentHashMap<String, String>()
@@ -163,7 +166,7 @@ class RemoteAgentServer(
         val cleanBotId = botId.trim()
         val cleanPath = path.trim()
         if (cleanBotId.isEmpty() || cleanPath.isEmpty()) return null
-        val file = resolvePresentedLocalFile(cleanPath, cwd) ?: File(cleanPath)
+        val file = resolvePresentedLocalFile(cleanPath, cwd) ?: return null
         val registered = presentedArtifacts.register(cleanBotId, file, mime, name) ?: return null
         return registered.artifactId to registered.size
     }
@@ -363,62 +366,70 @@ class RemoteAgentServer(
                 validatedModel = requestedProvider to requestedModelId
             }
         }
-        val sessionId = if (existing != null) {
-            resolveExistingSession(botId, existing) ?: run {
-                reject(frame, "session_not_found", "session $existing was not found")
-                return
-            }
-        } else {
-            ensureSingleSessionId(botId)
-        }
-        if (existing == null && (validatedModel != null || validatedThinking != null)) {
-            val defaultCfg = effectiveDefaultConfig(botId)
-            val targetProvider = validatedModel?.first ?: defaultCfg.providerId
-            val targetModelId = validatedModel?.second ?: defaultCfg.modelId
-            val option = if (targetProvider.isNotBlank() && targetModelId.isNotBlank()) {
-                providerCatalog()?.models(targetProvider)?.firstOrNull { it.id == targetModelId }
+        val promptMutex = botPromptMutexes.computeIfAbsent(botId) { Mutex() }
+        val (sessionId, alreadyBusy, feed) = promptMutex.withLock {
+            val sid = if (existing != null) {
+                resolveExistingSession(botId, existing) ?: run {
+                    reject(frame, "session_not_found", "session $existing was not found")
+                    return
+                }
             } else {
-                null
+                ensureSingleSessionId(botId)
             }
-            val baseThinking = validatedThinking ?: defaultCfg.thinkingLevel
-            val resolvedThinking = if (option != null && option.thinkingLevels.isNotEmpty()) {
-                option.thinkingLevels.resolveThinkingLevel(baseThinking)
+            if (existing == null && (validatedModel != null || validatedThinking != null)) {
+                val defaultCfg = effectiveDefaultConfig(botId)
+                val targetProvider = validatedModel?.first ?: defaultCfg.providerId
+                val targetModelId = validatedModel?.second ?: defaultCfg.modelId
+                val option = if (targetProvider.isNotBlank() && targetModelId.isNotBlank()) {
+                    providerCatalog()?.models(targetProvider)?.firstOrNull { it.id == targetModelId }
+                } else {
+                    null
+                }
+                val baseThinking = validatedThinking ?: defaultCfg.thinkingLevel
+                val resolvedThinking = if (option != null && option.thinkingLevels.isNotEmpty()) {
+                    option.thinkingLevels.resolveThinkingLevel(baseThinking)
+                } else {
+                    baseThinking
+                }
+                if (validatedModel != null) {
+                    host.setSessionModel(sid, targetProvider, targetModelId, resolvedThinking)
+                } else {
+                    host.setSessionThinkingLevel(sid, resolvedThinking)
+                }
+            }
+            val busyNow = host.busySessionIds.value.contains(sid) || feeds[sid]?.active == true
+            val activeFeed = ensureActiveFeed(sid, frame.id, frame.from).also {
+                if (!busyNow) pruneFinishedFeeds()
+            }
+            val configured = configuredProviderIds?.invoke()
+            val modelSnapshot = host.sessionModel(sid)
+            val fallbackCfg = effectiveDefaultConfig(botId)
+            val rawRespProvider = modelSnapshot?.providerId?.takeIf { it.isNotBlank() } ?: fallbackCfg.providerId
+            val rawRespModelId = modelSnapshot?.modelId?.takeIf { it.isNotBlank() } ?: fallbackCfg.modelId
+            val respProvider = rawRespProvider.takeIf { it.isNotBlank() && isProviderConfigured(configured, it) }.orEmpty()
+            val respModelId = if (respProvider.isNotEmpty()) rawRespModelId else ""
+            val respThinking = (modelSnapshot?.thinkingLevel ?: fallbackCfg.thinkingLevel).name.lowercase()
+            val respDisplayName = if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
+                providerCatalog()?.models(respProvider)?.firstOrNull { it.id == respModelId }?.displayName ?: respModelId
             } else {
-                baseThinking
+                respModelId
             }
-            if (validatedModel != null) {
-                host.setSessionModel(sessionId, targetProvider, targetModelId, resolvedThinking)
-            } else {
-                host.setSessionThinkingLevel(sessionId, resolvedThinking)
+            val response = buildJsonObject {
+                put("sessionId", sid)
+                put("queued", busyNow)
+                if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
+                    put("model", serializeModelRef(respProvider, respModelId, respDisplayName))
+                }
+                put("thinkingLevel", respThinking)
             }
-        }
-        val alreadyBusy = host.busySessionIds.value.contains(sessionId) || feeds[sessionId]?.active == true
-        val feed = ensureActiveFeed(sessionId, frame.id, frame.from).also {
-            if (!alreadyBusy) pruneFinishedFeeds()
-        }
-        val configured = configuredProviderIds?.invoke()
-        val modelSnapshot = host.sessionModel(sessionId)
-        val fallbackCfg = effectiveDefaultConfig(botId)
-        val rawRespProvider = modelSnapshot?.providerId?.takeIf { it.isNotBlank() } ?: fallbackCfg.providerId
-        val rawRespModelId = modelSnapshot?.modelId?.takeIf { it.isNotBlank() } ?: fallbackCfg.modelId
-        val respProvider = rawRespProvider.takeIf { it.isNotBlank() && isProviderConfigured(configured, it) }.orEmpty()
-        val respModelId = if (respProvider.isNotEmpty()) rawRespModelId else ""
-        val respThinking = (modelSnapshot?.thinkingLevel ?: fallbackCfg.thinkingLevel).name.lowercase()
-        val respDisplayName = if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
-            providerCatalog()?.models(respProvider)?.firstOrNull { it.id == respModelId }?.displayName ?: respModelId
-        } else {
-            respModelId
-        }
-        val response = buildJsonObject {
-            put("sessionId", sessionId)
-            put("queued", alreadyBusy)
-            if (respProvider.isNotBlank() && respModelId.isNotBlank()) {
-                put("model", serializeModelRef(respProvider, respModelId, respDisplayName))
+            recordIdempotent(frame, response, sessionId = sid)
+            respondOk(frame.id, response)
+            if (!busyNow) {
+                pendingOriginRouteId[sid] = frame.id
+                pendingUserMessages[sid] = userMessagePayload(text, images)
             }
-            put("thinkingLevel", respThinking)
+            Triple(sid, busyNow, activeFeed)
         }
-        recordIdempotent(frame, response, sessionId = sessionId)
-        respondOk(frame.id, response)
         val groupId = frame.params.string("groupId").trim()
         val groupMessageId = frame.params.string("groupMessageId").trim()
         if (groupId.isNotEmpty() && groupMessageId.isNotEmpty()) {
@@ -443,8 +454,6 @@ class RemoteAgentServer(
             }
             return
         }
-        pendingOriginRouteId[sessionId] = frame.id
-        pendingUserMessages[sessionId] = userMessagePayload(text, images)
         try {
             host.send(sessionId, text, images)
         } catch (cancelled: CancellationException) {
@@ -2231,8 +2240,10 @@ class RemoteAgentServer(
             sessionBots.remove(sessionId)
         }
         botWatchers.entries.removeIf { it.value.botId == botId }
+        runCatching { timerService()?.deleteByTarget(botId) }
         host.deleteWorkspace(botId)
         deleteManagedAvatar(existingAvatar)
+        runCatching { onBotDeleted(botId, botSessionIds.toList()) }
         onBotsChanged()
         respondOk(
             frame.id,
@@ -2452,6 +2463,7 @@ class RemoteAgentServer(
                 expectedSha256 = frame.params.optionalTrimmedString("expectedSha256"),
                 expectedBaseSha256 = frame.params.optionalTrimmedString("expectedBaseSha256"),
                 createOnly = frame.params.booleanOrNull("createOnly"),
+                scopeRoot = frame.params.optionalTrimmedString("scopeRoot"),
             ),
         )
         respondOk(
@@ -2562,7 +2574,8 @@ class RemoteAgentServer(
         val rawPath = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
         val query = (frame.params["query"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
         val limit = frame.params.intOrNull("limit") ?: DEFAULT_FILE_LIST_LIMIT
-        val (resolvedPath, entries) = handler.list(rawPath, query, limit)
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
+        val (resolvedPath, entries) = handler.list(rawPath, query, limit, scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2583,7 +2596,8 @@ class RemoteAgentServer(
         val handler = requireDeviceFileHandler(frame) ?: return
         val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
         val includeSha256 = frame.params.booleanOrNull("includeSha256") == true
-        val entry = handler.stat(path, includeSha256 = includeSha256)
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
+        val entry = handler.stat(path, includeSha256 = includeSha256, scopeRoot = scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2597,11 +2611,12 @@ class RemoteAgentServer(
         val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
         val offset = frame.params.long("offset")
         val length = frame.params.intOrNull("length")
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
         if (offset == null || length == null) {
             reject(frame, "bad_request", "offset and length are required")
             return
         }
-        val result = handler.readChunk(path, offset, length)
+        val result = handler.readChunk(path, offset, length, scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2637,6 +2652,7 @@ class RemoteAgentServer(
                 expectedSha256 = frame.params.optionalTrimmedString("expectedSha256"),
                 expectedBaseSha256 = frame.params.optionalTrimmedString("expectedBaseSha256"),
                 createOnly = frame.params.booleanOrNull("createOnly"),
+                scopeRoot = frame.params.optionalTrimmedString("scopeRoot"),
             ),
         )
         respondOk(
@@ -2666,7 +2682,8 @@ class RemoteAgentServer(
     private suspend fun fsMkdir(frame: RelayServerFrame.Route) {
         val handler = requireDeviceFileHandler(frame) ?: return
         val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
-        val (resolvedPath, created) = handler.mkdir(path)
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
+        val (resolvedPath, created) = handler.mkdir(path, scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2680,7 +2697,8 @@ class RemoteAgentServer(
         val handler = requireDeviceFileHandler(frame) ?: return
         val from = (frame.params["from"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
         val to = (frame.params["to"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
-        val (resolvedFrom, resolvedTo) = handler.rename(from, to)
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
+        val (resolvedFrom, resolvedTo) = handler.rename(from, to, scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -2694,7 +2712,8 @@ class RemoteAgentServer(
         val handler = requireDeviceFileHandler(frame) ?: return
         val path = (frame.params["path"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
         val recursive = frame.params.booleanOrNull("recursive") == true
-        val (deleted, resolvedPath) = handler.delete(path, recursive)
+        val scopeRoot = frame.params.optionalTrimmedString("scopeRoot")
+        val (deleted, resolvedPath) = handler.delete(path, recursive, scopeRoot)
         respondOk(
             frame.id,
             buildJsonObject {
@@ -3433,9 +3452,10 @@ class RemoteAgentServer(
         }
         val workspace = localWorkspaceById(result.botId)
         val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
+        val extraRoots = listOfNotNull(workspace?.cwd, workspace?.defaultWorkingDir())
         val registeredArtifacts = result.artifacts.map { art ->
-            val file = resolvePresentedLocalFile(art.path, cwd) ?: File(art.path)
-            val reg = presentedArtifacts.register(result.botId, file, art.mimeType, art.name)
+            val file = resolvePresentedLocalFile(art.path, cwd, extraRoots)
+            val reg = file?.let { presentedArtifacts.register(result.botId, it, art.mimeType, art.name) }
             if (reg != null) {
                 art.copy(
                     sizeBytes = reg.size,
@@ -3544,7 +3564,8 @@ class RemoteAgentServer(
         val ownerBotId = sessionBots[sessionId] ?: resolveSessionBotId(sessionId) ?: return events
         val workspace = localWorkspaceById(ownerBotId)
         val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
-        val enriched = enrichPresentedOutput(ownerBotId, cwd, toolFinished.result)
+        val extraRoots = listOfNotNull(workspace?.cwd, workspace?.defaultWorkingDir())
+        val enriched = enrichPresentedOutput(ownerBotId, cwd, toolFinished.result, extraRoots)
         if (enriched == toolFinished.result) return events
         return events.map { event ->
             val type = (event["type"] as? JsonPrimitive)?.contentOrNull
@@ -3564,6 +3585,7 @@ class RemoteAgentServer(
         botId: String,
         cwd: String?,
         rawOutput: String,
+        extraAllowedRoots: List<String> = emptyList(),
     ): String {
         val root = runCatching { Json.parseToJsonElement(rawOutput).jsonObject }.getOrNull() ?: return rawOutput
         val items = root["items"] as? JsonArray ?: return rawOutput
@@ -3583,7 +3605,7 @@ class RemoteAgentServer(
                 }
                 val mime = (obj["mime"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                 val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-                val file = resolvePresentedLocalFile(rawPath, cwd)
+                val file = resolvePresentedLocalFile(rawPath, cwd, extraAllowedRoots)
                 val registered = file?.let { presentedArtifacts.register(botId, it, mime, name) }
                 if (registered == null) {
                     add(obj)
@@ -3607,7 +3629,11 @@ class RemoteAgentServer(
         }.toString()
     }
 
-    private fun resolvePresentedLocalFile(rawPath: String, cwd: String?): File? {
+    private fun resolvePresentedLocalFile(
+        rawPath: String,
+        cwd: String?,
+        extraAllowedRoots: List<String> = emptyList(),
+    ): File? {
         val clean = if (rawPath.startsWith("file:", ignoreCase = true)) {
             val uri = runCatching { java.net.URI(rawPath) }.getOrNull() ?: return null
             if (!uri.scheme.equals("file", ignoreCase = true)) return null
@@ -3617,13 +3643,27 @@ class RemoteAgentServer(
         } else {
             rawPath
         }
-        return when {
+        val candidate = when {
             clean.startsWith("/workspace/") && !cwd.isNullOrBlank() ->
                 File(cwd, clean.removePrefix("/workspace/"))
             clean.startsWith("/") -> File(clean)
             !cwd.isNullOrBlank() -> File(cwd, clean.removePrefix("workspace/"))
-            else -> File(clean)
+            else -> return null
         }
+        val targetCanon = resolveCanonicalWithAncestor(candidate) ?: return null
+        val allowedRoots = buildList {
+            cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            extraAllowedRoots.forEach { root ->
+                root.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+            allowedPresentedRoots().forEach { root ->
+                root.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }.mapNotNull { root -> resolveCanonicalWithAncestor(File(root)) }
+        if (allowedRoots.none { root -> isInsideOrEqualCanonicalDir(root, targetCanon) }) {
+            return null
+        }
+        return targetCanon
     }
 
     private fun emitFeedEvents(
