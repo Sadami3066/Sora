@@ -319,7 +319,8 @@ export const TurnItem = memo(function TurnItem({
                     className="inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-[12px]"
                     style={{
                       background: "var(--pi-surface)",
-                      border: "0.5px solid var(--pi-hairline)",
+                      border: "1px solid var(--pi-border-subtle)",
+                      boxShadow: "var(--pi-card-shadow)",
                       color: "var(--pi-ink)",
                     }}
                   >
@@ -355,7 +356,7 @@ export const TurnItem = memo(function TurnItem({
                 className="w-full max-w-[78%] space-y-2 rounded-[14px] px-3.5 py-3"
                 style={{
                   background: "var(--pi-user-bubble)",
-                  border: "1px solid var(--pi-user-bubble-border)",
+                  boxShadow: "var(--pi-card-shadow)",
                 }}
               >
                 <div className="flex items-center justify-between gap-2 text-[12px]">

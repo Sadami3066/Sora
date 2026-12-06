@@ -51,37 +51,47 @@
 :root {
   color-scheme: light;
   interpolate-size: allow-keywords;
-  --pi-chrome: #f6f6f7;
-  --pi-canvas: #ffffff;
-  --pi-canvas-border: color-mix(in oklab, #141416 7%, transparent);
-  --pi-canvas-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -16px rgba(15, 23, 42, 0.08);
+  --pi-chrome: #f2f3f5;
+  --pi-canvas: #f8f9fb;
+  --pi-canvas-border: color-mix(in oklab, #141416 5.5%, transparent);
+  --pi-canvas-shadow: 0 1px 3px rgba(15, 23, 42, 0.03), 0 10px 28px -14px rgba(15, 23, 42, 0.07);
+  --pi-bubble-bg: #ffffff;
+  --pi-border-subtle: rgba(15, 23, 42, 0.055);
+  --pi-border-focus: rgba(15, 23, 42, 0.14);
+  --pi-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px -4px rgba(15, 23, 42, 0.05);
+  --pi-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 14px -6px rgba(15, 23, 42, 0.06);
+  --pi-pill-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.03);
+  --pi-input-bg: #ffffff;
+  --pi-input-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --pi-input-focus-shadow: 0 4px 16px -6px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
   --pi-focus-ring: color-mix(in oklab, #18181b 70%, transparent);
   --pi-scrollbar-thumb: rgba(20, 20, 22, 0.2);
   --pi-skeleton: rgba(20, 20, 22, 0.06);
   --pi-skeleton-shine: rgba(20, 20, 22, 0.12);
-  --pi-paper: #f6f6f7;
+  --pi-paper: #f2f3f5;
   --pi-surface: #ffffff;
   --pi-raised: #ffffff;
   --pi-ink: #141416;
-  --pi-ink-secondary: #47474d;
-  --pi-ink-tertiary: #63636b;
+  --pi-ink-secondary: #45474f;
+  --pi-ink-tertiary: #5c5e66;
   --pi-accent: #18181b;
   --pi-accent-pressed: #2e2e34;
   --pi-on-accent: #ffffff;
-  --pi-accent-soft: #ebebef;
-  --pi-user-bubble: #f1f1f4;
-  --pi-user-bubble-border: #e2e2e8;
-  --pi-danger: #bc3343;
+  --pi-accent-soft: #e6e8ec;
+  --pi-user-bubble: #eaecef;
+  --pi-user-bubble-border: #e2e4e9;
+  --pi-danger: #be2b3b;
   --pi-on-danger: #ffffff;
-  --pi-success: #176f52;
-  --pi-warning: #99560e;
-  --pi-hairline: #e8e9ed;
-  --pi-wash: #efeff2;
+  --pi-success: #166c49;
+  --pi-warning: #9a510b;
+  --pi-hairline: #e4e6eb;
+  --pi-wash: #e8eaee;
   --pi-hover: rgba(20, 22, 29, 0.04);
   --pi-composer: #ffffff;
-  --pi-scrim: rgba(14, 16, 24, 0.28);
-  --pi-surface-rim: rgba(232, 233, 237, 0.7);
-  --pi-composer-shadow: 0 10px 28px -12px rgba(11, 18, 32, 0.09), 0 2px 6px rgba(11, 18, 32, 0.03);
+  --pi-scrim: rgba(14, 16, 24, 0.24);
+  --pi-surface-rim: rgba(228, 230, 235, 0.7);
+  --pi-composer-shadow: 0 6px 22px -8px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03);
+  --pi-composer-focus-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 3px 8px rgba(15, 23, 42, 0.04);
   --pi-popover-shadow: 0 18px 42px -12px rgba(11, 18, 32, 0.14), 0 2px 8px rgba(11, 18, 32, 0.05);
   --pi-code-bg: #f6f7f9;
   --pi-inline-code-bg: #efeff2;
@@ -200,20 +210,21 @@ select:focus-visible,
 }
 
 .pi-input {
-  background: var(--pi-chrome);
-  border: 1px solid var(--pi-canvas-border);
+  background: var(--pi-input-bg);
+  border: 1px solid var(--pi-border-subtle);
+  box-shadow: var(--pi-input-shadow);
 }
 
 .pi-input:focus {
   outline: none;
-  background: var(--pi-canvas);
-  border-color: color-mix(in oklab, var(--pi-accent) 48%, var(--pi-canvas-border));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--pi-accent) 10%, transparent);
+  background: var(--pi-surface);
+  border-color: var(--pi-border-focus);
+  box-shadow: var(--pi-input-focus-shadow);
 }
 
 .pi-dark .pi-input:focus {
-  border-color: color-mix(in oklab, var(--pi-accent) 55%, rgba(255, 255, 255, 0.22));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--pi-accent) 16%, transparent);
+  border-color: var(--pi-border-focus);
+  box-shadow: var(--pi-input-focus-shadow);
 }
 
 .pi-inset-canvas {
@@ -350,12 +361,9 @@ select:focus-visible,
 
 .pi-card {
   background: var(--pi-surface);
-  border-radius: 16px;
-  border: 0.5px solid var(--pi-surface-rim);
-}
-
-.pi-dark .pi-card {
-  border: 0.75px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  border: 1px solid var(--pi-border-subtle);
+  box-shadow: var(--pi-card-shadow);
 }
 
 .pi-composer-shell {
@@ -364,9 +372,9 @@ select:focus-visible,
   container-name: composer;
   background: var(--pi-composer);
   border-radius: 16px;
-  border: 1px solid var(--pi-canvas-border);
+  border: 1px solid var(--pi-border-subtle);
   box-shadow: var(--pi-composer-shadow);
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
 
 .pi-composer-perm {
@@ -386,21 +394,8 @@ select:focus-visible,
 }
 
 .pi-composer-shell:focus-within {
-  border-color: color-mix(in oklab, var(--pi-accent) 42%, var(--pi-canvas-border));
-  box-shadow:
-    var(--pi-composer-shadow),
-    0 0 0 3px color-mix(in oklab, var(--pi-accent) 9%, transparent);
-}
-
-.pi-dark .pi-composer-shell {
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.pi-dark .pi-composer-shell:focus-within {
-  border-color: color-mix(in oklab, var(--pi-accent) 55%, rgba(255, 255, 255, 0.22));
-  box-shadow:
-    var(--pi-composer-shadow),
-    0 0 0 3px color-mix(in oklab, var(--pi-accent) 16%, transparent);
+  border-color: var(--pi-border-focus);
+  box-shadow: var(--pi-composer-focus-shadow);
 }
 
 @keyframes pi-thinking-in {
@@ -591,12 +586,8 @@ select:focus-visible,
 .pi-popover {
   background: var(--pi-raised);
   border-radius: 14px;
-  border: 1px solid var(--pi-canvas-border);
+  border: 1px solid var(--pi-border-subtle);
   box-shadow: var(--pi-popover-shadow);
-}
-
-.pi-dark .pi-popover {
-  border: 1px solid rgba(255, 255, 255, 0.11);
 }
 
 .pi-drag-region {
@@ -712,9 +703,9 @@ select:focus-visible,
   margin: 0.9em 0;
 }
 .pi-table-wrap {
-  border: 1px solid var(--pi-canvas-border);
+  border: 1px solid var(--pi-border-subtle);
   border-radius: 12px;
-  background: var(--pi-canvas);
+  background: var(--pi-surface);
 }
 
 .pi-prose table {
@@ -926,7 +917,7 @@ select:focus-visible,
   }
 
   .pi-inset-canvas {
-    border-radius: 14px !important;
+    border-radius: 16px !important;
     border: none !important;
     box-shadow: var(--pi-canvas-shadow) !important;
   }
@@ -934,12 +925,16 @@ select:focus-visible,
 
 .pi-workspace-header {
   border-bottom: none !important;
+  background: color-mix(in oklab, var(--pi-canvas) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .pi-section-panel {
-  background: var(--pi-paper);
-  border: none;
-  border-radius: 12px;
+  background: var(--pi-surface);
+  border: 1px solid var(--pi-border-subtle);
+  box-shadow: var(--pi-card-shadow);
+  border-radius: 14px;
 }
 
 .pi-section-panel + .pi-section-panel {
@@ -962,32 +957,25 @@ select:focus-visible,
   line-height: 1.64;
 }
 
+.pi-bot-bubble {
+  background: var(--pi-bubble-bg);
+  border: 1px solid var(--pi-border-subtle);
+  box-shadow: var(--pi-bubble-shadow);
+  border-radius: 16px 16px 16px 6px;
+}
+
 .pi-user-bubble {
-  border-radius: 14px;
-  border: 1px solid var(--pi-user-bubble-border);
+  border-radius: 16px 16px 6px 16px;
+  border: none;
   background: var(--pi-user-bubble);
   color: var(--pi-ink);
   padding: 9px 14px;
 }
 
-.pi-composer-shell {
-  border-radius: 12px;
-  border: 1px solid var(--pi-hairline);
-  background: color-mix(in oklab, var(--pi-canvas) 84%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06);
-}
-
-.pi-composer-shell:focus-within {
-  border-color: color-mix(in oklab, var(--pi-accent) 48%, var(--pi-hairline));
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--pi-accent) 12%, transparent);
-}
-
 .pi-composer-shell[data-streaming="true"] {
   animation: none !important;
-  border-color: color-mix(in oklab, var(--pi-accent) 52%, var(--pi-hairline)) !important;
-  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06) !important;
+  border-color: var(--pi-border-focus) !important;
+  box-shadow: var(--pi-composer-focus-shadow) !important;
 }
 
 .pi-mgmt-nav {

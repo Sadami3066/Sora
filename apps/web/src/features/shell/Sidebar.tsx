@@ -275,11 +275,12 @@ export function Sidebar({
         key={bot.id}
         trigger={
           <div
-            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-colors ${
-              offline ? "opacity-55" : "hover:bg-[var(--pi-hover)]"
+            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-all ${
+              offline ? "opacity-55" : selected ? "" : "hover:bg-[var(--pi-hover)]"
             }`}
             style={{
-              background: selected ? "var(--pi-wash)" : "transparent",
+              background: selected ? "var(--pi-surface)" : "transparent",
+              boxShadow: selected ? "var(--pi-pill-shadow)" : undefined,
               color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
             }}
           >
@@ -712,8 +713,12 @@ export function Sidebar({
                         style={{
                           background:
                             activeView === "management" && activeManagementSection === "automations"
-                              ? "var(--pi-wash)"
+                              ? "var(--pi-surface)"
                               : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "automations"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
                           color:
                             activeView === "management" && activeManagementSection === "automations"
                               ? "var(--pi-ink)"
@@ -732,8 +737,12 @@ export function Sidebar({
                         style={{
                           background:
                             activeView === "management" && activeManagementSection === "memory"
-                              ? "var(--pi-wash)"
+                              ? "var(--pi-surface)"
                               : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "memory"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
                           color:
                             activeView === "management" && activeManagementSection === "memory"
                               ? "var(--pi-ink)"
@@ -752,8 +761,12 @@ export function Sidebar({
                         style={{
                           background:
                             activeView === "management" && activeManagementSection === "skills"
-                              ? "var(--pi-wash)"
+                              ? "var(--pi-surface)"
                               : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "skills"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
                           color:
                             activeView === "management" && activeManagementSection === "skills"
                               ? "var(--pi-ink)"
@@ -772,8 +785,12 @@ export function Sidebar({
                         style={{
                           background:
                             activeView === "management" && activeManagementSection === "mcp"
-                              ? "var(--pi-wash)"
+                              ? "var(--pi-surface)"
                               : "transparent",
+                          boxShadow:
+                            activeView === "management" && activeManagementSection === "mcp"
+                              ? "var(--pi-pill-shadow)"
+                              : undefined,
                           color:
                             activeView === "management" && activeManagementSection === "mcp"
                               ? "var(--pi-ink)"
@@ -829,9 +846,12 @@ export function Sidebar({
                         return (
                           <div
                             key={group.id}
-                            className="group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-colors hover:bg-[var(--pi-hover)]"
+                            className={`group flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-all ${
+                              selected ? "" : "hover:bg-[var(--pi-hover)]"
+                            }`}
                             style={{
-                              background: selected ? "var(--pi-wash)" : "transparent",
+                              background: selected ? "var(--pi-surface)" : "transparent",
+                              boxShadow: selected ? "var(--pi-pill-shadow)" : undefined,
                             }}
                           >
                             <button
@@ -944,7 +964,8 @@ export function Sidebar({
                 onClick={() => onOpenManagement("general")}
                 className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
                 style={{
-                  background: activeView === "management" ? "var(--pi-wash)" : "transparent",
+                  background: activeView === "management" ? "var(--pi-surface)" : "transparent",
+                  boxShadow: activeView === "management" ? "var(--pi-pill-shadow)" : undefined,
                   color: activeView === "management" ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
                 }}
               >

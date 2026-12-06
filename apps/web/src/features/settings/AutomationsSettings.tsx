@@ -736,7 +736,7 @@ export function AutomationsSettings({
           className="flex items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[12.5px]"
           style={{
             background: "var(--pi-paper)",
-            border: "1px solid var(--pi-canvas-border)",
+            border: "1px solid var(--pi-border-subtle)",
             color: "var(--pi-danger)",
           }}
         >
@@ -773,7 +773,7 @@ export function AutomationsSettings({
                 style={{
                   background: active ? "var(--pi-surface)" : "transparent",
                   color: active ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
-                  boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.07)" : undefined,
+                  boxShadow: active ? "var(--pi-pill-shadow)" : undefined,
                 }}
               >
                 {label}
@@ -1180,7 +1180,7 @@ export function AutomationsSettings({
                       style={{
                         background: selected ? "var(--pi-accent-soft)" : "var(--pi-chrome)",
                         color: selected ? "var(--pi-accent)" : "var(--pi-ink-secondary)",
-                        border: "1px solid var(--pi-canvas-border)",
+                        border: "1px solid var(--pi-border-subtle)",
                       }}
                     >
                       {weekdayLabel(d, locale)}

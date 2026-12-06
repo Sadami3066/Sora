@@ -414,10 +414,9 @@ function GroupReplyBlock({
                   </button>
                   {forwardMenuOpen && (
                     <div
-                      className="absolute top-full left-0 z-30 mt-1 w-48 rounded-[10px] p-1 shadow-lg"
+                      className="pi-popover absolute top-full left-0 z-30 mt-1 w-48 p-1"
                       style={{
                         background: "var(--pi-surface)",
-                        border: "0.5px solid var(--pi-hairline)",
                       }}
                     >
                       <div
@@ -475,13 +474,7 @@ function GroupReplyBlock({
         </div>
 
         {hasBubbleContent ? (
-          <div
-            className="inline-block max-w-full rounded-[16px] rounded-tl-[4px] px-3.5 py-2.5"
-            style={{
-              background: "var(--pi-surface)",
-              border: "0.5px solid var(--pi-hairline)",
-            }}
-          >
+          <div className="pi-bot-bubble inline-block max-w-full px-3.5 py-2.5">
             {localizedError && (
               <div
                 className="mb-1.5 text-[12px]"

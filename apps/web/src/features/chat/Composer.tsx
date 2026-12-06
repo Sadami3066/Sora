@@ -584,7 +584,7 @@ export const Composer = memo(function Composer({
                   <div
                     key={att.id}
                     className="relative h-13 w-13 overflow-hidden rounded-[9px]"
-                    style={{ border: "0.5px solid var(--pi-hairline)" }}
+                    style={{ border: "1px solid var(--pi-border-subtle)", boxShadow: "var(--pi-input-shadow)" }}
                   >
                     <img src={att.previewUrl} alt={att.name} className="h-full w-full object-cover" />
                     <button
@@ -603,7 +603,7 @@ export const Composer = memo(function Composer({
                     className="inline-flex h-9 max-w-[240px] items-center gap-2 rounded-[9px] px-2.5 text-[12px]"
                     style={{
                       background: "var(--pi-wash)",
-                      border: "0.5px solid var(--pi-hairline)",
+                      border: "1px solid var(--pi-border-subtle)",
                       color: "var(--pi-ink)",
                     }}
                   >

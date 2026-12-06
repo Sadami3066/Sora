@@ -16,8 +16,8 @@ export const Button = forwardRef<
 ) {
   const heightCls =
     size === "sm"
-      ? "h-8 px-3 text-[12.5px] rounded-[7px]"
-      : "h-9 px-4 text-[13.5px] rounded-[8px]";
+      ? "h-8 px-3 text-[12.5px] rounded-[8px]"
+      : "h-9 px-4 text-[13.5px] rounded-[9px]";
 
   const variantCls =
     variant === "primary"
@@ -47,7 +47,8 @@ export const Button = forwardRef<
           : {
               background: "var(--pi-surface)",
               color: "var(--pi-ink)",
-              border: "1px solid var(--pi-hairline)",
+              border: "1px solid var(--pi-border-subtle)",
+              boxShadow: "var(--pi-input-shadow)",
             };
 
   return (

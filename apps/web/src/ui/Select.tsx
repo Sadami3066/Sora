@@ -58,8 +58,9 @@ export function Select({
         aria-label={ariaLabel}
         className={`inline-flex items-center justify-between gap-2 whitespace-nowrap transition-[background-color,border-color] duration-150 hover:bg-[var(--pi-hover)] ${triggerSize} ${className}`}
         style={{
-          background: size === "sm" ? "transparent" : "var(--pi-chrome)",
-          border: size === "sm" ? "1px solid transparent" : "1px solid var(--pi-canvas-border)",
+          background: size === "sm" ? "transparent" : "var(--pi-input-bg)",
+          border: size === "sm" ? "1px solid transparent" : "1px solid var(--pi-border-subtle)",
+          boxShadow: size === "sm" ? undefined : "var(--pi-input-shadow)",
           color: "var(--pi-ink)",
         }}
       >
