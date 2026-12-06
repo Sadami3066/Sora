@@ -67,12 +67,14 @@ class RemoteArtifactAndTerminalRoutesTest {
         val histMsg = AssistantMessage(
             id = 1L,
             role = AssistantRole.ASSISTANT,
+            text = "",
             steps = listOf(
                 AssistantStep.Tool(
                     ToolTrace(
+                        id = 1L,
                         toolCallId = "tc-hist",
                         name = "present",
-                        argumentsJson = "{}",
+                        arguments = emptyMap(),
                         output = """{"items":[{"type":"file","path":"C:\\work\\out\\old.txt"}]}""",
                         status = ToolActivityStatus.DONE,
                     ),
@@ -80,9 +82,10 @@ class RemoteArtifactAndTerminalRoutesTest {
             ),
         )
         val liveTrace = ToolTrace(
+            id = 2L,
             toolCallId = "tc-live",
             name = "present",
-            argumentsJson = "{}",
+            arguments = emptyMap(),
             output = """{"items":[{"type":"image","path":"/tmp/live.png","name":"live.png"}]}""",
             status = ToolActivityStatus.DONE,
         )

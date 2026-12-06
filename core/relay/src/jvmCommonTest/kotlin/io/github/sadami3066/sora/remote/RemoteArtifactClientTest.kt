@@ -2,9 +2,11 @@ package io.github.sadami3066.sora.remote
 
 import java.io.File
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -18,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RemoteArtifactClientTest {
     @get:Rule
     val temp = TemporaryFolder()
@@ -87,17 +90,24 @@ class RemoteArtifactClientTest {
                 put("eof", true)
             }
         }
+        val firstCallEntered = CompletableDeferred<Unit>()
+        val allowFinish = CompletableDeferred<Unit>()
+        slowTransport.beforeCallReturn = {
+            firstCallEntered.complete(Unit)
+            allowFinish.await()
+        }
         val slowClient = RemoteArtifactClient(slowTransport, cacheRootForEviction = remoteRoot, maxCacheBytes = 200L)
         res1.file.setLastModified(1_000L)
-        val concurrent = listOf(
-            async {
-                delay(1)
-                slowClient.fetch(FakeRemoteTransport.DEVICE_ID, "bot-1", ws1, "art_2", "second.bin", 120L)
-            },
-            async {
-                slowClient.fetch(FakeRemoteTransport.DEVICE_ID, "bot-1", ws1, "art_2", "second.bin", 120L)
-            },
-        ).awaitAll()
+        val firstAsync = async {
+            slowClient.fetch(FakeRemoteTransport.DEVICE_ID, "bot-1", ws1, "art_2", "second.bin", 120L)
+        }
+        firstCallEntered.await()
+        val secondAsync = async {
+            slowClient.fetch(FakeRemoteTransport.DEVICE_ID, "bot-1", ws1, "art_2", "second.bin", 120L)
+        }
+        runCurrent()
+        allowFinish.complete(Unit)
+        val concurrent = listOf(firstAsync, secondAsync).awaitAll()
         assertTrue(concurrent.all { it is RemoteArtifactResult.Ok })
         assertEquals(1, singleCalls)
 
