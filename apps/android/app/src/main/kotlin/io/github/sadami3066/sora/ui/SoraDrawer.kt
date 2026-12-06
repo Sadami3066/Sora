@@ -817,50 +817,16 @@ private fun DrawerWorkspaceRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val remote = workspace.remote
-            val deviceOnline = remote == null || (relayOnline && remote.online)
-            val platformIcon = if (remote != null) {
-                remoteDevicePlatformIcon(remote.devicePlatform)
-            } else {
-                DdIcons.Mobile
-            }
             val deviceLabel = meta.sourceDevice?.takeIf { it.isNotBlank() }
                 ?: localDeviceName.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.files_device_local)
-            Box(
-                modifier = Modifier.size(40.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                BotAvatar(workspace = workspace, size = 36.dp)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(17.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .border(1.2.dp, colors.paper, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        DdIcon(
-                            icon = platformIcon,
-                            tint = if (deviceOnline) colors.inkSecondary else colors.inkTertiary.copy(alpha = 0.65f),
-                            size = 10.dp,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFF9CA3AF))
-                            .border(1.2.dp, colors.surface, CircleShape),
-                    )
-                }
-            }
+            io.github.sadami3066.sora.ui.common.BotAvatarWithDeviceBadge(
+                workspace = workspace,
+                relayOnline = relayOnline,
+                avatarSize = 36.dp,
+                badgeRingColor = colors.paper,
+                statusRingColor = colors.surface,
+            )
             Spacer(Modifier.width(10.dp))
             val yesterdayLabel = stringResource(R.string.relative_yesterday)
             val timestampText = remember(workspace.lastMessageAt, yesterdayLabel) {

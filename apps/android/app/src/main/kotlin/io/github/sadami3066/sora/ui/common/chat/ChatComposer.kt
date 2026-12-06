@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -160,10 +161,14 @@ internal fun ChatComposer(
     voiceLanguage: AppLanguage = AppLanguage.SYSTEM,
     modifier: Modifier = Modifier,
     topSlot: (@Composable () -> Unit)? = null,
+    externalFocusRequester: FocusRequester? = null,
+    externalVoice: ComposerVoice? = null,
+    outerPadding: PaddingValues = PaddingValues(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs),
+    cardContainer: (@Composable (RoundedCornerShape, Boolean, Boolean, @Composable ColumnScope.() -> Unit) -> Unit)? = null,
 ) {
     val colors = soraColors()
     val keyboard = LocalSoftwareKeyboardController.current
-    val focusRequester = remember { FocusRequester() }
+    val focusRequester = externalFocusRequester ?: remember { FocusRequester() }
     val value = state.value
     val label = state.modelLabel.ifBlank {
         if (state.modelsLoading) {
@@ -190,7 +195,7 @@ internal fun ChatComposer(
     var pendingExpand by remember { mutableStateOf(false) }
     var committedVoice by remember { mutableStateOf("") }
 
-    val voice = rememberComposerVoice(
+    val internalVoice = rememberComposerVoice(
         language = voiceLanguage,
         onCommit = { text ->
             val next = if (value.isBlank()) text else value.trimEnd() + " " + text
@@ -205,6 +210,7 @@ internal fun ChatComposer(
             }
         },
     )
+    val voice = externalVoice ?: internalVoice
     val recording = voice.listening || voice.stopping
     val expanded = pendingExpand ||
         focused ||
@@ -268,7 +274,7 @@ internal fun ChatComposer(
     )
     val shape = RoundedCornerShape(cornerRadius)
 
-    Column(modifier.fillMaxWidth().padding(horizontal = DdSpacing.Md, vertical = DdSpacing.Xs)) {
+    Column(modifier.fillMaxWidth().padding(outerPadding)) {
         val blockedReason = state.blockedReason
         if (blockedReason != null) {
             DdNoticeBar(
@@ -330,43 +336,82 @@ internal fun ChatComposer(
                         onSend = voice.send,
                     )
 
-                    ComposerSurface.Expanded -> ComposerCard(
-                        shape = shape,
-                        focused = focused,
-                        sending = state.sending,
-                    ) {
-                        ChatComposerExpandedContent(
-                            state = state,
-                            actions = actions,
-                            voice = voice,
-                            label = label,
-                            placeholder = placeholder,
-                            canSend = canSend,
-                            stops = stops,
-                            sendDescription = sendDescription,
-                            focusRequester = focusRequester,
-                            onStartVoice = startVoice,
-                            onInputFocusChanged = onInputFocusChanged,
-                        )
+                    ComposerSurface.Expanded -> if (cardContainer != null) {
+                        cardContainer(shape, focused, state.sending) {
+                            ChatComposerExpandedContent(
+                                state = state,
+                                actions = actions,
+                                voice = voice,
+                                label = label,
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                stops = stops,
+                                sendDescription = sendDescription,
+                                focusRequester = focusRequester,
+                                onStartVoice = startVoice,
+                                onInputFocusChanged = onInputFocusChanged,
+                            )
+                        }
+                    } else {
+                        ComposerCard(
+                            shape = shape,
+                            focused = focused,
+                            sending = state.sending,
+                        ) {
+                            ChatComposerExpandedContent(
+                                state = state,
+                                actions = actions,
+                                voice = voice,
+                                label = label,
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                stops = stops,
+                                sendDescription = sendDescription,
+                                focusRequester = focusRequester,
+                                onStartVoice = startVoice,
+                                onInputFocusChanged = onInputFocusChanged,
+                            )
+                        }
                     }
 
-                    ComposerSurface.Collapsed -> ComposerCard(shape, sending = state.sending) {
-                        ChatComposerCollapsedContent(
-                            placeholder = placeholder,
-                            canSend = canSend,
-                            inputEnabled = state.inputEnabled,
-                            sendDescription = sendDescription,
-                            onExpand = {
-                                if (state.configured || state.providers.isNotEmpty()) {
-                                    pendingExpand = true
-                                } else {
-                                    actions.onManageProviders()
-                                }
-                            },
-                            onPickAttachment = actions.onPickAttachment,
-                            onStartVoice = startVoice,
-                            onSend = actions.onSend,
-                        )
+                    ComposerSurface.Collapsed -> if (cardContainer != null) {
+                        cardContainer(shape, false, state.sending) {
+                            ChatComposerCollapsedContent(
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                inputEnabled = state.inputEnabled,
+                                sendDescription = sendDescription,
+                                onExpand = {
+                                    if (state.configured || state.providers.isNotEmpty()) {
+                                        pendingExpand = true
+                                    } else {
+                                        actions.onManageProviders()
+                                    }
+                                },
+                                onPickAttachment = actions.onPickAttachment,
+                                onStartVoice = startVoice,
+                                onSend = actions.onSend,
+                            )
+                        }
+                    } else {
+                        ComposerCard(shape, sending = state.sending) {
+                            ChatComposerCollapsedContent(
+                                placeholder = placeholder,
+                                canSend = canSend,
+                                inputEnabled = state.inputEnabled,
+                                sendDescription = sendDescription,
+                                onExpand = {
+                                    if (state.configured || state.providers.isNotEmpty()) {
+                                        pendingExpand = true
+                                    } else {
+                                        actions.onManageProviders()
+                                    }
+                                },
+                                onPickAttachment = actions.onPickAttachment,
+                                onStartVoice = startVoice,
+                                onSend = actions.onSend,
+                            )
+                        }
                     }
                 }
                 }

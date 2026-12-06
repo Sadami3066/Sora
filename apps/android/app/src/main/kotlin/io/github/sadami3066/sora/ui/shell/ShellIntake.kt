@@ -91,7 +91,7 @@ sealed interface DeepLinkIntake {
 
 fun resolveSessionIntake(requestedId: String?, chat: ShellIntakeChatState): SessionIntake {
     if (requestedId == null) return SessionIntake.Idle
-    if (requestedId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
+    if (requestedId == SuperRuntime.SUPER_THREAD_SESSION_ID || requestedId.startsWith("group:")) {
         return SessionIntake.Open(requestedId)
     }
     if (!chat.ready) return SessionIntake.WaitingForReady

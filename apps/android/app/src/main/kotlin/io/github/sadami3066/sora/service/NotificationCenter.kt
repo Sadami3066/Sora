@@ -76,6 +76,8 @@ class NotificationCenter(
     private var superDispatchesCollector: Job? = null
     private var superQuestionsCollector: Job? = null
     private var superEventsCollector: Job? = null
+    private var visibilityCollector: Job? = null
+    private var floatingSurfaceCollector: Job? = null
     @Volatile
     private var foregroundStarted = false
     @Volatile
@@ -103,7 +105,7 @@ class NotificationCenter(
         goalTerminalEvents?.let { flow ->
             goalTerminalCollector = scope.launch {
                 flow.collect { evt ->
-                    if (AppVisibility.foreground) return@collect
+                    if (AppVisibility.shouldSuppressCompletionNotifications()) return@collect
                     val title = resolveNotificationTitle(evt.sessionId)
                     val summary = when {
                         evt.completed -> context.getString(R.string.chat_notice_goal_completed)
@@ -159,6 +161,16 @@ class NotificationCenter(
                 superRt.superThreadEvents.collect(::onSuperThreadEvent)
             }
         }
+        visibilityCollector = scope.launch {
+            AppVisibility.foregroundFlow.collect { foreground ->
+                if (foreground) onAppForegrounded()
+            }
+        }
+        floatingSurfaceCollector = scope.launch {
+            AppVisibility.floatingSurfaceVisibleFlow.collect { visible ->
+                if (visible) onAppForegrounded()
+            }
+        }
     }
 
     fun stop() {
@@ -178,6 +190,10 @@ class NotificationCenter(
         superQuestionsCollector = null
         superEventsCollector?.cancel()
         superEventsCollector = null
+        visibilityCollector?.cancel()
+        visibilityCollector = null
+        floatingSurfaceCollector?.cancel()
+        floatingSurfaceCollector = null
         clearQuestionNotifications()
         clearResultNotifications()
         scope.cancel()
@@ -260,7 +276,7 @@ class NotificationCenter(
     }
 
     private suspend fun onPendingQuestions(pending: List<PendingQuestion>) {
-        if (AppVisibility.foreground || pending.isEmpty()) {
+        if (AppVisibility.shouldSuppressBlockingQuestionNotifications() || pending.isEmpty()) {
             clearQuestionNotifications()
             return
         }
@@ -434,6 +450,7 @@ class NotificationCenter(
     }
 
     fun notifyInterruptedWork(questions: List<InterruptedQuestion>, runs: List<InterruptedRun>) {
+        if (AppVisibility.shouldSuppressCompletionNotifications()) return
         val sessionId = interruptedNotificationTarget(questions, runs) ?: return
         val title = context.getString(R.string.notification_interrupted_title)
         val text = context.getString(R.string.notification_interrupted_text, interruptedNotificationCount(questions, runs))
@@ -525,7 +542,7 @@ class NotificationCenter(
         text: String,
         error: String?,
     ) {
-        if (AppVisibility.foreground) return
+        if (AppVisibility.shouldSuppressCompletionNotifications()) return
         val line = when (status) {
             RunStatus.DONE -> context.getString(R.string.notification_result_done)
             RunStatus.STOPPED -> context.getString(R.string.notification_result_stopped)

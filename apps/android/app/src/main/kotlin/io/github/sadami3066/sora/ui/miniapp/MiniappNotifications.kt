@@ -17,6 +17,7 @@ import io.github.sadami3066.sora.runtime.MiniappHostException
 import io.github.sadami3066.sora.runtime.MiniappNotificationRequest
 import io.github.sadami3066.sora.runtime.MiniappReminder
 import io.github.sadami3066.sora.runtime.MiniappReminderRequest
+import io.github.sadami3066.sora.service.AppVisibility
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -300,6 +301,7 @@ internal fun postNotification(
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
         throw MiniappHostException(MiniappHostException.PERMISSION_DENIED, "notifications are disabled")
     }
+    if (AppVisibility.shouldSuppressCompletionNotifications()) return
     ensureChannel(context)
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("sora://miniapp/$appId?note=$reminderId"))
         .setClass(context, MainActivity::class.java)

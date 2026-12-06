@@ -32,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
@@ -69,15 +70,15 @@ internal fun FloatingBubble(
             contentDescription = null,
             modifier = Modifier
                 .size(FloatingBubbleSize)
-                .floatingLift(RoundedCornerShape(16.dp), colors),
+                .floatingLift(RoundedCornerShape(13.dp), colors),
             contentScale = ContentScale.Fit,
         )
         if (pending > 0) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = (-2).dp, y = 2.dp)
-                    .size(20.dp)
+                    .offset(x = (-1).dp, y = 1.dp)
+                    .size(16.dp)
                     .floatingLift(CircleShape, colors)
                     .clip(CircleShape)
                     .background(colors.accent),
@@ -85,7 +86,7 @@ internal fun FloatingBubble(
             ) {
                 Text(
                     text = if (pending > 99) "99+" else pending.toString(),
-                    style = DdType.numeric,
+                    style = DdType.numeric.copy(fontSize = 10.sp, lineHeight = 12.sp),
                     color = colors.onAccent,
                     maxLines = 1,
                 )

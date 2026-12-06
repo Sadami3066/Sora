@@ -14,17 +14,17 @@ import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.design.SoraColors
 import kotlin.math.roundToInt
 
-internal val FloatingBubbleSize = 64.dp
-internal val FloatingBubbleWindowPadding = 8.dp
+internal val FloatingBubbleSize = 46.dp
+internal val FloatingBubbleWindowPadding = 6.dp
 internal val FloatingBubbleWindowSize = FloatingBubbleSize + FloatingBubbleWindowPadding * 2
 internal val FloatingEdgeMargin = 8.dp
 internal val FloatingSurfaceWindowPadding = 10.dp
 internal val FloatingSurfaceGap = 6.dp
 internal val FloatingSurfaceBlockGap = 10.dp
 internal val FloatingSurfaceMinBodyHeight = 120.dp
-internal val FloatingCardWidth = 280.dp
-internal val FloatingCardCorner = 20.dp
-internal val FloatingPanelWidth = 300.dp
+internal val FloatingCardWidth = 252.dp
+internal val FloatingCardCorner = 16.dp
+internal val FloatingPanelWidth = 264.dp
 internal val FloatingVirtualPreviewWidth = 132.dp
 internal val FloatingVirtualPreviewChipHeight = 46.dp
 internal val FloatingVirtualPreviewCorner = 14.dp
@@ -41,7 +41,7 @@ internal const val FloatingRingSweepMs = 300
 internal const val FloatingRingFadeMs = 180
 internal const val FloatingRingStartDelayMs = 120L
 internal const val FloatingRingResetDelayMs = 200L
-internal const val FloatingSurfaceScale = 0.75f
+internal const val FloatingSurfaceScale = 1.0f
 internal const val FloatingPreviewCollapsedRatio = 0.6f
 
 internal fun Modifier.floatingLift(shape: Shape, colors: SoraColors): Modifier = shadow(
@@ -57,6 +57,10 @@ internal fun FloatingScaledSurface(
     scale: Float = FloatingSurfaceScale,
     content: @Composable () -> Unit,
 ) {
+    if (scale == 1f) {
+        content()
+        return
+    }
     Layout(
         content = {
             Box(

@@ -511,6 +511,16 @@ function createMainWindow(): void {
 
   win.on("resize", scheduleSave);
   win.on("move", scheduleSave);
+  win.on("focus", () => {
+    for (const notification of activeNotifications.values()) {
+      try {
+        notification.close();
+      } catch {
+        // Ignore stale OS notification handles on cleanup.
+      }
+    }
+    activeNotifications.clear();
+  });
   win.on("maximize", () => {
     if (!win.isDestroyed()) {
       win.webContents.send(DESKTOP_IPC_CHANNELS.windowMaximizedChanged, true);

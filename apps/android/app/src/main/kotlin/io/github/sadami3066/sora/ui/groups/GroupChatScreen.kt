@@ -1516,7 +1516,7 @@ internal fun GroupChatScreen(
 }
 
 @Composable
-private fun GroupFeedMessageItem(
+internal fun GroupFeedMessageItem(
     groupId: String,
     message: GroupMessage,
     workspaceByRef: Map<String, RuntimeWorkspace>,
@@ -2142,7 +2142,7 @@ private fun orderGroupReplies(
     )
 }
 
-private fun mergeGroupMessages(
+internal fun mergeGroupMessages(
     existing: List<GroupMessage>,
     incoming: List<GroupMessage>,
 ): List<GroupMessage> {
@@ -2247,7 +2247,7 @@ private fun GroupDeliverableCard(
     }
 }
 
-private fun groupFileSha256(file: File): String {
+internal fun groupFileSha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().buffered().use { input ->
         val buf = ByteArray(64 * 1024)
@@ -2266,7 +2266,7 @@ private fun formatGroupBytes(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
-private suspend fun resolveGroupAttachmentForPreview(
+internal suspend fun resolveGroupAttachmentForPreview(
     att: GroupAttachmentMeta,
     groupAttachmentRoot: File,
     selfDeviceId: String,

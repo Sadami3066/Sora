@@ -11,10 +11,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +65,8 @@ import io.github.sadami3066.sora.data.AttachmentRef
 import io.github.sadami3066.sora.data.OverlayEntryMode
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.design.DdMotion
+import io.github.sadami3066.sora.design.DdPressable
+import io.github.sadami3066.sora.design.DdShapes
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdMotionEnabled
@@ -73,13 +79,18 @@ import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QueuedInput
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.screen.ScreenCaptureResult
+import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.chat.AttachmentPreviewDialog
 import io.github.sadami3066.sora.ui.common.rememberComposerVoice
+import io.github.sadami3066.sora.ui.groups.detectMentionTrigger
+import io.github.sadami3066.sora.ui.groups.filterMentionOptions
+import io.github.sadami3066.sora.ui.groups.insertMentionToken
 import io.github.sadami3066.sora.voice.SpeechError
 import io.github.sadami3066.sora.voice.TextSpeaker
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import androidx.compose.ui.unit.sp
 
 
 
@@ -115,6 +126,7 @@ internal data class AssistantOverlayActions(
     val onOpenFile: (String) -> Unit,
     val onShareFile: (String) -> Unit,
     val onOpenMiniapp: (String) -> Unit,
+    val onOpenPluginPage: (String, String) -> Unit = { _, _ -> },
     val onSelectBot: (String) -> Unit,
     val onResetBot: (String) -> Unit,
     val onRefreshLists: () -> Unit,
@@ -144,6 +156,10 @@ internal fun AssistantOverlayScreen(
     draftStore: OverlayDraftStore,
     config: AssistantOverlayConfig,
     actions: AssistantOverlayActions,
+    switcherData: OverlaySwitcherData = OverlaySwitcherData(),
+    groupUi: OverlayGroupUiState? = null,
+    remoteServices: OverlayRemoteServices? = null,
+    groupError: String? = null,
 ) {
     val colors = soraColors()
     val family = LocalDdThemeVisualFamily.current
@@ -156,6 +172,7 @@ internal fun AssistantOverlayScreen(
     val speaker = remember(context) { TextSpeaker(context) }
     val inputFocus = remember { FocusRequester() }
     var input by remember { mutableStateOf(draftStore.read()) }
+    var cursorPos by remember(state.sessionId, groupUi?.group?.id) { mutableIntStateOf(0) }
     var wasSending by remember { mutableStateOf(state.conversation.sending) }
     var entered by remember { mutableStateOf(false) }
     var laidOut by remember { mutableStateOf(false) }
@@ -213,13 +230,15 @@ internal fun AssistantOverlayScreen(
 
     fun submit(raw: String, followUp: Boolean) {
         val text = raw.trim()
-        if (text.isEmpty() && state.attachments.isEmpty()) return
+        val hasGroupAtt = groupUi?.pendingAttachments?.isNotEmpty() == true
+        if (text.isEmpty() && state.attachments.isEmpty() && !hasGroupAtt) return
         speaker.stop()
         voice.clearFailure()
         keyboard?.hide()
         focusManager.clearFocus()
         if (actions.onSend(text, followUp)) {
             input = ""
+            cursorPos = 0
             draftStore.clear()
         }
     }
@@ -313,8 +332,8 @@ internal fun AssistantOverlayScreen(
             composerBottomPaddingPx - composerHeightPx - extraImeTargetPx
         val panelMaxHeight = with(density) {
             (composerTopPx - panelTopPx - 24.dp.toPx()).toDp()
-        }.coerceIn(120.dp, (maxHeight * 0.5f).coerceAtLeast(120.dp))
-        val panelTarget = state.sessionId != null && state.conversation.loaded
+        }.coerceIn(120.dp, (maxHeight * 0.76f).coerceAtLeast(120.dp))
+        val panelTarget = groupUi != null || (state.sessionId != null && state.conversation.loaded)
         LaunchedEffect(panelTarget) {
             if (panelTarget) {
                 panelMounted = true
@@ -334,7 +353,7 @@ internal fun AssistantOverlayScreen(
         }
         LaunchedEffect(entered, panelTarget, panelLaidOut) {
             if (slideStarted || !entered) return@LaunchedEffect
-            if (state.sessionId == null && state.error == null) return@LaunchedEffect
+            if (groupUi == null && state.sessionId == null && state.error == null) return@LaunchedEffect
             if (panelTarget && !panelLaidOut) return@LaunchedEffect
             slideStarted = true
         }
@@ -479,13 +498,26 @@ internal fun AssistantOverlayScreen(
                     config = config,
                     actions = actions,
                     onQuote = quote,
-                    onOpenInApp = { state.sessionId?.let(actions.onOpenInApp) },
+                    onOpenInApp = {
+                        val targetId = groupUi?.let { "group:${it.group.id}" } ?: state.sessionId
+                        targetId?.let(actions.onOpenInApp)
+                    },
                     onOpenWorkspaceSwitcher = {
                         switcherOpen = true
                     },
                     maxHeight = panelMaxHeight,
                     snapHeight = !panelSlideDone,
                     modifier = Modifier.fillMaxWidth().onSizeChanged { panelLaidOut = true },
+                    activeTarget = switcherData.activeTarget,
+                    groupUi = groupUi,
+                    remoteServices = remoteServices,
+                    onQuoteGroupText = { text ->
+                        val quoted = text.trim().lineSequence().joinToString("\n") { line -> "> $line" }
+                        input = if (input.isBlank()) "$quoted\n\n" else "$quoted\n\n$input"
+                        cursorPos = input.length
+                        draftStore.save(input)
+                        focusRequest++
+                    },
                 )
             }
         }
@@ -527,8 +559,71 @@ internal fun AssistantOverlayScreen(
                 state.error?.let { error ->
                     OverlaySendError(error = error, onRetry = actions.onRetryStart)
                 }
+                if (!groupError.isNullOrBlank()) {
+                    Text(
+                        text = groupError,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val mentionTrigger = remember(input, cursorPos, groupUi?.mentionOptions) {
+                    val opts = groupUi?.mentionOptions.orEmpty()
+                    if (opts.isEmpty()) null else detectMentionTrigger(input, cursorPos, opts)
+                }
+                val filteredMentions = remember(mentionTrigger, groupUi?.mentionOptions) {
+                    val opts = groupUi?.mentionOptions.orEmpty()
+                    if (mentionTrigger == null) emptyList() else filterMentionOptions(opts, mentionTrigger.query)
+                }
+                val mentionTopSlot: (@Composable () -> Unit)? = if (
+                    groupUi != null && filteredMentions.isNotEmpty() && mentionTrigger != null
+                ) {
+                    {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            filteredMentions.forEach { opt ->
+                                DdPressable(
+                                    onClick = {
+                                        val next = insertMentionToken(input, mentionTrigger, opt)
+                                        input = next
+                                        cursorPos = (mentionTrigger.startIndex + 1 + opt.insertName.length + 1)
+                                            .coerceAtMost(next.length)
+                                        draftStore.save(next)
+                                    },
+                                    shape = DdShapes.Small,
+                                    background = colors.surface,
+                                    modifier = Modifier.border(0.5.dp, colors.hairline, DdShapes.Small),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        BotAvatar(workspace = opt.workspace, size = 18.dp)
+                                        Text(
+                                            text = opt.label,
+                                            style = DdType.bodySmall.copy(fontSize = 12.5.sp),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
                 AssistantOverlayComposer(
                     state = state,
+                    config = config,
                     value = input,
                     onValueChange = { next ->
                         input = next
@@ -541,6 +636,9 @@ internal fun AssistantOverlayScreen(
                     glow = glow,
                     modifier = Modifier.fillMaxWidth(),
                     focusRequester = inputFocus,
+                    groupUi = groupUi,
+                    topSlot = mentionTopSlot,
+                    onCursorChange = { cursorPos = it },
                 )
             }
         }
@@ -550,6 +648,7 @@ internal fun AssistantOverlayScreen(
             visible = switcherOpen && config.switcherVisible,
             width = minOf(272.dp, maxWidth * 0.76f),
             onClose = { switcherOpen = false },
+            switcherData = switcherData,
         )
         if (preview != null) {
             AttachmentPreviewDialog(

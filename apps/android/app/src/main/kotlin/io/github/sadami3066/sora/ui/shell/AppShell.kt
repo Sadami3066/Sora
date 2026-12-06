@@ -861,13 +861,15 @@ internal fun AppShell(
         actions = ShellIntakeActions(
             onOpenSession = { sessionId ->
                 drawerOpen = false
-                if (sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID) {
-                    selectSora()
-                } else {
-                    val botId = graph.host.botIdForSession(sessionId)
-                        ?: AgentRuntime.parseBotSessionId(sessionId)
-                        ?: sessionId
-                    selectBot(botId)
+                when {
+                    sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID -> selectSora()
+                    sessionId.startsWith("group:") -> selectGroup(sessionId.removePrefix("group:"))
+                    else -> {
+                        val botId = graph.host.botIdForSession(sessionId)
+                            ?: AgentRuntime.parseBotSessionId(sessionId)
+                            ?: sessionId
+                        selectBot(botId)
+                    }
                 }
                 onOpenSessionConsumed()
             },

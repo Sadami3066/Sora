@@ -368,6 +368,8 @@ class AgentService : Service() {
             onOpenApp = { AppVisibility.bringToFront(this) },
             processDetail = { processDetailRef.get() },
             captureGate = graph.floatingWindowCaptureGate,
+            groups = graph.groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+            selfDeviceId = { graph.superRuntime.selfDeviceId },
         )
         floatingWindow = controller
         controller.start()
