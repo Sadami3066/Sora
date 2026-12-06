@@ -1,5 +1,11 @@
 package io.github.sadami3066.sora.ui.timers
 
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
@@ -8,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,7 +29,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,8 +55,12 @@ import io.github.sadami3066.sora.data.relay.RelayDevice
 import io.github.sadami3066.sora.data.relay.RemoteBot
 import io.github.sadami3066.sora.remote.RelayFederatedTimerGateway
 import io.github.sadami3066.sora.runtime.ConversationQueries
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.DelayedLoadingBlock
+import io.github.sadami3066.sora.ui.common.PiBrandMark
+import io.github.sadami3066.sora.ui.groups.GroupAvatar
 import io.github.sadami3066.sora.runtime.CronSummary
 import io.github.sadami3066.sora.runtime.Timer
 import io.github.sadami3066.sora.runtime.TimerError
@@ -82,8 +96,14 @@ fun TimerScreen(
     remoteBotsProvider: (() -> List<RemoteBot>)? = null,
     localDeviceNameProvider: (() -> String)? = null,
     localDeviceIdProvider: (() -> String)? = null,
+    groupsProvider: (() -> List<ProjectGroup>)? = null,
+    groupsRefresh: (suspend () -> List<ProjectGroup>)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val deliveryPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("sora_timer_delivery_prefs", Context.MODE_PRIVATE)
+    }
     val holder = remember(service, runtime, initialTargetBotId, superRuntime, federatedGateway) {
         TimersStateHolder(
             source = TimerServiceDataSource(
@@ -95,9 +115,30 @@ fun TimerScreen(
                 remoteBotsProvider = remoteBotsProvider,
                 localDeviceNameProvider = localDeviceNameProvider,
                 localDeviceIdProvider = localDeviceIdProvider,
+                groupsProvider = groupsProvider,
+                groupsRefresh = groupsRefresh,
             ),
             scope = scope,
             initialTargetBotId = initialTargetBotId,
+            readLastDelivery = {
+                val targetId = deliveryPrefs.getString("target_bot_id", null)?.trim().orEmpty()
+                if (targetId.isEmpty()) {
+                    null
+                } else {
+                    val refs = deliveryPrefs.getString("member_bot_refs", "")
+                        ?.split("\n")
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    targetId to refs
+                }
+            },
+            writeLastDelivery = { targetId, memberRefs ->
+                deliveryPrefs.edit()
+                    .putString("target_bot_id", targetId)
+                    .putString("member_bot_refs", memberRefs.joinToString("\n"))
+                    .apply()
+            },
         )
     }
     LaunchedEffect(holder) { holder.load() }
@@ -107,6 +148,7 @@ fun TimerScreen(
         state = state,
         onBack = onBack,
         onQueryChange = holder::setQuery,
+        onScopeFilterChange = holder::setScopeFilter,
         onNew = holder::openNew,
         onRetry = { scope.launch { holder.retry() } },
         onOpen = { timer -> scope.launch { holder.openExisting(timer) } },
@@ -132,6 +174,7 @@ internal fun TimersContent(
     state: TimersUiState,
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
+    onScopeFilterChange: (TimerScopeFilter) -> Unit = {},
     onNew: () -> Unit,
     onRetry: () -> Unit,
     onOpen: (Timer) -> Unit,
@@ -164,6 +207,10 @@ internal fun TimersContent(
             clearContentDescription = stringResource(R.string.search_clear),
             fieldTestTag = "timers_search_field",
             clearTestTag = "timers_search_clear",
+        )
+        TimerScopeFilterBar(
+            selected = state.scopeFilter,
+            onSelect = onScopeFilterChange,
         )
         state.errorRes?.let { message ->
             Row(
@@ -209,7 +256,7 @@ internal fun TimersContent(
                     }
                     itemsIndexed(state.active, key = { _, timer -> timer.id }) { index, timer ->
                         Column(Modifier.animateItem()) {
-                            TimerRowItem(timer, state.titles, state.deviceNames, onOpen, onToggle)
+                            TimerRowItem(timer, state.targets, state.titles, state.deviceNames, onOpen, onToggle)
                             if (index != state.active.lastIndex) DdRowDivider()
                         }
                     }
@@ -221,7 +268,7 @@ internal fun TimersContent(
                     }
                     itemsIndexed(state.inactive, key = { _, timer -> timer.id }) { index, timer ->
                         Column(Modifier.animateItem()) {
-                            TimerRowItem(timer, state.titles, state.deviceNames, onOpen, onToggle)
+                            TimerRowItem(timer, state.targets, state.titles, state.deviceNames, onOpen, onToggle)
                             if (index != state.inactive.lastIndex) DdRowDivider()
                         }
                     }
@@ -258,34 +305,114 @@ private fun TimerGroupLabel(label: String) {
 }
 
 @Composable
+private fun TimerScopeFilterBar(
+    selected: TimerScopeFilter,
+    onSelect: (TimerScopeFilter) -> Unit,
+) {
+    val colors = soraColors()
+    val items = listOf(
+        TimerScopeFilter.ALL to stringResource(R.string.timers_filter_all),
+        TimerScopeFilter.SORA to stringResource(R.string.timers_filter_sora),
+        TimerScopeFilter.GROUPS to stringResource(R.string.timers_filter_groups),
+        TimerScopeFilter.BOTS to stringResource(R.string.timers_filter_bots),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = DdSpacing.Xxl, vertical = DdSpacing.Xs),
+        horizontalArrangement = Arrangement.spacedBy(DdSpacing.Xs),
+    ) {
+        items.forEach { (filter, label) ->
+            val active = selected == filter
+            val shape = RoundedCornerShape(10.dp)
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(if (active) colors.surface else colors.paper)
+                    .border(
+                        width = if (active) 0.75.dp else 0.5.dp,
+                        color = if (active) colors.hairline else colors.hairline.copy(alpha = 0.6f),
+                        shape = shape,
+                    )
+                    .clickable { onSelect(filter) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = DdType.micro,
+                    color = if (active) colors.ink else colors.inkTertiary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TimerRowItem(
     timer: Timer,
+    targets: List<TimerTargetOption>,
     titles: Map<String, String?>,
     deviceNames: Map<String, String>,
     onOpen: (Timer) -> Unit,
     onToggle: (Timer, Boolean) -> Unit,
 ) {
+    val targetOpt = targets.firstOrNull { it.botId == timer.targetBotId }
+    val isSora = timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET
+    val isGroup = SuperRuntime.isGroupTimerTarget(timer.targetBotId)
     val targetName = when {
         timer.targetBotId.isBlank() -> null
-        timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
+        isSora -> "Sora"
+        targetOpt != null -> targetOpt.label
         titles.containsKey(timer.targetBotId) -> titles[timer.targetBotId] ?: stringResource(R.string.timers_conversation_deleted)
         else -> null
     }
-    val devName = deviceNames[timer.id]?.takeIf { it.isNotBlank() }
-    val targetText = if (targetName != null && devName != null) "$targetName · $devName" else targetName
-    TimerRow(timer, targetText, { onOpen(timer) }, { onToggle(timer, it) })
+    val devName = if (isGroup) null else deviceNames[timer.id]?.takeIf { it.isNotBlank() } ?: targetOpt?.deviceName?.takeIf { it.isNotBlank() }
+    val recipientSummary = if (isGroup) {
+        val memberRefs = timer.targetMemberBotRefs
+        val total = targetOpt?.group?.memberBotRefs?.size ?: memberRefs.size
+        if (memberRefs.isEmpty() || (total > 0 && memberRefs.size >= total)) {
+            stringResource(R.string.timers_group_broadcast_tag)
+        } else {
+            val resolvedNames = memberRefs.map { ref ->
+                targetOpt?.group?.memberBotRefs?.indexOf(ref)?.takeIf { it >= 0 }
+                    ?.let { idx -> targetOpt.groupMembers.getOrNull(idx)?.name }
+                    ?: SuperRuntime.parseCanonicalBotRef(ref)?.second
+                    ?: ref
+            }
+            val namesPreview = resolvedNames.take(2).joinToString(", ") + if (resolvedNames.size > 2) "…" else ""
+            stringResource(R.string.timers_group_members_selected, memberRefs.size, maxOf(total, memberRefs.size), namesPreview)
+        }
+    } else {
+        null
+    }
+    TimerRow(
+        timer = timer,
+        targetOpt = targetOpt,
+        targetName = targetName,
+        deviceName = devName,
+        recipientSummary = recipientSummary,
+        onOpen = { onOpen(timer) },
+        onToggle = { onToggle(timer, it) },
+    )
 }
 
 @Composable
-private fun TimerRow(timer: Timer, conversationText: String?, onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
+private fun TimerRow(
+    timer: Timer,
+    targetOpt: TimerTargetOption?,
+    targetName: String?,
+    deviceName: String?,
+    recipientSummary: String?,
+    onOpen: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
     val colors = soraColors()
     val next = nextDeliveryLabel(timer.nextRunAt)
     val rule = ruleLabel(timer.trigger)
-    val subtitle = if (conversationText == null) {
-        stringResource(R.string.timers_subtitle, next, rule)
-    } else {
-        stringResource(R.string.timers_row_subtitle, next, rule, conversationText)
-    }
+    val scheduleText = stringResource(R.string.timers_subtitle, next, rule)
+    val isSora = timer.targetBotId == SuperRuntime.SORA_TIMER_TARGET
+    val isGroup = SuperRuntime.isGroupTimerTarget(timer.targetBotId)
     DdPressable(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().testTag("timer_row_${timer.id}"),
@@ -293,11 +420,52 @@ private fun TimerRow(timer: Timer, conversationText: String?, onOpen: () -> Unit
         contentDescription = timer.name,
     ) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                isSora -> PiBrandMark(size = 34.dp)
+                isGroup -> GroupAvatar(members = targetOpt?.groupMembers.orEmpty(), size = 34.dp)
+                targetOpt?.workspace != null -> BotAvatar(workspace = targetOpt.workspace, size = 34.dp)
+                else -> BotAvatar(name = targetName ?: "Bot", avatar = null, size = 34.dp)
+            }
+            Spacer(Modifier.width(DdSpacing.Md))
             Column(Modifier.weight(1f)) {
                 Column(Modifier.alpha(if (timer.enabled) 1f else 0.55f)) {
                     Text(timer.name, style = DdType.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(DdSpacing.Xxs))
-                    Text(subtitle, style = DdType.bodySmall, color = colors.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DdSpacing.Xs),
+                    ) {
+                        Text(scheduleText, style = DdType.bodySmall, color = colors.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (targetName != null) {
+                            Text("·", style = DdType.bodySmall, color = colors.inkTertiary)
+                            Text(
+                                text = targetName,
+                                style = DdType.bodySmall,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!deviceName.isNullOrBlank()) {
+                            Text(
+                                text = deviceName,
+                                style = DdType.micro,
+                                color = colors.inkTertiary.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!recipientSummary.isNullOrBlank()) {
+                            Text(
+                                text = recipientSummary,
+                                style = DdType.micro,
+                                color = colors.inkTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 if (timer.lastError != null) {
                     Spacer(Modifier.height(DdSpacing.Xxs))

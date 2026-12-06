@@ -35,6 +35,7 @@ data class TimerDraft(
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
     val targetLabel: String = "",
     val enabled: Boolean = true,
+    val targetMemberBotRefs: List<String> = emptyList(),
 ) {
     fun toTrigger(): TimerTrigger = if (repeat) {
         TimerTrigger.Cron(cronExpression.trim())
@@ -79,6 +80,7 @@ data class TimerDraft(
                 targetBotId = timer.targetBotId,
                 targetLabel = targetLabel,
                 enabled = timer.enabled,
+                targetMemberBotRefs = timer.targetMemberBotRefs,
             )
         }
 
@@ -112,6 +114,7 @@ internal val TimerDraftSaver: Saver<TimerDraft, Any> = listSaver<TimerDraft, Any
             draft.targetBotId,
             draft.targetLabel,
             draft.enabled,
+            draft.targetMemberBotRefs.joinToString("\n"),
         )
     },
     restore = { values ->
@@ -126,6 +129,11 @@ internal val TimerDraftSaver: Saver<TimerDraft, Any> = listSaver<TimerDraft, Any
             targetBotId = values[7] as String,
             targetLabel = values[8] as String,
             enabled = values[9] as Boolean,
+            targetMemberBotRefs = (values.getOrNull(10) as? String)
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty(),
         )
     },
 )

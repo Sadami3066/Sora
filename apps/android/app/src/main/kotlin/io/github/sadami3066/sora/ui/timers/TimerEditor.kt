@@ -1,6 +1,9 @@
 package io.github.sadami3066.sora.ui.timers
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +27,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -46,9 +53,13 @@ import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdTimePicker
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.DdSubPageHost
+import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
+import io.github.sadami3066.sora.ui.groups.GroupAvatar
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -142,7 +153,26 @@ internal fun TimerEditor(
                 ) { showDatePicker = true }
                 TimeRow(draft.time) { showTimePicker = true }
             }
-            EditorRow(stringResource(R.string.timers_deliver_to), targetLabel(draft)) { showTargetPicker = true }
+            val selectedTarget = targets.firstOrNull { it.botId == draft.targetBotId }
+            TargetDeliverRow(
+                label = stringResource(R.string.timers_deliver_to),
+                option = selectedTarget,
+                draft = draft,
+                onClick = { showTargetPicker = true },
+            )
+            if (SuperRuntime.isGroupTimerTarget(draft.targetBotId)) {
+                val memberRefs = selectedTarget?.group?.memberBotRefs.orEmpty()
+                if (memberRefs.isNotEmpty()) {
+                    GroupMembersDropdownRow(
+                        memberRefs = memberRefs,
+                        memberWorkspaces = selectedTarget?.groupMembers.orEmpty(),
+                        selectedMemberRefs = draft.targetMemberBotRefs,
+                        onUpdateSelectedRefs = { nextRefs ->
+                            draft = draft.copy(targetMemberBotRefs = nextRefs)
+                        },
+                    )
+                }
+            }
             if (isEditing && draft.targetBotId.isNotBlank()) {
                 DdTextAction(
                     stringResource(R.string.timers_open_conversation),
@@ -201,6 +231,11 @@ internal fun TimerEditor(
             draft = draft.copy(
                 targetBotId = target.botId,
                 targetLabel = target.label,
+                targetMemberBotRefs = if (target.botId == draft.targetBotId) {
+                    draft.targetMemberBotRefs
+                } else {
+                    emptyList()
+                },
             )
             validationError = null
             showTargetPicker = false
@@ -330,6 +365,281 @@ private fun CronSummaryLine(expression: String) {
 }
 
 @Composable
+private fun TargetAvatarBadge(
+    option: TimerTargetOption?,
+    botId: String,
+    fallbackLabel: String,
+    size: Dp = 24.dp,
+) {
+    when {
+        botId == SuperRuntime.SORA_TIMER_TARGET || option?.kind == TimerTargetKind.SORA -> {
+            PiBrandMark(size = size)
+        }
+
+        SuperRuntime.isGroupTimerTarget(botId) || option?.kind == TimerTargetKind.GROUP -> {
+            GroupAvatar(members = option?.groupMembers.orEmpty(), size = size)
+        }
+
+        option?.workspace != null -> {
+            BotAvatar(workspace = option.workspace, size = size)
+        }
+
+        else -> {
+            BotAvatar(name = fallbackLabel.ifBlank { "Bot" }, avatar = null, size = size)
+        }
+    }
+}
+
+@Composable
+private fun TargetDeliverRow(
+    label: String,
+    option: TimerTargetOption?,
+    draft: TimerDraft,
+    onClick: () -> Unit,
+) {
+    val colors = soraColors()
+    val display = targetLabel(draft)
+    val devName = if (SuperRuntime.isGroupTimerTarget(draft.targetBotId)) {
+        null
+    } else {
+        option?.deviceName?.takeIf { it.isNotBlank() }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(top = 12.dp, bottom = DdSpacing.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = DdType.body, color = colors.ink, maxLines = 1)
+        Spacer(Modifier.width(DdSpacing.Md))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TargetAvatarBadge(
+                option = option,
+                botId = draft.targetBotId,
+                fallbackLabel = display,
+                size = 22.dp,
+            )
+            Spacer(Modifier.width(DdSpacing.Xs))
+            Text(
+                text = display,
+                style = DdType.bodySmall,
+                color = colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!devName.isNullOrBlank()) {
+                Spacer(Modifier.width(DdSpacing.Xxs))
+                Text(
+                    text = devName,
+                    style = DdType.micro,
+                    color = colors.inkTertiary.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(DdSpacing.Xs))
+        DdIcon(DdIcons.ChevronRight, colors.inkTertiary, size = 14.dp)
+    }
+}
+
+@Composable
+private fun GroupMembersDropdownRow(
+    memberRefs: List<String>,
+    memberWorkspaces: List<RuntimeWorkspace>,
+    selectedMemberRefs: List<String>,
+    onUpdateSelectedRefs: (List<String>) -> Unit,
+) {
+    val colors = soraColors()
+    var expanded by remember { mutableStateOf(false) }
+    val validSelected = selectedMemberRefs.filter { it in memberRefs }.distinct()
+    val isBroadcast = validSelected.isEmpty() || validSelected.size >= memberRefs.size
+
+    fun memberWorkspaceFor(index: Int, ref: String): RuntimeWorkspace? =
+        memberWorkspaces.getOrNull(index)
+
+    fun memberNameFor(index: Int, ref: String): String =
+        memberWorkspaceFor(index, ref)?.name
+            ?: SuperRuntime.parseCanonicalBotRef(ref)?.second
+            ?: ref
+
+    val summary = if (isBroadcast) {
+        stringResource(R.string.timers_group_members_all)
+    } else {
+        val selectedNames = validSelected.map { ref ->
+            val idx = memberRefs.indexOf(ref)
+            memberNameFor(idx, ref)
+        }
+        val namesPreview = selectedNames.take(2).joinToString(", ") + if (selectedNames.size > 2) "…" else ""
+        stringResource(
+            R.string.timers_group_members_selected,
+            validSelected.size,
+            memberRefs.size,
+            namesPreview,
+        )
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .heightIn(min = 48.dp)
+                .padding(vertical = DdSpacing.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.timers_group_members_label),
+                style = DdType.body,
+                color = colors.ink,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(DdSpacing.Md))
+            Text(
+                text = summary,
+                modifier = Modifier.weight(1f),
+                style = DdType.bodySmall,
+                color = colors.inkTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+            )
+            Spacer(Modifier.width(DdSpacing.Xs))
+            DdIcon(
+                icon = DdIcons.ChevronDown,
+                tint = colors.inkTertiary,
+                size = 14.dp,
+                modifier = Modifier.rotate(if (expanded) 180f else 0f),
+            )
+        }
+
+        if (expanded) {
+            val containerShape = RoundedCornerShape(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(containerShape)
+                    .background(colors.raised.copy(alpha = 0.72f))
+                    .border(0.5.dp, colors.hairline.copy(alpha = 0.8f), containerShape)
+                    .padding(vertical = DdSpacing.Xs),
+            ) {
+                MemberCheckRow(
+                    checked = isBroadcast,
+                    label = stringResource(R.string.timers_group_members_all),
+                    deviceLabel = null,
+                    avatar = null,
+                    onClick = { onUpdateSelectedRefs(emptyList()) },
+                )
+                DdRowDivider()
+                memberRefs.forEachIndexed { idx, ref ->
+                    val ws = memberWorkspaceFor(idx, ref)
+                    val checked = !isBroadcast && ref in validSelected
+                    MemberCheckRow(
+                        checked = checked,
+                        label = memberNameFor(idx, ref),
+                        deviceLabel = ws?.remote?.deviceName?.takeIf { it.isNotBlank() },
+                        avatar = {
+                            if (ws != null) {
+                                BotAvatar(workspace = ws, size = 22.dp)
+                            } else {
+                                BotAvatar(name = memberNameFor(idx, ref), avatar = null, size = 22.dp)
+                            }
+                        },
+                        onClick = {
+                            val next = if (isBroadcast) {
+                                listOf(ref)
+                            } else if (ref in validSelected) {
+                                validSelected.filterNot { it == ref }
+                            } else {
+                                validSelected + ref
+                            }
+                            if (next.size >= memberRefs.size) {
+                                onUpdateSelectedRefs(emptyList())
+                            } else {
+                                onUpdateSelectedRefs(next)
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(DdSpacing.Xs))
+        }
+
+        Text(
+            text = stringResource(R.string.timers_group_members_hint),
+            style = DdType.micro,
+            color = colors.inkTertiary,
+            modifier = Modifier.padding(bottom = DdSpacing.Sm),
+        )
+    }
+}
+
+@Composable
+private fun MemberCheckRow(
+    checked: Boolean,
+    label: String,
+    deviceLabel: String?,
+    avatar: (@Composable () -> Unit)?,
+    onClick: () -> Unit,
+) {
+    val colors = soraColors()
+    val checkShape = RoundedCornerShape(5.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = DdSpacing.Md, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(checkShape)
+                .background(if (checked) colors.accent else colors.paper)
+                .border(
+                    width = if (checked) 0.dp else 1.dp,
+                    color = colors.hairline,
+                    shape = checkShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                DdIcon(DdIcons.Check, colors.onAccent, size = 12.dp)
+            }
+        }
+        Spacer(Modifier.width(DdSpacing.Sm))
+        if (avatar != null) {
+            avatar()
+            Spacer(Modifier.width(DdSpacing.Sm))
+        }
+        Text(
+            text = label,
+            style = DdType.bodySmall,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (!deviceLabel.isNullOrBlank()) {
+            Spacer(Modifier.width(DdSpacing.Xs))
+            Text(
+                text = deviceLabel,
+                style = DdType.micro,
+                color = colors.inkTertiary.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun targetLabel(draft: TimerDraft): String = when {
     draft.targetLabel.isNotBlank() -> draft.targetLabel
     draft.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
@@ -345,6 +655,15 @@ private fun TargetPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = soraColors()
+    val soraTargets = targets.filter { it.kind == TimerTargetKind.SORA }
+    val groupTargets = targets.filter { it.kind == TimerTargetKind.GROUP }
+    val botTargets = targets.filter { it.kind == TimerTargetKind.BOT }
+    val sections = listOf(
+        stringResource(R.string.timers_target_section_sora) to soraTargets,
+        stringResource(R.string.timers_target_section_groups) to groupTargets,
+        stringResource(R.string.timers_target_section_bots) to botTargets,
+    ).filter { it.second.isNotEmpty() }
+
     DdSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).testTag("timer_conversation_picker")) {
             DdSheetHeader(stringResource(R.string.timers_conversation_picker_title), onDismiss)
@@ -354,45 +673,72 @@ private fun TargetPickerSheet(
                 }
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = DdSpacing.Xxl)) {
-                    targets.forEachIndexed { index, option ->
-                        val available = option.online && option.supportsTimers
-                        val devName = option.deviceName?.takeIf { it.isNotBlank() }
-                            ?: if (!option.isSora && !option.isRemote) stringResource(R.string.timers_this_device) else null
-                        val statusText = when {
-                            !option.online -> stringResource(R.string.timers_device_offline)
-                            !option.supportsTimers -> stringResource(R.string.timers_device_upgrade_required)
-                            else -> null
-                        }
-                        val sub = listOfNotNull(devName, statusText).joinToString(" · ")
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = available) { onSelect(option) }
-                                .heightIn(min = 56.dp)
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = option.label,
-                                    style = DdType.body,
-                                    color = if (available) colors.ink else colors.inkTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                    sections.forEachIndexed { secIdx, (sectionTitle, sectionItems) ->
+                        Text(
+                            text = sectionTitle,
+                            style = DdType.micro,
+                            color = colors.inkTertiary,
+                            modifier = Modifier.padding(top = if (secIdx == 0) DdSpacing.Xs else DdSpacing.Lg, bottom = DdSpacing.Xs),
+                        )
+                        sectionItems.forEachIndexed { index, option ->
+                            val available = option.online && option.supportsTimers
+                            val devName = if (option.kind == TimerTargetKind.GROUP) {
+                                null
+                            } else {
+                                option.deviceName?.takeIf { it.isNotBlank() }
+                                    ?: if (!option.isSora && !option.isRemote) stringResource(R.string.timers_this_device) else null
+                            }
+                            val memberCountText = if (option.kind == TimerTargetKind.GROUP) {
+                                stringResource(
+                                    R.string.timers_group_members_count,
+                                    option.group?.memberBotRefs?.size ?: option.groupMembers.size,
                                 )
-                                if (sub.isNotBlank()) {
+                            } else {
+                                null
+                            }
+                            val statusText = when {
+                                !option.online -> stringResource(R.string.timers_device_offline)
+                                !option.supportsTimers -> stringResource(R.string.timers_device_upgrade_required)
+                                else -> null
+                            }
+                            val sub = listOfNotNull(devName, memberCountText, statusText).joinToString(" · ")
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = available) { onSelect(option) }
+                                    .heightIn(min = 56.dp)
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TargetAvatarBadge(
+                                    option = option,
+                                    botId = option.botId,
+                                    fallbackLabel = option.label,
+                                    size = 30.dp,
+                                )
+                                Spacer(Modifier.width(DdSpacing.Md))
+                                Column(Modifier.weight(1f)) {
                                     Text(
-                                        text = sub,
-                                        style = DdType.micro,
-                                        color = if (!available) colors.danger else colors.inkTertiary,
+                                        text = option.label,
+                                        style = DdType.body,
+                                        color = if (available) colors.ink else colors.inkTertiary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = DdType.micro,
+                                            color = if (!available) colors.danger else colors.inkTertiary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
+                                if (option.botId == selectedBotId) DdIcon(DdIcons.Check, colors.accent, size = 18.dp)
                             }
-                            if (option.botId == selectedBotId) DdIcon(DdIcons.Check, colors.accent, size = 18.dp)
+                            if (index != sectionItems.lastIndex) DdRowDivider()
                         }
-                        if (index != targets.lastIndex) DdRowDivider()
                     }
                     Spacer(Modifier.height(DdSpacing.Xxl))
                 }

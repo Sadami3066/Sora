@@ -296,6 +296,7 @@ internal fun TimersRoute(
     initialTargetBotId: String?,
     onSelectSora: () -> Unit,
     onSelectBot: (String) -> Unit,
+    onSelectGroup: (String) -> Unit = {},
     navigator: AppNavigator,
     onBack: () -> Unit,
 ) {
@@ -305,10 +306,11 @@ internal fun TimersRoute(
         initialTargetBotId = initialTargetBotId,
         onBack = onBack,
         onOpenTarget = { targetBotId ->
-            if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
-                onSelectSora()
-            } else {
-                onSelectBot(targetBotId)
+            val groupId = SuperRuntime.groupIdFromTimerTarget(targetBotId)
+            when {
+                targetBotId == SuperRuntime.SORA_TIMER_TARGET -> onSelectSora()
+                groupId != null -> onSelectGroup(groupId)
+                else -> onSelectBot(targetBotId)
             }
             navigator.reset(AppDestination.Chat)
         },
@@ -325,6 +327,8 @@ internal fun TimersRoute(
             dependencies.relayLive.currentAccount()?.deviceId?.takeIf { it.isNotBlank() }
                 ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
         },
+        groupsProvider = { dependencies.groupCoordinator?.groups?.value.orEmpty() },
+        groupsRefresh = { dependencies.groupCoordinator?.listGroups().orEmpty() },
     )
 }
 

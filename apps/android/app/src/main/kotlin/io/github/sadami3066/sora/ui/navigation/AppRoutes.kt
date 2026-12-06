@@ -227,6 +227,7 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             },
             onSelectSora = host.onSelectSora,
             onSelectBot = host.onSelectBot,
+            onSelectGroup = host.onSelectGroup,
             navigator = host.navigator,
             onBack = onBack,
         )

@@ -555,6 +555,7 @@ export function AppShell() {
                   onSelectSection={openManagement}
                   onBack={() => setActiveView(returnView)}
                   onOpenBot={(botId) => openBotChat(botId)}
+                  onOpenGroup={openGroup}
                   onOpenSuperMain={openSuper}
                 />
               ) : activeView === "group-create" ? (
@@ -621,6 +622,7 @@ export function AppShell() {
           onSelectSection={openManagement}
           onBack={() => setActiveView(returnView)}
           onOpenBot={(botId) => openBotChat(botId)}
+          onOpenGroup={openGroup}
           onOpenSuperMain={openSuper}
         />
       )}

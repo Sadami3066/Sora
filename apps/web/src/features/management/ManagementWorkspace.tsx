@@ -78,6 +78,7 @@ export function ManagementWorkspace({
   onSelectSection,
   onBack,
   onOpenBot,
+  onOpenGroup,
   onOpenSuperMain,
 }: {
   section: ManagementSectionId;
@@ -86,6 +87,7 @@ export function ManagementWorkspace({
   onSelectSection: (section: ManagementSectionId) => void;
   onBack: () => void;
   onOpenBot: (botId: string) => void;
+  onOpenGroup?: (groupId: string) => void;
   onOpenSuperMain: () => void;
 }) {
   const { t } = useI18n();
@@ -396,6 +398,7 @@ export function ManagementWorkspace({
               {activeItem.id === "automations" && (
                 <AutomationsSettings
                   onOpenBot={(botId) => onOpenBot(botId)}
+                  onOpenGroup={onOpenGroup}
                   onOpenSuperMain={onOpenSuperMain}
                 />
               )}
