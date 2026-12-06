@@ -650,8 +650,8 @@ class RemoteSuperServer(
                 }.getOrNull() ?: continue
                 val items = root["items"] as? kotlinx.serialization.json.JsonArray ?: continue
                 for (el in items) {
-                    val itemPath = (el as? kotlinx.serialization.json.JsonObject)
-                        ?.get("path")?.jsonPrimitive?.contentOrNull?.trim()?.replace('\\', '/') ?: continue
+                    val itemPath = ((el as? kotlinx.serialization.json.JsonObject)?.get("path") as? JsonPrimitive)
+                        ?.contentOrNull?.trim()?.replace('\\', '/') ?: continue
                     if (itemPath == rawNorm || itemPath == targetNorm) return true
                     val itemCanon = runCatching { File(itemPath).canonicalFile.path.replace('\\', '/') }.getOrNull()
                     if (itemCanon == targetNorm) return true

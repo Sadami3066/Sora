@@ -2480,7 +2480,10 @@ class RemoteAgentServer(
         for (msg in messages) {
             for (step in msg.steps) {
                 val trace = (step as? AssistantStep.Tool)?.trace ?: continue
-                if (trace.name == "present" && !trace.isError && !trace.output.isNullOrBlank()) {
+                if (trace.name == "present" &&
+                    trace.status != io.github.sadami3066.sora.runtime.ToolActivityStatus.FAILED &&
+                    !trace.output.isNullOrBlank()
+                ) {
                     enrichPresentedOutput(botId, cwd, trace.output!!)
                 }
             }

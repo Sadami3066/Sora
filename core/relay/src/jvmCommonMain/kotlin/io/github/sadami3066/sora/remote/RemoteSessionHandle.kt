@@ -273,8 +273,9 @@ class RemoteSessionHandle internal constructor(
             io.github.sadami3066.sora.runtime.ToolTrace(
                 id = idx.toLong(),
                 name = r.toolName,
+                arguments = emptyMap(),
                 status = if (r.isError) {
-                    io.github.sadami3066.sora.runtime.ToolActivityStatus.ERROR
+                    io.github.sadami3066.sora.runtime.ToolActivityStatus.FAILED
                 } else {
                     io.github.sadami3066.sora.runtime.ToolActivityStatus.DONE
                 },

@@ -108,7 +108,7 @@ class RemoteTerminalClient(
         }
         val eventsChannel = Channel<RemoteTerminalStreamEvent>(capacity = 512)
         val terminated = AtomicBoolean(false)
-        @Volatile var routeId: String? = null
+        val routeIdRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val jobs = ArrayList<Job>(2)
 
         fun terminateWithExit(exitCode: Int?) {
@@ -123,7 +123,7 @@ class RemoteTerminalClient(
         // right after route_ok is dropped before downstream collects.
         val eventsJob = scope.launch {
             transport.remoteEvents.collect { remoteEvent ->
-                val activeRoute = routeId ?: return@collect
+                val activeRoute = routeIdRef.get() ?: return@collect
                 if (remoteEvent.routeId != activeRoute || terminated.get()) return@collect
                 val eventObj = remoteEvent.event
                 val type = eventObj["type"]?.jsonPrimitive?.contentOrNull ?: return@collect
@@ -153,7 +153,7 @@ class RemoteTerminalClient(
 
         val closuresJob = scope.launch {
             transport.streamClosures.collect { closure ->
-                val activeRoute = routeId ?: return@collect
+                val activeRoute = routeIdRef.get() ?: return@collect
                 val closedForThis = when (closure) {
                     is RemoteStreamClosed.TransportDisconnected -> true
                     is RemoteStreamClosed.PeerOffline -> closure.deviceId == deviceId
@@ -173,15 +173,15 @@ class RemoteTerminalClient(
             to = deviceId,
             method = "terminal.subscribe",
             params = params,
-            onRouteId = { rid -> routeId = rid },
+            onRouteId = { rid -> routeIdRef.set(rid) },
         )
         return when (outcome) {
             is RemoteCallOutcome.Ok -> {
                 val res = outcome.result
-                val history = res?.get("history"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val alive = res?.get("alive"]?.jsonPrimitive?.booleanOrNull ?: true
-                val exitCode = res?.get("exitCode"]?.jsonPrimitive?.intOrNull
-                val assignedRoute = routeId.orEmpty()
+                val history = (res?.get("history") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val alive = (res?.get("alive") as? JsonPrimitive)?.booleanOrNull ?: true
+                val exitCode = (res?.get("exitCode") as? JsonPrimitive)?.intOrNull
+                val assignedRoute = routeIdRef.get().orEmpty()
                 RemoteTerminalResult.Ok(
                     RemoteTerminalSubscription(
                         terminalId = terminalId,
