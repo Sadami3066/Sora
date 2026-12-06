@@ -92,6 +92,7 @@ class SuperOrchestrator(
     private val providerDirectory: ProviderDirectory? = null,
     private val configuredProviderIdsProvider: (() -> Set<String>)? = null,
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val groupReminderDelivery: (suspend (groupId: String, targetMemberBotRefs: List<String>, text: String, reminderName: String?) -> Boolean)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     threadEngineFactory: (
         gateway: BotOrchestrationGateway,
@@ -364,7 +365,7 @@ class SuperOrchestrator(
     override suspend fun listSuperTimers(): List<SuperTimerItem> {
         val service = timerService?.invoke() ?: return emptyList()
         return service.list()
-            .filter { it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            .filter { SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             .map { it.toSuperTimerItem() }
     }
 
@@ -372,8 +373,8 @@ class SuperOrchestrator(
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
         val targetBotId = request.targetBotId.trim().ifEmpty { SuperRuntime.SORA_TIMER_TARGET }
-        require(targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
-            "Super timers only support target '${SuperRuntime.SORA_TIMER_TARGET}', got '$targetBotId'"
+        require(SuperRuntime.isSuperManagedTimerTarget(targetBotId)) {
+            "Super timers only support target '${SuperRuntime.SORA_TIMER_TARGET}' or '${SuperRuntime.GROUP_TIMER_TARGET_PREFIX}<id>', got '$targetBotId'"
         }
         val trigger = request.toTimerTrigger()
         if (request.enabled) {
@@ -383,6 +384,11 @@ class SuperOrchestrator(
         }
         val cleanName = request.name.trim().also { require(it.isNotEmpty()) { "Timer name is required" } }
         val cleanPrompt = request.prompt.trim().also { require(it.isNotEmpty()) { "Timer prompt is required" } }
+        val cleanMembers = if (SuperRuntime.isGroupTimerTarget(targetBotId)) {
+            request.targetMemberBotRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        } else {
+            emptyList()
+        }
         val cleanId = id?.trim()?.takeIf { it.isNotEmpty() }
         val saved = if (cleanId == null) {
             service.create(
@@ -392,11 +398,12 @@ class SuperOrchestrator(
                     trigger = trigger,
                     enabled = request.enabled,
                     targetBotId = targetBotId,
+                    targetMemberBotRefs = cleanMembers,
                 ),
             )
         } else {
             val existing = service.list()
-                .firstOrNull { it.id == cleanId && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+                .firstOrNull { it.id == cleanId && SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
                 ?: return null
             service.update(
                 existing.id,
@@ -406,6 +413,7 @@ class SuperOrchestrator(
                     trigger = trigger,
                     enabled = request.enabled,
                     targetBotId = targetBotId,
+                    targetMemberBotRefs = cleanMembers,
                 ),
             ) ?: return null
         }
@@ -417,7 +425,7 @@ class SuperOrchestrator(
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: return null
         val updated = service.update(existing.id, TimerPatch(enabled = enabled)) ?: return null
         emitDirtyIfActive()
@@ -427,7 +435,7 @@ class SuperOrchestrator(
     override suspend fun deleteSuperTimer(id: String): Boolean {
         val service = timerService?.invoke() ?: return false
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: return false
         val deleted = service.delete(existing.id)
         if (deleted) emitDirtyIfActive()
@@ -438,7 +446,7 @@ class SuperOrchestrator(
         val service = timerService?.invoke()
             ?: throw IllegalStateException("Timers are unavailable on the Super host")
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: return false
         return service.runNow(existing.id).isSuccess
     }
@@ -453,7 +461,7 @@ class SuperOrchestrator(
 
     suspend fun disableSuperTimers() {
         val service = timerService?.invoke() ?: return
-        runCatching { service.disableByTarget(SuperRuntime.SORA_TIMER_TARGET) }
+        runCatching { service.disableMatchingTargets(SuperRuntime::isSuperManagedTimerTarget) }
     }
 
     suspend fun exportHostSnapshot(
@@ -478,7 +486,7 @@ class SuperOrchestrator(
         pausedTimerIdsForHandover = if (service != null) {
             runCatching {
                 service.list()
-                    .filter { it.targetBotId == SuperRuntime.SORA_TIMER_TARGET && it.enabled }
+                    .filter { SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) && it.enabled }
                     .map { it.id }
             }.getOrDefault(emptyList())
         } else {
@@ -528,15 +536,21 @@ class SuperOrchestrator(
                 val trigger = runCatching {
                     timerTriggerFromJsonObject(SNAPSHOT_JSON.parseToJsonElement(t.triggerJson).jsonObject)
                 }.getOrNull() ?: return@mapNotNull null
+                val cleanTarget = t.targetBotId.trim().takeIf {
+                    SuperRuntime.isSuperManagedTimerTarget(it)
+                } ?: SuperRuntime.SORA_TIMER_TARGET
                 NewTimer(
                     name = t.name,
                     prompt = t.prompt,
                     trigger = trigger,
                     enabled = t.enabled,
-                    targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                    targetBotId = cleanTarget,
+                    targetMemberBotRefs = t.targetMemberBotRefs,
                 )
             }
-            runCatching { service.replaceByTarget(SuperRuntime.SORA_TIMER_TARGET, migratedTimers) }
+            runCatching {
+                service.replaceMatchingTargets(SuperRuntime::isSuperManagedTimerTarget, migratedTimers)
+            }
         }
         if (cleanSelfId.isNotBlank()) {
             dispatchTracker.migrateCanonicalIdentity(cleanSelfId)
@@ -572,14 +586,15 @@ class SuperOrchestrator(
         val timers = timerService?.invoke()?.let { service ->
             runCatching {
                 service.list()
-                    .filter { it.targetBotId == SuperRuntime.SORA_TIMER_TARGET }
+                    .filter { SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
                     .map { timer ->
                         SuperTimerExport(
                             name = timer.name,
                             prompt = timer.prompt,
                             triggerJson = timer.trigger.toJsonObject().toString(),
                             enabled = timer.enabled,
-                            targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                            targetBotId = timer.targetBotId,
+                            targetMemberBotRefs = timer.targetMemberBotRefs,
                         )
                     }
             }.getOrDefault(emptyList())
@@ -1038,6 +1053,11 @@ class SuperOrchestrator(
                 threadEngine.deliverReminder(prompt, reminderName)
                 true
             }
+        }
+        service.groupReminderHandler = groupReminder@{ groupId, targetMemberBotRefs, prompt, reminderName ->
+            if (!hostActive.get()) return@groupReminder false
+            val delivery = groupReminderDelivery ?: return@groupReminder false
+            delivery(groupId, targetMemberBotRefs, prompt, reminderName)
         }
     }
 

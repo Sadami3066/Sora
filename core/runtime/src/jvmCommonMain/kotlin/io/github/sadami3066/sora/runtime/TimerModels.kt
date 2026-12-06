@@ -40,6 +40,7 @@ data class Timer(
     val trigger: TimerTrigger,
     val enabled: Boolean = true,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
     val nextRunAt: Long? = null,
     val lastDeliveredAt: Long? = null,
     val lastError: TimerError? = null,
@@ -132,6 +133,11 @@ fun Timer.toJsonObject(): JsonObject = buildJsonObject {
     put("trigger", trigger.toJsonObject())
     put("enabled", enabled)
     put("targetBotId", targetBotId)
+    if (targetMemberBotRefs.isNotEmpty()) {
+        putJsonArray("targetMemberBotRefs") {
+            targetMemberBotRefs.forEach { add(JsonPrimitive(it)) }
+        }
+    }
     if (nextRunAt == null) {
         put("nextRunAt", JsonNull)
     } else {
@@ -185,6 +191,9 @@ fun timerFromJsonObject(json: JsonObject): Timer = Timer(
     trigger = timerTriggerFromJsonObject(json.objectOrCorrupt("trigger")),
     enabled = json.booleanOrCorrupt("enabled"),
     targetBotId = json.stringOrCorrupt("targetBotId"),
+    targetMemberBotRefs = (json["targetMemberBotRefs"] as? JsonArray).orEmpty().mapNotNull { elem ->
+        (elem as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    }.distinct(),
     nextRunAt = json.optionalLong("nextRunAt"),
     lastDeliveredAt = json.optionalLong("lastDeliveredAt"),
     lastError = json.optionalString("lastError")?.let { value ->

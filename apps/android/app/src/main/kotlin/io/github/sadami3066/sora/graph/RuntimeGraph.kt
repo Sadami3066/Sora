@@ -603,6 +603,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             },
             scope = deps.scope,
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
+            groupReminderDelivery = deps.groupReminderDelivery,
             settingsProvider = ::currentSuperSettings,
             settingsUpdater = { next ->
                 val normalized = next.normalized()

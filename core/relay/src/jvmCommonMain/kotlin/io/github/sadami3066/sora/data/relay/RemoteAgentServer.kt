@@ -1585,7 +1585,7 @@ class RemoteAgentServer(
             return
         }
         val items = service.list()
-            .filter { it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            .filter { !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             .map { it.toSuperTimerItem() }
         respondOk(
             frame.id,
@@ -1609,7 +1609,7 @@ class RemoteAgentServer(
             return
         }
         val targetBotId = req.targetBotId.trim()
-        if (targetBotId.isEmpty() || targetBotId == SuperRuntime.SORA_TIMER_TARGET) {
+        if (targetBotId.isEmpty() || SuperRuntime.isSuperManagedTimerTarget(targetBotId)) {
             reject(frame, "bad_request", "targetBotId must reference a local bot")
             return
         }
@@ -1648,7 +1648,7 @@ class RemoteAgentServer(
             )
         } else {
             val existing = service.list()
-                .firstOrNull { it.id == cleanId && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+                .firstOrNull { it.id == cleanId && !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
                 ?: run {
                     reject(frame, "not_found", "Timer not found: $cleanId")
                     return
@@ -1684,7 +1684,7 @@ class RemoteAgentServer(
             return
         }
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: run {
                 reject(frame, "not_found", "Timer not found: $id")
                 return
@@ -1706,7 +1706,7 @@ class RemoteAgentServer(
             return
         }
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: run {
                 respondOk(frame.id, buildJsonObject { put("deleted", false) })
                 return
@@ -1725,7 +1725,7 @@ class RemoteAgentServer(
             return
         }
         val existing = service.list()
-            .firstOrNull { it.id == id && it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+            .firstOrNull { it.id == id && !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
             ?: run {
                 reject(frame, "not_found", "Timer not found: $id")
                 return

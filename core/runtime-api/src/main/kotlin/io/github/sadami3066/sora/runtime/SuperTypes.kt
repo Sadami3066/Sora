@@ -64,6 +64,7 @@ data class SuperTimerExport(
     val triggerJson: String,
     val enabled: Boolean,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
 )
 
 data class SuperHostSnapshotData(
@@ -299,6 +300,7 @@ data class SuperTimerItem(
     val cronExpression: String? = null,
     val enabled: Boolean = true,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
     val nextRunAt: Long? = null,
     val lastDeliveredAt: Long? = null,
     val lastError: String? = null,
@@ -316,6 +318,7 @@ data class SuperTimerSaveRequest(
     val cronExpression: String? = null,
     val enabled: Boolean = true,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
 )
 
 data class SuperThreadState(
@@ -403,8 +406,31 @@ interface SuperRuntime {
         const val HOME_BOT_REF = "bot:$DEFAULT_LOCAL_DEVICE_ID:home"
         const val SUPER_THREAD_SESSION_ID = "super:router"
         const val SORA_TIMER_TARGET = "sora"
+        const val GROUP_TIMER_TARGET_PREFIX = "group:"
         const val BOT_ARTIFACT_SCHEME = "bot-artifact://"
         const val CANONICAL_BOT_PREFIX = "bot:"
+
+        fun groupTimerTarget(groupId: String): String = "$GROUP_TIMER_TARGET_PREFIX${groupId.trim()}"
+
+        fun isGroupTimerTarget(target: String): Boolean {
+            val clean = target.trim()
+            return clean.startsWith(GROUP_TIMER_TARGET_PREFIX) &&
+                clean.length > GROUP_TIMER_TARGET_PREFIX.length
+        }
+
+        fun groupIdFromTimerTarget(target: String): String? {
+            val clean = target.trim()
+            return if (clean.startsWith(GROUP_TIMER_TARGET_PREFIX)) {
+                clean.removePrefix(GROUP_TIMER_TARGET_PREFIX).trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        }
+
+        fun isSuperManagedTimerTarget(target: String): Boolean {
+            val clean = target.trim()
+            return clean == SORA_TIMER_TARGET || isGroupTimerTarget(clean)
+        }
 
         fun localBotRef(botId: String, selfDeviceId: String = DEFAULT_LOCAL_DEVICE_ID): String =
             canonicalBotRef(selfDeviceId, botId)

@@ -1183,6 +1183,7 @@ export interface HostTimerDto {
   cronExpression?: string | null;
   enabled: boolean;
   targetBotId: string;
+  targetMemberBotRefs?: string[];
   nextRunAt?: number | null;
   lastDeliveredAt?: number | null;
   lastError?: string | null;
@@ -1202,6 +1203,7 @@ export interface HostSaveTimerRequest {
   cronExpression?: string;
   enabled?: boolean;
   targetBotId?: string;
+  targetMemberBotRefs?: string[];
   deviceId?: string;
   sourceDeviceId?: string;
 }

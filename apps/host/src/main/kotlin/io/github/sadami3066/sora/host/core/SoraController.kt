@@ -773,6 +773,9 @@ class SoraController(
             providerDirectory = providerCatalog,
             configuredProviderIdsProvider = ::configuredProviderIds,
             selfDeviceIdProvider = ::currentSelfDeviceId,
+            groupReminderDelivery = { groupId, targetMemberBotRefs, text, _ ->
+                groupCoordinator.deliverScheduledReminder(groupId, targetMemberBotRefs, text)
+            },
             threadEngineFactory = { gateway, cardExists, artifactResolver ->
                 SuperThreadEngine(
                     superDir = paths.superDir,
@@ -1240,12 +1243,17 @@ class SoraController(
                     val delivered = t.lastDeliveredAt ?: continue
                     val prev = seenDelivered.put(t.id, delivered)
                     if (prev != null && delivered > prev || (prev == null && delivered > System.currentTimeMillis() - 30_000L)) {
+                        val sessionIdForInbox = if (SuperRuntime.isSuperManagedTimerTarget(t.targetBotId)) {
+                            t.targetBotId
+                        } else {
+                            runtimeHost.botSessionId(t.targetBotId)
+                        }
                         inboxStore.record(
                             source = "timer",
                             title = t.name,
                             summary = t.prompt.take(240),
                             botId = t.targetBotId,
-                            sessionId = runtimeHost.botSessionId(t.targetBotId),
+                            sessionId = sessionIdForInbox,
                         )
                     }
                 }

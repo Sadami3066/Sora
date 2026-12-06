@@ -46,6 +46,7 @@ interface FederatedTimerGateway {
         prompt: String,
         trigger: TimerTrigger,
         enabled: Boolean,
+        targetMemberBotRefs: List<String> = emptyList(),
     ): FederatedTimerEntry
 
     suspend fun updateTimer(
@@ -56,6 +57,7 @@ interface FederatedTimerGateway {
         prompt: String? = null,
         trigger: TimerTrigger? = null,
         enabled: Boolean? = null,
+        targetMemberBotRefs: List<String>? = null,
     ): FederatedTimerEntry?
 
     suspend fun toggleTimer(

@@ -1200,6 +1200,9 @@ class AppGraph(context: Context) : AppDependencies {
             groupStore.drainLifecycleNotices(botId)
         },
         groupSuperGateway = { groupSuperGateway },
+        groupReminderDelivery = { groupId, targetMemberBotRefs, text, _ ->
+            groupCoordinator.deliverScheduledReminder(groupId, targetMemberBotRefs, text)
+        },
     )
 
     private fun localDeviceDisplayName(): String =

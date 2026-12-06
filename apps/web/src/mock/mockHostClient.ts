@@ -1055,6 +1055,7 @@ export class MockHostClient extends HostClient {
       cronExpression: body.cronExpression ?? null,
       enabled: body.enabled ?? true,
       targetBotId: body.targetBotId ?? "home",
+      targetMemberBotRefs: body.targetMemberBotRefs ?? [],
       nextRunAt: Date.now() + 3_600_000,
       deviceId: body.deviceId ?? null,
       targetBotRef: body.targetBotId ?? "home",

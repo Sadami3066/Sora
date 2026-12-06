@@ -193,7 +193,8 @@ class SuperWireCodecTest {
             time = "09:00",
             days = listOf(1, 2, 3, 4, 5),
             enabled = true,
-            targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+            targetBotId = SuperRuntime.groupTimerTarget("grp_1"),
+            targetMemberBotRefs = listOf("bot:dev-pc:home", "bot:phone:qa"),
             nextRunAt = 1_700_000_100_000L,
             createdAt = 1_700_000_000_000L,
             updatedAt = 1_700_000_050_000L,
@@ -206,7 +207,8 @@ class SuperWireCodecTest {
             triggerType = "cron",
             cronExpression = "0 18 * * 1-5",
             enabled = true,
-            targetBotId = "coder",
+            targetBotId = SuperRuntime.groupTimerTarget("grp_2"),
+            targetMemberBotRefs = listOf("bot:dev-pc:coder"),
         )
         assertEquals(saveReq, SuperWireCodec.decodeTimerSaveRequest(SuperWireCodec.encodeTimerSaveRequest(saveReq)))
 

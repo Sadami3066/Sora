@@ -69,10 +69,20 @@ class RelayFederatedTimerGateway(
             clean == SuperRuntime.SUPER_THREAD_SESSION_ID
     }
 
+    private fun isSuperManagedRef(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        return isSoraRef(clean) || SuperRuntime.isGroupTimerTarget(clean)
+    }
+
     private fun resolveTarget(targetBotRef: String?): Pair<String, String?> {
         val clean = targetBotRef?.trim()?.takeIf { it.isNotEmpty() }
             ?: return SuperRuntime.SORA_TIMER_TARGET to null
         if (isSoraRef(clean)) return SuperRuntime.SORA_TIMER_TARGET to null
+        if (SuperRuntime.isGroupTimerTarget(clean)) {
+            val groupId = SuperRuntime.groupIdFromTimerTarget(clean)
+                ?: throw FederatedTimerException("bad_request", "Invalid group target: $clean")
+            return SuperRuntime.groupTimerTarget(groupId) to null
+        }
         val selfId = localDeviceId()
         val parsed = SuperRuntime.parseAnyBotRef(clean, selfId)
             ?: return selfId to clean
@@ -82,14 +92,14 @@ class RelayFederatedTimerGateway(
     private fun entryForLocal(item: SuperTimerItem): FederatedTimerEntry {
         val selfId = localDeviceId()
         val selfName = localDeviceName()
-        val isSora = item.targetBotId == SuperRuntime.SORA_TIMER_TARGET
+        val isSuper = SuperRuntime.isSuperManagedTimerTarget(item.targetBotId)
         return FederatedTimerEntry(
             timer = item,
             deviceId = selfId,
             deviceName = selfName,
             isRemote = false,
-            targetBotRef = if (isSora) {
-                SuperRuntime.SORA_TIMER_TARGET
+            targetBotRef = if (isSuper) {
+                item.targetBotId
             } else {
                 SuperRuntime.canonicalBotRef(selfId, item.targetBotId)
             },
@@ -98,12 +108,17 @@ class RelayFederatedTimerGateway(
 
     private fun entryForRemoteSuper(item: SuperTimerItem): FederatedTimerEntry {
         val status = superRuntime()?.hostStatus?.value
+        val superRef = if (SuperRuntime.isGroupTimerTarget(item.targetBotId)) {
+            item.targetBotId
+        } else {
+            SuperRuntime.SORA_TIMER_TARGET
+        }
         return FederatedTimerEntry(
             timer = item,
             deviceId = status?.hostDeviceId,
             deviceName = status?.hostDeviceName ?: "Sora Host",
             isRemote = true,
-            targetBotRef = SuperRuntime.SORA_TIMER_TARGET,
+            targetBotRef = superRef,
         )
     }
 
@@ -122,7 +137,7 @@ class RelayFederatedTimerGateway(
         val mode = superMode()
         val remoteSuper = isRemoteSuperMode(mode)
         val localItems = timerService().list()
-            .filter { !remoteSuper || !isSoraRef(it.targetBotId) }
+            .filter { !remoteSuper || !isSuperManagedRef(it.targetBotId) }
             .map { entryForLocal(it.toSuperTimerItem()) }
 
         val superDeferred = if (mode == SuperHostMode.REMOTE_CLIENT) {
@@ -150,7 +165,7 @@ class RelayFederatedTimerGateway(
                 }
                 when (res) {
                     is RemoteControlResult.Ok -> res.value
-                        .filter { it.targetBotId != SuperRuntime.SORA_TIMER_TARGET }
+                        .filter { !SuperRuntime.isSuperManagedTimerTarget(it.targetBotId) }
                         .map { entryForRemoteBot(peer, it) }
                     else -> emptyList()
                 }
@@ -164,7 +179,7 @@ class RelayFederatedTimerGateway(
 
     suspend fun listLocalBotTimersOnly(): List<FederatedTimerEntry> =
         timerService().list()
-            .filter { !isSoraRef(it.targetBotId) }
+            .filter { !isSuperManagedRef(it.targetBotId) }
             .map { entryForLocal(it.toSuperTimerItem()) }
 
     suspend fun listSoraTimersStrict(): List<FederatedTimerEntry> {
@@ -178,7 +193,7 @@ class RelayFederatedTimerGateway(
             return sr.listSuperTimers().map(::entryForRemoteSuper)
         }
         return timerService().list()
-            .filter { isSoraRef(it.targetBotId) }
+            .filter { isSuperManagedRef(it.targetBotId) }
             .map { entryForLocal(it.toSuperTimerItem()) }
     }
 
@@ -188,6 +203,7 @@ class RelayFederatedTimerGateway(
         prompt: String,
         trigger: TimerTrigger,
         enabled: Boolean,
+        targetMemberBotRefs: List<String>,
     ): FederatedTimerEntry {
         val cleanName = name.trim().ifEmpty {
             throw FederatedTimerException("bad_request", "Timer name is required")
@@ -202,6 +218,12 @@ class RelayFederatedTimerGateway(
         }
         val (first, second) = resolveTarget(targetBotRef)
         if (second == null) {
+            val cleanSuperTarget = first
+            val cleanMembers = if (SuperRuntime.isGroupTimerTarget(cleanSuperTarget)) {
+                targetMemberBotRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            } else {
+                emptyList()
+            }
             val mode = superMode()
             if (isRemoteSuperMode(mode)) {
                 if (mode != SuperHostMode.REMOTE_CLIENT) {
@@ -215,7 +237,8 @@ class RelayFederatedTimerGateway(
                         name = cleanName,
                         prompt = cleanPrompt,
                         enabled = enabled,
-                        targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                        targetBotId = cleanSuperTarget,
+                        targetMemberBotRefs = cleanMembers,
                     ),
                 ) ?: throw FederatedTimerException("bad_request", "Target Sora session not found")
                 return entryForRemoteSuper(saved)
@@ -225,7 +248,8 @@ class RelayFederatedTimerGateway(
                 prompt = cleanPrompt,
                 trigger = trigger,
                 enabled = enabled,
-                targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                targetBotId = cleanSuperTarget,
+                targetMemberBotRefs = cleanMembers,
             )
             return entryForLocal(created.toSuperTimerItem())
         }
@@ -267,6 +291,7 @@ class RelayFederatedTimerGateway(
         prompt: String?,
         trigger: TimerTrigger?,
         enabled: Boolean?,
+        targetMemberBotRefs: List<String>?,
     ): FederatedTimerEntry? {
         val found = findTimerSource(id, sourceDeviceId) ?: return null
         val (existing, source) = found
@@ -284,6 +309,14 @@ class RelayFederatedTimerGateway(
             ?: existing.targetBotRef
             ?: existing.timer.targetBotId
         val (destFirst, destSecond) = resolveTarget(effectiveTargetRef)
+        val mergedMemberRefs = if (destSecond == null && SuperRuntime.isGroupTimerTarget(destFirst)) {
+            (targetMemberBotRefs ?: existing.timer.targetMemberBotRefs)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } else {
+            emptyList()
+        }
         val destSource: TimerSource = when {
             destSecond == null -> if (isRemoteSuperMode()) TimerSource.RemoteSuper else TimerSource.Local
             destFirst == localDeviceId() -> TimerSource.Local
@@ -293,7 +326,7 @@ class RelayFederatedTimerGateway(
         if (source == destSource) {
             return when (source) {
                 is TimerSource.Local -> {
-                    val destTargetBotId = destSecond ?: SuperRuntime.SORA_TIMER_TARGET
+                    val destTargetBotId = destSecond ?: destFirst
                     if (destSecond != null && !localBotExists(destTargetBotId)) {
                         throw FederatedTimerException("bad_request", "Target bot not found: $destTargetBotId")
                     }
@@ -305,6 +338,7 @@ class RelayFederatedTimerGateway(
                             trigger = mergedTrigger,
                             enabled = mergedEnabled,
                             targetBotId = destTargetBotId,
+                            targetMemberBotRefs = mergedMemberRefs,
                         ),
                     ) ?: return null
                     entryForLocal(updated.toSuperTimerItem())
@@ -321,7 +355,8 @@ class RelayFederatedTimerGateway(
                             name = mergedName,
                             prompt = mergedPrompt,
                             enabled = mergedEnabled,
-                            targetBotId = SuperRuntime.SORA_TIMER_TARGET,
+                            targetBotId = destFirst,
+                            targetMemberBotRefs = mergedMemberRefs,
                         ),
                     ) ?: return null
                     entryForRemoteSuper(saved)
@@ -357,6 +392,7 @@ class RelayFederatedTimerGateway(
             prompt = mergedPrompt,
             trigger = mergedTrigger,
             enabled = mergedEnabled,
+            targetMemberBotRefs = mergedMemberRefs,
         )
         runCatching { deleteFromSource(id, source) }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -454,7 +490,7 @@ class RelayFederatedTimerGateway(
         if (explicit != null) {
             if (explicit == selfId) {
                 val local = timerService().list().firstOrNull {
-                    it.id == id && (!remoteSuper || !isSoraRef(it.targetBotId))
+                    it.id == id && (!remoteSuper || !isSuperManagedRef(it.targetBotId))
                 } ?: return null
                 return entryForLocal(local.toSuperTimerItem()) to TimerSource.Local
             }
@@ -471,7 +507,7 @@ class RelayFederatedTimerGateway(
 
         // Fallback lookup: local -> active remote Super Host -> online peers supporting bot-timers
         timerService().list().firstOrNull {
-            it.id == id && (!remoteSuper || !isSoraRef(it.targetBotId))
+            it.id == id && (!remoteSuper || !isSuperManagedRef(it.targetBotId))
         }?.let { local ->
             return entryForLocal(local.toSuperTimerItem()) to TimerSource.Local
         }

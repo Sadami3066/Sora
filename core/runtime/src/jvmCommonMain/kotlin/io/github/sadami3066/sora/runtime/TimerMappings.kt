@@ -16,6 +16,7 @@ fun TimerTrigger.toSuperTimerSaveRequest(
     prompt: String,
     enabled: Boolean,
     targetBotId: String,
+    targetMemberBotRefs: List<String> = emptyList(),
 ): SuperTimerSaveRequest = when (this) {
     is TimerTrigger.Once -> SuperTimerSaveRequest(
         name = name,
@@ -25,6 +26,7 @@ fun TimerTrigger.toSuperTimerSaveRequest(
         time = time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
     )
     is TimerTrigger.Daily -> SuperTimerSaveRequest(
         name = name,
@@ -33,6 +35,7 @@ fun TimerTrigger.toSuperTimerSaveRequest(
         time = time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
     )
     is TimerTrigger.Weekly -> SuperTimerSaveRequest(
         name = name,
@@ -42,6 +45,7 @@ fun TimerTrigger.toSuperTimerSaveRequest(
         time = time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
     )
     is TimerTrigger.Cron -> SuperTimerSaveRequest(
         name = name,
@@ -50,6 +54,7 @@ fun TimerTrigger.toSuperTimerSaveRequest(
         cronExpression = expression,
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
     )
 }
 
@@ -83,6 +88,7 @@ fun Timer.toSuperTimerItem(): SuperTimerItem = when (val tr = trigger) {
         time = tr.time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -97,6 +103,7 @@ fun Timer.toSuperTimerItem(): SuperTimerItem = when (val tr = trigger) {
         time = tr.time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -112,6 +119,7 @@ fun Timer.toSuperTimerItem(): SuperTimerItem = when (val tr = trigger) {
         time = tr.time.toString(),
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,
@@ -126,6 +134,7 @@ fun Timer.toSuperTimerItem(): SuperTimerItem = when (val tr = trigger) {
         cronExpression = tr.expression,
         enabled = enabled,
         targetBotId = targetBotId,
+        targetMemberBotRefs = targetMemberBotRefs,
         nextRunAt = nextRunAt,
         lastDeliveredAt = lastDeliveredAt,
         lastError = lastError?.name,

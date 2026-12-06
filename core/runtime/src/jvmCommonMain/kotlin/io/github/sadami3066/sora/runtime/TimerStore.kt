@@ -27,6 +27,7 @@ data class NewTimer(
     val trigger: TimerTrigger,
     val enabled: Boolean = true,
     val targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+    val targetMemberBotRefs: List<String> = emptyList(),
 )
 
 data class TimerPatch(
@@ -35,7 +36,15 @@ data class TimerPatch(
     val trigger: TimerTrigger? = null,
     val enabled: Boolean? = null,
     val targetBotId: String? = null,
+    val targetMemberBotRefs: List<String>? = null,
 )
+
+private fun normalizeTimerMemberRefs(targetBotId: String, refs: List<String>): List<String> =
+    if (!SuperRuntime.isGroupTimerTarget(targetBotId)) {
+        emptyList()
+    } else {
+        refs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
 
 class TimerStore(
     private val directory: File,
@@ -69,6 +78,7 @@ class TimerStore(
             }
         }
         val cleanTarget = newTimer.targetBotId.trim().ifEmpty { SuperRuntime.SORA_TIMER_TARGET }
+        val cleanMembers = normalizeTimerMemberRefs(cleanTarget, newTimer.targetMemberBotRefs)
         val nextRunAt = if (newTimer.enabled) computeNextRunAt(newTimer.trigger) else null
         val created = Timer(
             id = UUID.randomUUID().toString(),
@@ -77,6 +87,7 @@ class TimerStore(
             trigger = newTimer.trigger,
             enabled = newTimer.enabled,
             targetBotId = cleanTarget,
+            targetMemberBotRefs = cleanMembers,
             nextRunAt = nextRunAt,
             createdAt = now,
             updatedAt = now,
@@ -93,10 +104,19 @@ class TimerStore(
         val triggerChanged = patch.trigger != null
         val enabledChanged = patch.enabled != null
         val nextTarget = patch.targetBotId?.trim()?.ifEmpty { null }
-        val bindingChanged = nextTarget != null && nextTarget != existing.targetBotId
+        val effectiveTarget = nextTarget ?: existing.targetBotId
+        val nextMembers = if (!SuperRuntime.isGroupTimerTarget(effectiveTarget)) {
+            emptyList()
+        } else {
+            patch.targetMemberBotRefs?.let { normalizeTimerMemberRefs(effectiveTarget, it) }
+                ?: existing.targetMemberBotRefs
+        }
+        val targetChanged = nextTarget != null && nextTarget != existing.targetBotId
+        val membersChanged = nextMembers != existing.targetMemberBotRefs
+        val bindingChanged = targetChanged || membersChanged
         val trigger = patch.trigger ?: existing.trigger
         val enabled = patch.enabled ?: existing.enabled
-        val recompute = triggerChanged || enabledChanged || bindingChanged
+        val recompute = triggerChanged || enabledChanged || targetChanged
         val nextRunAt = if (recompute) {
             if (enabled) computeNextRunAt(trigger) else null
         } else {
@@ -114,7 +134,8 @@ class TimerStore(
             prompt = patch.prompt ?: existing.prompt,
             trigger = trigger,
             enabled = enabled,
-            targetBotId = nextTarget ?: existing.targetBotId,
+            targetBotId = effectiveTarget,
+            targetMemberBotRefs = nextMembers,
             nextRunAt = nextRunAt,
             lastError = if (patch.enabled == true || bindingChanged) null else existing.lastError,
             updatedAt = clock.millis(),
@@ -206,11 +227,14 @@ class TimerStore(
         true
     }
 
-    suspend fun disableByTarget(targetBotId: String): Boolean = mutex.withLock {
+    suspend fun disableByTarget(targetBotId: String): Boolean =
+        disableByTargets { it == targetBotId }
+
+    suspend fun disableByTargets(predicate: (String) -> Boolean): Boolean = mutex.withLock {
         val current = load()
         val now = clock.millis()
         val updated = current.map { timer ->
-            if (timer.targetBotId == targetBotId && timer.enabled) {
+            if (predicate(timer.targetBotId) && timer.enabled) {
                 timer.copy(enabled = false, nextRunAt = null, updatedAt = now)
             } else {
                 timer
@@ -218,6 +242,14 @@ class TimerStore(
         }
         if (updated == current) return@withLock false
         persist(updated)
+        true
+    }
+
+    suspend fun deleteByTargets(predicate: (String) -> Boolean): Boolean = mutex.withLock {
+        val current = load()
+        val remaining = current.filterNot { predicate(it.targetBotId) }
+        if (remaining.size == current.size) return@withLock false
+        persist(remaining)
         true
     }
 

@@ -148,6 +148,7 @@ class TimerToolsTest {
                 prompt: String,
                 trigger: TimerTrigger,
                 enabled: Boolean,
+                targetMemberBotRefs: List<String>,
             ): FederatedTimerEntry {
                 if (targetBotRef?.contains("offline") == true) {
                     throw FederatedTimerException("offline", "Target device is offline")
@@ -180,6 +181,7 @@ class TimerToolsTest {
                 prompt: String?,
                 trigger: TimerTrigger?,
                 enabled: Boolean?,
+                targetMemberBotRefs: List<String>?,
             ): FederatedTimerEntry? {
                 val created = createTimer(targetBotRef ?: "bot:dev-desktop:builder", name ?: "Moved", prompt ?: "Sync", trigger ?: TimerTrigger.Daily(java.time.LocalTime.of(9, 0)), enabled ?: true)
                 remoteTimers.remove(id)

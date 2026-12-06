@@ -52,6 +52,9 @@ class TimerService(
     @Volatile
     var externalReminderHandler: (suspend (targetBotId: String, text: String, reminder: String?) -> Boolean)? = null
 
+    @Volatile
+    var groupReminderHandler: (suspend (groupId: String, targetMemberBotRefs: List<String>, text: String, reminder: String?) -> Boolean)? = null
+
     fun start() {
         if (job?.isActive == true) return
         job = scope.launch {
@@ -114,6 +117,7 @@ class TimerService(
         trigger: TimerTrigger,
         enabled: Boolean = true,
         targetBotId: String = SuperRuntime.SORA_TIMER_TARGET,
+        targetMemberBotRefs: List<String> = emptyList(),
     ): Timer = create(
         NewTimer(
             name = name,
@@ -121,6 +125,7 @@ class TimerService(
             trigger = trigger,
             enabled = enabled,
             targetBotId = targetBotId,
+            targetMemberBotRefs = targetMemberBotRefs,
         ),
     )
 
@@ -157,11 +162,34 @@ class TimerService(
         return disabled
     }
 
+    suspend fun disableMatchingTargets(predicate: (String) -> Boolean): Boolean {
+        val disabled = withContext(ioDispatcher) { store.disableByTargets(predicate) }
+        if (disabled) {
+            refresh()
+            wake.trySend(Unit)
+        }
+        return disabled
+    }
+
     suspend fun replaceByTarget(targetBotId: String, timers: List<NewTimer>) {
         withContext(ioDispatcher) {
             store.deleteByTarget(targetBotId)
             timers.forEach { item ->
                 store.create(item.copy(targetBotId = targetBotId))
+            }
+        }
+        transientRetryCounts.clear()
+        refresh()
+        wake.trySend(Unit)
+    }
+
+    suspend fun replaceMatchingTargets(predicate: (String) -> Boolean, timers: List<NewTimer>) {
+        withContext(ioDispatcher) {
+            store.deleteByTargets(predicate)
+            timers.forEach { item ->
+                if (predicate(item.targetBotId)) {
+                    store.create(item)
+                }
             }
         }
         transientRetryCounts.clear()
@@ -195,7 +223,7 @@ class TimerService(
         val due = readTimers()
             .filter { it.enabled && it.nextRunAt?.let { time -> time <= now } == true }
         if (due.isNotEmpty()) {
-            due.groupBy { it.targetBotId }.forEach { (_, group) ->
+            due.groupBy { it.targetBotId to it.targetMemberBotRefs.sorted() }.forEach { (_, group) ->
                 val ordered = group.sortedWith(compareBy({ it.nextRunAt ?: 0L }, { it.createdAt }, { it.id }))
                 deliverGroup(ordered, now)
             }
@@ -221,7 +249,10 @@ class TimerService(
                 deliverable += intent
             }
         }
-        deliverable.groupBy { it.targetBotId }.forEach { (_, group) ->
+        deliverable.groupBy {
+            val t = timers[it.timerId]
+            it.targetBotId to t?.targetMemberBotRefs.orEmpty().sorted()
+        }.forEach { (_, group) ->
             val groupTimers = group.mapNotNull { timers[it.timerId] }
             val error = deliverTimers(groupTimers)
             val at = clock.millis()
@@ -361,6 +392,23 @@ class TimerService(
                 if (handler(anchor.targetBotId, text, reminder)) null else TimerError.DELIVERY_FAILED
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: Exception) {
+                TimerError.DELIVERY_FAILED
+            }
+        }
+        val groupId = SuperRuntime.groupIdFromTimerTarget(anchor.targetBotId)
+        if (groupId != null) {
+            val handler = groupReminderHandler ?: return TimerError.OPEN_FAILED
+            return try {
+                if (handler(groupId, anchor.targetMemberBotRefs, text, reminder)) {
+                    null
+                } else {
+                    TimerError.SESSION_MISSING
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: NoSuchElementException) {
+                TimerError.SESSION_MISSING
             } catch (_: Exception) {
                 TimerError.DELIVERY_FAILED
             }

@@ -411,6 +411,59 @@ class TimerServiceTest {
     }
 
     @Test
+    fun deliversGroupTimersWithoutCoalescingDistinctMemberSubsets() = runTest {
+        val fixture = Fixture(backgroundScope)
+        try {
+            val deliveries = mutableListOf<Triple<String, List<String>, String>>()
+            fixture.service.groupReminderHandler = { groupId, members, text, _ ->
+                if (groupId == "grp_missing") {
+                    false
+                } else {
+                    deliveries += Triple(groupId, members, text)
+                    true
+                }
+            }
+            fixture.timer(
+                name = "Subset A",
+                prompt = "check api",
+                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
+                targetBotId = SuperRuntime.groupTimerTarget("grp_1"),
+                registerWorkspace = false,
+            ).let { created ->
+                fixture.service.update(
+                    created.id,
+                    TimerPatch(targetMemberBotRefs = listOf("bot:pc:api")),
+                )
+            }
+            fixture.timer(
+                name = "Broadcast All",
+                prompt = "check all",
+                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
+                targetBotId = SuperRuntime.groupTimerTarget("grp_1"),
+                registerWorkspace = false,
+            )
+            val missing = fixture.timer(
+                name = "Deleted Group",
+                prompt = "missing",
+                trigger = TimerTrigger.Daily(LocalTime.of(9, 0)),
+                targetBotId = SuperRuntime.groupTimerTarget("grp_missing"),
+                registerWorkspace = false,
+            )
+
+            fixture.clock.advance(Duration.ofDays(1))
+            fixture.service.deliverDue()
+
+            assertEquals(2, deliveries.size)
+            assertTrue(deliveries.any { it.first == "grp_1" && it.second == listOf("bot:pc:api") && it.third.contains("check api") })
+            assertTrue(deliveries.any { it.first == "grp_1" && it.second.isEmpty() && it.third.contains("check all") })
+            val updatedMissing = fixture.service.list().first { it.id == missing.id }
+            assertEquals(TimerError.SESSION_MISSING, updatedMissing.lastError)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun deleteByTargetRemovesAllTimersForBot() = runTest {
         val fixture = Fixture(backgroundScope)
         try {

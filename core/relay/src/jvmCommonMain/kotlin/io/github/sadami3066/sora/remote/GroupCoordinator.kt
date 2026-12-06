@@ -256,6 +256,33 @@ class GroupCoordinator(
 
     suspend fun getGroup(groupId: String): ProjectGroup? = groupStore.getGroup(groupId)
 
+    suspend fun deliverScheduledReminder(
+        groupId: String,
+        targetMemberBotRefs: List<String>,
+        text: String,
+    ): Boolean {
+        val group = groupStore.getGroup(groupId) ?: return false
+        if (group.memberBotRefs.isEmpty()) return false
+        val canonicalMembers = group.memberBotRefs.map(::canonicalizeRef).toSet()
+        val effectiveTargets = if (targetMemberBotRefs.isEmpty()) {
+            emptyList()
+        } else {
+            val filtered = targetMemberBotRefs
+                .map(::canonicalizeRef)
+                .distinct()
+                .filter { it in canonicalMembers }
+            if (filtered.isEmpty()) return false
+            filtered
+        }
+        sendMessage(
+            groupId = group.id,
+            text = text,
+            targetBotRefs = effectiveTargets,
+            mode = GroupDispatchMode.QUEUE,
+        )
+        return true
+    }
+
     suspend fun hasBotParticipated(groupId: String, botRef: String): Boolean =
         groupStore.hasBotReply(groupId, canonicalizeRef(botRef)) || groupStore.hasBotReply(groupId, botRef)
 

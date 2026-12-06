@@ -101,6 +101,7 @@ data class TimerDto(
     val cronExpression: String? = null,
     val enabled: Boolean,
     val targetBotId: String,
+    val targetMemberBotRefs: List<String> = emptyList(),
     val nextRunAt: Long? = null,
     val lastDeliveredAt: Long? = null,
     val lastError: String? = null,
@@ -121,6 +122,7 @@ data class SaveTimerRequest(
     val cronExpression: String? = null,
     val enabled: Boolean = true,
     val targetBotId: String? = null,
+    val targetMemberBotRefs: List<String>? = null,
     val deviceId: String? = null,
     val sourceDeviceId: String? = null,
 )
@@ -721,14 +723,16 @@ internal fun Route.installSkillMcpTimerRoutes(
             return@post
         }
         val rawTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() } ?: SuperRuntime.SORA_TIMER_TARGET
-        val resolvedTargetRef = if (isSoraTimerTarget(rawTarget)) {
-            SuperRuntime.SORA_TIMER_TARGET
-        } else {
-            val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
-            if (devId != null && !rawTarget.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
-                SuperRuntime.canonicalBotRef(devId, rawTarget)
-            } else {
-                rawTarget
+        val resolvedTargetRef = when {
+            isSoraTimerTarget(rawTarget) -> SuperRuntime.SORA_TIMER_TARGET
+            SuperRuntime.isGroupTimerTarget(rawTarget) -> rawTarget
+            else -> {
+                val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
+                if (devId != null && !rawTarget.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
+                    SuperRuntime.canonicalBotRef(devId, rawTarget)
+                } else {
+                    rawTarget
+                }
             }
         }
         try {
@@ -738,6 +742,7 @@ internal fun Route.installSkillMcpTimerRoutes(
                 prompt = prompt,
                 trigger = trigger,
                 enabled = req.enabled,
+                targetMemberBotRefs = req.targetMemberBotRefs.orEmpty(),
             )
             call.respond(HttpStatusCode.Created, created.toTimerDto())
         } catch (cancelled: CancellationException) {
@@ -757,14 +762,16 @@ internal fun Route.installSkillMcpTimerRoutes(
         val sourceDeviceId = call.request.queryParameters["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: req.sourceDeviceId?.trim()?.takeIf { it.isNotEmpty() }
         val requestedTarget = req.targetBotId?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            if (isSoraTimerTarget(raw)) {
-                SuperRuntime.SORA_TIMER_TARGET
-            } else {
-                val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
-                if (devId != null && !raw.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
-                    SuperRuntime.canonicalBotRef(devId, raw)
-                } else {
-                    raw
+            when {
+                isSoraTimerTarget(raw) -> SuperRuntime.SORA_TIMER_TARGET
+                SuperRuntime.isGroupTimerTarget(raw) -> raw
+                else -> {
+                    val devId = req.deviceId?.trim()?.takeIf { it.isNotEmpty() }
+                    if (devId != null && !raw.startsWith(SuperRuntime.CANONICAL_BOT_PREFIX)) {
+                        SuperRuntime.canonicalBotRef(devId, raw)
+                    } else {
+                        raw
+                    }
                 }
             }
         }
@@ -777,6 +784,7 @@ internal fun Route.installSkillMcpTimerRoutes(
                 prompt = req.prompt.trim().takeIf { it.isNotEmpty() },
                 trigger = trigger,
                 enabled = req.enabled,
+                targetMemberBotRefs = req.targetMemberBotRefs,
             )
             if (updated == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Timer not found: $id"))
@@ -997,6 +1005,7 @@ private fun FederatedTimerEntry.toTimerDto(): TimerDto = TimerDto(
     cronExpression = timer.cronExpression,
     enabled = timer.enabled,
     targetBotId = timer.targetBotId,
+    targetMemberBotRefs = timer.targetMemberBotRefs,
     nextRunAt = timer.nextRunAt,
     lastDeliveredAt = timer.lastDeliveredAt,
     lastError = timer.lastError,

@@ -376,6 +376,12 @@ object SuperWireCodec {
         item.cronExpression?.let { put("cronExpression", it) }
         put("enabled", item.enabled)
         put("targetBotId", item.targetBotId)
+        if (item.targetMemberBotRefs.isNotEmpty()) {
+            put(
+                "targetMemberBotRefs",
+                buildJsonArray { item.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+            )
+        }
         item.nextRunAt?.let { put("nextRunAt", it) }
         item.lastDeliveredAt?.let { put("lastDeliveredAt", it) }
         item.lastError?.let { put("lastError", it) }
@@ -400,6 +406,10 @@ object SuperWireCodec {
             cronExpression = obj.str("cronExpression"),
             enabled = obj.bool("enabled") ?: true,
             targetBotId = targetBotId,
+            targetMemberBotRefs = (obj["targetMemberBotRefs"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                ?.distinct()
+                .orEmpty(),
             nextRunAt = obj.long("nextRunAt"),
             lastDeliveredAt = obj.long("lastDeliveredAt"),
             lastError = obj.str("lastError"),
@@ -420,6 +430,12 @@ object SuperWireCodec {
         req.cronExpression?.let { put("cronExpression", it) }
         put("enabled", req.enabled)
         put("targetBotId", req.targetBotId)
+        if (req.targetMemberBotRefs.isNotEmpty()) {
+            put(
+                "targetMemberBotRefs",
+                buildJsonArray { req.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+            )
+        }
     }
 
     fun decodeTimerSaveRequest(obj: JsonObject): SuperTimerSaveRequest? {
@@ -436,6 +452,10 @@ object SuperWireCodec {
             cronExpression = obj.str("cronExpression"),
             enabled = obj.bool("enabled") ?: true,
             targetBotId = obj.str("targetBotId") ?: SuperRuntime.SORA_TIMER_TARGET,
+            targetMemberBotRefs = (obj["targetMemberBotRefs"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                ?.distinct()
+                .orEmpty(),
         )
     }
 
@@ -590,6 +610,12 @@ object SuperWireCodec {
                             put("triggerJson", t.triggerJson)
                             put("enabled", t.enabled)
                             put("targetBotId", t.targetBotId)
+                            if (t.targetMemberBotRefs.isNotEmpty()) {
+                                put(
+                                    "targetMemberBotRefs",
+                                    buildJsonArray { t.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) } },
+                                )
+                            }
                         },
                     )
                 }
@@ -633,6 +659,10 @@ object SuperWireCodec {
                 triggerJson = triggerJson,
                 enabled = tObj.bool("enabled") ?: true,
                 targetBotId = tObj.str("targetBotId") ?: SuperRuntime.SORA_TIMER_TARGET,
+                targetMemberBotRefs = (tObj["targetMemberBotRefs"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { ref -> ref.isNotEmpty() } }
+                    ?.distinct()
+                    .orEmpty(),
             )
         }.orEmpty()
         return SuperHostSnapshotData(

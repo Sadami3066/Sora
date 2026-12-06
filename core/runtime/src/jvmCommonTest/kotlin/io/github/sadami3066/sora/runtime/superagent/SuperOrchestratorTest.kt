@@ -462,6 +462,17 @@ class SuperOrchestratorTest {
                 targetBotId = SuperRuntime.SORA_TIMER_TARGET,
             ),
         )
+        source.saveSuperTimer(
+            id = null,
+            request = SuperTimerSaveRequest(
+                name = "Team Release",
+                prompt = "Ship build",
+                triggerType = "daily",
+                time = "11:00",
+                targetBotId = SuperRuntime.groupTimerTarget("grp_release"),
+                targetMemberBotRefs = listOf("bot:dev-a:home"),
+            ),
+        )
         timerService.create(
             io.github.sadami3066.sora.runtime.NewTimer(
                 name = "Bot Clean",
@@ -470,13 +481,15 @@ class SuperOrchestratorTest {
                 targetBotId = "home",
             ),
         )
-        assertEquals(listOf("Standup"), source.listSuperTimers().map { it.name })
+        assertEquals(listOf("Standup", "Team Release"), source.listSuperTimers().map { it.name })
         source.setBotEnabledInSuper("bot:dev-a:home", false)
 
         val snapshot = source.pauseAndExportForHandover("dev-a", "Phone", epoch = 2L, abortIfBusy = false)
         assertFalse(source.isHostActive())
-        assertEquals(1, snapshot.timers.size)
-        assertEquals(SuperRuntime.SORA_TIMER_TARGET, snapshot.timers.single().targetBotId)
+        assertEquals(2, snapshot.timers.size)
+        assertEquals(SuperRuntime.SORA_TIMER_TARGET, snapshot.timers[0].targetBotId)
+        assertEquals(SuperRuntime.groupTimerTarget("grp_release"), snapshot.timers[1].targetBotId)
+        assertEquals(listOf("bot:dev-a:home"), snapshot.timers[1].targetMemberBotRefs)
         assertEquals(false, snapshot.canonicalWhitelist["bot:dev-a:home"])
 
         // Import onto target device
@@ -498,8 +511,9 @@ class SuperOrchestratorTest {
         target.importHostSnapshot(snapshot, selfDeviceId = "dev-b", archiveExistingLocal = true)
         assertTrue(target.isHostActive())
         val importedTimers = target.listSuperTimers()
-        assertEquals(1, importedTimers.size)
-        assertEquals("Standup", importedTimers.single().name)
+        assertEquals(2, importedTimers.size)
+        assertEquals(listOf("Standup", "Team Release"), importedTimers.map { it.name })
+        assertEquals(listOf("bot:dev-a:home"), importedTimers[1].targetMemberBotRefs)
         assertFalse(targetTracker.isBotEnabled("bot:dev-a:home", "dev-b"))
     }
 
