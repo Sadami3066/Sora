@@ -117,7 +117,7 @@ class RemoteArtifactAndTerminalRoutesTest {
         val createBotReq = Request.Builder()
             .url("http://127.0.0.1:$port/api/v1/bots")
             .header("Authorization", "Bearer ${server.bearerToken}")
-            .post("""{"dir":"${botWs.absolutePath}","name":"TermBot"}""".toRequestBody("application/json".toMediaType()))
+            .post("""{"customCwd":"${botWs.absolutePath}","name":"TermBot"}""".toRequestBody("application/json".toMediaType()))
             .build()
         val createdBotId = http.newCall(createBotReq).execute().use { resp ->
             assertEquals(201, resp.code)
