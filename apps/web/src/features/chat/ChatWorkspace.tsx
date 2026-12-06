@@ -26,7 +26,7 @@ import {
   Popover,
   StatusDot,
 } from "../../ui";
-import { BotAvatar, BrandIcon, PiMascot } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
 import { GoalBar } from "./GoalBar";
@@ -715,7 +715,7 @@ export function ChatWorkspace({
             />
           </div>
           <MessageList
-            sessionId={`archive:${archivedDetail.archiveId}`}
+            sessionId={`archive:${activeBot.id}:${archivedDetail.archiveId}`}
             turns={archivedTurns}
             pendingQuestion={null}
             compactProcess={hostSettings?.processDetail === "compact"}
@@ -734,7 +734,16 @@ export function ChatWorkspace({
           className="pi-hero-shell flex min-h-0 flex-1 flex-col items-center justify-center px-6 pb-10"
         >
           <div className="flex w-full max-w-[680px] flex-col items-center">
-            <PiMascot mood="wave" size={44} dark={dark} className="mb-3.5 opacity-90" />
+            <div className="mb-3.5">
+              <BotAvatar
+                avatar={activeBot.avatar}
+                name={activeBot.name}
+                isHome={activeBot.isHome}
+                isRemote={activeBot.isRemote}
+                dark={dark}
+                size={48}
+              />
+            </div>
 
             <h1 className="pi-hero-title mb-5 text-center" style={{ color: "var(--pi-ink)" }}>
               {userNickname

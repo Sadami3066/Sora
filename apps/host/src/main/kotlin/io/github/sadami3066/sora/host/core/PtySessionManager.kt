@@ -41,7 +41,7 @@ data class TerminalInfo(
  * for reconnect continuity, streams output over bounded SharedFlow, and reaps entire process trees cleanly.
  */
 class PtySessionManager(
-    private val maxSessions: Int = 6,
+    private val maxSessions: Int = 24,
 ) {
     private class ManagedTerminal(
         val id: String,
@@ -91,22 +91,19 @@ class PtySessionManager(
     private val sessions = ConcurrentHashMap<String, ManagedTerminal>()
     private val createLock = Any()
 
-    fun listAll(cwdFilter: String? = null): List<TerminalInfo> {
+    fun listAll(cwdFilter: String? = null, botIdFilter: String? = null): List<TerminalInfo> {
         val cleanFilter = cwdFilter?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
             runCatching { File(raw).toPath().toRealPath().toString() }.getOrElse { File(raw).absolutePath }
         }
+        val cleanBot = botIdFilter?.trim()?.takeIf { it.isNotEmpty() }
         return sessions.values
-            .filter { cleanFilter == null || it.cwd == cleanFilter }
+            .filter { (cleanFilter == null || it.cwd == cleanFilter) && (cleanBot == null || it.botId == cleanBot) }
             .sortedByDescending { it.createdAt }
             .map { it.toInfo() }
     }
 
-    fun listForBot(botId: String): List<TerminalInfo> {
-        return sessions.values
-            .filter { it.botId == botId }
-            .sortedByDescending { it.createdAt }
-            .map { it.toInfo() }
-    }
+    fun listForBot(botId: String, cwdFilter: String? = null): List<TerminalInfo> =
+        listAll(cwdFilter = cwdFilter, botIdFilter = botId)
 
     fun getInfo(termId: String): TerminalInfo? = sessions[termId]?.toInfo()
 
@@ -134,7 +131,13 @@ class PtySessionManager(
         return true
     }
 
-    fun createOrReuse(cwd: File, fresh: Boolean = false, botId: String = ""): TerminalInfo = synchronized(createLock) {
+    fun createOrReuse(
+        cwd: File,
+        fresh: Boolean = false,
+        botId: String = "",
+        cols: Int? = null,
+        rows: Int? = null,
+    ): TerminalInfo = synchronized(createLock) {
         require(cwd.isDirectory) { "Workspace directory does not exist: ${cwd.absolutePath}" }
         pruneIdleAndDead()
         val canonicalCwd = cwd.toPath().toRealPath().toString()
@@ -152,6 +155,8 @@ class PtySessionManager(
             kill(evictTarget.id)
         }
 
+        val safeCols = (cols ?: 120).coerceIn(MIN_COLS, MAX_COLS)
+        val safeRows = (rows ?: 32).coerceIn(MIN_ROWS, MAX_ROWS)
         val (shellLabel, userShellPath, cmd) = buildShellCommand()
         val pb = ProcessBuilder(cmd)
             .directory(File(canonicalCwd))
@@ -160,8 +165,8 @@ class PtySessionManager(
         if (userShellPath != null) env["SHELL"] = userShellPath
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
-        env["COLUMNS"] = "120"
-        env["LINES"] = "32"
+        env["COLUMNS"] = safeCols.toString()
+        env["LINES"] = safeRows.toString()
 
         val proc = try {
             pb.start()
@@ -227,6 +232,12 @@ class PtySessionManager(
         runCatching { managed.process.inputStream.close() }
         managed.events.tryEmit(TerminalEvent(type = "exit", exitCode = managed.resolvedExitCode()))
         return true
+    }
+
+    fun killForBot(botId: String) {
+        val clean = botId.trim()
+        if (clean.isEmpty()) return
+        sessions.values.filter { it.botId == clean }.forEach { kill(it.id) }
     }
 
     fun killByCwd(cwdDir: File) {

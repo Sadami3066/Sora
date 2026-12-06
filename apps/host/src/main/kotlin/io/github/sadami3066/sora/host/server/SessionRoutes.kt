@@ -1093,7 +1093,7 @@ private suspend fun buildSessionDetailDto(
     )
 }
 
-private suspend fun findLocalOrRemoteBot(
+internal suspend fun findLocalOrRemoteBot(
     controller: SoraController,
     botId: String,
 ): io.github.sadami3066.sora.runtime.RuntimeWorkspace? {

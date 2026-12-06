@@ -230,3 +230,64 @@ internal class PresentedArtifactRegistry(
         private const val MAX_CHUNK_BYTES = RelayFrames.MAX_FILE_CHUNK_BYTES
     }
 }
+
+internal object PresentedFileSafety {
+    private val WIN_ABS_REGEX = Regex("^[A-Za-z]:[/\\\\].*")
+    private val BLOCKED_SEGMENTS = setOf(".git", ".ssh", ".gnupg", ".aws", ".kube")
+    private val BLOCKED_EXACT_NAMES = setOf(
+        "auth.json",
+        "relay.json",
+        "relay.db",
+        "relay.db-wal",
+        "relay.db-shm",
+        "secrets.json",
+        "credentials.json",
+        "id_rsa",
+        "id_ed25519",
+        "id_dsa",
+        "id_ecdsa",
+        ".env",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+    )
+    private val BLOCKED_EXTS = setOf(".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+
+    fun resolveSafePresentedFile(rawPath: String, cwd: String?): File? {
+        val clean = if (rawPath.startsWith("file:", ignoreCase = true)) {
+            val uri = runCatching { java.net.URI(rawPath) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("file", ignoreCase = true)) return null
+            val authority = uri.authority
+            if (!authority.isNullOrEmpty() && !authority.equals("localhost", ignoreCase = true)) return null
+            uri.path?.takeIf { it.isNotBlank() } ?: return null
+        } else {
+            rawPath.trim()
+        }
+        if (clean.isEmpty() || '\u0000' in clean) return null
+        if (clean.replace('\\', '/').split('/').any { it == ".." }) return null
+
+        val isWinAbs = WIN_ABS_REGEX.matches(clean) || clean.startsWith("\\\\")
+        val candidate = when {
+            clean.startsWith("/workspace/") && !cwd.isNullOrBlank() ->
+                File(cwd, clean.removePrefix("/workspace/"))
+            clean.startsWith("/") || isWinAbs || File(clean).isAbsolute -> File(clean)
+            !cwd.isNullOrBlank() -> File(cwd, clean.removePrefix("workspace/"))
+            else -> return null
+        }
+        val targetCanon = resolveCanonicalWithAncestor(candidate) ?: return null
+        if (!isSafeCanonicalFile(targetCanon)) return null
+        return targetCanon
+    }
+
+    fun isSafeCanonicalFile(canon: File): Boolean {
+        val norm = canon.path.replace('\\', '/').lowercase(java.util.Locale.US)
+        if ('\u0000' in norm) return false
+        val segments = norm.split('/').filter { it.isNotEmpty() }
+        if (segments.any { it in BLOCKED_SEGMENTS || it == ".." }) return false
+        val name = canon.name.lowercase(java.util.Locale.US)
+        if (name in BLOCKED_EXACT_NAMES) return false
+        if (name.startsWith(".env.") || name.contains("credentials")) return false
+        if (BLOCKED_EXTS.any { name.endsWith(it) }) return false
+        return true
+    }
+}

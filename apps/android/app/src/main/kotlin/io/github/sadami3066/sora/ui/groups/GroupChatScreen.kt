@@ -1913,7 +1913,12 @@ private fun GroupReplyCard(
             if (bot != null) {
                 BotAvatar(workspace = bot, size = 32.dp)
             } else {
-                BotAvatar(name = displayName, avatar = reply.botAvatar, size = 32.dp)
+                BotAvatar(
+                    name = displayName,
+                    avatar = reply.botAvatar,
+                    size = 32.dp,
+                    isHome = SuperRuntime.parseCanonicalBotRef(reply.botRef)?.second == "home",
+                )
             }
         }
 

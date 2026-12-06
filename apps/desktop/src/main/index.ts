@@ -35,9 +35,11 @@ import { readEnv } from "../shared/env.js";
 import { APP_CSP_HEADER, isAllowedAppNavigation } from "./security.js";
 import { checkGitHubUpdate } from "./updater.js";
 import {
+  loadAppIconPresetId,
   loadCloseToTray,
   loadNotificationsEnabled,
   loadWindowState,
+  saveAppIconPresetId,
   saveCloseToTray,
   saveNotificationsEnabled,
   saveWindowBackgroundColor,
@@ -200,11 +202,17 @@ function resolvePresetTrayIconPath(presetId: string): string | null {
 function applyDesktopAppIcon(presetId: string): void {
   const safeId = ALLOWED_APP_ICON_PRESETS.has(presetId) ? presetId : "01-star";
   activeAppIconPresetId = safeId;
+  saveAppIconPresetId(hostManager.homeDir, safeId);
   const winIconPath = resolvePresetWindowIconPath(safeId);
-  if (winIconPath && mainWindow && !mainWindow.isDestroyed()) {
+  if (winIconPath) {
     const img = nativeImage.createFromPath(winIconPath);
     if (!img.isEmpty()) {
-      mainWindow.setIcon(img);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setIcon(img);
+      }
+      if (process.platform === "darwin" && app.dock) {
+        app.dock.setIcon(img);
+      }
     }
   }
   const trayIconPath = resolvePresetTrayIconPath(safeId);
@@ -226,6 +234,10 @@ const hostManager = new HostManager({
 });
 let closeToTrayEnabled = loadCloseToTray(hostManager.homeDir);
 let notificationsEnabled = loadNotificationsEnabled(hostManager.homeDir);
+{
+  const initialIcon = loadAppIconPresetId(hostManager.homeDir);
+  activeAppIconPresetId = ALLOWED_APP_ICON_PRESETS.has(initialIcon) ? initialIcon : "01-star";
+}
 const browserManager = new EmbeddedBrowserManager();
 const browserRpcServer = new DesktopBrowserRpcServer(hostManager.homeDir, browserManager);
 hostManager.setExtraEnvProvider((): Record<string, string> => {
@@ -601,7 +613,10 @@ function createMainWindow(): void {
     const prefs = browserManager.getPreferences();
     const target = isLocal ? prefs.localLinkTarget : prefs.externalLinkTarget;
     if (target === "builtin" && !win.isDestroyed()) {
-      win.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, url);
+      win.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, {
+        url,
+        source: "link",
+      });
       return;
     }
     void shell.openExternal(url);
@@ -878,8 +893,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     DESKTOP_IPC_CHANNELS.browserMount,
-    async (_event, bounds: BrowserBounds, url?: string, tabId?: string) => {
-      return browserManager.mount(mainWindow, bounds, url, tabId);
+    async (_event, bounds: BrowserBounds, url?: string, tabId?: string, scopeId?: string) => {
+      return browserManager.mount(mainWindow, bounds, url, tabId, scopeId);
     },
   );
 
@@ -896,15 +911,15 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     DESKTOP_IPC_CHANNELS.browserNavigate,
-    async (_event, rawUrl: string, tabId?: string) => {
-      return browserManager.navigate(mainWindow, rawUrl, tabId);
+    async (_event, rawUrl: string, tabId?: string, scopeId?: string) => {
+      return browserManager.navigate(mainWindow, rawUrl, tabId, scopeId);
     },
   );
 
   ipcMain.handle(
     DESKTOP_IPC_CHANNELS.browserCreateTab,
-    async (_event, bounds: BrowserBounds, url?: string) => {
-      return browserManager.createTab(mainWindow, bounds, url);
+    async (_event, bounds: BrowserBounds, url?: string, scopeId?: string) => {
+      return browserManager.createTab(mainWindow, bounds, url, scopeId);
     },
   );
 
@@ -917,6 +932,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(DESKTOP_IPC_CHANNELS.browserCloseTab, async (_event, tabId: string) => {
     return browserManager.closeTab(tabId);
+  });
+
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.browserCloseScope, async (_event, scopeId: string) => {
+    browserManager.closeScope(String(scopeId ?? ""));
   });
 
   ipcMain.handle(DESKTOP_IPC_CHANNELS.browserBack, async (_event, tabId?: string) =>
@@ -993,11 +1012,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle(DESKTOP_IPC_CHANNELS.browserOpenDownload, async (_event, savePath: string) =>
     browserManager.openDownload(String(savePath ?? "")),
   );
-  ipcMain.handle(DESKTOP_IPC_CHANNELS.browserStopAgentControl, async () => {
-    browserManager.stopAgentControl();
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.browserStopAgentControl, async (_event, scopeId?: string) => {
+    browserManager.stopAgentControl(scopeId);
   });
-  ipcMain.handle(DESKTOP_IPC_CHANNELS.browserResumeAgentControl, async () => {
-    browserManager.resumeAgentControl();
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.browserResumeAgentControl, async (_event, scopeId?: string) => {
+    browserManager.resumeAgentControl(scopeId);
   });
   ipcMain.handle(DESKTOP_IPC_CHANNELS.browserGetStorageSummary, async () =>
     browserManager.getStorageSummary(),

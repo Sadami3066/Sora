@@ -231,6 +231,9 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   deleteBot: async (client, botId) => {
     await client.deleteBot(botId);
     await get().refreshBots(client);
+    void import("./workbenchStore").then(({ useWorkbenchStore }) => {
+      useWorkbenchStore.getState().pruneScope(botId);
+    });
   },
 
   loadBotDetails: async (client, botId) => {

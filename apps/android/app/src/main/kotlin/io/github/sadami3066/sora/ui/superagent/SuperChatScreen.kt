@@ -101,6 +101,7 @@ import io.github.sadami3066.sora.design.LocalDdMotionEnabled
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.ui.common.BotAvatar
+import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.SoraAtmosphereSurface
 import io.github.sadami3066.sora.ui.common.chat.UsageSheet
 import io.github.sadami3066.sora.ui.common.shareChooser
@@ -266,6 +267,42 @@ internal fun SuperChatScreen(
         messages = ui.messages,
         listState = listState,
     )
+    val superRemoteContext = if (
+        ui.hostStatus.mode == io.github.sadami3066.sora.runtime.SuperHostMode.REMOTE_CLIENT ||
+        ui.hostStatus.mode == io.github.sadami3066.sora.runtime.SuperHostMode.REMOTE_OFFLINE
+    ) {
+        remember(ui.hostStatus.hostDeviceId, ui.hostStatus.hostDeviceName, ui.hostStatus.mode) {
+            object : io.github.sadami3066.sora.ui.common.chat.RemotePresentContext {
+                override val deviceName: String =
+                    ui.hostStatus.hostDeviceName.ifBlank { ui.hostStatus.hostDeviceId.orEmpty() }
+                override val supportsArtifacts: Boolean = false
+                override val supportsPathFallback: Boolean = true
+                override fun cachedFile(artifactId: String, name: String, size: Long?): File? = null
+                override fun cachedFileByPath(path: String, name: String): File? =
+                    File(path.trim()).takeIf { it.isFile }
+                override suspend fun fetch(
+                    artifactId: String,
+                    name: String,
+                    size: Long?,
+                    onProgress: (Long, Long) -> Unit,
+                ): Result<File> = Result.failure(IllegalStateException(openFailedMessage))
+                override suspend fun fetchByPath(
+                    path: String,
+                    name: String,
+                    onProgress: (Long, Long) -> Unit,
+                ): Result<File> {
+                    val resolved = viewModel.resolveFile(path)?.second
+                    return if (resolved != null && resolved.isFile) {
+                        Result.success(resolved)
+                    } else {
+                        Result.failure(IllegalStateException(openFailedMessage))
+                    }
+                }
+            }
+        }
+    } else {
+        null
+    }
 
     SoraAtmosphereSurface(modifier = modifier.fillMaxSize()) {
     Column(
@@ -462,6 +499,7 @@ internal fun SuperChatScreen(
                                         onSharePresentFile = ::shareFileRef,
                                         onOpenMiniapp = onOpenMiniapp,
                                         presentedCards = ui.presentedCards,
+                                        remotePresentContext = superRemoteContext,
                                     )
                                 }
                             }
@@ -764,10 +802,9 @@ private fun SuperEmptyState(
             exit = ExitTransition.None,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                BotAvatar(
-                    name = "Sora",
-                    avatar = "preset:02-star",
+                PiBrandMark(
                     size = 76.dp,
+                    contentDescription = "Sora",
                     modifier = Modifier.testTag("super_home_avatar"),
                 )
                 Spacer(Modifier.height(DdSpacing.Lg))

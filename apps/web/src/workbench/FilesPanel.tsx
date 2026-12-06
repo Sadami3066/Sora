@@ -72,6 +72,8 @@ export default function FilesPanel({
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
   const openFileInPreview = useWorkbenchStore((s) => s.openFileInPreview);
+  const currentPath = useWorkbenchStore((s) => s.filesCurrentPath);
+  const setCurrentPath = useWorkbenchStore((s) => s.setFilesCurrentPath);
 
   const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
   const isGroupView = context.activeView === "group" || context.botId.startsWith("group:");
@@ -140,7 +142,6 @@ export default function FilesPanel({
   const setComposerText = useSessionStore((s) => s.setComposerText);
 
   const [rootLabel, setRootLabel] = useState("");
-  const [currentPath, setCurrentPath] = useState("");
   const [entries, setEntries] = useState<HostWorkspaceFileEntryDto[]>([]);
   const [gitStatus, setGitStatus] = useState<HostGitStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -201,6 +202,11 @@ export default function FilesPanel({
         }
       } catch (err) {
         if (loadSeqRef.current !== seq) return;
+        if (relPath) {
+          setCurrentPath("");
+          void loadDir("");
+          return;
+        }
         setError(err instanceof Error ? err.message : "Failed to load files");
       } finally {
         if (loadSeqRef.current === seq) {
@@ -208,18 +214,17 @@ export default function FilesPanel({
         }
       }
     },
-    [canBrowseWorkspace, client, isRemoteTarget, targetWorkspaceId],
+    [canBrowseWorkspace, client, isRemoteTarget, setCurrentPath, targetWorkspaceId],
   );
 
   const targetReloadKey = `${targetWorkspaceId}:${activeGroup?.workingDir?.deviceId ?? ""}:${activeGroup?.workingDir?.path ?? ""}:${activeBot?.customCwd ?? ""}`;
 
   useEffect(() => {
-    setCurrentPath("");
     setQuery("");
     setSearchEntries(null);
     setGitStatus(null);
     setRootLabel("");
-    void loadDir("");
+    void loadDir(useWorkbenchStore.getState().filesCurrentPath);
   }, [targetReloadKey, loadDir]);
 
   useEffect(() => {

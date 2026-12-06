@@ -11,6 +11,7 @@ export interface WindowBoundsState {
   backgroundColor?: string;
   closeToTray?: boolean;
   notificationsEnabled?: boolean;
+  appIconPresetId?: string;
 }
 
 const DEFAULT_WIDTH = 1280;
@@ -64,6 +65,7 @@ export function loadWindowState(homeDir: string): WindowBoundsState {
       closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : undefined,
       notificationsEnabled:
         typeof parsed.notificationsEnabled === "boolean" ? parsed.notificationsEnabled : undefined,
+      appIconPresetId: typeof parsed.appIconPresetId === "string" ? parsed.appIconPresetId : undefined,
     };
   } catch {
     return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
@@ -96,6 +98,7 @@ function writeMergedWindowState(homeDir: string, patch: Partial<WindowBoundsStat
       closeToTray: typeof prev.closeToTray === "boolean" ? prev.closeToTray : undefined,
       notificationsEnabled:
         typeof prev.notificationsEnabled === "boolean" ? prev.notificationsEnabled : undefined,
+      appIconPresetId: typeof prev.appIconPresetId === "string" ? prev.appIconPresetId : undefined,
       ...patch,
     };
     fs.writeFileSync(file, JSON.stringify(next), "utf8");
@@ -141,4 +144,15 @@ export function saveWindowState(homeDir: string, win: BrowserWindow): void {
 export function saveWindowBackgroundColor(homeDir: string, color: string): void {
   if (!color.startsWith("#")) return;
   writeMergedWindowState(homeDir, { backgroundColor: color });
+}
+
+export function loadAppIconPresetId(homeDir: string): string {
+  const prev = readRawWindowState(statePath(homeDir));
+  return typeof prev.appIconPresetId === "string" && prev.appIconPresetId.trim()
+    ? prev.appIconPresetId.trim()
+    : "01-star";
+}
+
+export function saveAppIconPresetId(homeDir: string, presetId: string): void {
+  writeMergedWindowState(homeDir, { appIconPresetId: presetId });
 }

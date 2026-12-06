@@ -20,7 +20,8 @@ import { BrowserDataStore } from "./browser-store.js";
 
 const BROWSER_PERSIST_PARTITION = "persist:sora-browser";
 const BROWSER_EPHEMERAL_PARTITION = "sora-browser-ephemeral";
-const MAX_TABS = 12;
+const MAX_TABS = 16;
+const GLOBAL_PAUSE_KEY = "__global__";
 
 function prefsFilePath(): string | null {
   try {
@@ -128,6 +129,8 @@ interface ManagedTab {
   id: string;
   view: WebContentsView;
   state: BrowserTabState;
+  ownerScopeId?: string;
+  lastUsedAt: number;
 }
 
 export class EmbeddedBrowserManager {
@@ -143,9 +146,9 @@ export class EmbeddedBrowserManager {
   private persistSession = readPersistSessionPref();
   private readonly store = new BrowserDataStore();
   private readonly downloadBoundSessions = new WeakSet<Session>();
-  private controlIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  private controlState: BrowserControlState = { active: false };
-  private userPaused = false;
+  private scopeControlTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private scopeControlStates = new Map<string, BrowserControlState>();
+  private scopePaused = new Set<string>();
 
   setHostWindow(win: BrowserWindow | null): void {
     this.hostWindow = win;
@@ -161,18 +164,25 @@ export class EmbeddedBrowserManager {
   }
 
   private emitControlState(next: BrowserControlState): void {
-    this.controlState = next;
-    if (this.controlIdleTimer) {
-      clearTimeout(this.controlIdleTimer);
-      this.controlIdleTimer = null;
+    const key = next.scopeId?.trim() || GLOBAL_PAUSE_KEY;
+    this.scopeControlStates.set(key, next);
+    const prevTimer = this.scopeControlTimers.get(key);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.scopeControlTimers.delete(key);
     }
     if (this.hostWindow && !this.hostWindow.isDestroyed()) {
       this.hostWindow.webContents.send(DESKTOP_IPC_CHANNELS.browserControlStateChanged, next);
     }
     if (next.active) {
-      this.controlIdleTimer = setTimeout(() => {
-        this.emitControlState({ active: false });
+      const timer = setTimeout(() => {
+        this.emitControlState({
+          active: false,
+          ...(next.scopeId ? { scopeId: next.scopeId } : {}),
+          ...(next.tabId ? { tabId: next.tabId } : {}),
+        });
       }, 6_000);
+      this.scopeControlTimers.set(key, timer);
     }
   }
 
@@ -279,12 +289,37 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  private createManagedTab(win: BrowserWindow, requestedId?: string): ManagedTab {
+  private evictLruTabIfNeeded(): void {
+    while (this.tabOrder.length >= MAX_TABS) {
+      let victim: ManagedTab | null = null;
+      for (const tab of this.tabs.values()) {
+        if (tab.id === this.activeTabId || tab.id === this.mountedTabId) continue;
+        if (!victim || tab.lastUsedAt < victim.lastUsedAt) {
+          victim = tab;
+        }
+      }
+      if (!victim) {
+        const firstId = this.tabOrder.find((id) => id !== this.mountedTabId) ?? this.tabOrder[0];
+        if (!firstId) break;
+        this.closeTab(firstId);
+      } else {
+        this.closeTab(victim.id);
+      }
+    }
+  }
+
+  private createManagedTab(
+    win: BrowserWindow,
+    requestedId?: string,
+    ownerScopeId?: string,
+  ): ManagedTab {
     if (this.hostWindow && this.hostWindow !== win) {
       this.destroy();
     }
     this.hostWindow = win;
+    this.evictLruTabIfNeeded();
 
+    const cleanScopeId = ownerScopeId?.trim() || undefined;
     const partition = this.activePartition();
     const activeSess = session.fromPartition(partition);
     this.ensureDownloadHook(activeSess);
@@ -310,6 +345,8 @@ export class EmbeddedBrowserManager {
     const managed: ManagedTab = {
       id,
       view,
+      ownerScopeId: cleanScopeId,
+      lastUsedAt: Date.now(),
       state: {
         id,
         url: "",
@@ -319,6 +356,7 @@ export class EmbeddedBrowserManager {
         canGoBack: false,
         canGoForward: false,
         error: null,
+        ...(cleanScopeId ? { ownerScopeId: cleanScopeId } : {}),
       },
     };
 
@@ -328,7 +366,11 @@ export class EmbeddedBrowserManager {
       const safe = normalizeBrowserUrl(url);
       if (safe) {
         if (this.hostWindow && !this.hostWindow.isDestroyed()) {
-          this.hostWindow.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, safe);
+          this.hostWindow.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, {
+            url: safe,
+            ...(managed.ownerScopeId ? { scopeId: managed.ownerScopeId } : {}),
+            source: "popup",
+          });
         } else {
           void wc.loadURL(safe);
         }
@@ -408,26 +450,51 @@ export class EmbeddedBrowserManager {
     return managed;
   }
 
-  private ensureTab(win: BrowserWindow, tabId?: string): ManagedTab {
+  private tabsForScope(scopeId?: string): ManagedTab[] {
+    const clean = scopeId?.trim();
+    const list: ManagedTab[] = [];
+    for (const id of this.tabOrder) {
+      const tab = this.tabs.get(id);
+      if (!tab) continue;
+      if (!clean || tab.ownerScopeId === clean) list.push(tab);
+    }
+    return list;
+  }
+
+  private ensureTab(
+    win: BrowserWindow,
+    tabId?: string,
+    scopeId?: string,
+    activate = true,
+  ): ManagedTab {
     const key = tabId?.trim();
+    const cleanScope = scopeId?.trim() || undefined;
     if (key) {
       if (this.hostWindow === win) {
         const existing = this.tabs.get(key);
         if (existing) {
-          this.activeTabId = existing.id;
+          existing.lastUsedAt = Date.now();
+          if (cleanScope && !existing.ownerScopeId) {
+            existing.ownerScopeId = cleanScope;
+            existing.state = { ...existing.state, ownerScopeId: cleanScope };
+          }
+          if (activate) this.activeTabId = existing.id;
           return existing;
         }
       }
-      const created = this.createManagedTab(win, key);
-      this.activeTabId = created.id;
+      const created = this.createManagedTab(win, key, cleanScope);
+      if (activate) this.activeTabId = created.id;
       return created;
     }
     if (this.hostWindow === win && this.activeTabId) {
       const existing = this.tabs.get(this.activeTabId);
-      if (existing) return existing;
+      if (existing && (!cleanScope || existing.ownerScopeId === cleanScope)) {
+        existing.lastUsedAt = Date.now();
+        return existing;
+      }
     }
-    const created = this.createManagedTab(win);
-    this.activeTabId = created.id;
+    const created = this.createManagedTab(win, undefined, cleanScope);
+    if (activate) this.activeTabId = created.id;
     return created;
   }
 
@@ -436,12 +503,13 @@ export class EmbeddedBrowserManager {
     bounds: BrowserBounds,
     url?: string,
     tabId?: string,
+    scopeId?: string,
   ): BrowserNavState {
     if (!win || win.isDestroyed()) return this.buildSnapshot();
     this.lastBounds = clampBounds(bounds);
     this.viewportMounted = true;
     this.visible = true;
-    const tab = this.ensureTab(win, tabId);
+    const tab = this.ensureTab(win, tabId, scopeId, true);
     this.mountedTabId = tab.id;
     if (url) {
       const normalized = normalizeBrowserUrl(url);
@@ -457,14 +525,16 @@ export class EmbeddedBrowserManager {
     return this.emitSnapshot();
   }
 
-  createTab(win: BrowserWindow | null, bounds: BrowserBounds, url?: string): BrowserNavState {
+  createTab(
+    win: BrowserWindow | null,
+    bounds: BrowserBounds,
+    url?: string,
+    scopeId?: string,
+  ): BrowserNavState {
     if (!win || win.isDestroyed()) return this.buildSnapshot();
     this.lastBounds = clampBounds(bounds);
     this.visible = true;
-    if (this.tabOrder.length >= MAX_TABS) {
-      return this.emitSnapshot();
-    }
-    const tab = this.createManagedTab(win);
+    const tab = this.createManagedTab(win, undefined, scopeId);
     this.activeTabId = tab.id;
     if (url) {
       const normalized = normalizeBrowserUrl(url);
@@ -481,12 +551,32 @@ export class EmbeddedBrowserManager {
 
   switchTab(win: BrowserWindow | null, tabId: string, bounds?: BrowserBounds): BrowserNavState {
     if (!win || win.isDestroyed()) return this.buildSnapshot();
-    if (!this.tabs.has(tabId)) return this.buildSnapshot();
+    const tab = this.tabs.get(tabId);
+    if (!tab) return this.buildSnapshot();
+    tab.lastUsedAt = Date.now();
     if (bounds) this.lastBounds = clampBounds(bounds);
     this.activeTabId = tabId;
     this.visible = this.viewportMounted;
     this.syncVisibility();
     return this.emitSnapshot();
+  }
+
+  closeScope(scopeId: string): void {
+    const clean = scopeId.trim();
+    if (!clean) return;
+    const ids = Array.from(this.tabs.values())
+      .filter((t) => t.ownerScopeId === clean)
+      .map((t) => t.id);
+    for (const id of ids) {
+      this.closeTab(id);
+    }
+    this.scopePaused.delete(clean);
+    const timer = this.scopeControlTimers.get(clean);
+    if (timer) {
+      clearTimeout(timer);
+      this.scopeControlTimers.delete(clean);
+    }
+    this.scopeControlStates.delete(clean);
   }
 
   closeTab(tabId: string): BrowserNavState {
@@ -553,9 +643,14 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  navigate(win: BrowserWindow | null, rawUrl: string, tabId?: string): BrowserNavState {
+  navigate(
+    win: BrowserWindow | null,
+    rawUrl: string,
+    tabId?: string,
+    scopeId?: string,
+  ): BrowserNavState {
     if (!win || win.isDestroyed()) return this.buildSnapshot();
-    const tab = this.ensureTab(win, tabId);
+    const tab = this.ensureTab(win, tabId, scopeId, true);
     const normalized = normalizeBrowserUrl(rawUrl);
     if (!normalized) {
       tab.state = { ...tab.state, error: "Unsupported URL" };
@@ -975,14 +1070,29 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  stopAgentControl(): void {
-    this.userPaused = true;
-    this.emitControlState({ active: false, paused: true });
+  stopAgentControl(scopeId?: string): void {
+    const cleanScope = scopeId?.trim() || undefined;
+    this.scopePaused.add(cleanScope || GLOBAL_PAUSE_KEY);
+    this.emitControlState({
+      active: false,
+      paused: true,
+      ...(cleanScope ? { scopeId: cleanScope } : {}),
+    });
   }
 
-  resumeAgentControl(): void {
-    this.userPaused = false;
-    this.emitControlState({ active: false, paused: false });
+  resumeAgentControl(scopeId?: string): void {
+    const cleanScope = scopeId?.trim() || undefined;
+    if (cleanScope) {
+      this.scopePaused.delete(cleanScope);
+      this.scopePaused.delete(GLOBAL_PAUSE_KEY);
+    } else {
+      this.scopePaused.clear();
+    }
+    this.emitControlState({
+      active: false,
+      paused: false,
+      ...(cleanScope ? { scopeId: cleanScope } : {}),
+    });
   }
 
   private waitForLoadSettle(wc: Electron.WebContents, timeoutMs = 10_000): Promise<void> {
@@ -1027,12 +1137,15 @@ export class EmbeddedBrowserManager {
     const action = String(payload.action ?? "").trim().toLowerCase();
     const approved = Boolean(payload.approved);
     const requestedTabId = typeof payload.tabId === "string" ? payload.tabId.trim() : "";
+    const scopeId =
+      (typeof payload.scopeId === "string" ? payload.scopeId.trim() : "") ||
+      (typeof payload.botId === "string" ? payload.botId.trim() : "");
 
     if (!action) {
       return { ok: false, error: "Missing browser action" };
     }
 
-    if (this.userPaused) {
+    if (this.scopePaused.has(GLOBAL_PAUSE_KEY) || (scopeId && this.scopePaused.has(scopeId))) {
       return { ok: false, error: "Browser control was paused by the user. Resume Sora in the browser bar to continue." };
     }
 
@@ -1052,21 +1165,54 @@ export class EmbeddedBrowserManager {
       return { ok: true, items: this.store.getHistory(query).slice(0, 50) };
     }
 
+    const scopeTabs = this.tabsForScope(scopeId || undefined);
+    const latestScopeTab = scopeTabs.reduce<ManagedTab | null>(
+      (best, cur) => (!best || cur.lastUsedAt > best.lastUsedAt ? cur : best),
+      null,
+    );
+    const mountedTab = this.mountedTabId ? this.tabs.get(this.mountedTabId) : undefined;
+    const mountedMatchesScope = Boolean(
+      this.viewportMounted &&
+        mountedTab &&
+        (!scopeId || mountedTab.ownerScopeId === scopeId || !mountedTab.ownerScopeId),
+    );
+    const activeForScope =
+      (mountedMatchesScope ? mountedTab : undefined) ||
+      latestScopeTab ||
+      (!scopeId ? this.tabs.get(this.activeTabId) : undefined) ||
+      null;
+
     if (action === "tabs") {
-      const snap = this.buildSnapshot();
-      return { ok: true, activeTabId: snap.activeTabId, tabs: snap.tabs ?? [] };
+      return {
+        ok: true,
+        activeTabId: activeForScope?.id ?? "",
+        tabs: scopeTabs.map((t) => t.state),
+      };
     }
 
     if (action === "close_tab") {
-      const target = requestedTabId || this.activeTabId;
-      if (!target) return { ok: false, error: "No tab to close" };
-      const snap = this.closeTab(target);
-      return { ok: true, activeTabId: snap.activeTabId, tabs: snap.tabs ?? [] };
+      const target = requestedTabId || activeForScope?.id || "";
+      const targetTab = target ? this.tabs.get(target) : undefined;
+      if (!targetTab) return { ok: false, error: "No tab to close" };
+      if (scopeId && targetTab.ownerScopeId && targetTab.ownerScopeId !== scopeId) {
+        return { ok: false, error: "Tab does not belong to this bot." };
+      }
+      this.closeTab(target);
+      const remaining = this.tabsForScope(scopeId || undefined);
+      return {
+        ok: true,
+        activeTabId: remaining[remaining.length - 1]?.id ?? "",
+        tabs: remaining.map((t) => t.state),
+      };
     }
 
     if (action === "switch_tab") {
-      if (!requestedTabId || !this.tabs.has(requestedTabId)) {
+      const targetTab = requestedTabId ? this.tabs.get(requestedTabId) : undefined;
+      if (!targetTab) {
         return { ok: false, error: "Tab not found" };
+      }
+      if (scopeId && targetTab.ownerScopeId && targetTab.ownerScopeId !== scopeId) {
+        return { ok: false, error: "Tab does not belong to this bot." };
       }
       const snap = this.switchTab(this.hostWindow, requestedTabId);
       return { ok: true, activeTabId: snap.activeTabId, url: snap.url, title: snap.title };
@@ -1094,16 +1240,32 @@ export class EmbeddedBrowserManager {
         return { ok: false, error: "Desktop window is not available." };
       }
 
+      if (requestedTabId) {
+        const existingReq = this.tabs.get(requestedTabId);
+        if (existingReq && scopeId && existingReq.ownerScopeId && existingReq.ownerScopeId !== scopeId) {
+          return { ok: false, error: "Tab does not belong to this bot." };
+        }
+      }
+
       const prevMountedTabId = this.mountedTabId;
-      const shouldRequestRendererTab = action === "new_tab" || this.tabOrder.length === 0;
+      const shouldRequestRendererTab =
+        action === "new_tab" || (scopeId ? scopeTabs.length === 0 && !requestedTabId : this.tabOrder.length === 0);
+      const assignedTabId = shouldRequestRendererTab
+        ? requestedTabId || `browser-agent-${++this.tabSeq}`
+        : requestedTabId || activeForScope?.id || undefined;
       if (shouldRequestRendererTab) {
-        this.hostWindow.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, normalized);
-        const deadline = Date.now() + 900;
+        this.hostWindow.webContents.send(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, {
+          url: normalized,
+          ...(scopeId ? { scopeId } : {}),
+          tabId: assignedTabId,
+          source: "agent",
+        });
+        const deadline = Date.now() + 450;
         while (Date.now() < deadline) {
           if (
             this.viewportMounted &&
             this.mountedTabId &&
-            (action !== "new_tab" || this.mountedTabId !== prevMountedTabId)
+            (this.mountedTabId === assignedTabId || (action !== "new_tab" && this.mountedTabId !== prevMountedTabId))
           ) {
             break;
           }
@@ -1112,11 +1274,19 @@ export class EmbeddedBrowserManager {
       }
 
       const resolvedTabId =
-        requestedTabId ||
-        (this.viewportMounted && this.mountedTabId ? this.mountedTabId : undefined) ||
+        assignedTabId ||
+        (mountedMatchesScope && this.mountedTabId ? this.mountedTabId : undefined) ||
         undefined;
-      const tab = this.ensureTab(this.hostWindow, resolvedTabId);
-      this.emitControlState({ active: true, action: "navigate", url: normalized, tabId: tab.id });
+      const shouldActivate =
+        !this.viewportMounted || !mountedTab || !scopeId || mountedTab.ownerScopeId === scopeId || resolvedTabId === this.mountedTabId;
+      const tab = this.ensureTab(this.hostWindow, resolvedTabId, scopeId || undefined, shouldActivate);
+      this.emitControlState({
+        active: true,
+        action: "navigate",
+        url: normalized,
+        tabId: tab.id,
+        ...(scopeId ? { scopeId } : {}),
+      });
       this.visible = this.viewportMounted;
       const alreadyNavigatingTarget =
         tab.state.url === normalized && (tab.state.loading || tab.view.webContents.getURL() === normalized);
@@ -1142,10 +1312,14 @@ export class EmbeddedBrowserManager {
       };
     }
 
-    const tab = this.tabs.get(requestedTabId || this.activeTabId);
+    const tab = requestedTabId ? this.tabs.get(requestedTabId) : activeForScope;
     if (!tab || tab.view.webContents.isDestroyed()) {
       return { ok: false, error: "No active browser tab. Call browser(action=\"navigate\", url=...) first." };
     }
+    if (scopeId && tab.ownerScopeId && tab.ownerScopeId !== scopeId) {
+      return { ok: false, error: "Tab does not belong to this bot." };
+    }
+    tab.lastUsedAt = Date.now();
     const wc = tab.view.webContents;
     const currentUrl = wc.getURL();
     if (currentUrl) {
@@ -1163,7 +1337,13 @@ export class EmbeddedBrowserManager {
       }
     }
 
-    this.emitControlState({ active: true, action, url: currentUrl, tabId: tab.id });
+    this.emitControlState({
+      active: true,
+      action,
+      url: currentUrl,
+      tabId: tab.id,
+      ...(scopeId ? { scopeId } : {}),
+    });
 
     if (action === "back") {
       this.goBack(tab.id);
@@ -1447,11 +1627,12 @@ export class EmbeddedBrowserManager {
     this.visible = false;
     this.viewportMounted = false;
     this.mountedTabId = "";
-    this.userPaused = false;
-    if (this.controlIdleTimer) {
-      clearTimeout(this.controlIdleTimer);
-      this.controlIdleTimer = null;
+    this.scopePaused.clear();
+    this.scopeControlStates.clear();
+    for (const timer of this.scopeControlTimers.values()) {
+      clearTimeout(timer);
     }
+    this.scopeControlTimers.clear();
     for (const tab of allTabs) {
       try {
         if (win && !win.isDestroyed()) {

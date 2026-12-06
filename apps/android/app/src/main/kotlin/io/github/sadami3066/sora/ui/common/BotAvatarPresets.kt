@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -196,6 +197,9 @@ internal object BotAvatarPresets {
         return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
     }
 
+    fun cachedImageBitmap(presetId: String, dark: Boolean): ImageBitmap? =
+        bitmapCache["$presetId:${if (dark) "astra" else "aether"}"]
+
     suspend fun loadAssetImageBitmap(context: Context, presetId: String, dark: Boolean): ImageBitmap? {
         val key = "$presetId:${if (dark) "astra" else "aether"}"
         bitmapCache[key]?.let { return it }
@@ -240,7 +244,13 @@ internal fun BotPresetAvatarGrid(
                     rowPresets.forEach { preset ->
                         val isSelected = selectedPresetId == preset.id
                         val label = if (isZh) preset.labelZh else preset.labelEn
-                        val img by produceState<ImageBitmap?>(initialValue = null, preset.id, colors.dark) {
+                        val img by produceState<ImageBitmap?>(
+                            initialValue = remember(preset.id, colors.dark) {
+                                BotAvatarPresets.cachedImageBitmap(preset.id, colors.dark)
+                            },
+                            preset.id,
+                            colors.dark,
+                        ) {
                             value = BotAvatarPresets.loadAssetImageBitmap(context, preset.id, colors.dark)
                         }
                         val thumbSize = if (columns >= 8) 34.dp else 40.dp

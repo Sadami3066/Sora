@@ -60,7 +60,13 @@ internal fun FloatingBubble(
     val colors = soraColors()
     val context = LocalContext.current
     val presetId = BotAvatarPresets.normalizeSoraPresetId(LocalSoraAvatarPresetId.current)
-    val bubbleBitmap by produceState<ImageBitmap?>(initialValue = null, presetId, colors.dark) {
+    val bubbleBitmap by produceState<ImageBitmap?>(
+        initialValue = remember(presetId, colors.dark) {
+            BotAvatarPresets.cachedImageBitmap(presetId, colors.dark)
+        },
+        presetId,
+        colors.dark,
+    ) {
         value = BotAvatarPresets.loadAssetImageBitmap(context, presetId, colors.dark)
     }
     val bubbleShape = RoundedCornerShape(13.dp)

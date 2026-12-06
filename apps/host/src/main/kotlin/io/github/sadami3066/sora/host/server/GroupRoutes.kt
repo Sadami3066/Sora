@@ -4,6 +4,7 @@ import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.remote.RemoteArtifactResult
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteFileResult
+import io.github.sadami3066.sora.remote.RemotePresentFetcher
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessageImage
@@ -374,62 +375,38 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
         }
 
         val cacheRoot = File(controller.paths.homeDir, "groups/$groupId/artifacts/$deviceId/$botId")
-        if (artifactId != "_path") {
-            val fetched = controller.remoteArtifactClient.fetch(
+        when (
+            val fetched = RemotePresentFetcher.fetch(
                 deviceId = deviceId,
-                botId = botId,
+                remoteBotId = botId,
                 workspaceRoot = cacheRoot,
-                artifactId = artifactId,
+                artifactId = artifactId.takeIf { it != "_path" },
+                path = rawPath.takeIf { it.isNotBlank() },
                 name = rawName ?: "artifact",
+                remoteArtifactClient = controller.remoteArtifactClient,
+                remoteFileClient = controller.remoteFileClient,
             )
-            when (fetched) {
-                is RemoteArtifactResult.Ok -> {
-                    respondSafeRawFile(call, fetched.file, rawName ?: fetched.file.name, download)
+        ) {
+            is RemoteArtifactResult.Ok -> {
+                if (fetched.file.length() > MAX_RAW_SERVE_BYTES) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("Artifact exceeds 100 MB limit"))
                     return@get
                 }
-                is RemoteArtifactResult.PeerUpgradeRequired -> {
-                    call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Remote device needs upgrade for artifacts"))
-                    return@get
+                respondSafeRawFile(call, fetched.file, rawName ?: fetched.file.name, download)
+            }
+            is RemoteArtifactResult.PeerUpgradeRequired -> {
+                call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Remote device needs upgrade for artifacts"))
+            }
+            is RemoteArtifactResult.Error -> {
+                val status = when (fetched.code) {
+                    "not_found" -> HttpStatusCode.NotFound
+                    "peer_upgrade_required" -> HttpStatusCode.Conflict
+                    else -> HttpStatusCode.BadGateway
                 }
-                is RemoteArtifactResult.Error -> {
-                    if (rawPath.isBlank()) {
-                        val status = if (fetched.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
-                        call.respond(status, ApiErrorResponse(fetched.message))
-                        return@get
-                    }
-                }
+                call.respond(status, ApiErrorResponse(fetched.message))
             }
         }
-        if (rawPath.isNotBlank()) {
-            val normalizedRaw = rawPath.replace('\\', '/')
-            val workspaceRelative = when {
-                normalizedRaw.startsWith("/workspace/") -> normalizedRaw.removePrefix("/workspace/").trimStart('/')
-                normalizedRaw.startsWith("workspace/") -> normalizedRaw.removePrefix("workspace/").trimStart('/')
-                else -> null
-            }
-            val isAbsPath = workspaceRelative == null &&
-                (rawPath.startsWith("/") || (rawPath.length >= 3 && rawPath[1] == ':' && (rawPath[2] == '\\' || rawPath[2] == '/')))
-            val supportsDeviceFs = controller.remoteTransport.supportsPeerCapability(deviceId, RemoteFileClient.CAP_DEVICE_FS)
-            val dl = if (isAbsPath && supportsDeviceFs) {
-                controller.remoteFileClient.downloadDeviceToCacheFile(deviceId, rawPath, cacheRoot)
-            } else {
-                val relPath = (workspaceRelative ?: normalizedRaw).trimStart('/')
-                if (relPath.isNotEmpty()) {
-                    controller.remoteFileClient.downloadToCacheFile(deviceId, botId, relPath, cacheRoot)
-                } else {
-                    RemoteFileResult.Error("bad_request", "Invalid artifact path")
-                }
-            }
-            when (dl) {
-                is RemoteFileResult.Ok -> respondSafeRawFile(call, dl.value, rawName ?: dl.value.name, download)
-                is RemoteFileResult.Error -> {
-                    val status = if (dl.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
-                    call.respond(status, ApiErrorResponse(dl.message))
-                }
-            }
-            return@get
-        }
-        call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Artifact not found"))
+        return@get
     }
 
     post("/v1/groups/{id}/messages") {

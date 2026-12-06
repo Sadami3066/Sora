@@ -47,6 +47,7 @@ registerWorkbenchPanel({
   icon: BrowserTabIcon,
   order: 40,
   requiresElectron: true,
+  isAvailable: (ctx) => !ctx.isRemote,
   Component: lazy(() => import("./workbench/BrowserPanel")),
 });
 

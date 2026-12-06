@@ -1,15 +1,16 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { IconLayoutSidebarRightCollapse } from "@tabler/icons-react";
 import { useI18n } from "../i18n";
-import { browserHide, subscribeBrowserOpenTabRequest } from "../platform/bridge";
+import { browserHide, openExternalUrl, subscribeBrowserOpenTabRequest } from "../platform/bridge";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useGroupStore } from "../stores/groupStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useSettingsStore } from "../stores/settingsStore";
-import { previewTargetKey, useWorkbenchStore } from "../stores/workbenchStore";
+import { useWorkbenchStore } from "../stores/workbenchStore";
 import { IconButton, Input, SplitHandle } from "../ui";
 import { BrandIcon } from "../features/shared/BrandAssets";
+import { isWorkbenchScopeRemote } from "./scopeRemote";
 import {
   getAvailableWorkbenchPanels,
   getWorkbenchPanel,
@@ -26,13 +27,13 @@ const TAB_BRAND_ICONS: Record<string, string> = {
 function NewTabLauncher({
   tabId,
   available,
-  isElectron,
+  canUseBrowser,
   onSelectPanel,
   onOpenUrl,
 }: {
   tabId: string;
   available: WorkbenchPanelDefinition[];
-  isElectron: boolean;
+  canUseBrowser: boolean;
   onSelectPanel: (panelId: string) => void;
   onOpenUrl: (url: string) => void;
 }) {
@@ -43,7 +44,7 @@ function NewTabLauncher({
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
-    if (isElectron) {
+    if (canUseBrowser) {
       onOpenUrl(trimmed);
     } else {
       onSelectPanel("files");
@@ -57,7 +58,7 @@ function NewTabLauncher({
       style={{ background: "var(--pi-surface)" }}
     >
       <div className="w-full max-w-[380px] space-y-6">
-        {isElectron && (
+        {canUseBrowser && (
           <form onSubmit={handleSubmit} className="relative">
             <BrandIcon
               name="action/search"
@@ -168,19 +169,6 @@ export function WorkbenchDock({
     };
   }, []);
 
-  useEffect(() => {
-    if (!isElectron) return undefined;
-    return subscribeBrowserOpenTabRequest((url) => {
-      const state = useWorkbenchStore.getState();
-      const existingBrowser = state.tabs.find((tab) => tab.panelId === "browser");
-      if (existingBrowser && (!state.open || state.activeTabId !== existingBrowser.id)) {
-        state.openPanel("browser", url ? { url } : undefined);
-      } else {
-        state.addTab("browser", url ? { url } : undefined);
-      }
-    });
-  }, [isElectron]);
-
   const activeGroup =
     activeView === "group" && selectedGroupId
       ? groups.find((g) => g.id === selectedGroupId) ?? null
@@ -188,58 +176,70 @@ export function WorkbenchDock({
   const localDeviceId = bots.find((b) => !b.isRemote)?.deviceId ?? null;
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
-  const workbenchDeviceId = useWorkbenchStore((s) => s.workbenchDeviceId);
-  const openFiles = useWorkbenchStore((s) => s.openFiles);
-  const closePreviewFile = useWorkbenchStore((s) => s.closePreviewFile);
-  const useGroupWorkspace = Boolean(activeGroup && activeGroup.workingDir);
-  const groupWdDevice = activeGroup?.workingDir?.deviceId ?? "";
-  const groupWdPath = activeGroup?.workingDir?.path ?? "";
-  const groupIdKey = activeGroup?.id ?? "";
-  const lastSyncedGroupRef = useRef<string>("");
+  const setActiveScope = useWorkbenchStore((s) => s.setActiveScope);
+  const pruneDeviceScopes = useWorkbenchStore((s) => s.pruneDeviceScopes);
+  const pruneRemoteScopes = useWorkbenchStore((s) => s.pruneRemoteScopes);
+
+  const scopeKey =
+    activeView === "super"
+      ? "super"
+      : activeView === "group" && activeGroup
+        ? `group:${activeGroup.id}`
+        : activeBotId || bots[0]?.id || "home";
 
   useEffect(() => {
-    if (!useGroupWorkspace || !groupIdKey || !groupWdPath) {
-      lastSyncedGroupRef.current = "";
-      if (workbenchDeviceId) {
-        useWorkbenchStore.getState().setWorkbenchTarget("", "");
+    setActiveScope(scopeKey);
+  }, [scopeKey, setActiveScope]);
+
+  useEffect(() => {
+    if (!isElectron) return undefined;
+    return subscribeBrowserOpenTabRequest((req) => {
+      const wb = useWorkbenchStore.getState();
+      const currentBots = useBotStore.getState().bots;
+      const currentGroups = useGroupStore.getState().groups;
+      const currentRelayDevId = useSettingsStore.getState().relayStatus?.deviceId;
+      if (req.source === "agent") {
+        const targetScope = req.scopeId?.trim() || wb.activeScopeKey;
+        if (isWorkbenchScopeRemote(targetScope, currentBots, currentGroups, currentRelayDevId)) {
+          return;
+        }
+        wb.openBrowserTabInScope(targetScope, req.url ? { url: req.url } : undefined, req.tabId);
+        return;
+      }
+      const activeRemote = isWorkbenchScopeRemote(
+        wb.activeScopeKey,
+        currentBots,
+        currentGroups,
+        currentRelayDevId,
+      );
+      if (activeRemote) {
+        void openExternalUrl(req.url);
+        return;
+      }
+      wb.openBrowserTabInScope(wb.activeScopeKey, req.url ? { url: req.url } : undefined, req.tabId);
+    });
+  }, [isElectron]);
+
+  const prevRelayDevIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const enrolled = Boolean(relayStatus?.enrolled);
+    if (!enrolled) {
+      if (prevRelayDevIdsRef.current.size > 0) {
+        prevRelayDevIdsRef.current = new Set();
+        pruneRemoteScopes();
       }
       return;
     }
-    const syncKey = `${groupIdKey}:${groupWdDevice}:${groupWdPath}`;
-    if (lastSyncedGroupRef.current === syncKey) return;
-    lastSyncedGroupRef.current = syncKey;
-    const apiDev =
-      groupWdDevice && groupWdDevice !== "local" && groupWdDevice !== localDeviceId
-        ? groupWdDevice
-        : "";
-    useWorkbenchStore.getState().setWorkbenchTarget(apiDev, groupWdPath);
-  }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace, workbenchDeviceId]);
-
-  useEffect(() => {
-    const enrolled = Boolean(relayStatus?.enrolled);
     const activeRemoteDeviceIds = new Set(
-      enrolled ? relayDevices.filter((d) => !d.isSelf).map((d) => d.deviceId) : [],
+      relayDevices.filter((d) => !d.isSelf).map((d) => d.deviceId),
     );
-    if (
-      workbenchDeviceId &&
-      workbenchDeviceId !== "local" &&
-      workbenchDeviceId !== localDeviceId &&
-      !activeRemoteDeviceIds.has(workbenchDeviceId)
-    ) {
-      useWorkbenchStore.getState().setWorkbenchTarget("", "");
-    }
-    for (const file of openFiles) {
-      if (
-        file.source === "fs" &&
-        file.deviceId &&
-        file.deviceId !== "local" &&
-        file.deviceId !== localDeviceId &&
-        !activeRemoteDeviceIds.has(file.deviceId)
-      ) {
-        closePreviewFile(previewTargetKey(file));
+    for (const prevId of prevRelayDevIdsRef.current) {
+      if (!activeRemoteDeviceIds.has(prevId)) {
+        pruneDeviceScopes(prevId);
       }
     }
-  }, [closePreviewFile, localDeviceId, openFiles, relayDevices, relayStatus?.enrolled, workbenchDeviceId]);
+    prevRelayDevIdsRef.current = activeRemoteDeviceIds;
+  }, [pruneDeviceScopes, pruneRemoteScopes, relayDevices, relayStatus?.enrolled]);
 
   const botId =
     activeView === "group" && activeGroup
@@ -248,22 +248,21 @@ export function WorkbenchDock({
         ? "home"
         : activeBotId || bots[0]?.id || "home";
   const activeSessionId = activeView === "group" && activeGroup ? null : (sessionIdByBot[botId] ?? null);
-  const activeBot = bots.find((b) => b.id === botId);
+  const isScopeRemote = isWorkbenchScopeRemote(
+    scopeKey,
+    bots,
+    groups,
+    relayStatus?.deviceId ?? localDeviceId,
+  );
   const baseCtx = {
     botId,
+    scopeId: scopeKey,
     sessionId: activeSessionId,
-    isRemote:
-      activeView === "group" && activeGroup
-        ? Boolean(
-            activeGroup.workingDir &&
-              localDeviceId &&
-              activeGroup.workingDir.deviceId !== "local" &&
-              activeGroup.workingDir.deviceId !== localDeviceId,
-          )
-        : Boolean(activeBot?.isRemote),
+    isRemote: isScopeRemote,
     activeView,
   };
   const available = getAvailableWorkbenchPanels(baseCtx, isElectron);
+  const canUseBrowser = available.some((p) => p.id === "browser");
   const availableIds = new Set(available.map((p) => p.id));
 
   const visibleTabs = tabs.filter(
@@ -475,7 +474,7 @@ export function WorkbenchDock({
                   <NewTabLauncher
                     tabId={tab.id}
                     available={available}
-                    isElectron={isElectron}
+                    canUseBrowser={canUseBrowser}
                     onSelectPanel={(panelId) => replaceTab(tab.id, panelId)}
                     onOpenUrl={(url) => replaceTab(tab.id, "browser", { url })}
                   />
@@ -506,7 +505,7 @@ export function WorkbenchDock({
                     </div>
                   }
                 >
-                  <panel.Component context={ctx} />
+                  <panel.Component key={`${scopeKey}:${tab.id}`} context={ctx} />
                 </Suspense>
               </div>
             );

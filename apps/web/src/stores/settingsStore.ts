@@ -359,8 +359,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     await get().refreshRelay(client);
     await syncMeshStoresAfterDeviceChange(client, get().locale);
     void import("./workbenchStore").then(({ useWorkbenchStore }) => {
-      const wb = useWorkbenchStore.getState();
-      if (wb.workbenchDeviceId) wb.setWorkbenchTarget("", "");
+      useWorkbenchStore.getState().pruneRemoteScopes();
     });
   },
 
@@ -374,8 +373,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     await get().refreshRelay(client);
     await syncMeshStoresAfterDeviceChange(client, get().locale);
     void import("./workbenchStore").then(({ useWorkbenchStore }) => {
-      const wb = useWorkbenchStore.getState();
-      if (wb.workbenchDeviceId === deviceId) wb.setWorkbenchTarget("", "");
+      useWorkbenchStore.getState().pruneDeviceScopes(deviceId);
     });
   },
 

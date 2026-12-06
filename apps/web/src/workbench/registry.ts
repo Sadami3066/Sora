@@ -3,6 +3,7 @@ import type { I18nKey } from "../i18n";
 
 export interface WorkbenchPanelContext {
   botId: string;
+  scopeId?: string;
   sessionId: string | null;
   isRemote?: boolean;
   activeView?: string;

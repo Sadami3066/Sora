@@ -380,6 +380,7 @@ class RelayEventMapperTest {
         assertTrue(RELAY_CAPABILITIES.contains("super-host"))
         assertTrue(RELAY_CAPABILITIES.contains("mesh-v2"))
         assertTrue(RELAY_CAPABILITIES.contains("device-fs"))
+        assertTrue(RELAY_CAPABILITIES.contains("remote-terminal"))
         assertFalse(RELAY_CAPABILITIES.contains("super-worker"))
         assertFalse(RELAY_CAPABILITIES.contains("bot-sessions"))
         assertFalse(RELAY_CAPABILITIES.contains("session-manage"))

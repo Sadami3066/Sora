@@ -15,6 +15,9 @@ import io.github.sadami3066.sora.data.relay.RelayStore
 import io.github.sadami3066.sora.data.relay.RemoteBot
 import io.github.sadami3066.sora.data.relay.RemoteCapabilitiesInventory
 import io.github.sadami3066.sora.data.relay.RemoteCommandSpec
+import io.github.sadami3066.sora.data.relay.RemoteTerminalBackend
+import io.github.sadami3066.sora.data.relay.RemoteTerminalOutput
+import io.github.sadami3066.sora.data.relay.RemoteTerminalSnapshot
 import io.github.sadami3066.sora.data.relay.RemoteWorkspaces
 import io.github.sadami3066.sora.data.toProviderConfig
 import io.github.sadami3066.sora.remote.GroupBotTarget
@@ -29,6 +32,7 @@ import io.github.sadami3066.sora.remote.RemoteBotTimerClient
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteSessionEngine
 import io.github.sadami3066.sora.remote.RemoteSessionTarget
+import io.github.sadami3066.sora.remote.RemoteTerminalClient
 import io.github.sadami3066.sora.host.brand.AppBrand
 import io.github.sadami3066.sora.host.config.BotRegistry
 import io.github.sadami3066.sora.host.config.HostSettingsStore
@@ -484,6 +488,46 @@ class SoraController(
     }
     val remoteFileClient: RemoteFileClient by lazy {
         RemoteFileClient(remoteTransport)
+    }
+    val remoteTerminalClient: RemoteTerminalClient by lazy {
+        RemoteTerminalClient(transport = remoteTransport, scope = scope)
+    }
+
+    suspend fun resolveLocalTerminalDirectory(botId: String?, explicitCwd: String? = null): File {
+        val cleanExplicit = explicitCwd?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExplicit != null) {
+            return File(cleanExplicit)
+        }
+        val cleanBot = botId?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedPath = when {
+            cleanBot == null || cleanBot == "super" -> {
+                val home = botRegistry.homeWorkspace()
+                if (home != null && groupCoordinatorLazy.isInitialized()) {
+                    groupCoordinator.resolveWorkingDirForLocalBot(home.id, home.defaultWorkingDir())
+                } else {
+                    home?.defaultWorkingDir() ?: paths.defaultWorkspaceDir.absolutePath
+                }
+            }
+            cleanBot.startsWith("group:") -> {
+                val gid = cleanBot.removePrefix("group:").trim()
+                if (gid.isNotEmpty() && groupCoordinatorLazy.isInitialized()) {
+                    groupCoordinator.resolveWorkingDirForGroup(gid) ?: paths.defaultWorkspaceDir.absolutePath
+                } else {
+                    paths.defaultWorkspaceDir.absolutePath
+                }
+            }
+            else -> {
+                val bot = botRegistry.findBotById(cleanBot)
+                if (bot != null && groupCoordinatorLazy.isInitialized()) {
+                    groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.defaultWorkingDir())
+                } else {
+                    bot?.defaultWorkingDir() ?: paths.defaultWorkspaceDir.absolutePath
+                }
+            }
+        }
+        return File(resolvedPath).also { dir ->
+            if (!dir.exists()) runCatching { dir.mkdirs() }
+        }
     }
     val deviceFileSystemHandler: io.github.sadami3066.sora.data.relay.JvmDeviceFileSystemHandler by lazy {
         io.github.sadami3066.sora.data.relay.JvmDeviceFileSystemHandler(paths.homeDir)
@@ -1062,6 +1106,7 @@ class SoraController(
             },
             onBotDeleted = { botId, sessionIds ->
                 sessionIds.forEach { sid -> autoRetryController.cancel(sid) }
+                runCatching { ptySessionManager.killForBot(botId) }
                 val selfId = currentSelfDeviceId()
                 val canonicalRef = SuperRuntime.canonicalBotRef(selfId, botId)
                 runCatching { groupCoordinator.removeBotReferences(canonicalRef) }
@@ -1073,6 +1118,54 @@ class SoraController(
                     runCatching { superOrchestrator.refreshBlueprints() }
                 }
                 notifyBotsChanged("remote-deleted:$botId")
+            },
+            terminalBackend = object : RemoteTerminalBackend {
+                override fun list(botId: String?, cwd: String?): List<RemoteTerminalSnapshot> =
+                    ptySessionManager.listAll(cwdFilter = cwd, botIdFilter = botId).map { it.toRemoteSnapshot() }
+
+                override suspend fun open(
+                    botId: String?,
+                    cwd: String?,
+                    fresh: Boolean,
+                    cols: Int?,
+                    rows: Int?,
+                ): RemoteTerminalSnapshot {
+                    val dir = resolveLocalTerminalDirectory(botId, cwd)
+                    return withContext(Dispatchers.IO) {
+                        ptySessionManager.createOrReuse(
+                            cwd = dir,
+                            fresh = fresh,
+                            botId = botId.orEmpty(),
+                            cols = cols,
+                            rows = rows,
+                        ).toRemoteSnapshot()
+                    }
+                }
+
+                override fun snapshot(terminalId: String): RemoteTerminalSnapshot? =
+                    ptySessionManager.getInfo(terminalId)?.toRemoteSnapshot()
+
+                override fun events(terminalId: String): kotlinx.coroutines.flow.Flow<RemoteTerminalOutput>? =
+                    ptySessionManager.eventsFlow(terminalId)?.let { flow ->
+                        kotlinx.coroutines.flow.flow {
+                            flow.collect { ev ->
+                                emit(RemoteTerminalOutput(kind = ev.type, data = ev.data, exitCode = ev.exitCode))
+                            }
+                        }
+                    }
+
+                override fun attachSubscriber(terminalId: String) = ptySessionManager.attachSubscriber(terminalId)
+
+                override fun detachSubscriber(terminalId: String) = ptySessionManager.detachSubscriber(terminalId)
+
+                override fun writeInput(terminalId: String, data: String): Boolean =
+                    ptySessionManager.writeInput(terminalId, data)
+
+                override fun resize(terminalId: String, cols: Int, rows: Int): Boolean =
+                    ptySessionManager.resize(terminalId, cols, rows)
+
+                override fun close(terminalId: String): Boolean =
+                    ptySessionManager.kill(terminalId)
             },
         ).also { live ->
             scope.launch {
@@ -2035,3 +2128,14 @@ class SoraController(
         )
     }
 }
+
+private fun TerminalInfo.toRemoteSnapshot(): RemoteTerminalSnapshot = RemoteTerminalSnapshot(
+    id = id,
+    botId = botId,
+    cwd = cwd,
+    shell = shell,
+    alive = alive,
+    exitCode = exitCode,
+    createdAt = createdAt,
+    history = history,
+)

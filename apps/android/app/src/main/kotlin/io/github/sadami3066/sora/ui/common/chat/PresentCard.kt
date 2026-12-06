@@ -174,7 +174,7 @@ private fun parsePresentedItem(element: JsonElement): PresentedItem? {
 }
 
 private fun derivePresentedName(path: String): String =
-    path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+    path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
 
 private val PresentedItem.key: String
     get() = when (type) {

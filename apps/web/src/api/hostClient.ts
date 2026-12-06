@@ -62,24 +62,29 @@ import type {
   QuestionAnswerInput,
 } from "./types";
 
-async function readErrorMessage(resp: Response): Promise<string> {
+async function readErrorPayload(resp: Response): Promise<{ message: string; code?: string }> {
   const fallback = `HTTP ${resp.status}`;
   const raw = await resp.text().catch(() => "");
-  if (!raw.trim()) return fallback;
+  if (!raw.trim()) return { message: fallback };
   try {
-    const body = JSON.parse(raw) as { error?: string; message?: string };
-    return body.error || body.message || raw.trim() || fallback;
+    const body = JSON.parse(raw) as { error?: string; message?: string; code?: string };
+    return {
+      message: body.error || body.message || raw.trim() || fallback,
+      code: typeof body.code === "string" ? body.code : undefined,
+    };
   } catch {
-    return raw.trim();
+    return { message: raw.trim() || fallback };
   }
 }
 
 export class HostApiError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -136,7 +141,8 @@ export class HostClient {
         signal: controller.signal,
       });
       if (!resp.ok) {
-        throw new HostApiError(resp.status, await readErrorMessage(resp));
+        const errInfo = await readErrorPayload(resp);
+        throw new HostApiError(resp.status, errInfo.message, errInfo.code);
       }
       const contentType = resp.headers.get("content-type") ?? "";
       if (contentType.includes("application/json")) {
@@ -978,12 +984,26 @@ export class HostClient {
     return this.request(`/api/v1/fs/git/diff?${params.toString()}`);
   }
 
-  listTerminals(cwd?: string): Promise<HostTerminalInfoDto[]> {
-    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-    return this.request(`/api/v1/terminals${query}`);
+  listTerminals(opts?: string | { cwd?: string; botId?: string }): Promise<HostTerminalInfoDto[]> {
+    const params = new URLSearchParams();
+    if (typeof opts === "string") {
+      if (opts) params.set("cwd", opts);
+    } else if (opts) {
+      if (opts.cwd) params.set("cwd", opts.cwd);
+      if (opts.botId) params.set("botId", opts.botId);
+    }
+    const qs = params.toString();
+    return this.request(`/api/v1/terminals${qs ? `?${qs}` : ""}`);
   }
 
-  createTerminal(body?: { cwd?: string | null; fresh?: boolean }): Promise<HostTerminalInfoDto> {
+  createTerminal(body?: {
+    botId?: string | null;
+    cwd?: string | null;
+    fresh?: boolean;
+    termId?: string | null;
+    cols?: number;
+    rows?: number;
+  }): Promise<HostTerminalInfoDto> {
     return this.request("/api/v1/terminals", {
       method: "POST",
       body: JSON.stringify(body ?? {}),

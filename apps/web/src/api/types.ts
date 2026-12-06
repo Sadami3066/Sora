@@ -832,6 +832,8 @@ export interface HostTerminalInfoDto {
   alive: boolean;
   createdAt: number;
   history: string;
+  isRemote?: boolean;
+  deviceId?: string | null;
 }
 
 export interface HostTerminalStreamFrame {
@@ -857,6 +859,7 @@ export type OpenPreviewTarget =
   | {
       source: "artifact";
       sessionId: string;
+      artifactId?: string;
       path: string;
       name: string;
       mime?: string;

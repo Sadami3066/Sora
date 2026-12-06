@@ -493,6 +493,46 @@ class RemoteBotDispatchTest {
         assertEquals(999L, completed.timestamp)
     }
 
+    @Test
+    fun remotePresentFetcherFallsBackFromDeviceFsErrorToWorkspaceFile() = runTest {
+        val wsDir = temp.newFolder("fallback-ws")
+        val nested = File(wsDir, "out/delivery.txt").apply {
+            parentFile?.mkdirs()
+            writeText("ws-fallback-ok")
+        }
+        val cacheDir = temp.newFolder("fallback-cache")
+        val h = backgroundScope.createHarness(wsDir = wsDir, cacheDir = cacheDir)
+        runCurrent()
+
+        val simulatedTransport = object : RemoteAgentTransport by h.transport {
+            override suspend fun callWithOutcome(
+                to: String,
+                method: String,
+                params: JsonObject,
+                timeoutMillis: Long,
+                onRouteId: (String) -> Unit,
+            ): RemoteCallOutcome = when (method) {
+                "artifact.read_chunk" -> RemoteCallOutcome.Failed(RemoteCallError("not_found", "Missing artifact"))
+                "fs.read_chunk" -> RemoteCallOutcome.Failed(RemoteCallError("permission_denied", "Protected path"))
+                else -> h.transport.callWithOutcome(to, method, params, timeoutMillis, onRouteId)
+            }
+        }
+
+        val remotePathInsideBotWs = "/storage/emulated/0/Sora/bots/${h.botId}/workspace/out/delivery.txt"
+        val result = RemotePresentFetcher.fetch(
+            deviceId = PEER_DEVICE_ID,
+            remoteBotId = h.botId,
+            workspaceRoot = cacheDir,
+            artifactId = "art-missing",
+            path = remotePathInsideBotWs,
+            name = nested.name,
+            remoteArtifactClient = RemoteArtifactClient(simulatedTransport),
+            remoteFileClient = RemoteFileClient(simulatedTransport),
+        )
+        assertTrue(result is RemoteArtifactResult.Ok)
+        assertEquals("ws-fallback-ok", (result as RemoteArtifactResult.Ok).file.readText())
+    }
+
     private companion object {
         const val HOST_DEVICE_ID = "host-dev"
         const val PEER_DEVICE_ID = "peer-dev"

@@ -1,31 +1,11 @@
 import { create } from "zustand";
 import type { OpenPreviewTarget } from "../api/types";
-import { browserCloseTab } from "../platform/bridge";
+import { browserCloseScope, browserCloseTab, browserHide } from "../platform/bridge";
 
 const WIDTH_STORAGE_KEY = "sora:workbenchWidth";
-const WORKBENCH_ROOT_STORAGE_KEY = "sora:workbenchRoot";
-const WORKBENCH_DEVICE_STORAGE_KEY = "sora:workbenchDeviceId";
 const DEFAULT_WIDTH = 520;
 const MIN_WIDTH = 360;
 const MAX_WIDTH = 1080;
-
-function readInitialRoot(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    return window.localStorage.getItem(WORKBENCH_ROOT_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function readInitialDeviceId(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    return window.localStorage.getItem(WORKBENCH_DEVICE_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 function clampWidth(width: number): number {
   return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
@@ -51,7 +31,7 @@ export function previewTargetKey(target: OpenPreviewTarget): string {
   }
   return target.source === "workspace"
     ? `ws:${target.botId}:${target.path}`
-    : `art:${target.sessionId}:${target.path}`;
+    : `art:${target.sessionId}:${target.artifactId ?? target.path}`;
 }
 
 export type FilesViewMode = "tree" | "editor";
@@ -63,10 +43,44 @@ export interface WorkbenchTab {
   payload?: Record<string, unknown> | null;
 }
 
-let tabSeq = 1;
-function createTab(panelId: string, payload?: Record<string, unknown> | null): WorkbenchTab {
+export interface BotWorkbenchState {
+  open: boolean;
+  tabs: WorkbenchTab[];
+  activeTabId: string;
+  activePanelId: string;
+  filesViewMode: FilesViewMode;
+  filesCurrentPath: string;
+  contextPayload: Record<string, unknown> | null;
+  openFiles: OpenPreviewTarget[];
+  activeFileKey: string | null;
+  draftByFileKey: Record<string, string>;
+  baselineByFileKey: Record<string, string>;
+}
+
+export function createEmptyBotWorkbenchState(): BotWorkbenchState {
   return {
-    id: `wb-tab-${tabSeq++}`,
+    open: false,
+    tabs: [],
+    activeTabId: "",
+    activePanelId: "new-tab",
+    filesViewMode: "tree",
+    filesCurrentPath: "",
+    contextPayload: null,
+    openFiles: [],
+    activeFileKey: null,
+    draftByFileKey: {},
+    baselineByFileKey: {},
+  };
+}
+
+let tabSeq = 1;
+function createTab(
+  panelId: string,
+  payload?: Record<string, unknown> | null,
+  explicitId?: string,
+): WorkbenchTab {
+  return {
+    id: explicitId?.trim() || `wb-tab-${tabSeq++}`,
     panelId,
     payload: payload ?? null,
   };
@@ -79,255 +93,551 @@ function normalizePanelId(panelId: string): string {
 
 const MULTI_INSTANCE_PANELS = new Set(["terminal", "browser", "new-tab"]);
 
-export interface WorkbenchStoreState {
-  open: boolean;
-  tabs: WorkbenchTab[];
-  activeTabId: string;
-  activePanelId: string;
-  filesViewMode: FilesViewMode;
+function deleteRemoteOrLocalTerminal(termId: unknown): void {
+  if (typeof termId !== "string" || !termId.trim()) return;
+  void import("./connectionStore").then(({ useConnectionStore }) => {
+    void useConnectionStore.getState().client?.deleteTerminal(termId).catch(() => void 0);
+  });
+}
+
+function cleanupScopeResources(scopeKey: string, scopeState?: BotWorkbenchState): void {
+  if (scopeState) {
+    for (const tab of scopeState.tabs) {
+      if (tab.panelId === "terminal") {
+        deleteRemoteOrLocalTerminal(tab.payload?.termId);
+      }
+    }
+  }
+  void browserCloseScope(scopeKey);
+}
+
+function snapshotTopLevel(s: WorkbenchStoreState): BotWorkbenchState {
+  return {
+    open: s.open,
+    tabs: s.tabs,
+    activeTabId: s.activeTabId,
+    activePanelId: s.activePanelId,
+    filesViewMode: s.filesViewMode,
+    filesCurrentPath: s.filesCurrentPath,
+    contextPayload: s.contextPayload,
+    openFiles: s.openFiles,
+    activeFileKey: s.activeFileKey,
+    draftByFileKey: s.draftByFileKey,
+    baselineByFileKey: s.baselineByFileKey,
+  };
+}
+
+function withActiveScope(
+  s: WorkbenchStoreState,
+  updater: (scope: BotWorkbenchState) => BotWorkbenchState,
+): Partial<WorkbenchStoreState> {
+  const scopeKey = s.activeScopeKey || "home";
+  const current = s.scopes[scopeKey] ?? snapshotTopLevel(s);
+  const next = updater(current);
+  return {
+    ...next,
+    scopes: {
+      ...s.scopes,
+      [scopeKey]: next,
+    },
+  };
+}
+
+export interface WorkbenchStoreState extends BotWorkbenchState {
+  activeScopeKey: string;
+  scopes: Record<string, BotWorkbenchState>;
   width: number;
-  contextPayload: Record<string, unknown> | null;
-  openFiles: OpenPreviewTarget[];
-  activeFileKey: string | null;
   overlayCount: number;
-  workbenchRoot: string;
-  workbenchDeviceId: string;
+  setActiveScope: (scopeKey: string) => void;
+  pruneScope: (scopeKey: string) => void;
+  pruneDeviceScopes: (deviceId: string) => void;
+  pruneRemoteScopes: () => void;
   openPanel: (panelId: string, payload?: Record<string, unknown>) => void;
-  addTab: (panelId: string, payload?: Record<string, unknown>) => void;
+  addTab: (panelId: string, payload?: Record<string, unknown>, explicitTabId?: string) => void;
+  openBrowserTabInScope: (
+    scopeKey: string,
+    payload?: Record<string, unknown> | null,
+    explicitTabId?: string,
+  ) => void;
   replaceTab: (tabId: string, panelId: string, payload?: Record<string, unknown>) => void;
   selectTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
   updateTabTitle: (tabId: string, title: string) => void;
+  setTabPayload: (tabId: string, patch: Record<string, unknown>, scopeKey?: string) => void;
   togglePanel: (panelId: string) => void;
   toggleWorkbench: () => void;
   close: () => void;
   setWidth: (width: number, persist?: boolean) => void;
   setFilesViewMode: (mode: FilesViewMode) => void;
+  setFilesCurrentPath: (relPath: string) => void;
   openFileInPreview: (target: OpenPreviewTarget) => void;
   closePreviewFile: (key: string) => void;
   setActivePreviewFile: (key: string) => void;
+  setFileDraft: (key: string, val: string | undefined) => void;
+  setFileBaseline: (key: string, val: string | undefined) => void;
+  clearFileDraft: (key: string) => void;
   pushOverlay: () => void;
   popOverlay: () => void;
-  setWorkbenchRoot: (root: string) => void;
-  setWorkbenchTarget: (deviceId: string, root: string) => void;
 }
 
+const initialEmpty = createEmptyBotWorkbenchState();
+
 export const useWorkbenchStore = create<WorkbenchStoreState>((set) => ({
-  open: false,
-  tabs: [],
-  activeTabId: "",
-  activePanelId: "new-tab",
-  filesViewMode: "tree",
+  ...initialEmpty,
+  activeScopeKey: "home",
+  scopes: { home: initialEmpty },
   width: readInitialWidth(),
-  contextPayload: null,
-  openFiles: [],
-  activeFileKey: null,
   overlayCount: 0,
-  workbenchRoot: readInitialRoot(),
-  workbenchDeviceId: readInitialDeviceId(),
 
-  openPanel: (panelId, payload) =>
+  setActiveScope: (rawScopeKey) =>
     set((s) => {
-      const resolvedId = normalizePanelId(panelId);
-      const nextFilesMode =
-        panelId === "preview" ? (s.openFiles.length > 0 ? "editor" : "tree") : s.filesViewMode;
-
-      const existing = s.tabs.find((t) => t.panelId === resolvedId);
-      if (existing) {
-        const nextTabs =
-          payload !== undefined
-            ? s.tabs.map((t) => (t.id === existing.id ? { ...t, payload } : t))
-            : s.tabs;
+      const nextKey = rawScopeKey.trim() || "home";
+      if (nextKey === s.activeScopeKey) {
+        if (s.scopes[nextKey]) return s;
         return {
-          open: true,
-          tabs: nextTabs,
-          activeTabId: existing.id,
-          activePanelId: resolvedId,
-          filesViewMode: nextFilesMode,
-          contextPayload: payload ?? existing.payload ?? null,
+          scopes: { ...s.scopes, [nextKey]: snapshotTopLevel(s) },
         };
       }
-
-      const created = createTab(resolvedId, payload ?? null);
+      void browserHide();
+      const prevKey = s.activeScopeKey || "home";
+      const savedPrev = snapshotTopLevel(s);
+      const nextScope = s.scopes[nextKey] ?? createEmptyBotWorkbenchState();
       return {
-        open: true,
-        tabs: [...s.tabs, created],
-        activeTabId: created.id,
-        activePanelId: resolvedId,
-        filesViewMode: nextFilesMode,
-        contextPayload: payload ?? null,
+        activeScopeKey: nextKey,
+        ...nextScope,
+        scopes: {
+          ...s.scopes,
+          [prevKey]: savedPrev,
+          [nextKey]: nextScope,
+        },
       };
     }),
 
-  addTab: (panelId, payload) =>
+  pruneScope: (rawScopeKey) =>
     set((s) => {
-      const resolvedId = normalizePanelId(panelId);
-      if (resolvedId === "new-tab") {
-        const existingNewTab = s.tabs.find((t) => t.panelId === "new-tab");
-        if (existingNewTab) {
-          return {
-            open: true,
-            activeTabId: existingNewTab.id,
-            activePanelId: "new-tab",
-            contextPayload: existingNewTab.payload ?? null,
+      const scopeKey = rawScopeKey.trim();
+      if (!scopeKey) return s;
+      const targetScope = s.scopes[scopeKey] ?? (s.activeScopeKey === scopeKey ? snapshotTopLevel(s) : undefined);
+      cleanupScopeResources(scopeKey, targetScope);
+      const nextScopes = { ...s.scopes };
+      delete nextScopes[scopeKey];
+      if (s.activeScopeKey === scopeKey) {
+        const blank = createEmptyBotWorkbenchState();
+        nextScopes[scopeKey] = blank;
+        return {
+          ...blank,
+          scopes: nextScopes,
+        };
+      }
+      return { scopes: nextScopes };
+    }),
+
+  pruneDeviceScopes: (deviceId) =>
+    set((s) => {
+      const cleanId = deviceId.trim();
+      if (!cleanId) return s;
+      const prefix = `remote:${cleanId}:`;
+      const nextScopes = { ...s.scopes };
+      let changed = false;
+      for (const [key, scopeState] of Object.entries(nextScopes)) {
+        const matchesRemoteBot = key.startsWith(prefix);
+        const fsFromDevice = scopeState.openFiles.filter(
+          (f) => f.source === "fs" && f.deviceId === cleanId,
+        );
+        if (matchesRemoteBot) {
+          cleanupScopeResources(key, scopeState);
+          delete nextScopes[key];
+          changed = true;
+        } else if (fsFromDevice.length > 0) {
+          const remaining = scopeState.openFiles.filter(
+            (f) => !(f.source === "fs" && f.deviceId === cleanId),
+          );
+          const nextActive =
+            remaining.length > 0
+              ? (remaining.some((f) => previewTargetKey(f) === scopeState.activeFileKey)
+                  ? scopeState.activeFileKey
+                  : previewTargetKey(remaining[remaining.length - 1]))
+              : null;
+          nextScopes[key] = {
+            ...scopeState,
+            openFiles: remaining,
+            activeFileKey: nextActive,
+            filesViewMode: remaining.length === 0 ? "tree" : scopeState.filesViewMode,
           };
+          changed = true;
         }
       }
-      if (!MULTI_INSTANCE_PANELS.has(resolvedId)) {
-        const existing = s.tabs.find((t) => t.panelId === resolvedId);
+      if (!changed) return s;
+      if (s.activeScopeKey.startsWith(prefix)) {
+        const blank = createEmptyBotWorkbenchState();
+        return { ...blank, scopes: nextScopes };
+      }
+      const refreshedActive = nextScopes[s.activeScopeKey] ?? snapshotTopLevel(s);
+      return { ...refreshedActive, scopes: nextScopes };
+    }),
+
+  pruneRemoteScopes: () =>
+    set((s) => {
+      const nextScopes = { ...s.scopes };
+      let changed = false;
+      for (const [key, scopeState] of Object.entries(nextScopes)) {
+        if (key.startsWith("remote:")) {
+          cleanupScopeResources(key, scopeState);
+          delete nextScopes[key];
+          changed = true;
+        }
+      }
+      if (!changed) return s;
+      if (s.activeScopeKey.startsWith("remote:")) {
+        const blank = createEmptyBotWorkbenchState();
+        return { ...blank, scopes: nextScopes };
+      }
+      return { scopes: nextScopes };
+    }),
+
+  openPanel: (panelId, payload) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const resolvedId = normalizePanelId(panelId);
+        const nextFilesMode =
+          panelId === "preview"
+            ? cur.openFiles.length > 0
+              ? "editor"
+              : "tree"
+            : cur.filesViewMode;
+
+        const existing = cur.tabs.find((t) => t.panelId === resolvedId);
         if (existing) {
+          const nextTabs =
+            payload !== undefined
+              ? cur.tabs.map((t) => (t.id === existing.id ? { ...t, payload } : t))
+              : cur.tabs;
           return {
+            ...cur,
             open: true,
+            tabs: nextTabs,
             activeTabId: existing.id,
             activePanelId: resolvedId,
+            filesViewMode: nextFilesMode,
             contextPayload: payload ?? existing.payload ?? null,
           };
         }
+
+        const created = createTab(resolvedId, payload ?? null);
+        return {
+          ...cur,
+          open: true,
+          tabs: [...cur.tabs, created],
+          activeTabId: created.id,
+          activePanelId: resolvedId,
+          filesViewMode: nextFilesMode,
+          contextPayload: payload ?? null,
+        };
+      }),
+    ),
+
+  addTab: (panelId, payload, explicitTabId) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const resolvedId = normalizePanelId(panelId);
+        if (resolvedId === "new-tab") {
+          const existingNewTab = cur.tabs.find((t) => t.panelId === "new-tab");
+          if (existingNewTab) {
+            return {
+              ...cur,
+              open: true,
+              activeTabId: existingNewTab.id,
+              activePanelId: "new-tab",
+              contextPayload: existingNewTab.payload ?? null,
+            };
+          }
+        }
+        if (!MULTI_INSTANCE_PANELS.has(resolvedId)) {
+          const existing = cur.tabs.find((t) => t.panelId === resolvedId);
+          if (existing) {
+            return {
+              ...cur,
+              open: true,
+              activeTabId: existing.id,
+              activePanelId: resolvedId,
+              contextPayload: payload ?? existing.payload ?? null,
+            };
+          }
+        }
+        if (explicitTabId) {
+          const existingById = cur.tabs.find((t) => t.id === explicitTabId);
+          if (existingById) {
+            const nextTabs =
+              payload !== undefined
+                ? cur.tabs.map((t) =>
+                    t.id === explicitTabId ? { ...t, payload: { ...(t.payload ?? {}), ...payload } } : t,
+                  )
+                : cur.tabs;
+            return {
+              ...cur,
+              open: true,
+              tabs: nextTabs,
+              activeTabId: existingById.id,
+              activePanelId: existingById.panelId,
+              contextPayload: payload ?? existingById.payload ?? null,
+            };
+          }
+        }
+        const hasExistingTerm =
+          resolvedId === "terminal" && cur.tabs.some((t) => t.panelId === "terminal");
+        const nextPayload =
+          hasExistingTerm && payload?.fresh === undefined
+            ? { ...(payload ?? {}), fresh: true }
+            : (payload ?? null);
+        const created = createTab(resolvedId, nextPayload, explicitTabId);
+        return {
+          ...cur,
+          open: true,
+          tabs: [...cur.tabs, created],
+          activeTabId: created.id,
+          activePanelId: resolvedId,
+          contextPayload: nextPayload,
+        };
+      }),
+    ),
+
+  openBrowserTabInScope: (scopeKey, payload, explicitTabId) =>
+    set((s) => {
+      const targetKey = scopeKey.trim() || s.activeScopeKey || "home";
+      const applyUpdate = (cur: BotWorkbenchState, forceOpen: boolean): BotWorkbenchState => {
+        if (explicitTabId) {
+          const existingById = cur.tabs.find((t) => t.id === explicitTabId);
+          if (existingById) {
+            const nextPayload = payload ?? existingById.payload ?? null;
+            return {
+              ...cur,
+              open: forceOpen ? true : cur.open,
+              tabs: cur.tabs.map((t) => (t.id === explicitTabId ? { ...t, payload: nextPayload } : t)),
+              activeTabId: existingById.id,
+              activePanelId: "browser",
+              contextPayload: nextPayload,
+            };
+          }
+        }
+        const existingBrowser = cur.tabs.find((t) => t.panelId === "browser");
+        if (existingBrowser && (!cur.open || cur.activeTabId !== existingBrowser.id)) {
+          const nextPayload = payload ?? existingBrowser.payload ?? null;
+          return {
+            ...cur,
+            open: forceOpen ? true : cur.open,
+            tabs: cur.tabs.map((t) => (t.id === existingBrowser.id ? { ...t, payload: nextPayload } : t)),
+            activeTabId: existingBrowser.id,
+            activePanelId: "browser",
+            contextPayload: nextPayload,
+          };
+        }
+        const created = createTab("browser", payload ?? null, explicitTabId);
+        return {
+          ...cur,
+          open: forceOpen ? true : cur.open,
+          tabs: [...cur.tabs, created],
+          activeTabId: created.id,
+          activePanelId: "browser",
+          contextPayload: payload ?? null,
+        };
+      };
+
+      const isCurrent = targetKey === s.activeScopeKey;
+      const cur = s.scopes[targetKey] ?? (isCurrent ? snapshotTopLevel(s) : createEmptyBotWorkbenchState());
+      const next = applyUpdate(cur, true);
+      if (isCurrent) {
+        return {
+          ...next,
+          scopes: { ...s.scopes, [targetKey]: next },
+        };
       }
-      const hasExistingTerm =
-        resolvedId === "terminal" && s.tabs.some((t) => t.panelId === "terminal");
-      const nextPayload =
-        hasExistingTerm && payload?.fresh === undefined
-          ? { ...(payload ?? {}), fresh: true }
-          : (payload ?? null);
-      const created = createTab(resolvedId, nextPayload);
       return {
-        open: true,
-        tabs: [...s.tabs, created],
-        activeTabId: created.id,
-        activePanelId: resolvedId,
-        contextPayload: nextPayload,
+        scopes: { ...s.scopes, [targetKey]: next },
       };
     }),
 
   replaceTab: (tabId, panelId, payload) =>
-    set((s) => {
-      const resolvedId = normalizePanelId(panelId);
-      if (!MULTI_INSTANCE_PANELS.has(resolvedId)) {
-        const existing = s.tabs.find((t) => t.panelId === resolvedId && t.id !== tabId);
-        if (existing) {
-          const filtered = s.tabs.filter((t) => t.id !== tabId);
-          return {
-            open: true,
-            tabs: filtered,
-            activeTabId: existing.id,
-            activePanelId: resolvedId,
-            contextPayload: payload ?? existing.payload ?? null,
-          };
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const resolvedId = normalizePanelId(panelId);
+        if (!MULTI_INSTANCE_PANELS.has(resolvedId)) {
+          const existing = cur.tabs.find((t) => t.panelId === resolvedId && t.id !== tabId);
+          if (existing) {
+            const filtered = cur.tabs.filter((t) => t.id !== tabId);
+            return {
+              ...cur,
+              open: true,
+              tabs: filtered,
+              activeTabId: existing.id,
+              activePanelId: resolvedId,
+              contextPayload: payload ?? existing.payload ?? null,
+            };
+          }
         }
-      }
-      const hasOtherTerm =
-        resolvedId === "terminal" &&
-        s.tabs.some((t) => t.panelId === "terminal" && t.id !== tabId);
-      const nextPayload =
-        hasOtherTerm && payload?.fresh === undefined
-          ? { ...(payload ?? {}), fresh: true }
-          : (payload ?? null);
-      return {
-        open: true,
-        tabs: s.tabs.map((t) =>
-          t.id === tabId ? { ...t, panelId: resolvedId, title: undefined, payload: nextPayload } : t,
-        ),
-        activeTabId: tabId,
-        activePanelId: resolvedId,
-        contextPayload: nextPayload,
-      };
-    }),
+        const hasOtherTerm =
+          resolvedId === "terminal" &&
+          cur.tabs.some((t) => t.panelId === "terminal" && t.id !== tabId);
+        const nextPayload =
+          hasOtherTerm && payload?.fresh === undefined
+            ? { ...(payload ?? {}), fresh: true }
+            : (payload ?? null);
+        return {
+          ...cur,
+          open: true,
+          tabs: cur.tabs.map((t) =>
+            t.id === tabId ? { ...t, panelId: resolvedId, title: undefined, payload: nextPayload } : t,
+          ),
+          activeTabId: tabId,
+          activePanelId: resolvedId,
+          contextPayload: nextPayload,
+        };
+      }),
+    ),
 
   selectTab: (tabId) =>
-    set((s) => {
-      const target = s.tabs.find((t) => t.id === tabId);
-      if (!target) return s;
-      return {
-        open: true,
-        activeTabId: target.id,
-        activePanelId: target.panelId,
-        contextPayload: target.payload ?? null,
-      };
-    }),
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const target = cur.tabs.find((t) => t.id === tabId);
+        if (!target) return cur;
+        return {
+          ...cur,
+          open: true,
+          activeTabId: target.id,
+          activePanelId: target.panelId,
+          contextPayload: target.payload ?? null,
+        };
+      }),
+    ),
 
   closeTab: (tabId) =>
-    set((s) => {
-      const idx = s.tabs.findIndex((t) => t.id === tabId);
-      if (idx < 0) return s;
-      const closing = s.tabs[idx];
-      if (closing?.panelId === "browser") {
-        void browserCloseTab(closing.id);
-      }
-      const nextTabs = s.tabs.filter((t) => t.id !== tabId);
-      if (nextTabs.length === 0) {
-        return {
-          open: false,
-          tabs: [],
-          activeTabId: "",
-          contextPayload: null,
-        };
-      }
-      if (s.activeTabId === tabId) {
-        const neighbor = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? nextTabs[0];
-        return {
-          tabs: nextTabs,
-          activeTabId: neighbor.id,
-          activePanelId: neighbor.panelId,
-          contextPayload: neighbor.payload ?? null,
-        };
-      }
-      return { tabs: nextTabs };
-    }),
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const idx = cur.tabs.findIndex((t) => t.id === tabId);
+        if (idx < 0) return cur;
+        const closing = cur.tabs[idx];
+        if (closing?.panelId === "browser") {
+          void browserCloseTab(closing.id);
+        } else if (closing?.panelId === "terminal") {
+          deleteRemoteOrLocalTerminal(closing.payload?.termId);
+        }
+        const nextTabs = cur.tabs.filter((t) => t.id !== tabId);
+        if (nextTabs.length === 0) {
+          return {
+            ...cur,
+            open: false,
+            tabs: [],
+            activeTabId: "",
+            contextPayload: null,
+          };
+        }
+        if (cur.activeTabId === tabId) {
+          const neighbor = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? nextTabs[0];
+          return {
+            ...cur,
+            tabs: nextTabs,
+            activeTabId: neighbor.id,
+            activePanelId: neighbor.panelId,
+            contextPayload: neighbor.payload ?? null,
+          };
+        }
+        return { ...cur, tabs: nextTabs };
+      }),
+    ),
 
   updateTabTitle: (tabId, title) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const tab = cur.tabs.find((t) => t.id === tabId);
+        if (!tab || tab.title === title) return cur;
+        return {
+          ...cur,
+          tabs: cur.tabs.map((t) => (t.id === tabId ? { ...t, title } : t)),
+        };
+      }),
+    ),
+
+  setTabPayload: (tabId, patch, explicitScopeKey) =>
     set((s) => {
-      const cur = s.tabs.find((t) => t.id === tabId);
-      if (!cur || cur.title === title) return s;
+      const scopeKey = explicitScopeKey?.trim() || s.activeScopeKey || "home";
+      const isCurrent = scopeKey === s.activeScopeKey;
+      const cur = s.scopes[scopeKey] ?? (isCurrent ? snapshotTopLevel(s) : undefined);
+      if (!cur) return s;
+      let updatedPayload: Record<string, unknown> | null = null;
+      let changed = false;
+      const nextTabs = cur.tabs.map((t) => {
+        if (t.id !== tabId) return t;
+        changed = true;
+        updatedPayload = { ...(t.payload ?? {}), ...patch };
+        return { ...t, payload: updatedPayload };
+      });
+      if (!changed) return s;
+      const nextScope: BotWorkbenchState = {
+        ...cur,
+        tabs: nextTabs,
+        contextPayload: cur.activeTabId === tabId ? updatedPayload : cur.contextPayload,
+      };
+      if (isCurrent) {
+        return {
+          ...nextScope,
+          scopes: { ...s.scopes, [scopeKey]: nextScope },
+        };
+      }
       return {
-        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, title } : t)),
+        scopes: { ...s.scopes, [scopeKey]: nextScope },
       };
     }),
 
   togglePanel: (panelId) =>
-    set((s) => {
-      const resolvedId = normalizePanelId(panelId);
-      if (s.open && s.activePanelId === resolvedId) {
-        return { open: false };
-      }
-      const existing = s.tabs.find((t) => t.panelId === resolvedId);
-      if (existing) {
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const resolvedId = normalizePanelId(panelId);
+        if (cur.open && cur.activePanelId === resolvedId) {
+          return { ...cur, open: false };
+        }
+        const existing = cur.tabs.find((t) => t.panelId === resolvedId);
+        if (existing) {
+          return {
+            ...cur,
+            open: true,
+            activeTabId: existing.id,
+            activePanelId: resolvedId,
+            contextPayload: existing.payload ?? null,
+          };
+        }
+        const created = createTab(resolvedId, null);
         return {
+          ...cur,
           open: true,
-          activeTabId: existing.id,
+          tabs: [...cur.tabs, created],
+          activeTabId: created.id,
           activePanelId: resolvedId,
-          contextPayload: existing.payload ?? null,
+          contextPayload: null,
         };
-      }
-      const created = createTab(resolvedId, null);
-      return {
-        open: true,
-        tabs: [...s.tabs, created],
-        activeTabId: created.id,
-        activePanelId: resolvedId,
-        contextPayload: null,
-      };
-    }),
+      }),
+    ),
 
   toggleWorkbench: () =>
-    set((s) => {
-      if (s.open) {
-        return { open: false };
-      }
-      if (s.tabs.length > 0) {
-        return { open: true };
-      }
-      const created = createTab("new-tab", null);
-      return {
-        open: true,
-        tabs: [created],
-        activeTabId: created.id,
-        activePanelId: "new-tab",
-        contextPayload: null,
-      };
-    }),
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        if (cur.open) {
+          return { ...cur, open: false };
+        }
+        if (cur.tabs.length > 0) {
+          return { ...cur, open: true };
+        }
+        const created = createTab("new-tab", null);
+        return {
+          ...cur,
+          open: true,
+          tabs: [created],
+          activeTabId: created.id,
+          activePanelId: "new-tab",
+          contextPayload: null,
+        };
+      }),
+    ),
 
-  close: () => set({ open: false }),
+  close: () => set((s) => withActiveScope(s, (cur) => ({ ...cur, open: false }))),
 
   setWidth: (width, persist = true) => {
     const clamped = clampWidth(width);
@@ -341,80 +651,116 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set) => ({
     set({ width: clamped });
   },
 
-  setFilesViewMode: (mode) => set({ filesViewMode: mode }),
+  setFilesViewMode: (mode) =>
+    set((s) => withActiveScope(s, (cur) => ({ ...cur, filesViewMode: mode }))),
+
+  setFilesCurrentPath: (relPath) =>
+    set((s) => withActiveScope(s, (cur) => ({ ...cur, filesCurrentPath: relPath }))),
 
   openFileInPreview: (target) =>
-    set((s) => {
-      const key = previewTargetKey(target);
-      const exists = s.openFiles.some((f) => previewTargetKey(f) === key);
-      const existingTab = s.tabs.find((t) => t.panelId === "files");
-      const filesTab = existingTab ?? createTab("files", null);
-      const nextTabs = existingTab ? s.tabs : [...s.tabs, filesTab];
-      return {
-        open: true,
-        tabs: nextTabs,
-        activeTabId: filesTab.id,
-        activePanelId: "files",
-        filesViewMode: "editor",
-        openFiles: exists ? s.openFiles : [...s.openFiles.slice(-11), target],
-        activeFileKey: key,
-      };
-    }),
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const key = previewTargetKey(target);
+        const exists = cur.openFiles.some((f) => previewTargetKey(f) === key);
+        const existingTab = cur.tabs.find((t) => t.panelId === "files");
+        const filesTab = existingTab ?? createTab("files", null);
+        const nextTabs = existingTab ? cur.tabs : [...cur.tabs, filesTab];
+        return {
+          ...cur,
+          open: true,
+          tabs: nextTabs,
+          activeTabId: filesTab.id,
+          activePanelId: "files",
+          filesViewMode: "editor",
+          openFiles: exists ? cur.openFiles : [...cur.openFiles.slice(-11), target],
+          activeFileKey: key,
+        };
+      }),
+    ),
 
   closePreviewFile: (key) =>
-    set((s) => {
-      const idx = s.openFiles.findIndex((f) => previewTargetKey(f) === key);
-      if (idx < 0) return s;
-      const nextFiles = s.openFiles.filter((f) => previewTargetKey(f) !== key);
-      let nextActive = s.activeFileKey;
-      if (s.activeFileKey === key) {
-        const neighbor = nextFiles[idx] ?? nextFiles[idx - 1] ?? null;
-        nextActive = neighbor ? previewTargetKey(neighbor) : null;
-      }
-      return {
-        openFiles: nextFiles,
-        activeFileKey: nextActive,
-        filesViewMode: nextFiles.length === 0 ? "tree" : s.filesViewMode,
-      };
-    }),
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        const idx = cur.openFiles.findIndex((f) => previewTargetKey(f) === key);
+        if (idx < 0) return cur;
+        const nextFiles = cur.openFiles.filter((f) => previewTargetKey(f) !== key);
+        let nextActive = cur.activeFileKey;
+        if (cur.activeFileKey === key) {
+          const neighbor = nextFiles[idx] ?? nextFiles[idx - 1] ?? null;
+          nextActive = neighbor ? previewTargetKey(neighbor) : null;
+        }
+        const nextDrafts = { ...cur.draftByFileKey };
+        delete nextDrafts[key];
+        const nextBaselines = { ...cur.baselineByFileKey };
+        delete nextBaselines[key];
+        return {
+          ...cur,
+          openFiles: nextFiles,
+          activeFileKey: nextActive,
+          filesViewMode: nextFiles.length === 0 ? "tree" : cur.filesViewMode,
+          draftByFileKey: nextDrafts,
+          baselineByFileKey: nextBaselines,
+        };
+      }),
+    ),
 
-  setActivePreviewFile: (key) => set({ activeFileKey: key, filesViewMode: "editor" }),
+  setActivePreviewFile: (key) =>
+    set((s) =>
+      withActiveScope(s, (cur) => ({
+        ...cur,
+        activeFileKey: key,
+        filesViewMode: "editor",
+      })),
+    ),
+
+  setFileDraft: (key, val) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        if (val === undefined) {
+          if (!(key in cur.draftByFileKey)) return cur;
+          const next = { ...cur.draftByFileKey };
+          delete next[key];
+          return { ...cur, draftByFileKey: next };
+        }
+        return {
+          ...cur,
+          draftByFileKey: { ...cur.draftByFileKey, [key]: val },
+        };
+      }),
+    ),
+
+  setFileBaseline: (key, val) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        if (val === undefined) {
+          if (!(key in cur.baselineByFileKey)) return cur;
+          const next = { ...cur.baselineByFileKey };
+          delete next[key];
+          return { ...cur, baselineByFileKey: next };
+        }
+        return {
+          ...cur,
+          baselineByFileKey: { ...cur.baselineByFileKey, [key]: val },
+        };
+      }),
+    ),
+
+  clearFileDraft: (key) =>
+    set((s) =>
+      withActiveScope(s, (cur) => {
+        if (!(key in cur.draftByFileKey) && !(key in cur.baselineByFileKey)) return cur;
+        const nextDrafts = { ...cur.draftByFileKey };
+        delete nextDrafts[key];
+        const nextBaselines = { ...cur.baselineByFileKey };
+        delete nextBaselines[key];
+        return {
+          ...cur,
+          draftByFileKey: nextDrafts,
+          baselineByFileKey: nextBaselines,
+        };
+      }),
+    ),
 
   pushOverlay: () => set((s) => ({ overlayCount: s.overlayCount + 1 })),
   popOverlay: () => set((s) => ({ overlayCount: Math.max(0, s.overlayCount - 1) })),
-
-  setWorkbenchRoot: (root) => {
-    const clean = root.trim();
-    if (typeof window !== "undefined") {
-      try {
-        if (clean) window.localStorage.setItem(WORKBENCH_ROOT_STORAGE_KEY, clean);
-        else window.localStorage.removeItem(WORKBENCH_ROOT_STORAGE_KEY);
-      } catch {
-        void 0;
-      }
-    }
-    set({ workbenchRoot: clean, openFiles: [], activeFileKey: null, filesViewMode: "tree" });
-  },
-
-  setWorkbenchTarget: (deviceId, root) => {
-    const cleanDevice = deviceId.trim();
-    const cleanRoot = root.trim();
-    if (typeof window !== "undefined") {
-      try {
-        if (cleanDevice) window.localStorage.setItem(WORKBENCH_DEVICE_STORAGE_KEY, cleanDevice);
-        else window.localStorage.removeItem(WORKBENCH_DEVICE_STORAGE_KEY);
-        if (cleanRoot) window.localStorage.setItem(WORKBENCH_ROOT_STORAGE_KEY, cleanRoot);
-        else window.localStorage.removeItem(WORKBENCH_ROOT_STORAGE_KEY);
-      } catch {
-        void 0;
-      }
-    }
-    set({
-      workbenchDeviceId: cleanDevice,
-      workbenchRoot: cleanRoot,
-      openFiles: [],
-      activeFileKey: null,
-      filesViewMode: "tree",
-    });
-  },
 }));

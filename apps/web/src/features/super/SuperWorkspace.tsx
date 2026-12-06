@@ -26,7 +26,7 @@ import { ContextMeter } from "../chat/ContextMeter";
 import { MessageList } from "../chat/MessageList";
 import { UsageSheet } from "../chat/UsageSheet";
 import type { ManagementSectionId } from "../management/ManagementWorkspace";
-import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon, PiActivityIcon, PiBrandMark } from "../shared/BrandAssets";
 
 const SUPER_PLAIN_GREETINGS = [
   "super.greeting1",
@@ -424,12 +424,7 @@ export function SuperWorkspace({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
           <div className="flex min-h-[26px] min-w-0 items-center gap-1.5 px-1 py-0.5">
-            <BotAvatar
-              avatar="preset:02-star"
-              name={t("super.title")}
-              dark={dark}
-              size={18}
-            />
+            <PiBrandMark size={18} dark={dark} />
             <span className="text-[13.5px] font-semibold tracking-[-0.01em]" style={{ color: "var(--pi-ink)" }}>
               {t("super.title")}
             </span>
@@ -610,12 +605,7 @@ export function SuperWorkspace({
         >
           <div className="flex w-full max-w-[680px] flex-col items-center">
             <div className="mb-3">
-              <BotAvatar
-                avatar="preset:02-star"
-                name={t("super.title")}
-                dark={dark}
-                size={48}
-              />
+              <PiBrandMark size={48} dark={dark} />
             </div>
             <h1 className="pi-hero-title mb-5 text-center" style={{ color: "var(--pi-ink)" }}>
               {userNickname
@@ -668,6 +658,7 @@ export function SuperWorkspace({
                         <BotAvatar
                           avatar={d.botAvatar}
                           name={d.botName}
+                          isHome={d.botId === "home"}
                           isRemote={d.isRemote}
                           dark={dark}
                           size={20}

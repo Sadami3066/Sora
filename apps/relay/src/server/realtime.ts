@@ -402,7 +402,9 @@ export function createRealtimeHub(
         ? `${typeof frame.params.botId === 'string' ? frame.params.botId : ''}${typeof frame.params.sessionId === 'string' ? `:${frame.params.sessionId}` : ''}`
         : frame.method === 'super.subscribe'
           ? 'super:thread'
-          : undefined
+          : frame.method === 'terminal.subscribe' && typeof frame.params.terminalId === 'string'
+            ? `term:${frame.params.terminalId}`
+            : undefined
 
     const toReplace: PendingRoute[] = []
     const evictableResume: PendingRoute[] = []
@@ -457,7 +459,8 @@ export function createRealtimeHub(
       frame.method === 'bot.dispatch' ||
       frame.method === 'bot.resume' ||
       frame.method === 'bot.retry' ||
-      frame.method === 'super.subscribe'
+      frame.method === 'super.subscribe' ||
+      frame.method === 'terminal.subscribe'
     const current = now()
     const pending: PendingRoute = {
       key: reqKey,
@@ -534,7 +537,10 @@ export function createRealtimeHub(
       }
       if (requester) send(requester, frame as unknown as ServerFrame)
       const event = (frame as { event?: { type?: string } }).event
-      if (event?.type === 'agent_settled' && !isPersistentSubscriptionMethod(pending.method)) {
+      if (
+        event?.type === 'agent_settled' &&
+        (pending.method === 'terminal.subscribe' || !isPersistentSubscriptionMethod(pending.method))
+      ) {
         deletePendingRoute(pending)
       }
       return
@@ -947,5 +953,5 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
 }
 
 function isPersistentSubscriptionMethod(method: InboundRouteFrame['method']): boolean {
-  return method === 'bot.resume' || method === 'super.subscribe'
+  return method === 'bot.resume' || method === 'super.subscribe' || method === 'terminal.subscribe'
 }

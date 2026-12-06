@@ -330,6 +330,7 @@ private fun TeamBlueprintRow(
             name = blueprint.name,
             avatar = blueprint.avatar,
             size = 36.dp,
+            isHome = blueprint.botId == "home",
         )
         Column(
             modifier = Modifier.weight(1f),

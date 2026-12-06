@@ -4,11 +4,13 @@ import { useI18n } from "../../i18n";
 import { formatShortcut } from "../../platform/shortcuts";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
+import { isWorkbenchScopeRemote } from "../../workbench/scopeRemote";
 import type { ManagementSectionId } from "../management/ManagementWorkspace";
-import { BotAvatar, BrandIcon } from "../shared/BrandAssets";
+import { BotAvatar, BrandIcon, PiBrandMark } from "../shared/BrandAssets";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -67,9 +69,13 @@ function CommandPaletteBody({
   const dark = useSettingsStore((s) => s.dark);
   const locale = useSettingsStore((s) => s.locale);
   const bots = useBotStore((s) => s.bots);
+  const chatGroups = useGroupStore((s) => s.groups);
+  const relayDeviceId = useSettingsStore((s) => s.relayStatus?.deviceId);
   const activeBotId = useSessionStore((s) => s.activeBotId);
   const resetBotSession = useSessionStore((s) => s.resetBotSession);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
+  const activeScopeKey = useWorkbenchStore((s) => s.activeScopeKey);
+  const isScopeRemote = isWorkbenchScopeRemote(activeScopeKey, bots, chatGroups, relayDeviceId);
 
   const { groups, flatEntries } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -79,7 +85,7 @@ function CommandPaletteBody({
         id: "act-super",
         label: t("super.title"),
         shortcut: formatShortcut(["mod", "shift", "s"], platform),
-        icon: <BrandIcon name="ai/agent" size={15} />,
+        icon: <PiBrandMark size={16} dark={dark} />,
         run: () => {
           onOpenChange(false);
           onSelectSuperView();
@@ -206,7 +212,7 @@ function CommandPaletteBody({
       },
     ];
 
-    if (isElectron) {
+    if (isElectron && !isScopeRemote) {
       workbenchActions.push({
         id: "act-browser",
         label: t("wb.browserTitle"),
@@ -271,6 +277,7 @@ function CommandPaletteBody({
     client,
     dark,
     isElectron,
+    isScopeRemote,
     locale,
     onOpenChange,
     onOpenCreateBot,

@@ -311,6 +311,9 @@ export const useGroupStore = create<GroupState>((set, get) => ({
 
   deleteGroup: async (client, groupId) => {
     await client.deleteGroup(groupId);
+    void import("./workbenchStore").then(({ useWorkbenchStore }) => {
+      useWorkbenchStore.getState().pruneScope(`group:${groupId}`);
+    });
     set((s) => {
       const nextMsgs = { ...s.messagesByGroup };
       delete nextMsgs[groupId];

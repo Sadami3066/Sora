@@ -58,6 +58,7 @@ function openPresentedPreview(
   useWorkbenchStore.getState().openFileInPreview({
     source: "artifact",
     sessionId,
+    artifactId: item.artifactId,
     path: item.path ?? "",
     name: item.name || item.title || "artifact",
     mime: item.mime,
@@ -81,6 +82,8 @@ function ImageArtifactCard({
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    setError(false);
+    setSrcUrl(null);
     if ((!client && !fetchArtifact) || (!item.path && !item.artifactId)) return;
     let revoked = false;
     let createdUrl: string | null = null;
@@ -101,7 +104,7 @@ function ImageArtifactCard({
       revoked = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [client, fetchArtifact, item, sessionId]);
+  }, [client, fetchArtifact, item.path, item.artifactId, item.name, sessionId]);
 
   const handleDownload = async () => {
     if ((!client && !fetchArtifact) || (!item.path && !item.artifactId)) return;

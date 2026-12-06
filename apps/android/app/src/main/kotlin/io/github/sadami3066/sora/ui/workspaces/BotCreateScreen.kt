@@ -64,10 +64,11 @@ import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.RemoteDeviceSummary
 import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.ui.common.AvatarCropDialog
+import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
-import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.squircleShape
 import io.github.sadami3066.sora.ui.remoteDevicePlatformIcon
 
 @Composable
@@ -84,8 +85,8 @@ internal fun BotCreateScreen(
     remoteDeviceFsIds: Set<String> = emptySet(),
     submitting: Boolean = false,
     remoteError: String? = null,
-    onConfirm: (name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
-    onConfirmRemote: (target: RemoteHostTarget, name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
+    onConfirm: (name: String, avatar: Bitmap?, presetId: String?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
+    onConfirmRemote: (target: RemoteHostTarget, name: String, avatar: Bitmap?, presetId: String?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = soraColors()
@@ -130,9 +131,9 @@ internal fun BotCreateScreen(
                 val cleanName = name.trim()
                 val cleanIntro = intro.trim().takeIf { it.isNotEmpty() }
                 if (target != null) {
-                    onConfirmRemote(target, cleanName, avatar, cleanIntro, enabledInSuper, customCwd)
+                    onConfirmRemote(target, cleanName, avatar, selectedPresetId, cleanIntro, enabledInSuper, customCwd)
                 } else {
-                    onConfirm(cleanName, avatar, cleanIntro, enabledInSuper, customCwd)
+                    onConfirm(cleanName, avatar, selectedPresetId, cleanIntro, enabledInSuper, customCwd)
                 }
             }
         }
@@ -181,33 +182,43 @@ internal fun BotCreateScreen(
             Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
                 DdSectionLabel(stringResource(R.string.bot_avatar))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val previewShape = squircleShape(44.dp)
                     val image = remember(avatar) { avatar?.asImageBitmap() }
                     if (image != null) {
                         if (selectedPresetId != null) {
                             Image(
                                 bitmap = image,
                                 contentDescription = null,
-                                modifier = Modifier.size(50.dp),
-                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(previewShape)
+                                    .then(
+                                        if (!colors.dark) Modifier.border(0.5.dp, colors.hairline, previewShape) else Modifier,
+                                    ),
+                                contentScale = ContentScale.Crop,
                             )
                         } else {
                             Box(
                                 Modifier
                                     .size(44.dp)
-                                    .clip(CircleShape)
-                                    .border(1.dp, colors.hairline, CircleShape),
+                                    .clip(previewShape)
+                                    .border(0.5.dp, colors.hairline, previewShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Image(
                                     bitmap = image,
                                     contentDescription = null,
-                                    modifier = Modifier.size(44.dp).clip(CircleShape),
+                                    modifier = Modifier.size(44.dp).clip(previewShape),
                                     contentScale = ContentScale.Crop,
                                 )
                             }
                         }
                     } else {
-                        PiBrandMark(size = 44.dp)
+                        BotAvatar(
+                            name = name.trim().ifEmpty { "Bot" },
+                            avatar = null,
+                            size = 44.dp,
+                        )
                     }
                     Spacer(Modifier.width(12.dp))
                     DdTextAction(

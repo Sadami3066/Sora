@@ -2113,4 +2113,103 @@ class RemoteAgentServerTest {
         assertEquals("route_error", setModelRes.getValue("type").jsonPrimitive.content)
         assertEquals("bad_request", setModelRes.getValue("code").jsonPrimitive.content)
     }
+
+    @Test
+    fun lazyRehydratesPresentedArtifactsFromHistoryAndRejectsForbiddenPaths() = runTest {
+        val ws = temp.newFolder("lazy-ws")
+        val externalDir = temp.newFolder("lazy-external")
+        val externalFile = File(externalDir, "report.txt").apply { writeText("external-ok") }
+        val sshFile = File(ws, ".ssh/id_rsa").apply {
+            parentFile?.mkdirs()
+            writeText("PRIVATE-KEY-SECRET")
+        }
+
+        val host = FakeAgentRuntime(sessionDir = temp.newFolder("lazy-sessions"))
+        val wsCreated = host.createWorkspaceWithCwd("LazyBot", ws.absolutePath)
+        val botId = wsCreated.id
+        val sessionId = host.openBotSession(botId).sessionId
+
+        val presentJson = """{"items":[{"type":"file","path":"${externalFile.absolutePath.replace("\\", "\\\\")}","name":"report.txt"},{"type":"file","path":"${sshFile.absolutePath.replace("\\", "\\\\")}","name":"id_rsa"}]}"""
+        host.histories = mapOf(
+            sessionId to listOf(
+                AssistantMessage(id = 1L, role = AssistantRole.USER, text = "deliver files"),
+                AssistantMessage(
+                    id = 2L,
+                    role = AssistantRole.ASSISTANT,
+                    steps = listOf(
+                        AssistantStep.Tool(
+                            ToolTrace(
+                                toolCallId = "tc-lazy-1",
+                                name = "present",
+                                argumentsJson = "{}",
+                                output = presentJson,
+                                status = ToolActivityStatus.DONE,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val bots = listOf(RelayBot("home", "Sora"), RelayBot(botId, "LazyBot"))
+        // Compute deterministic artifactId without priming any in-memory registry on the fresh server.
+        val expectedArtId = PresentedArtifactRegistry.artifactIdFor(
+            botId = botId,
+            path = externalFile.canonicalPath,
+            size = externalFile.length(),
+            lastModified = externalFile.lastModified(),
+        )
+        val forbiddenArtId = PresentedArtifactRegistry.artifactIdFor(
+            botId = botId,
+            path = sshFile.canonicalPath,
+            size = sshFile.length(),
+            lastModified = sshFile.lastModified(),
+        )
+
+        val sent = mutableListOf<JsonObject>()
+        val freshServer = RemoteAgentServer(
+            host = host,
+            bots = { bots },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+        )
+        runCurrent()
+
+        // Directly call artifact.read_chunk WITHOUT calling bot.history first: must lazy-rehydrate from history
+        freshServer.handle(
+            RelayServerFrame.Route(
+                id = "lazy-art-ok",
+                from = "dev-2",
+                method = "artifact.read_chunk",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("artifactId", expectedArtId)
+                    put("offset", 0L)
+                    put("length", 1024)
+                },
+            ),
+        )
+        assertEquals("route_ok", sent.last().getValue("type").jsonPrimitive.content)
+        val decoded = Base64.getDecoder().decode(
+            sent.last().getValue("result").jsonObject.getValue("dataBase64").jsonPrimitive.content,
+        )
+        assertEquals("external-ok", String(decoded, Charsets.UTF_8))
+
+        // Forbidden .ssh credential path must be rejected even if present output referenced it
+        freshServer.handle(
+            RelayServerFrame.Route(
+                id = "lazy-art-ssh",
+                from = "dev-2",
+                method = "artifact.read_chunk",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("artifactId", forbiddenArtId)
+                    put("offset", 0L)
+                    put("length", 1024)
+                },
+            ),
+        )
+        assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
+        assertEquals("not_found", sent.last().getValue("code").jsonPrimitive.content)
+    }
 }

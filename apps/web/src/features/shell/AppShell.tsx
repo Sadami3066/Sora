@@ -17,6 +17,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useStreamStore } from "../../stores/streamStore";
 import { useSuperStore } from "../../stores/superStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
+import { isWorkbenchScopeRemote } from "../../workbench/scopeRemote";
 import { Button, NoticeBar } from "../../ui";
 import { WorkbenchDock } from "../../workbench/WorkbenchDock";
 import { BotCreateView } from "../bots/BotCreateView";
@@ -438,7 +439,11 @@ export function AppShell() {
         togglePanel("files");
       } else if (e.shiftKey && key === "b" && isElectron) {
         e.preventDefault();
-        togglePanel("browser");
+        const wbScope = useWorkbenchStore.getState().activeScopeKey;
+        const relayDevId = useSettingsStore.getState().relayStatus?.deviceId;
+        if (!isWorkbenchScopeRemote(wbScope, bots, groups, relayDevId)) {
+          togglePanel("browser");
+        }
       } else if (e.shiftKey && key === "s") {
         e.preventDefault();
         if (activeView === "super") openBotChat();
@@ -452,6 +457,7 @@ export function AppShell() {
     activeView,
     bots,
     client,
+    groups,
     isElectron,
     openBotChat,
     openCreateBot,

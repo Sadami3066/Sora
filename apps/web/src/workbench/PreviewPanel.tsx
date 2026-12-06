@@ -110,6 +110,11 @@ export default function PreviewPanel({
   const setActivePreviewFile = useWorkbenchStore((s) => s.setActivePreviewFile);
   const closePreviewFile = useWorkbenchStore((s) => s.closePreviewFile);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
+  const draftByKey = useWorkbenchStore((s) => s.draftByFileKey);
+  const baselineByKey = useWorkbenchStore((s) => s.baselineByFileKey);
+  const setFileDraft = useWorkbenchStore((s) => s.setFileDraft);
+  const setFileBaseline = useWorkbenchStore((s) => s.setFileBaseline);
+  const clearTabDraft = useWorkbenchStore((s) => s.clearFileDraft);
 
   const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
   const composerTargetKey =
@@ -140,10 +145,8 @@ export default function PreviewPanel({
     | null
   >(null);
   const [loaded, setLoaded] = useState<LoadedContent>(() => initialLoaded("code"));
-  const [draftByKey, setDraftByKey] = useState<Record<string, string>>({});
   const draftByKeyRef = useRef<Record<string, string>>({});
   draftByKeyRef.current = draftByKey;
-  const [baselineByKey, setBaselineByKey] = useState<Record<string, string>>({});
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeTargetRef = useRef<OpenPreviewTarget | null>(activeTarget);
   activeTargetRef.current = activeTarget;
@@ -191,7 +194,7 @@ export default function PreviewPanel({
           download,
         );
       }
-      return client.fetchSessionArtifact(tTarget.sessionId, tTarget.path, download);
+      return client.fetchSessionArtifact(tTarget.sessionId, tTarget.path, download, tTarget.artifactId);
     };
 
     const load = async () => {
@@ -239,7 +242,7 @@ export default function PreviewPanel({
             setLoaded(initialLoaded("binary"));
           } else {
             const savedDraft = draftByKeyRef.current[activeKey];
-            setBaselineByKey((prev) => ({ ...prev, [activeKey]: res.content }));
+            setFileBaseline(activeKey, res.content);
             setLoaded({
               ...initialLoaded(kind),
               text: res.content,
@@ -256,7 +259,7 @@ export default function PreviewPanel({
         const text = await rawBlob.text();
         if (cancelled) return;
         const savedDraft = draftByKeyRef.current[activeKey];
-        setBaselineByKey((prev) => ({ ...prev, [activeKey]: text }));
+        setFileBaseline(activeKey, text);
         setLoaded({
           ...initialLoaded(kind),
           text,
@@ -283,7 +286,7 @@ export default function PreviewPanel({
         URL.revokeObjectURL(activeBlobUrl);
       }
     };
-  }, [activeKey, client, reloadTick]);
+  }, [activeKey, client, reloadTick, setFileBaseline]);
 
   const canSave =
     Boolean(
@@ -300,18 +303,14 @@ export default function PreviewPanel({
     (val: string) => {
       setLoaded((cur) => ({ ...cur, draft: val }));
       if (!activeKey) return;
-      setDraftByKey((prev) => {
-        const base = baselineByKey[activeKey];
-        if (base !== undefined && val === base) {
-          if (!(activeKey in prev)) return prev;
-          const next = { ...prev };
-          delete next[activeKey];
-          return next;
-        }
-        return { ...prev, [activeKey]: val };
-      });
+      const base = baselineByKey[activeKey];
+      if (base !== undefined && val === base) {
+        setFileDraft(activeKey, undefined);
+      } else {
+        setFileDraft(activeKey, val);
+      }
     },
-    [activeKey, baselineByKey],
+    [activeKey, baselineByKey, setFileDraft],
   );
 
   const handleSave = useCallback(
@@ -346,13 +345,8 @@ export default function PreviewPanel({
           mtimeMs: res.mtimeMs ?? cur.mtimeMs,
           error: null,
         }));
-        setBaselineByKey((prev) => ({ ...prev, [savedKey]: savedText }));
-        setDraftByKey((prev) => {
-          if (!(savedKey in prev)) return prev;
-          const next = { ...prev };
-          delete next[savedKey];
-          return next;
-        });
+        setFileBaseline(savedKey, savedText);
+        setFileDraft(savedKey, undefined);
         setSavedNotice(true);
         if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
         savedTimerRef.current = setTimeout(() => setSavedNotice(false), 1800);
@@ -369,7 +363,7 @@ export default function PreviewPanel({
         setSaving(false);
       }
     },
-    [activeTarget, client, dirty, loaded.draft, loaded.mtimeMs, saving],
+    [activeTarget, client, dirty, loaded.draft, loaded.mtimeMs, saving, setFileBaseline, setFileDraft],
   );
 
   const handleDownload = async () => {
@@ -389,7 +383,12 @@ export default function PreviewPanel({
                   activeTarget.name,
                   true,
                 )
-              : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);
+              : await client.fetchSessionArtifact(
+                  activeTarget.sessionId,
+                  activeTarget.path,
+                  true,
+                  activeTarget.artifactId,
+                );
       triggerDownload(blob, activeTarget.name);
     } catch {
       void 0;
@@ -410,21 +409,6 @@ export default function PreviewPanel({
     setComposerText(composerTargetKey, next);
     useSessionStore.getState().requestComposerFocus();
   };
-
-  const clearTabDraft = useCallback((key: string) => {
-    setDraftByKey((prev) => {
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setBaselineByKey((prev) => {
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }, []);
 
   const requestCloseTab = useCallback(
     (key: string) => {

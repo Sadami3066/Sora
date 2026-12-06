@@ -1157,6 +1157,7 @@ internal fun AppShell(
                     relayState = relayState,
                     remoteTransport = graph.remoteTransport,
                     remoteArtifactClient = graph.remoteArtifactClient,
+                    remoteFileClient = graph.remoteFileClient,
                 )
                 val effectiveCompactionPercent = normalizeCompactionTriggerPercent(uiPreferences.compactionTriggerPercent)
                 val effectiveState = remember(

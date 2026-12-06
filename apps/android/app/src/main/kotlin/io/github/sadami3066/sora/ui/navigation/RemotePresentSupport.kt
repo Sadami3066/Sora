@@ -69,38 +69,18 @@ internal fun rememberRemotePresentContext(
                 else -> actionFailedMsg
             }
 
-            fun workspaceRelativePath(rawPath: String): String? {
-                val normalized = rawPath.replace('\\', '/')
-                return when {
-                    normalized.startsWith("/workspace/") -> normalized.removePrefix("/workspace/").trimStart('/')
-                    normalized.startsWith("workspace/") -> normalized.removePrefix("workspace/").trimStart('/')
-                    else -> null
-                }
-            }
-
-            fun isAbsolutePath(rawPath: String): Boolean =
-                workspaceRelativePath(rawPath) == null &&
-                    (rawPath.startsWith("/") || (rawPath.length >= 3 && rawPath[1] == ':' && (rawPath[2] == '\\' || rawPath[2] == '/')))
-
-            object : RemotePresentContext {
-                override val deviceName: String = deviceName
-                override val supportsArtifacts: Boolean = supportsArtifacts
-                override val supportsPathFallback: Boolean = supportsDeviceFs || supportsWorkspaceFiles
-
-                override fun cachedFile(artifactId: String, name: String, size: Long?): File? =
-                    remoteArtifactClient.cachedFile(attachmentRoot, artifactId, name, size)
-
                 override fun cachedFileByPath(path: String, name: String): File? {
                     val fileClient = remoteFileClient ?: return null
-                    val clean = path.trim()
-                    if (clean.isEmpty()) return null
-                    val wsRel = workspaceRelativePath(clean)
-                    return if (isAbsolutePath(clean) && supportsDeviceFs) {
-                        fileClient.cachedDeviceFile(deviceId, clean, attachmentRoot)
-                    } else {
-                        val rel = (wsRel ?: clean.replace('\\', '/')).trimStart('/')
-                        if (rel.isEmpty()) null else fileClient.cachedWorkspaceFile(deviceId, botId, rel, attachmentRoot)
-                    }
+                    return RemotePresentPathFallback.cachedFile(
+                        rawPath = path,
+                        deviceId = deviceId,
+                        botId = botId,
+                        attachmentRoot = attachmentRoot,
+                        supportsDeviceFs = supportsDeviceFs,
+                        supportsWorkspaceFiles = supportsWorkspaceFiles,
+                        cachedDeviceFile = fileClient::cachedDeviceFile,
+                        cachedWorkspaceFile = fileClient::cachedWorkspaceFile,
+                    )
                 }
 
                 override suspend fun fetch(
@@ -133,31 +113,28 @@ internal fun rememberRemotePresentContext(
                 ): Result<File> {
                     val fileClient = remoteFileClient
                         ?: return Result.failure(IllegalStateException(actionFailedMsg))
-                    val clean = path.trim()
-                    if (clean.isEmpty()) {
-                        return Result.failure(IllegalStateException(actionFailedMsg))
-                    }
-                    val wsRel = workspaceRelativePath(clean)
-                    val res = if (isAbsolutePath(clean) && supportsDeviceFs) {
-                        fileClient.downloadDeviceToCacheFile(deviceId, clean, attachmentRoot) { progress ->
-                            onProgress(progress.transferred, progress.total)
-                        }
-                    } else if (supportsWorkspaceFiles) {
-                        val rel = (wsRel ?: clean.replace('\\', '/')).trimStart('/')
-                        if (rel.isEmpty()) {
-                            RemoteFileResult.Error("bad_request", "Invalid path")
-                        } else {
-                            fileClient.downloadToCacheFile(deviceId, botId, rel, attachmentRoot) { progress ->
-                                onProgress(progress.transferred, progress.total)
+                    return RemotePresentPathFallback.fetchByPath(
+                        cleanPath = path,
+                        deviceId = deviceId,
+                        botId = botId,
+                        attachmentRoot = attachmentRoot,
+                        supportsDeviceFs = supportsDeviceFs,
+                        supportsWorkspaceFiles = supportsWorkspaceFiles,
+                        actionFailedMsg = actionFailedMsg,
+                        peerUpgradeMsg = peerUpgradeMsg,
+                        mapErrorMessage = ::mapErrorMessage,
+                        downloadDevice = { dev, remotePath, root, cb ->
+                            fileClient.downloadDeviceToCacheFile(dev, remotePath, root) { p ->
+                                cb(p.transferred, p.total)
                             }
-                        }
-                    } else {
-                        return Result.failure(IllegalStateException(peerUpgradeMsg))
-                    }
-                    return when (res) {
-                        is RemoteFileResult.Ok -> Result.success(res.value)
-                        is RemoteFileResult.Error -> Result.failure(IllegalStateException(mapErrorMessage(res.code)))
-                    }
+                        },
+                        downloadWorkspace = { dev, bId, relPath, root, cb ->
+                            fileClient.downloadToCacheFile(dev, bId, relPath, root) { p ->
+                                cb(p.transferred, p.total)
+                            }
+                        },
+                        onProgress = onProgress,
+                    )
                 }
             }
         }

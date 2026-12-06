@@ -58,6 +58,7 @@ import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.ui.common.BotAvatar
+import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
 import io.github.sadami3066.sora.ui.common.chat.ContextMeter
 import io.github.sadami3066.sora.ui.common.chat.TopBarLayout
@@ -101,10 +102,9 @@ internal fun SuperTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    BotAvatar(
-                        name = "Sora",
-                        avatar = "preset:02-star",
+                    PiBrandMark(
                         size = 24.dp,
+                        contentDescription = "Sora",
                     )
                     Text(
                         text = "Sora",
@@ -235,6 +235,7 @@ internal fun ActiveDispatchesStrip(
                             name = dispatch.botName,
                             avatar = dispatch.botAvatar,
                             size = 22.dp,
+                            isHome = dispatch.botId == "home",
                         )
                         if (dispatch.status == BotDispatchStatus.RUNNING && !dispatch.linkOffline) {
                             DdSpinner(
@@ -311,6 +312,7 @@ internal fun PendingBotQuestionBanner(
                 name = item.botName,
                 avatar = item.botAvatar,
                 size = 24.dp,
+                isHome = item.botId == "home",
             )
             Column(Modifier.weight(1f)) {
                 Text(

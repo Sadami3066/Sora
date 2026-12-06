@@ -310,7 +310,7 @@ export const zhCN = {
   "term.clear": "清屏",
   "term.restart": "重启终端",
   "term.exited": "终端进程已退出（退出码：{code}）",
-  "term.remoteUnsupported": "其他设备上的 Bot 暂不支持打开本机终端。",
+  "term.remoteUnsupported": "该设备暂不支持远程终端（例如 Android 手机或旧版本 Sora Host）。",
 
   "browser.urlPlaceholder": "输入网址或搜索关键词…",
   "browser.back": "后退",

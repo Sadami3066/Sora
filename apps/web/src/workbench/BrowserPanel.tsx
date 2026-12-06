@@ -141,6 +141,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
   const addElementComment = useSessionStore((s) => s.addElementComment);
 
   const myTabId = context.tabId || "browser-default";
+  const myScopeId = context.scopeId || context.botId || undefined;
   const initialPayloadUrl =
     typeof context.payload?.url === "string" ? context.payload.url.trim() : "";
   const effectiveInitialUrl = initialPayloadUrl || browserHomepage.trim();
@@ -202,7 +203,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
       const mine = snapshot.tabs.find((x) => x.id === myTabId);
       if (!mine) return;
       if (!mine.url && lastKnownUrlRef.current) {
-        void browserNavigate(lastKnownUrlRef.current, myTabId).then(syncFromNavSnapshot);
+        void browserNavigate(lastKnownUrlRef.current, myTabId, myScopeId).then(syncFromNavSnapshot);
         return;
       }
       setTabState(mine);
@@ -218,7 +219,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
         updateTabTitle(context.tabId, label);
       }
     },
-    [context.tabId, myTabId, t, updateTabTitle],
+    [context.tabId, myScopeId, myTabId, t, updateTabTitle],
   );
 
   useEffect(() => {
@@ -237,7 +238,11 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
     const unsubFind = subscribeBrowserFindResult((res) => {
       if (res.tabId === myTabId) setFindResult(res);
     });
-    const unsubCtrl = subscribeBrowserControlState((st) => setControlState(st));
+    const unsubCtrl = subscribeBrowserControlState((st) => {
+      if (st.tabId && st.tabId !== myTabId) return;
+      if (st.scopeId && myScopeId && st.scopeId !== myScopeId) return;
+      setControlState(st);
+    });
     return () => {
       unsubNav();
       unsubDl();
@@ -248,7 +253,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
       void browserStopFindInPage(myTabId);
       void browserHide(myTabId);
     };
-  }, [myTabId, syncFromNavSnapshot]);
+  }, [myScopeId, myTabId, syncFromNavSnapshot]);
 
   useEffect(() => {
     if (drawer !== "history") return;
@@ -270,8 +275,8 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
     if (!addressFocusedRef.current) {
       setUrlInput(resolved);
     }
-    void browserNavigate(resolved, myTabId).then(syncFromNavSnapshot);
-  }, [initialPayloadUrl, myTabId, searchEngine, syncFromNavSnapshot]);
+    void browserNavigate(resolved, myTabId, myScopeId).then(syncFromNavSnapshot);
+  }, [initialPayloadUrl, myScopeId, myTabId, searchEngine, syncFromNavSnapshot]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -292,7 +297,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
           initialNavDoneRef.current = true;
           mountUrl = resolveUserBrowserInput(effectiveInitialUrl, searchEngine) || undefined;
         }
-        void browserMount(bounds, mountUrl, myTabId).then(syncFromNavSnapshot);
+        void browserMount(bounds, mountUrl, myTabId, myScopeId).then(syncFromNavSnapshot);
       } else if (mountedOnce) {
         if (boundsRaf !== null) cancelAnimationFrame(boundsRaf);
         boundsRaf = requestAnimationFrame(() => {
@@ -314,7 +319,7 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
       window.removeEventListener("resize", onResize);
       void browserHide(myTabId);
     };
-  }, [effectiveInitialUrl, getViewportBounds, myTabId, searchEngine, shouldShowView, syncFromNavSnapshot]);
+  }, [effectiveInitialUrl, getViewportBounds, myScopeId, myTabId, searchEngine, shouldShowView, syncFromNavSnapshot]);
 
   const navigateTo = async (raw: string) => {
     const resolved = resolveUserBrowserInput(raw, searchEngine);
@@ -323,13 +328,13 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
     initialNavDoneRef.current = true;
     setDrawer("none");
     if (shouldShowView) {
-      const next = await browserNavigate(resolved, myTabId);
+      const next = await browserNavigate(resolved, myTabId, myScopeId);
       syncFromNavSnapshot(next);
       return;
     }
     const bounds = getViewportBounds();
     if (!bounds) return;
-    const mounted = await browserMount(bounds, resolved, myTabId);
+    const mounted = await browserMount(bounds, resolved, myTabId, myScopeId);
     syncFromNavSnapshot(mounted);
   };
 
@@ -712,8 +717,8 @@ export default function BrowserPanel({ context }: { context: WorkbenchPanelConte
             size="sm"
             onClick={() =>
               void (controlState.active
-                ? browserStopAgentControl()
-                : browserResumeAgentControl())
+                ? browserStopAgentControl(myScopeId)
+                : browserResumeAgentControl(myScopeId))
             }
           >
             {controlState.active ? t("browser.agentTakeOver") : t("browser.agentResume")}

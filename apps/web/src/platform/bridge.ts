@@ -52,6 +52,14 @@ export interface BrowserTabState {
   canGoBack: boolean;
   canGoForward: boolean;
   error: string | null;
+  ownerScopeId?: string;
+}
+
+export interface BrowserOpenTabRequest {
+  url: string;
+  scopeId?: string;
+  tabId?: string;
+  source?: "agent" | "link" | "popup";
 }
 
 export interface BrowserNavState {
@@ -144,6 +152,7 @@ export interface BrowserControlState {
   action?: string;
   url?: string;
   tabId?: string;
+  scopeId?: string;
 }
 
 export interface BrowserSiteStorageItem {
@@ -248,13 +257,19 @@ interface ElectronPreloadBridge {
   listCrashLogs(): Promise<DesktopCrashRecord[]>;
   clearCrashLogs(): Promise<void>;
   onWindowMaximizedChange(cb: (maximized: boolean) => void): () => void;
-  browserMount(bounds: BrowserBounds, url?: string, tabId?: string): Promise<BrowserNavState>;
+  browserMount(
+    bounds: BrowserBounds,
+    url?: string,
+    tabId?: string,
+    scopeId?: string,
+  ): Promise<BrowserNavState>;
   browserSetBounds(bounds: BrowserBounds, tabId?: string): Promise<void>;
   browserHide(tabId?: string): Promise<void>;
-  browserNavigate(rawUrl: string, tabId?: string): Promise<BrowserNavState>;
-  browserCreateTab(bounds: BrowserBounds, url?: string): Promise<BrowserNavState>;
+  browserNavigate(rawUrl: string, tabId?: string, scopeId?: string): Promise<BrowserNavState>;
+  browserCreateTab(bounds: BrowserBounds, url?: string, scopeId?: string): Promise<BrowserNavState>;
   browserSwitchTab(tabId: string, bounds: BrowserBounds): Promise<BrowserNavState>;
   browserCloseTab(tabId: string): Promise<BrowserNavState>;
+  browserCloseScope?(scopeId: string): Promise<void>;
   browserBack(tabId?: string): Promise<BrowserNavState>;
   browserForward(tabId?: string): Promise<BrowserNavState>;
   browserReload(tabId?: string): Promise<BrowserNavState>;
@@ -280,15 +295,15 @@ interface ElectronPreloadBridge {
   browserGetDownloads?(): Promise<BrowserDownloadItem[]>;
   browserClearDownloads?(): Promise<void>;
   browserOpenDownload?(savePath: string): Promise<void>;
-  browserStopAgentControl?(): Promise<void>;
-  browserResumeAgentControl?(): Promise<void>;
+  browserStopAgentControl?(scopeId?: string): Promise<void>;
+  browserResumeAgentControl?(scopeId?: string): Promise<void>;
   browserGetStorageSummary(): Promise<BrowserStorageSummary>;
   browserSetPersistSession(persist: boolean): Promise<BrowserStorageSummary>;
   browserClearDomainCookies(domain: string): Promise<BrowserStorageSummary>;
   browserClearCache(): Promise<void>;
   browserClearAllData(): Promise<BrowserStorageSummary>;
   onBrowserState(cb: (state: BrowserNavState) => void): () => void;
-  onBrowserOpenTabRequest(cb: (url: string) => void): () => void;
+  onBrowserOpenTabRequest(cb: (req: BrowserOpenTabRequest | string) => void): () => void;
   onBrowserDownloads?(cb: (items: BrowserDownloadItem[]) => void): () => void;
   onBrowserFindResult?(cb: (result: BrowserFindResult) => void): () => void;
   onBrowserControlState?(cb: (state: BrowserControlState) => void): () => void;
@@ -517,10 +532,11 @@ export async function browserMount(
   bounds: BrowserBounds,
   url?: string,
   tabId?: string,
+  scopeId?: string,
 ): Promise<BrowserNavState | null> {
   const native = getElectronBridge();
   if (!native) return null;
-  return native.browserMount(bounds, url, tabId);
+  return native.browserMount(bounds, url, tabId, scopeId);
 }
 
 export async function browserSetBounds(bounds: BrowserBounds, tabId?: string): Promise<void> {
@@ -538,19 +554,21 @@ export async function browserHide(tabId?: string): Promise<void> {
 export async function browserNavigate(
   rawUrl: string,
   tabId?: string,
+  scopeId?: string,
 ): Promise<BrowserNavState | null> {
   const native = getElectronBridge();
   if (!native) return null;
-  return native.browserNavigate(rawUrl, tabId);
+  return native.browserNavigate(rawUrl, tabId, scopeId);
 }
 
 export async function browserCreateTab(
   bounds: BrowserBounds,
   url?: string,
+  scopeId?: string,
 ): Promise<BrowserNavState | null> {
   const native = getElectronBridge();
   if (!native) return null;
-  return native.browserCreateTab(bounds, url);
+  return native.browserCreateTab(bounds, url, scopeId);
 }
 
 export async function browserSwitchTab(
@@ -566,6 +584,12 @@ export async function browserCloseTab(tabId: string): Promise<BrowserNavState | 
   const native = getElectronBridge();
   if (!native) return null;
   return native.browserCloseTab(tabId);
+}
+
+export async function browserCloseScope(scopeId: string): Promise<void> {
+  const native = getElectronBridge();
+  if (!native?.browserCloseScope) return;
+  await native.browserCloseScope(scopeId);
 }
 
 export async function browserBack(tabId?: string): Promise<BrowserNavState | null> {
@@ -707,16 +731,16 @@ export async function browserOpenDownload(savePath: string): Promise<void> {
   await native.browserOpenDownload(savePath);
 }
 
-export async function browserStopAgentControl(): Promise<void> {
+export async function browserStopAgentControl(scopeId?: string): Promise<void> {
   const native = getElectronBridge();
   if (!native?.browserStopAgentControl) return;
-  await native.browserStopAgentControl();
+  await native.browserStopAgentControl(scopeId);
 }
 
-export async function browserResumeAgentControl(): Promise<void> {
+export async function browserResumeAgentControl(scopeId?: string): Promise<void> {
   const native = getElectronBridge();
   if (!native?.browserResumeAgentControl) return;
-  await native.browserResumeAgentControl();
+  await native.browserResumeAgentControl(scopeId);
 }
 
 export async function browserGetStorageSummary(): Promise<BrowserStorageSummary | null> {
@@ -759,10 +783,18 @@ export function subscribeBrowserState(cb: (state: BrowserNavState) => void): () 
   return native.onBrowserState(cb);
 }
 
-export function subscribeBrowserOpenTabRequest(cb: (url: string) => void): () => void {
+export function subscribeBrowserOpenTabRequest(
+  cb: (req: BrowserOpenTabRequest) => void,
+): () => void {
   const native = getElectronBridge();
   if (!native?.onBrowserOpenTabRequest) return () => {};
-  return native.onBrowserOpenTabRequest(cb);
+  return native.onBrowserOpenTabRequest((payload) => {
+    if (typeof payload === "string" && payload) {
+      cb({ url: payload });
+    } else if (payload && typeof payload === "object" && typeof payload.url === "string" && payload.url) {
+      cb(payload);
+    }
+  });
 }
 
 export function subscribeBrowserDownloads(

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- **Sora & Bot Avatar Consistency**: Synced custom Sora avatars (`soraAvatarPresetId`) across Web, Desktop dock/titlebar icons, and Android surfaces (header, chat empty states, drawer, floating bubble, onboarding); updated Bot empty states across PC and Android to display each bot's own avatar instead of Sora's avatar and removed stale `"Message Sora…"` fallbacks.
+- **Per-Bot PC Right Sidebar & Remote Terminal**: Isolated right-sidebar state (open panel, active tabs, Files path/drafts, Desktop embedded browser tabs with LRU eviction, and terminal sessions) per bot/group/Super scope; added Relay v2 `remote-terminal` (`terminal.list`/`open`/`subscribe`/`unsubscribe`/`input`/`resize`/`close`) streaming PTY support so PC can open interactive remote terminals on paired devices, while scoping local bot terminals to each bot's working directory.
+- **Unified Remote `present` Delivery**: Fixed remote Bot and Super `present` artifact preview/download across Android and PC Host (resolving "File unavailable", PC inline image preview errors, and HTTP 404s) with deterministic lazy re-hydration across active/archived sessions, live passive run propagation, relaxed safe path allowlisting (blocking `.git`/`.ssh`/credential files), and a unified `artifact.read_chunk -> fs.read_chunk -> file.read_chunk` fallback chain.
+
 ## 0.1.2
 
 - **Relay Protocol v2 & Stable Device Identity**: Added required persistent `installId` on `/v1/pair/enroll` so leaving and rejoining Relay on the same installation cleanly replaces its previous device record instead of leaving offline duplicate bots. Added Relay-broadcast `device_removed` frames (both online and offline revokes/replacements), nullable monotonic `super_host` epochs, and automatic cleanup of orphaned group memberships, working directory bindings, pending dispatches, and remote sessions.

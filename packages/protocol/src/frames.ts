@@ -17,6 +17,7 @@ export const RELAY_CAPABILITIES = [
   'super-host',
   'mesh-v2',
   'device-fs',
+  'remote-terminal',
 ] as const
 export type RelayCapability = (typeof RELAY_CAPABILITIES)[number]
 
@@ -125,6 +126,13 @@ export const ROUTE_METHODS = [
   'super.bot.stop',
   'super.bot.question',
   'super.bot.inspect',
+  'terminal.list',
+  'terminal.open',
+  'terminal.subscribe',
+  'terminal.unsubscribe',
+  'terminal.input',
+  'terminal.resize',
+  'terminal.close',
 ] as const
 
 export type RouteMethod = (typeof ROUTE_METHODS)[number]
@@ -296,6 +304,13 @@ export type BotEvent =
   | { type: 'retry_end' }
   | { type: 'super_event'; kind: string; payload?: unknown }
   | { type: 'dispatch_event'; dispatchId: string; kind: string; payload?: unknown }
+  | {
+      type: 'terminal_event'
+      terminalId: string
+      kind: 'chunk' | 'exit'
+      data?: string
+      exitCode?: number
+    }
 
 export interface HelloFrame {
   type: 'hello'
@@ -639,6 +654,14 @@ export function isBotEvent(value: unknown): value is BotEvent {
         value.dispatchId.length <= MAX_IDENTIFIER_LENGTH &&
         isNonEmptyString(value.kind) &&
         value.kind.length <= 64
+      )
+    case 'terminal_event':
+      return (
+        isNonEmptyString(value.terminalId) &&
+        value.terminalId.length <= MAX_IDENTIFIER_LENGTH &&
+        (value.kind === 'chunk' || value.kind === 'exit') &&
+        (value.data === undefined || typeof value.data === 'string') &&
+        (value.exitCode === undefined || (typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)))
       )
     default:
       return false
@@ -1852,6 +1875,75 @@ function validateRouteParams(
     case 'bot.timers.delete':
     case 'bot.timers.run_now':
       requireRouteIdentifier(params, 'id', routeId)
+      return params
+    case 'terminal.list': {
+      let next = params
+      if (params.botId !== undefined && params.botId !== null) {
+        requireRouteBoundedNonEmpty(params, 'botId', MAX_IDENTIFIER_LENGTH, routeId)
+      }
+      if (params.cwd !== undefined && params.cwd !== null) {
+        if (typeof params.cwd === 'string' && params.cwd.trim() === '') {
+          next = { ...next, cwd: undefined }
+        } else {
+          next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+        }
+      }
+      return next
+    }
+    case 'terminal.open': {
+      let next = params
+      if (params.botId !== undefined && params.botId !== null) {
+        requireRouteBoundedNonEmpty(params, 'botId', MAX_IDENTIFIER_LENGTH, routeId)
+      }
+      if (params.cwd !== undefined && params.cwd !== null) {
+        if (typeof params.cwd === 'string' && params.cwd.trim() === '') {
+          next = { ...next, cwd: undefined }
+        } else {
+          next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+        }
+      }
+      if (params.fresh !== undefined && typeof params.fresh !== 'boolean') {
+        throw new RouteValidationError(routeId, 'fresh must be a boolean')
+      }
+      if (params.cols !== undefined && params.cols !== null) {
+        if (typeof params.cols !== 'number' || !Number.isInteger(params.cols) || params.cols < 1 || params.cols > 500) {
+          throw new RouteValidationError(routeId, 'cols must be an integer between 1 and 500')
+        }
+      }
+      if (params.rows !== undefined && params.rows !== null) {
+        if (typeof params.rows !== 'number' || !Number.isInteger(params.rows) || params.rows < 1 || params.rows > 500) {
+          throw new RouteValidationError(routeId, 'rows must be an integer between 1 and 500')
+        }
+      }
+      return next
+    }
+    case 'terminal.subscribe':
+      requireRouteIdentifier(params, 'terminalId', routeId)
+      if (params.includeHistory !== undefined && typeof params.includeHistory !== 'boolean') {
+        throw new RouteValidationError(routeId, 'includeHistory must be a boolean')
+      }
+      return params
+    case 'terminal.unsubscribe':
+    case 'terminal.close':
+      requireRouteIdentifier(params, 'terminalId', routeId)
+      return params
+    case 'terminal.input':
+      requireRouteIdentifier(params, 'terminalId', routeId)
+      if (typeof params.data !== 'string') {
+        throw new RouteValidationError(routeId, 'data must be a string')
+      }
+      if (Buffer.byteLength(params.data, 'utf8') > 64 * 1024) {
+        throw new RouteValidationError(routeId, 'data exceeds 64 KiB limit', 'payload_too_large')
+      }
+      return params
+    case 'terminal.resize':
+      requireRouteIdentifier(params, 'terminalId', routeId)
+      if (typeof params.cols !== 'number' || !Number.isInteger(params.cols) || params.cols < 1 || params.cols > 500) {
+        throw new RouteValidationError(routeId, 'cols must be an integer between 1 and 500')
+      }
+      if (typeof params.rows !== 'number' || !Number.isInteger(params.rows) || params.rows < 1 || params.rows > 500) {
+        throw new RouteValidationError(routeId, 'rows must be an integer between 1 and 500')
+      }
       return params
     default:
       return params

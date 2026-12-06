@@ -2312,7 +2312,7 @@ class RemoteAgentServer(
             return
         }
         val messages = host.readArchivedHistory(botId, archiveId)
-        val cwd = localWorkspaceById(botId)?.cwd
+        val cwd = resolveBotEffectiveCwd(botId)
         val budgeted = HistoryWireCodec.encodeMessagesBudgeted(
             messages = messages,
             enrichToolOutput = { name, out ->
@@ -2426,7 +2426,12 @@ class RemoteAgentServer(
             reject(frame, "bad_request", "artifactId, offset, and length are required")
             return
         }
-        when (val chunk = presentedArtifacts.readChunk(botId, artifactId, offset, length)) {
+        var outcome = presentedArtifacts.readChunk(botId, artifactId, offset, length)
+        if (outcome is ArtifactChunkOutcome.Error && outcome.code == "not_found") {
+            lazyRehydratePresentedArtifacts(botId, artifactId)
+            outcome = presentedArtifacts.readChunk(botId, artifactId, offset, length)
+        }
+        when (val chunk = outcome) {
             is ArtifactChunkOutcome.Ok -> respondOk(
                 frame.id,
                 buildJsonObject {
@@ -2438,6 +2443,47 @@ class RemoteAgentServer(
                 },
             )
             is ArtifactChunkOutcome.Error -> reject(frame, chunk.code, chunk.message)
+        }
+    }
+
+    private suspend fun resolveBotEffectiveCwd(botId: String): String? {
+        val workspace = localWorkspaceById(botId) ?: return null
+        return resolveWorkingDir(workspace).takeIf { it.isNotBlank() }
+            ?: workspace.defaultWorkingDir().takeIf { it.isNotBlank() }
+            ?: workspace.cwd.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun lazyRehydratePresentedArtifacts(botId: String, targetArtifactId: String) {
+        val cwd = resolveBotEffectiveCwd(botId)
+        val sessionIds = collectBotSessionIds(botId)
+        for (sid in sessionIds) {
+            rehydrateMessagesArtifacts(botId, cwd, host.historySnapshot(sid))
+            if (presentedArtifacts.readChunk(botId, targetArtifactId, 0L, 1) is ArtifactChunkOutcome.Ok) {
+                return
+            }
+        }
+        val archives = runCatching { host.archivedBotSessions(botId) }.getOrDefault(emptyList()).take(10)
+        for (arch in archives) {
+            val msgs = runCatching { host.readArchivedHistory(botId, arch.archiveId) }.getOrDefault(emptyList())
+            rehydrateMessagesArtifacts(botId, cwd, msgs)
+            if (presentedArtifacts.readChunk(botId, targetArtifactId, 0L, 1) is ArtifactChunkOutcome.Ok) {
+                return
+            }
+        }
+    }
+
+    private fun rehydrateMessagesArtifacts(
+        botId: String,
+        cwd: String?,
+        messages: List<AssistantMessage>,
+    ) {
+        for (msg in messages) {
+            for (step in msg.steps) {
+                val trace = (step as? AssistantStep.Tool)?.trace ?: continue
+                if (trace.name == "present" && !trace.isError && !trace.output.isNullOrBlank()) {
+                    enrichPresentedOutput(botId, cwd, trace.output!!)
+                }
+            }
         }
     }
 
@@ -2759,7 +2805,7 @@ class RemoteAgentServer(
         } else {
             emptyList<BufferedEvent>() to -1L
         }
-        val cwd = localWorkspaceById(botId)?.cwd
+        val cwd = resolveBotEffectiveCwd(botId)
         val serialized = serializeHistory(
             botId = botId,
             cwd = cwd,
@@ -3450,11 +3496,9 @@ class RemoteAgentServer(
             }
             queuedDispatchesBySession[result.sessionId]?.remove(result.dispatchId)
         }
-        val workspace = localWorkspaceById(result.botId)
-        val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
-        val extraRoots = listOfNotNull(workspace?.cwd, workspace?.defaultWorkingDir())
+        val cwd = resolveBotEffectiveCwd(result.botId)
         val registeredArtifacts = result.artifacts.map { art ->
-            val file = resolvePresentedLocalFile(art.path, cwd, extraRoots)
+            val file = resolvePresentedLocalFile(art.path, cwd)
             val reg = file?.let { presentedArtifacts.register(result.botId, it, art.mimeType, art.name) }
             if (reg != null) {
                 art.copy(
@@ -3562,10 +3606,8 @@ class RemoteAgentServer(
             return events
         }
         val ownerBotId = sessionBots[sessionId] ?: resolveSessionBotId(sessionId) ?: return events
-        val workspace = localWorkspaceById(ownerBotId)
-        val cwd = workspace?.let { resolveWorkingDir(it) }?.takeIf { it.isNotBlank() } ?: workspace?.cwd
-        val extraRoots = listOfNotNull(workspace?.cwd, workspace?.defaultWorkingDir())
-        val enriched = enrichPresentedOutput(ownerBotId, cwd, toolFinished.result, extraRoots)
+        val cwd = resolveBotEffectiveCwd(ownerBotId)
+        val enriched = enrichPresentedOutput(ownerBotId, cwd, toolFinished.result)
         if (enriched == toolFinished.result) return events
         return events.map { event ->
             val type = (event["type"] as? JsonPrimitive)?.contentOrNull
@@ -3585,7 +3627,6 @@ class RemoteAgentServer(
         botId: String,
         cwd: String?,
         rawOutput: String,
-        extraAllowedRoots: List<String> = emptyList(),
     ): String {
         val root = runCatching { Json.parseToJsonElement(rawOutput).jsonObject }.getOrNull() ?: return rawOutput
         val items = root["items"] as? JsonArray ?: return rawOutput
@@ -3605,7 +3646,7 @@ class RemoteAgentServer(
                 }
                 val mime = (obj["mime"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                 val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-                val file = resolvePresentedLocalFile(rawPath, cwd, extraAllowedRoots)
+                val file = resolvePresentedLocalFile(rawPath, cwd)
                 val registered = file?.let { presentedArtifacts.register(botId, it, mime, name) }
                 if (registered == null) {
                     add(obj)
@@ -3632,39 +3673,7 @@ class RemoteAgentServer(
     private fun resolvePresentedLocalFile(
         rawPath: String,
         cwd: String?,
-        extraAllowedRoots: List<String> = emptyList(),
-    ): File? {
-        val clean = if (rawPath.startsWith("file:", ignoreCase = true)) {
-            val uri = runCatching { java.net.URI(rawPath) }.getOrNull() ?: return null
-            if (!uri.scheme.equals("file", ignoreCase = true)) return null
-            val authority = uri.authority
-            if (!authority.isNullOrEmpty() && !authority.equals("localhost", ignoreCase = true)) return null
-            uri.path?.takeIf { it.isNotBlank() } ?: return null
-        } else {
-            rawPath
-        }
-        val candidate = when {
-            clean.startsWith("/workspace/") && !cwd.isNullOrBlank() ->
-                File(cwd, clean.removePrefix("/workspace/"))
-            clean.startsWith("/") -> File(clean)
-            !cwd.isNullOrBlank() -> File(cwd, clean.removePrefix("workspace/"))
-            else -> return null
-        }
-        val targetCanon = resolveCanonicalWithAncestor(candidate) ?: return null
-        val allowedRoots = buildList {
-            cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            extraAllowedRoots.forEach { root ->
-                root.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            }
-            allowedPresentedRoots().forEach { root ->
-                root.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            }
-        }.mapNotNull { root -> resolveCanonicalWithAncestor(File(root)) }
-        if (allowedRoots.none { root -> isInsideOrEqualCanonicalDir(root, targetCanon) }) {
-            return null
-        }
-        return targetCanon
-    }
+    ): File? = PresentedFileSafety.resolveSafePresentedFile(rawPath, cwd)
 
     private fun emitFeedEvents(
         feed: Feed,

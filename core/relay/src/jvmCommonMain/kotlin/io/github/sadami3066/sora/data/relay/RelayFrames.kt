@@ -43,6 +43,7 @@ internal val RELAY_CAPABILITIES = listOf(
     "super-host",
     "mesh-v2",
     "device-fs",
+    "remote-terminal",
 )
 
 internal val RELAY_CAPABILITIES_READONLY = listOf(
@@ -317,6 +318,19 @@ object RelayFrames {
         put("id", id)
         put("seq", seq)
         put("event", event)
+    }
+
+    fun terminalEvent(
+        terminalId: String,
+        kind: String,
+        data: String? = null,
+        exitCode: Int? = null,
+    ): JsonObject = buildJsonObject {
+        put("type", "terminal_event")
+        put("terminalId", terminalId)
+        put("kind", kind)
+        data?.let { put("data", it) }
+        exitCode?.let { put("exitCode", it) }
     }
 
     fun dispatchEvent(

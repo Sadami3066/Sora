@@ -218,7 +218,12 @@ internal fun AppOverlays(
                     overlays.workspaceDeleteTarget = null
                     target?.let { workspace ->
                         chatViewModel.deleteWorkspace(workspace.id) {
-                            scope.launch(Dispatchers.IO) { botAvatarStore.delete(workspace.avatar) }
+                            val avatarPath = workspace.avatar
+                            if (avatarPath != null &&
+                                chatViewModel.state.value.workspaces.none { it.id != workspace.id && it.avatar == avatarPath }
+                            ) {
+                                scope.launch(Dispatchers.IO) { botAvatarStore.delete(avatarPath) }
+                            }
                         }
                     }
                 }

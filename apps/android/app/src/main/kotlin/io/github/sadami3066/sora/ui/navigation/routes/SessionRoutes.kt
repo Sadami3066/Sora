@@ -29,6 +29,7 @@ import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import io.github.sadami3066.sora.ui.chat.ChatViewModel
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
 import io.github.sadami3066.sora.ui.navigation.AppDestination
 import io.github.sadami3066.sora.ui.navigation.AppNavigator
@@ -55,6 +56,7 @@ internal fun BotCreateRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val darkTheme = soraColors().dark
     val scope = rememberCoroutineScope()
     val botAvatarStore = remember(context) { BotAvatarStore(context) }
     val remoteDevices by dependencies.remoteTransport.devices.collectAsStateWithLifecycle()
@@ -136,11 +138,15 @@ internal fun BotCreateRoute(
         remoteDeviceFsIds = remoteDeviceFsIds,
         submitting = submitting,
         remoteError = remoteError,
-        onConfirm = { name, avatar, intro, enabledInSuper, customCwd ->
+        onConfirm = { name, avatar, presetId, intro, enabledInSuper, customCwd ->
             submitting = true
             remoteError = null
             scope.launch {
-                val avatarPath = avatar?.let { withContext(Dispatchers.IO) { botAvatarStore.save(it) } }
+                val avatarPath = when {
+                    presetId != null -> botAvatarStore.savePreset(context, presetId, darkTheme)
+                    avatar != null -> withContext(Dispatchers.IO) { botAvatarStore.save(avatar) }
+                    else -> null
+                }
                 chatViewModel.createWorkspace(name, avatarPath, intro, enabledInSuper, customCwd) {
                     submitting = false
                     val createdId = chatViewModel.state.value.workspaces
@@ -154,11 +160,17 @@ internal fun BotCreateRoute(
                 }
             }
         },
-        onConfirmRemote = { target, name, avatar, intro, enabledInSuper, customCwd ->
+        onConfirmRemote = { target, name, avatar, presetId, intro, enabledInSuper, customCwd ->
             submitting = true
             remoteError = null
             scope.launch {
-                val dataUrl = avatar?.let { withContext(Dispatchers.IO) { encodeAvatarBitmapDataUrl(it) } }
+                val dataUrl = when {
+                    presetId != null -> withContext(Dispatchers.IO) {
+                        BotAvatarPresets.loadAssetDataUrl(context, presetId, darkTheme)
+                    }
+                    avatar != null -> withContext(Dispatchers.IO) { encodeAvatarBitmapDataUrl(avatar) }
+                    else -> null
+                }
                 when (
                     val res = dependencies.remoteBotAdminClient.createBot(
                         deviceId = target.deviceId,
@@ -570,7 +582,9 @@ internal fun WorkspaceSettingsRoute(
                 val path = if (bitmap == null) null else botAvatars.save(bitmap)
                 if (bitmap == null || path != null) {
                     onUpdateProfile(workspaceId, path, workspace.intro)
-                    botAvatars.delete(previous)
+                    if (previous != null && workspaces.none { it.id != workspaceId && it.avatar == previous }) {
+                        botAvatars.delete(previous)
+                    }
                 }
             }
         },
@@ -580,7 +594,9 @@ internal fun WorkspaceSettingsRoute(
                 val path = botAvatars.savePreset(context, presetId, darkTheme)
                 if (path != null) {
                     onUpdateProfile(workspaceId, path, workspace.intro)
-                    if (previous != path) botAvatars.delete(previous)
+                    if (previous != null && previous != path && workspaces.none { it.id != workspaceId && it.avatar == previous }) {
+                        botAvatars.delete(previous)
+                    }
                 }
             }
         },
@@ -606,7 +622,10 @@ internal fun WorkspaceSettingsRoute(
         } else {
             {
                 chatViewModel.deleteWorkspace(workspaceId) {
-                    scope.launch(Dispatchers.IO) { botAvatars.delete(workspace.avatar) }
+                    val avatarPath = workspace.avatar
+                    if (avatarPath != null && workspaces.none { it.id != workspaceId && it.avatar == avatarPath }) {
+                        scope.launch(Dispatchers.IO) { botAvatars.delete(avatarPath) }
+                    }
                 }
                 navigator.pop()
             }

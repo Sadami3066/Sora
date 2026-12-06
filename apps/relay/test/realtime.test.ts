@@ -1315,4 +1315,79 @@ describe('realtime hub', () => {
     expect(await nextOf(desktopClient, 'route_ok')).toMatchObject({ id: 'shared-req-1', result: { from: 'tablet' } })
     expect(await nextOf(phoneAClient, 'route_ok')).toMatchObject({ id: 'shared-req-1', result: { from: 'desktop' } })
   })
+
+  it('supports concurrent terminal.subscribe streams per terminalId and clears on agent_settled', async () => {
+    const harness = await startRelay()
+    const caller = await enrollDevice(harness, 'Phone', 'android', 'inst-term-caller')
+    const host = await enrollDevice(harness, 'Desktop', 'desktop', 'inst-term-host')
+
+    const callerClient = await Client.open(harness.wsBase, caller.token)
+    callerClient.send(hello(caller.deviceId))
+    await nextOf(callerClient, 'hello_ok')
+
+    const hostClient = await Client.open(harness.wsBase, host.token)
+    hostClient.send(hello(host.deviceId))
+    await nextOf(hostClient, 'hello_ok')
+    await nextOf(callerClient, 'presence')
+
+    // Subscribe to two distinct terminals on the same peer concurrently
+    callerClient.send({
+      type: 'route',
+      id: 'sub-t1',
+      to: host.deviceId,
+      method: 'terminal.subscribe',
+      params: { terminalId: 't1', includeHistory: true },
+    })
+    callerClient.send({
+      type: 'route',
+      id: 'sub-t2',
+      to: host.deviceId,
+      method: 'terminal.subscribe',
+      params: { terminalId: 't2', includeHistory: false },
+    })
+
+    const inbound1 = await nextOf(hostClient, 'route')
+    const inbound2 = await nextOf(hostClient, 'route')
+    expect([inbound1.id, inbound2.id]).toEqual(['sub-t1', 'sub-t2'])
+
+    hostClient.send({ type: 'route_ok', id: 'sub-t1', result: { subscribed: true } })
+    hostClient.send({ type: 'route_ok', id: 'sub-t2', result: { subscribed: true } })
+    expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'sub-t1' })
+    expect(await nextOf(callerClient, 'route_ok')).toMatchObject({ id: 'sub-t2' })
+
+    // Stream terminal_event chunks on both concurrently without replacing each other
+    hostClient.send({
+      type: 'route_event',
+      id: 'sub-t1',
+      seq: 1,
+      event: { type: 'terminal_event', terminalId: 't1', kind: 'chunk', data: 'out-1' },
+    })
+    hostClient.send({
+      type: 'route_event',
+      id: 'sub-t2',
+      seq: 1,
+      event: { type: 'terminal_event', terminalId: 't2', kind: 'chunk', data: 'out-2' },
+    })
+    const ev1 = await nextOf(callerClient, 'route_event')
+    const ev2 = await nextOf(callerClient, 'route_event')
+    expect([ev1.id, ev2.id]).toEqual(['sub-t1', 'sub-t2'])
+
+    // Ending sub-t1 with agent_settled clears only sub-t1
+    hostClient.send({ type: 'route_event', id: 'sub-t1', seq: 2, event: { type: 'terminal_event', terminalId: 't1', kind: 'exit', exitCode: 0 } })
+    hostClient.send({ type: 'route_event', id: 'sub-t1', seq: 3, event: { type: 'agent_settled' } })
+    await nextOf(callerClient, 'route_event')
+    await nextOf(callerClient, 'route_event')
+
+    // sub-t2 still delivers events
+    hostClient.send({
+      type: 'route_event',
+      id: 'sub-t2',
+      seq: 2,
+      event: { type: 'terminal_event', terminalId: 't2', kind: 'chunk', data: 'still-alive' },
+    })
+    expect(await nextOf(callerClient, 'route_event')).toMatchObject({
+      id: 'sub-t2',
+      event: { type: 'terminal_event', terminalId: 't2', data: 'still-alive' },
+    })
+  })
 })

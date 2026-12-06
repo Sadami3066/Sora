@@ -72,7 +72,6 @@ import io.github.sadami3066.sora.theme.ThemeAppearanceMode
 import io.github.sadami3066.sora.theme.ThemeChoice
 import io.github.sadami3066.sora.theme.ThemeOption
 import io.github.sadami3066.sora.ui.common.BotAvatar
-import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.ThemeMiniPreview
 import io.github.sadami3066.sora.ui.common.overlayEntryModeLabel
 import io.github.sadami3066.sora.ui.common.webSearchProviderName
@@ -117,23 +116,12 @@ internal fun BotStep(
                 shape = CircleShape,
                 contentDescription = stringResource(R.string.onboarding_bot_avatar_pick),
             ) {
-                if (!botAvatarPath.isNullOrBlank()) {
-                    BotAvatar(
-                        name = previewName,
-                        avatar = botAvatarPath,
-                        size = 84.dp,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PiBrandMark(
-                            size = 76.dp,
-                            contentDescription = previewName,
-                        )
-                    }
-                }
+                BotAvatar(
+                    name = previewName,
+                    avatar = botAvatarPath,
+                    size = 84.dp,
+                    isHome = true,
+                )
             }
             Spacer(Modifier.height(DdSpacing.Sm))
             Row(horizontalArrangement = Arrangement.spacedBy(DdSpacing.Md)) {

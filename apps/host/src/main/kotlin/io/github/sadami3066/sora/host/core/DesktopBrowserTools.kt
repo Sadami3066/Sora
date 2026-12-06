@@ -220,7 +220,7 @@ fun desktopBrowserTool(
     ),
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
-        binding.current()
+        val bound = binding.current()
         if (!isAllowed()) {
             return@CodingTool textResult(
                 "Browser control is disabled for this bot in Bot settings.",
@@ -230,6 +230,10 @@ fun desktopBrowserTool(
         val sanitizedArgs = buildJsonObject {
             for ((k, v) in args) {
                 if (k != "approved") put(k, v)
+            }
+            bound?.botId?.takeIf { it.isNotBlank() }?.let { bid ->
+                put("botId", bid)
+                put("scopeId", bid)
             }
             put("approved", true)
         }

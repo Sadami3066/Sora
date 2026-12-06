@@ -603,7 +603,6 @@ export function GroupWorkspace({
   const bots = useBotStore((s) => s.bots);
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const toggleWorkbench = useWorkbenchStore((s) => s.toggleWorkbench);
-  const setWorkbenchTarget = useWorkbenchStore((s) => s.setWorkbenchTarget);
   const openPanel = useWorkbenchStore((s) => s.openPanel);
 
   const composerKey = `group:${group.id}`;
@@ -1115,7 +1114,6 @@ export function GroupWorkspace({
                   toggleWorkbench();
                   return;
                 }
-                setWorkbenchTarget(workingDirMeta.targetDeviceId, workingDirMeta.wd.path);
                 openPanel("files");
               }}
               className="inline-flex max-w-[230px] items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--pi-hover)]"
@@ -1519,7 +1517,13 @@ export function GroupWorkspace({
                     color: "var(--pi-ink)",
                   }}
                 >
-                  <BotAvatar avatar={opt.avatar} name={opt.botName} dark={dark} size={18} />
+                  <BotAvatar
+                    avatar={opt.avatar}
+                    name={opt.botName}
+                    isHome={botByRef.get(opt.botRef)?.isHome}
+                    dark={dark}
+                    size={18}
+                  />
                   <span className="min-w-0 flex-1 truncate">{opt.mentionHandle}</span>
                   {!opt.online && (
                     <span className="text-[10.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>

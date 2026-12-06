@@ -94,6 +94,7 @@ class RelayLive(
     artifactFileAccessor: ArtifactFileAccessor = JvmArtifactFileAccessor,
     allowedPresentedRoots: () -> List<String> = { emptyList() },
     onBotDeleted: suspend (botId: String, sessionIds: List<String>) -> Unit = { _, _ -> },
+    terminalBackend: RemoteTerminalBackend? = null,
 ) : GroupRelayGateway {
     private val socket = RelaySocket(scope, io)
     private val mutex = Mutex()
@@ -133,6 +134,10 @@ class RelayLive(
     )
 
     private val serverHasDeviceFs: Boolean = deviceFileHandler != null
+    private val terminalHandler: RemoteTerminalHandler? = terminalBackend?.let {
+        RemoteTerminalHandler(backend = it, send = ::send, scope = scope, io = io)
+    }
+    private val serverHasRemoteTerminal: Boolean = terminalHandler != null
 
     private val _state = MutableStateFlow(RelayLiveState.Disabled)
     val state: StateFlow<RelayLiveState> = _state.asStateFlow()
@@ -345,6 +350,7 @@ class RelayLive(
         socket.stop()
         server.reset()
         superServer?.reset()
+        terminalHandler?.reset()
         botCache.clear()
         avatarDataCache.clear()
         calls.failAll(RemoteCallError(RemoteCallCodes.DISCONNECTED, "relay stopped"))
@@ -936,7 +942,10 @@ class RelayLive(
 
     private suspend fun helloFrame(current: RelayAccount): JsonObject {
         val baseCaps = if (_allowRemote.value) {
-            if (serverHasDeviceFs) RELAY_CAPABILITIES else RELAY_CAPABILITIES.filterNot { it == "device-fs" }
+            RELAY_CAPABILITIES.filter { cap ->
+                (cap != "device-fs" || serverHasDeviceFs) &&
+                    (cap != "remote-terminal" || serverHasRemoteTerminal)
+            }
         } else {
             RELAY_CAPABILITIES_READONLY
         }
@@ -975,6 +984,7 @@ class RelayLive(
         if (value == RelaySocketState.Unauthorized || value == RelaySocketState.Stopped) {
             server.reset()
             superServer?.reset()
+            terminalHandler?.reset()
         }
         if (value == RelaySocketState.Unauthorized) {
             _superHost.value = null
@@ -1076,6 +1086,7 @@ class RelayLive(
                 if (!frame.online) {
                     server.onPeerOffline(frame.deviceId)
                     superServer?.onPeerOffline(frame.deviceId)
+                    terminalHandler?.onPeerOffline(frame.deviceId)
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(frame.deviceId))
                 } else if (transitionedOnline) {
                     _streamClosures.tryEmit(RemoteStreamClosed.PeerReconnected(frame.deviceId))
@@ -1098,6 +1109,7 @@ class RelayLive(
                 }
                 server.onPeerOffline(removedId)
                 superServer?.onPeerOffline(removedId)
+                terminalHandler?.onPeerOffline(removedId)
                 _streamClosures.tryEmit(RemoteStreamClosed.PeerOffline(removedId))
                 _removedDevices.tryEmit(removedId)
             }
@@ -1187,6 +1199,7 @@ class RelayLive(
                     frame.method == "bot.capabilities.get" ||
                     frame.method == "bot.capabilities.set" ||
                     frame.method.startsWith("bot.timers.") ||
+                    frame.method.startsWith("terminal.") ||
                     frame.method == "artifact.read_chunk" ||
                     frame.method == "bot.reload"
                 ) {
@@ -1202,6 +1215,13 @@ class RelayLive(
                 } else {
                     send(RelayFrames.routeError(frame.id, "not_found", "super host is not available on this device"))
                 }
+            } else if (frame.method.startsWith("terminal.")) {
+                val handler = terminalHandler
+                if (handler != null) {
+                    scope.launch(io) { handler.handle(frame) }
+                } else {
+                    send(RelayFrames.routeError(frame.id, "not_found", "remote terminal is not available on this device"))
+                }
             } else {
                 scope.launch(io) { server.handle(frame) }
             }
@@ -1209,6 +1229,7 @@ class RelayLive(
             is RelayServerFrame.RouteError -> {
                 server.onRouteRejected(frame.id)
                 superServer?.onRouteRejected(frame.id)
+                terminalHandler?.onRouteRejected(frame.id)
                 _streamClosures.tryEmit(RemoteStreamClosed.RouteRejected(frame.id, frame.code, frame.message))
                 calls.settle(
                     frame.id,

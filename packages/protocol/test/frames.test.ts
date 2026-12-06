@@ -1689,4 +1689,90 @@ describe('protocol validation', () => {
       }),
     ).toThrow(ProtocolError)
   })
+
+  it('validates remote-terminal capability, terminal.* routes, and terminal_event frames', () => {
+    expect(RELAY_CAPABILITIES).toContain('remote-terminal')
+
+    const openRoute = parseClientFrame({
+      type: 'route',
+      id: 'term-open-1',
+      to: 'dev-desktop',
+      method: 'terminal.open',
+      params: { botId: 'home', cwd: 'C:\\Users\\demo\\proj', fresh: true, cols: 120, rows: 40 },
+    })
+    expect(openRoute).toMatchObject({
+      type: 'route',
+      method: 'terminal.open',
+      params: { botId: 'home', cwd: 'C:/Users/demo/proj', fresh: true, cols: 120, rows: 40 },
+    })
+
+    const subRoute = parseClientFrame({
+      type: 'route',
+      id: 'term-sub-1',
+      to: 'dev-desktop',
+      method: 'terminal.subscribe',
+      params: { terminalId: 'term-1', includeHistory: true },
+    })
+    expect(subRoute).toMatchObject({ type: 'route', method: 'terminal.subscribe' })
+
+    const inputRoute = parseClientFrame({
+      type: 'route',
+      id: 'term-in-1',
+      to: 'dev-desktop',
+      method: 'terminal.input',
+      params: { terminalId: 'term-1', data: 'ls -la\n' },
+    })
+    expect(inputRoute).toMatchObject({ type: 'route', method: 'terminal.input' })
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'term-resize-bad',
+        to: 'dev-desktop',
+        method: 'terminal.resize',
+        params: { terminalId: 'term-1', cols: 0, rows: 24 },
+      }),
+    ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'term-in-big',
+        to: 'dev-desktop',
+        method: 'terminal.input',
+        params: { terminalId: 'term-1', data: 'x'.repeat(65 * 1024) },
+      }),
+    ).toThrow(RouteValidationError)
+
+    const chunkEvt = parseServerFrame({
+      type: 'route_event',
+      id: 'term-sub-1',
+      seq: 1,
+      event: { type: 'terminal_event', terminalId: 'term-1', kind: 'chunk', data: 'hello\r\n' },
+    })
+    expect(chunkEvt).toMatchObject({
+      type: 'route_event',
+      event: { type: 'terminal_event', terminalId: 'term-1', kind: 'chunk', data: 'hello\r\n' },
+    })
+
+    const exitEvt = parseServerFrame({
+      type: 'route_event',
+      id: 'term-sub-1',
+      seq: 2,
+      event: { type: 'terminal_event', terminalId: 'term-1', kind: 'exit', exitCode: 0 },
+    })
+    expect(exitEvt).toMatchObject({
+      type: 'route_event',
+      event: { type: 'terminal_event', terminalId: 'term-1', kind: 'exit', exitCode: 0 },
+    })
+
+    expect(() =>
+      parseServerFrame({
+        type: 'route_event',
+        id: 'term-sub-1',
+        seq: 3,
+        event: { type: 'terminal_event', terminalId: 'term-1', kind: 'bogus' },
+      }),
+    ).toThrow(ProtocolError)
+  })
 })

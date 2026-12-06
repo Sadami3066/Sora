@@ -300,13 +300,16 @@ class RemoteBotDispatchClient(
             if (localFile.isFile) return localFile
         }
         return when (
-            val outcome = remoteArtifactClient.fetch(
+            val outcome = RemotePresentFetcher.fetch(
                 deviceId = deviceId,
-                botId = botId,
+                remoteBotId = botId,
                 workspaceRoot = artifactCacheDir,
                 artifactId = artifactId,
+                path = artifact.path,
                 name = artifact.name,
                 expectedSize = artifact.sizeBytes,
+                remoteArtifactClient = remoteArtifactClient,
+                remoteFileClient = remoteFileClient,
             )
         ) {
             is RemoteArtifactResult.Ok -> outcome.file

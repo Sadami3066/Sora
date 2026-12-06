@@ -9,9 +9,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,8 +22,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.soraColors
@@ -63,7 +69,13 @@ internal fun BotAvatar(
         null
     }
 
-    val loadedPreset by produceState<ImageBitmap?>(initialValue = null, presetId, colors.dark) {
+    val loadedPreset by produceState<ImageBitmap?>(
+        initialValue = remember(presetId, colors.dark) {
+            presetId?.let { BotAvatarPresets.cachedImageBitmap(it, colors.dark) }
+        },
+        presetId,
+        colors.dark,
+    ) {
         value = if (presetId != null) {
             BotAvatarPresets.loadAssetImageBitmap(context, presetId, colors.dark)
         } else {
@@ -120,11 +132,26 @@ internal fun BotAvatar(
             }
         }
     } else {
-        PiBrandMark(
-            size = size,
-            modifier = modifier,
-            contentDescription = name,
-        )
+        val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+                .background(colors.accentSoft)
+                .border(0.5.dp, colors.hairline, shape)
+                .semantics { contentDescription = name },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (initial.isNotEmpty() && size >= 18.dp) {
+                Text(
+                    text = initial,
+                    fontSize = (size.value * 0.44f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.accent,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

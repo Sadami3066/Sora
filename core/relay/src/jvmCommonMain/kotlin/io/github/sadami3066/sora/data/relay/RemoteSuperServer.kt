@@ -613,17 +613,52 @@ class RemoteSuperServer(
         if (cleaned.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME)) {
             return orchestrator.resolveArtifactFile(cleaned)
         }
-        require(!cleaned.startsWith("/") && !cleaned.startsWith("\\") && !File(cleaned).isAbsolute) {
-            "artifact ref must be bot-artifact:// or workspace-relative path"
-        }
         val workspaceRoot = orchestrator.routerWorkspaceDir().canonicalFile
-        val resolved = File(workspaceRoot, cleaned).canonicalFile
-        val rootPath = workspaceRoot.toPath()
-        val resolvedPath = resolved.toPath()
-        require(resolvedPath.startsWith(rootPath) && resolvedPath != rootPath) {
-            "artifact path escapes workspace root"
+        val isAbsolute = PresentedFileSafety.resolveSafePresentedFile(cleaned, workspaceRoot.absolutePath) != null &&
+            (cleaned.startsWith("/") || cleaned.startsWith("\\") || File(cleaned).isAbsolute)
+        if (!isAbsolute) {
+            val resolved = File(workspaceRoot, cleaned).canonicalFile
+            val rootPath = workspaceRoot.toPath()
+            val resolvedPath = resolved.toPath()
+            require(resolvedPath.startsWith(rootPath) && resolvedPath != rootPath && PresentedFileSafety.isSafeCanonicalFile(resolved)) {
+                "artifact path escapes workspace root"
+            }
+            return resolved.takeIf { it.isFile }
         }
-        return resolved.takeIf { it.isFile }
+        val safeCanon = PresentedFileSafety.resolveSafePresentedFile(cleaned, workspaceRoot.absolutePath)
+            ?: throw IllegalArgumentException("artifact path is not allowed")
+        val remoteCacheDir = File(workspaceRoot.parentFile ?: workspaceRoot, "remote-cache").canonicalFile
+        val inRemoteCache = safeCanon.toPath().startsWith(remoteCacheDir.toPath())
+        if (inRemoteCache || isPathPresentedInSuperThread(safeCanon, cleaned)) {
+            return safeCanon.takeIf { it.isFile }
+        }
+        throw IllegalArgumentException("artifact path is not referenced in super session")
+    }
+
+    private fun isPathPresentedInSuperThread(canonTarget: File, rawCleaned: String): Boolean {
+        val targetNorm = canonTarget.path.replace('\\', '/')
+        val rawNorm = rawCleaned.replace('\\', '/')
+        val messages = orchestrator.threadState.value.messages
+        for (msg in messages) {
+            for (step in msg.steps) {
+                val tool = (step as? io.github.sadami3066.sora.runtime.AssistantStep.Tool)?.trace ?: continue
+                if (tool.name != "present" || tool.output.isNullOrBlank()) continue
+                val root = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(tool.output!!).let {
+                        it as? kotlinx.serialization.json.JsonObject
+                    }
+                }.getOrNull() ?: continue
+                val items = root["items"] as? kotlinx.serialization.json.JsonArray ?: continue
+                for (el in items) {
+                    val itemPath = (el as? kotlinx.serialization.json.JsonObject)
+                        ?.get("path")?.jsonPrimitive?.contentOrNull?.trim()?.replace('\\', '/') ?: continue
+                    if (itemPath == rawNorm || itemPath == targetNorm) return true
+                    val itemCanon = runCatching { File(itemPath).canonicalFile.path.replace('\\', '/') }.getOrNull()
+                    if (itemCanon == targetNorm) return true
+                }
+            }
+        }
+        return false
     }
 
     companion object {

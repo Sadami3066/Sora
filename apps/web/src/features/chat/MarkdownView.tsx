@@ -160,29 +160,24 @@ const CodeBlock = memo(function CodeBlock({
   }, [code]);
   const collapsible = !streaming && lineCount > COLLAPSE_LINE_THRESHOLD;
   const isShellCode = /^(bash|sh|shell|zsh)$/i.test(language);
-  const activeBotId = useSessionStore((s) => s.activeBotId);
-  const bots = useBotStore((s) => s.bots);
-  const canRunShell =
-    isShellCode && !bots.find((b) => b.id === activeBotId)?.isRemote;
+  const canRunShell = isShellCode;
 
   const runInTerminal = () => {
     const client = useConnectionStore.getState().client;
-    const currentBotId = useSessionStore.getState().activeBotId;
-    const currentBots = useBotStore.getState().bots;
-    const bot = currentBots.find((b) => b.id === currentBotId) ?? currentBots[0];
-    if (!client || !bot || bot.isRemote) return;
+    if (!client) return;
     const workbench = useWorkbenchStore.getState();
-    const targetCwd = workbench.workbenchRoot || bot.cwd || "";
+    const targetScope =
+      workbench.activeScopeKey ||
+      useSessionStore.getState().activeBotId ||
+      useBotStore.getState().bots[0]?.id ||
+      "home";
     workbench.openPanel("terminal");
     void client
-      .listTerminals(targetCwd || undefined)
+      .listTerminals({ botId: targetScope })
       .then(async (list) => {
-        const normTarget = targetCwd.replace(/[\\/]+$/, "");
         const term =
-          (normTarget
-            ? list.find((t) => t.alive && t.cwd.replace(/[\\/]+$/, "") === normTarget)
-            : list.find((t) => t.alive)) ??
-          (await client.createTerminal({ cwd: targetCwd || undefined, fresh: false }));
+          list.find((item) => item.alive) ??
+          (await client.createTerminal({ botId: targetScope, fresh: false }));
         const cmd = code.endsWith("\n") ? code : `${code}\n`;
         await client.sendTerminalInput(term.id, cmd);
       })

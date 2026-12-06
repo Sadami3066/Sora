@@ -1,11 +1,17 @@
 package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
+import io.github.sadami3066.sora.remote.RemoteAdminResult
 import io.github.sadami3066.sora.remote.RemoteArtifactResult
 import io.github.sadami3066.sora.remote.RemoteFileResult
+import io.github.sadami3066.sora.remote.RemotePresentFetcher
+import io.github.sadami3066.sora.remote.RemoteSessionRegistry
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantStep
+import io.github.sadami3066.sora.runtime.HistoryMapper
+import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.runtime.ToolTrace
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -238,7 +244,7 @@ internal object WorkspacePathGuard {
     }
 }
 
-private sealed interface FileTarget {
+internal sealed interface FileTarget {
     data class Local(val id: String, val rootDir: File) : FileTarget
     data class Remote(
         val workspaceId: String,
@@ -248,7 +254,7 @@ private sealed interface FileTarget {
     ) : FileTarget
 }
 
-private suspend fun resolveWorkspaceFileTarget(
+internal suspend fun resolveWorkspaceFileTarget(
     controller: SoraController,
     rawId: String,
 ): FileTarget? {
@@ -619,6 +625,96 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Forbidden artifact path"))
             return@get
         }
+        val archiveKey = parseArchiveSessionKey(sessionId)
+        if (archiveKey != null) {
+            val (botId, archiveId) = archiveKey
+            val bot = findLocalOrRemoteBot(controller, botId)
+            if (bot == null) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $botId"))
+                return@get
+            }
+            val remote = bot.remote
+            if (remote != null) {
+                val messages = when (
+                    val res = controller.remoteBotAdminClient.readArchiveHistory(remote.deviceId, remote.botId, archiveId)
+                ) {
+                    is RemoteAdminResult.Error -> {
+                        val status = when {
+                            res.code == "not_found" -> HttpStatusCode.NotFound
+                            res.code in setOf("not_connected", "disconnected", "unsupported", "capability_unsupported") ->
+                                HttpStatusCode.Conflict
+                            else -> HttpStatusCode.BadGateway
+                        }
+                        call.respond(status, ApiErrorResponse(res.message))
+                        return@get
+                    }
+                    is RemoteAdminResult.Ok -> res.value
+                }
+                val match = findPresentedRemoteArtifact(messages, emptyList(), rawArtifactId, rawPath)
+                if (match == null) {
+                    call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Remote artifact not found or access denied"))
+                    return@get
+                }
+                when (
+                    val fetched = RemotePresentFetcher.fetch(
+                        deviceId = remote.deviceId,
+                        remoteBotId = remote.botId,
+                        workspaceRoot = File(bot.cwd),
+                        artifactId = match.artifactId ?: rawArtifactId,
+                        path = match.path.ifEmpty { rawPath },
+                        name = match.name,
+                        expectedSize = match.sizeBytes,
+                        remoteArtifactClient = controller.remoteArtifactClient,
+                        remoteFileClient = controller.remoteFileClient,
+                    )
+                ) {
+                    is RemoteArtifactResult.Ok -> {
+                        if (fetched.file.length() > MAX_RAW_SERVE_BYTES) {
+                            call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("Artifact exceeds 100 MB limit"))
+                            return@get
+                        }
+                        respondSafeRawFile(call, fetched.file, match.name, download)
+                    }
+                    is RemoteArtifactResult.PeerUpgradeRequired -> {
+                        call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Remote device needs upgrade for artifacts"))
+                    }
+                    is RemoteArtifactResult.Error -> {
+                        val status = when (fetched.code) {
+                            "not_found" -> HttpStatusCode.NotFound
+                            "peer_upgrade_required" -> HttpStatusCode.Conflict
+                            else -> HttpStatusCode.BadGateway
+                        }
+                        call.respond(status, ApiErrorResponse(fetched.message))
+                    }
+                }
+                return@get
+            }
+            val archivedMessages = runCatching { controller.runtimeHost.readArchivedHistory(bot.id, archiveId) }
+                .getOrDefault(emptyList())
+            val resolved = withContext(Dispatchers.IO) {
+                resolveAuthorizedArtifactFile(
+                    controller = controller,
+                    sessionId = sessionId,
+                    rawPath = rawPath,
+                    overrideCwd = bot.cwd,
+                    extraMessages = archivedMessages,
+                )
+            }
+            if (resolved == null) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Artifact not found or access denied"))
+                return@get
+            }
+            if (!resolved.isFile || !resolved.canRead()) {
+                call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Artifact file is not readable"))
+                return@get
+            }
+            if (resolved.length() > MAX_RAW_SERVE_BYTES) {
+                call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("Artifact exceeds 100 MB limit"))
+                return@get
+            }
+            respondSafeRawFile(call, resolved, resolved.name, download)
+            return@get
+        }
         val sessionCwd = runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
         if (!sessionCwd.isNullOrBlank() && controller.isRemoteCwd(sessionCwd)) {
             val target = controller.resolveRemoteTargetForCwd(sessionCwd)
@@ -626,20 +722,33 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                 call.respond(HttpStatusCode.ServiceUnavailable, ApiErrorResponse("Remote bot is offline"))
                 return@get
             }
-            val messages = runCatching { controller.runtimeHost.history(sessionId) }.getOrDefault(emptyList())
-            val match = findPresentedRemoteArtifact(messages, rawArtifactId, rawPath)
+            val messages = runCatching { controller.runtimeHost.history(sessionId) }
+                .getOrDefault(emptyList())
+                .ifEmpty {
+                    runCatching {
+                        controller.runtimeHost.sessionBranch(sessionId)?.second?.let(HistoryMapper::mapEntries)
+                    }.getOrNull().orEmpty()
+                }
+            val liveTools = buildList {
+                runCatching { controller.runtimeHost.liveRunSnapshot(sessionId)?.tools }.getOrNull()?.let(::addAll)
+                RemoteSessionRegistry.activePassiveRun(sessionId)?.tools?.let(::addAll)
+            }
+            val match = findPresentedRemoteArtifact(messages, liveTools, rawArtifactId, rawPath)
             if (match == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Remote artifact not found or access denied"))
                 return@get
             }
             when (
-                val fetched = controller.remoteArtifactClient.fetch(
+                val fetched = RemotePresentFetcher.fetch(
                     deviceId = target.deviceId,
-                    botId = target.botId,
+                    remoteBotId = target.botId,
                     workspaceRoot = File(sessionCwd),
-                    artifactId = match.artifactId,
+                    artifactId = match.artifactId ?: rawArtifactId,
+                    path = match.path.ifEmpty { rawPath },
                     name = match.name,
                     expectedSize = match.sizeBytes,
+                    remoteArtifactClient = controller.remoteArtifactClient,
+                    remoteFileClient = controller.remoteFileClient,
                 )
             ) {
                 is RemoteArtifactResult.Ok -> {
@@ -653,7 +762,11 @@ internal fun Route.installWorkspaceFileRoutes(controller: SoraController) {
                     call.respond(HttpStatusCode.Conflict, ApiErrorResponse("Remote device needs upgrade for artifacts"))
                 }
                 is RemoteArtifactResult.Error -> {
-                    val status = if (fetched.code == "not_found") HttpStatusCode.NotFound else HttpStatusCode.BadGateway
+                    val status = when (fetched.code) {
+                        "not_found" -> HttpStatusCode.NotFound
+                        "peer_upgrade_required" -> HttpStatusCode.Conflict
+                        else -> HttpStatusCode.BadGateway
+                    }
                     call.respond(status, ApiErrorResponse(fetched.message))
                 }
             }
@@ -2380,20 +2493,34 @@ private suspend fun resolveAuthorizedArtifactFile(
     controller: SoraController,
     sessionId: String,
     rawPath: String,
+    overrideCwd: String? = null,
+    extraMessages: List<AssistantMessage> = emptyList(),
 ): File? {
-    if (rawPath.startsWith(io.github.sadami3066.sora.runtime.SuperRuntime.BOT_ARTIFACT_SCHEME)) {
-        if (!controller.isSuperOrchestratorInitialized) return null
-        val file = controller.superOrchestrator.resolveArtifactFile(rawPath) ?: return null
-        if (!file.exists() || !file.isFile) return null
-        val real = runCatching { file.toPath().toRealPath() }.getOrNull() ?: return null
-        if (WorkspacePathGuard.containsForbiddenSegment(real.toString())) return null
-        return real.toFile()
-    }
-    val candidateFile = File(rawPath)
     val isSuperMain = sessionId == "super-main" ||
         sessionId == "__super__" ||
-        sessionId == io.github.sadami3066.sora.runtime.SuperRuntime.SUPER_THREAD_SESSION_ID
+        sessionId == SuperRuntime.SUPER_THREAD_SESSION_ID
+    val isRemoteSuper = controller.isSuperOrchestratorInitialized &&
+        controller.superOrchestrator.hostStatus.value.mode in setOf(
+            SuperHostMode.REMOTE_CLIENT,
+            SuperHostMode.REMOTE_OFFLINE,
+        )
+    if (controller.isSuperOrchestratorInitialized &&
+        (rawPath.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME) ||
+            (isSuperMain && (isRemoteSuper || !File(rawPath).isFile)))
+    ) {
+        val file = controller.superOrchestrator.resolveArtifactFile(rawPath)
+        if (file != null && file.exists() && file.isFile) {
+            val real = runCatching { file.toPath().toRealPath() }.getOrNull() ?: return null
+            if (WorkspacePathGuard.containsForbiddenSegment(real.toString())) return null
+            return real.toFile()
+        }
+        if (rawPath.startsWith(SuperRuntime.BOT_ARTIFACT_SCHEME) || (isSuperMain && isRemoteSuper)) {
+            return null
+        }
+    }
+    val candidateFile = File(rawPath)
     val sessionCwd = when {
+        !overrideCwd.isNullOrBlank() -> overrideCwd
         isSuperMain -> controller.botRegistry.homeBot().cwd
         else -> runCatching { controller.runtimeHost.sessionCwd(sessionId) }.getOrNull()
     }
@@ -2429,11 +2556,13 @@ private suspend fun resolveAuthorizedArtifactFile(
 
     // 3. Explicitly referenced by a completed `present` tool result in this session/super history
     val messages: List<AssistantMessage> = when {
+        extraMessages.isNotEmpty() -> extraMessages
         isSuperMain && controller.isSuperOrchestratorInitialized ->
             controller.superOrchestrator.threadState.value.messages
         else -> runCatching { controller.runtimeHost.history(sessionId) }.getOrDefault(emptyList())
     }
-    val presentedPaths = extractPresentedPaths(messages)
+    val liveTools = runCatching { controller.runtimeHost.liveRunSnapshot(sessionId)?.tools }.getOrNull().orEmpty()
+    val presentedPaths = extractPresentedPaths(messages, liveTools)
     val allowedByPresent = presentedPaths.any { presented ->
         val pReal = runCatching { File(presented).toPath().toRealPath() }.getOrNull()
         pReal != null && pReal == targetReal
@@ -2441,59 +2570,96 @@ private suspend fun resolveAuthorizedArtifactFile(
     return if (allowedByPresent) targetReal.toFile() else null
 }
 
-private data class PresentedRemoteArtifactMatch(
-    val artifactId: String,
+internal fun parseArchiveSessionKey(sessionId: String): Pair<String, String>? {
+    if (!sessionId.startsWith("archive:")) return null
+    val rest = sessionId.removePrefix("archive:")
+    val splitIdx = rest.lastIndexOf(':')
+    if (splitIdx <= 0 || splitIdx >= rest.length - 1) return null
+    return rest.substring(0, splitIdx) to rest.substring(splitIdx + 1)
+}
+
+internal data class PresentedRemoteArtifactMatch(
+    val artifactId: String?,
+    val path: String,
     val name: String,
     val sizeBytes: Long?,
 )
 
-private fun findPresentedRemoteArtifact(
+internal fun findPresentedRemoteArtifact(
     messages: List<AssistantMessage>,
-    requestedArtifactId: String?,
-    requestedPath: String,
+    liveTools: List<ToolTrace> = emptyList(),
+    requestedArtifactId: String? = null,
+    requestedPath: String = "",
 ): PresentedRemoteArtifactMatch? {
+    val cleanReqPath = requestedPath.trim()
+    val normReqPath = cleanReqPath.replace('\\', '/')
+    fun matchTrace(trace: ToolTrace): PresentedRemoteArtifactMatch? {
+        if (trace.name != "present") return null
+        val output = trace.output?.takeIf { it.isNotBlank() } ?: return null
+        val root = runCatching { Json.parseToJsonElement(output) as? JsonObject }.getOrNull() ?: return null
+        val items = root["items"] as? JsonArray ?: return null
+        for (el in items) {
+            val obj = el as? JsonObject ?: continue
+            val artId = (obj["artifactId"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val itemPath = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val matches = when {
+                requestedArtifactId != null && artId != null -> artId == requestedArtifactId
+                cleanReqPath.isNotEmpty() && itemPath.isNotEmpty() ->
+                    itemPath == cleanReqPath || itemPath.replace('\\', '/') == normReqPath
+                else -> false
+            }
+            if (!matches) continue
+            val fallbackName = (itemPath.ifEmpty { artId.orEmpty() })
+                .trimEnd('/', '\\')
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .ifBlank { "artifact" }
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackName
+            val size = (obj["artifactSize"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+            return PresentedRemoteArtifactMatch(
+                artifactId = artId,
+                path = itemPath,
+                name = name,
+                sizeBytes = size,
+            )
+        }
+        return null
+    }
+
+    for (trace in liveTools.asReversed()) {
+        matchTrace(trace)?.let { return it }
+    }
     for (msg in messages.asReversed()) {
         for (step in msg.steps.asReversed()) {
             val trace = (step as? AssistantStep.Tool)?.trace ?: continue
-            if (trace.name != "present") continue
-            val output = trace.output?.takeIf { it.isNotBlank() } ?: continue
-            val root = runCatching { Json.parseToJsonElement(output) as? JsonObject }.getOrNull() ?: continue
-            val items = root["items"] as? JsonArray ?: continue
-            for (el in items) {
-                val obj = el as? JsonObject ?: continue
-                val artId = (obj["artifactId"] as? JsonPrimitive)?.contentOrNull?.trim()
-                    ?.takeIf { it.isNotEmpty() } ?: continue
-                val itemPath = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                val matches = if (requestedArtifactId != null) {
-                    artId == requestedArtifactId
-                } else {
-                    requestedPath.isNotEmpty() && itemPath == requestedPath
-                }
-                if (!matches) continue
-                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: File(itemPath.ifEmpty { artId }).name
-                val size = (obj["artifactSize"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                return PresentedRemoteArtifactMatch(artifactId = artId, name = name, sizeBytes = size)
-            }
+            matchTrace(trace)?.let { return it }
         }
     }
     return null
 }
 
-private fun extractPresentedPaths(messages: List<AssistantMessage>): Set<String> {
+private fun extractPresentedPaths(
+    messages: List<AssistantMessage>,
+    liveTools: List<ToolTrace> = emptyList(),
+): Set<String> {
     val result = LinkedHashSet<String>()
+    fun collectTrace(trace: ToolTrace) {
+        if (trace.name != "present") return
+        val output = trace.output?.takeIf { it.isNotBlank() } ?: return
+        val root = runCatching { Json.parseToJsonElement(output) as? JsonObject }.getOrNull() ?: return
+        val items = root["items"] as? JsonArray ?: return
+        for (el in items) {
+            val obj = el as? JsonObject ?: continue
+            val p = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!p.isNullOrEmpty()) result += p
+        }
+    }
+    liveTools.forEach(::collectTrace)
     for (msg in messages) {
         for (step in msg.steps) {
             val trace = (step as? AssistantStep.Tool)?.trace ?: continue
-            if (trace.name != "present") continue
-            val output = trace.output?.takeIf { it.isNotBlank() } ?: continue
-            val root = runCatching { Json.parseToJsonElement(output) as? JsonObject }.getOrNull() ?: continue
-            val items = root["items"] as? JsonArray ?: continue
-            for (el in items) {
-                val obj = el as? JsonObject ?: continue
-                val p = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim()
-                if (!p.isNullOrEmpty()) result += p
-            }
+            collectTrace(trace)
         }
     }
     return result

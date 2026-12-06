@@ -267,8 +267,28 @@ class RemoteSessionHandle internal constructor(
 
     internal fun activePassiveRun(): ActiveRunSnapshot? {
         if (!isPassiveStreaming()) return null
+        val turn = passiveTurn ?: return null
         val runId = passiveRunId ?: return null
-        return ActiveRunSnapshot(runId, passiveRunStartedAt)
+        val tools = turn.state.toolResults.mapIndexed { idx, r ->
+            io.github.sadami3066.sora.runtime.ToolTrace(
+                id = idx.toLong(),
+                name = r.toolName,
+                status = if (r.isError) {
+                    io.github.sadami3066.sora.runtime.ToolActivityStatus.ERROR
+                } else {
+                    io.github.sadami3066.sora.runtime.ToolActivityStatus.DONE
+                },
+                output = r.result,
+                toolCallId = r.callId,
+            )
+        }
+        return ActiveRunSnapshot(
+            runId = runId,
+            startedAt = passiveRunStartedAt,
+            text = turn.state.text,
+            reasoning = turn.state.reasoning,
+            tools = tools,
+        )
     }
 
     internal suspend fun enqueuePassiveInput(text: String, images: List<ImagePart>, followUp: Boolean): Boolean {

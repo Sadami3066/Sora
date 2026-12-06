@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,7 +34,11 @@ internal fun PiBrandMark(
     val dark = forceDarkAsset || colors.dark
     val context = LocalContext.current
     val presetId = BotAvatarPresets.normalizeSoraPresetId(LocalSoraAvatarPresetId.current)
-    val starBitmap by produceState<ImageBitmap?>(initialValue = null, presetId, dark) {
+    val starBitmap by produceState<ImageBitmap?>(
+        initialValue = remember(presetId, dark) { BotAvatarPresets.cachedImageBitmap(presetId, dark) },
+        presetId,
+        dark,
+    ) {
         value = BotAvatarPresets.loadAssetImageBitmap(context, presetId, dark)
     }
     val shape = squircleShape(size)

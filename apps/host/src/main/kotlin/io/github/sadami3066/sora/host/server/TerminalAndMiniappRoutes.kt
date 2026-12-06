@@ -1,9 +1,12 @@
 package io.github.sadami3066.sora.host.server
 
+import io.github.sadami3066.sora.data.relay.RemoteTerminalSnapshot
 import io.github.sadami3066.sora.host.core.SoraController
-import io.github.sadami3066.sora.host.core.TerminalEvent
 import io.github.sadami3066.sora.host.core.TerminalInfo
+import io.github.sadami3066.sora.remote.RemoteTerminalClient
+import io.github.sadami3066.sora.remote.RemoteTerminalResult
 import io.github.sadami3066.sora.runtime.MiniappBridgeRouter
+import io.ktor.server.application.ApplicationCall
 import io.github.sadami3066.sora.runtime.MiniappEntry
 import io.github.sadami3066.sora.runtime.SqliteMiniappData
 import io.ktor.http.CacheControl
@@ -43,8 +46,12 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class CreateTerminalRequest(
+    val botId: String? = null,
     val cwd: String? = null,
     val fresh: Boolean = false,
+    val termId: String? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
 )
 
 @Serializable
@@ -56,6 +63,14 @@ data class TerminalInfoDto(
     val alive: Boolean,
     val createdAt: Long,
     val history: String = "",
+    val isRemote: Boolean = false,
+    val deviceId: String? = null,
+)
+
+@Serializable
+data class TerminalErrorResponse(
+    val error: String,
+    val code: String? = null,
 )
 
 @Serializable
@@ -97,21 +112,139 @@ internal fun Route.installTerminalAndMiniappRoutes(
 ) {
     // ── Independent Workbench Terminals ──────────────────────────────────────
     get("/v1/terminals") {
+        val botIdParam = call.request.queryParameters["botId"]?.trim()?.takeIf { it.isNotEmpty() }
         val cwdFilter = call.request.queryParameters["cwd"]?.trim()?.takeIf { it.isNotEmpty() }
-        call.respond(controller.ptySessionManager.listAll(cwdFilter = cwdFilter).map { it.toDto() })
+        if (botIdParam != null) {
+            val fileTarget = resolveWorkspaceFileTarget(controller, botIdParam)
+            if (fileTarget == null && botIdParam.startsWith("remote:")) {
+                call.respondMissingRemoteTerminalTarget(controller, botIdParam)
+                return@get
+            }
+            if (fileTarget is FileTarget.Remote) {
+                if (!controller.remoteTerminalClient.supportsRemoteTerminal(fileTarget.deviceId)) {
+                    call.respond(
+                        HttpStatusCode.Conflict,
+                        TerminalErrorResponse(
+                            error = RemoteTerminalClient.CODE_UNSUPPORTED,
+                            code = RemoteTerminalClient.CODE_UNSUPPORTED,
+                        ),
+                    )
+                    return@get
+                }
+                when (val res = controller.remoteTerminalClient.list(
+                    deviceId = fileTarget.deviceId,
+                    botId = fileTarget.remoteBotId,
+                    cwd = cwdFilter,
+                )) {
+                    is RemoteTerminalResult.Ok -> call.respond(
+                        res.value.map { it.toRemoteDto(fileTarget.deviceId, fileTarget.workspaceId) },
+                    )
+                    is RemoteTerminalResult.Error -> call.respondRemoteTerminalError(res)
+                }
+                return@get
+            }
+        }
+        call.respond(
+            controller.ptySessionManager.listAll(cwdFilter = cwdFilter, botIdFilter = botIdParam).map { it.toDto() },
+        )
     }
 
     post("/v1/terminals") {
         val req = runCatching { call.receive<CreateTerminalRequest>() }.getOrDefault(CreateTerminalRequest())
-        val targetDir = req.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
-            ?: controller.paths.defaultWorkspaceDir
+        val botIdParam = req.botId?.trim()?.takeIf { it.isNotEmpty() }
+        if (botIdParam != null) {
+            val fileTarget = resolveWorkspaceFileTarget(controller, botIdParam)
+            if (fileTarget == null && botIdParam.startsWith("remote:")) {
+                call.respondMissingRemoteTerminalTarget(controller, botIdParam)
+                return@post
+            }
+            if (fileTarget is FileTarget.Remote) {
+                if (!controller.remoteTerminalClient.supportsRemoteTerminal(fileTarget.deviceId)) {
+                    call.respond(
+                        HttpStatusCode.Conflict,
+                        TerminalErrorResponse(
+                            error = RemoteTerminalClient.CODE_UNSUPPORTED,
+                            code = RemoteTerminalClient.CODE_UNSUPPORTED,
+                        ),
+                    )
+                    return@post
+                }
+                val requestedRemoteTermId = if (!req.fresh) {
+                    req.termId?.trim()?.let { tid ->
+                        parseRemoteTerminalId(tid)?.takeIf { it.deviceId == fileTarget.deviceId }?.remoteTermId
+                    }
+                } else {
+                    null
+                }
+                if (requestedRemoteTermId != null) {
+                    val existingList = controller.remoteTerminalClient.list(
+                        deviceId = fileTarget.deviceId,
+                        botId = fileTarget.remoteBotId,
+                    )
+                    if (existingList is RemoteTerminalResult.Ok) {
+                        val hit = existingList.value.firstOrNull { it.id == requestedRemoteTermId && it.alive }
+                        if (hit != null) {
+                            val subCheck = controller.remoteTerminalClient.subscribe(
+                                deviceId = fileTarget.deviceId,
+                                terminalId = hit.id,
+                                includeHistory = true,
+                            )
+                            val hydrated = if (subCheck is RemoteTerminalResult.Ok) {
+                                val sub = subCheck.value
+                                try {
+                                    hit.copy(history = sub.initialHistory)
+                                } finally {
+                                    sub.cancel()
+                                }
+                            } else {
+                                hit
+                            }
+                            call.respond(HttpStatusCode.Created, hydrated.toRemoteDto(fileTarget.deviceId, fileTarget.workspaceId))
+                            return@post
+                        }
+                    }
+                }
+                val explicitCwd = req.cwd?.trim()?.takeIf { it.isNotEmpty() }
+                when (val res = controller.remoteTerminalClient.open(
+                    deviceId = fileTarget.deviceId,
+                    botId = fileTarget.remoteBotId,
+                    cwd = explicitCwd,
+                    fresh = req.fresh,
+                    cols = req.cols,
+                    rows = req.rows,
+                )) {
+                    is RemoteTerminalResult.Ok -> call.respond(
+                        HttpStatusCode.Created,
+                        res.value.toRemoteDto(fileTarget.deviceId, fileTarget.workspaceId),
+                    )
+                    is RemoteTerminalResult.Error -> call.respondRemoteTerminalError(res)
+                }
+                return@post
+            }
+        }
+
+        val requestedLocalTermId = if (!req.fresh) req.termId?.trim()?.takeIf { it.isNotEmpty() } else null
+        if (requestedLocalTermId != null && parseRemoteTerminalId(requestedLocalTermId) == null) {
+            val existingLocal = controller.ptySessionManager.getInfo(requestedLocalTermId)
+            if (existingLocal != null && existingLocal.alive && (botIdParam == null || existingLocal.botId == botIdParam)) {
+                call.respond(HttpStatusCode.Created, existingLocal.toDto())
+                return@post
+            }
+        }
+        val targetDir = controller.resolveLocalTerminalDirectory(botIdParam, req.cwd)
         if (!targetDir.isDirectory) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Directory does not exist: ${targetDir.path}"))
             return@post
         }
         try {
             val created = withContext(Dispatchers.IO) {
-                controller.ptySessionManager.createOrReuse(cwd = targetDir, fresh = req.fresh)
+                controller.ptySessionManager.createOrReuse(
+                    cwd = targetDir,
+                    fresh = req.fresh,
+                    botId = botIdParam.orEmpty(),
+                    cols = req.cols,
+                    rows = req.rows,
+                )
             }
             call.respond(HttpStatusCode.Created, created.toDto())
         } catch (err: Exception) {
@@ -122,85 +255,69 @@ internal fun Route.installTerminalAndMiniappRoutes(
 
     get("/v1/terminals/{termId}/stream") {
         val termId = call.parameters["termId"].orEmpty().trim()
+        val remote = parseRemoteTerminalId(termId)
+        if (remote != null) {
+            if (!controller.remoteTerminalClient.supportsRemoteTerminal(remote.deviceId)) {
+                call.respond(
+                    HttpStatusCode.Conflict,
+                    TerminalErrorResponse(
+                        error = RemoteTerminalClient.CODE_UNSUPPORTED,
+                        code = RemoteTerminalClient.CODE_UNSUPPORTED,
+                    ),
+                )
+                return@get
+            }
+            val subRes = controller.remoteTerminalClient.subscribe(
+                deviceId = remote.deviceId,
+                terminalId = remote.remoteTermId,
+                includeHistory = true,
+            )
+            when (subRes) {
+                is RemoteTerminalResult.Error -> {
+                    call.respondRemoteTerminalError(subRes)
+                    return@get
+                }
+                is RemoteTerminalResult.Ok -> {
+                    val sub = subRes.value
+                    try {
+                        call.respondTerminalSseStream(
+                            serverScope = serverScope,
+                            initialHistory = sub.initialHistory,
+                            alive = sub.alive,
+                            exitCode = sub.exitCode,
+                            eventsFlow = sub.events,
+                            typeOf = { it.type },
+                            dataOf = { it.data },
+                            exitCodeOf = { it.exitCode },
+                        )
+                    } finally {
+                        sub.cancel()
+                    }
+                    return@get
+                }
+            }
+        }
+
         val info = controller.ptySessionManager.getInfo(termId)
         val flow = controller.ptySessionManager.eventsFlow(termId)
         if (info == null || flow == null) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Terminal not found: $termId"))
             return@get
         }
-        call.response.cacheControl(CacheControl.NoCache(null))
-        call.response.header(HttpHeaders.Connection, "keep-alive")
-        call.response.header("X-Accel-Buffering", "no")
-        call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
-            val outbound = Channel<String>(capacity = 256, onBufferOverflow = BufferOverflow.SUSPEND)
-            controller.ptySessionManager.attachSubscriber(termId)
-            try {
-                coroutineScope {
-                    val parentJob = coroutineContext[Job]
-                    val shutdownWatcher = serverScope.coroutineContext[Job]?.invokeOnCompletion {
-                        outbound.close()
-                        parentJob?.cancel()
-                    }
-                    try {
-                        val writerJob = launch {
-                            for (frame in outbound) {
-                                writeStringUtf8(frame)
-                                flush()
-                            }
-                        }
-                        if (info.history.isNotEmpty()) {
-                            val initFrame = termJson.encodeToString(
-                                TerminalStreamFrame.serializer(),
-                                TerminalStreamFrame(type = "history", data = info.history),
-                            )
-                            outbound.send("event: history\ndata: $initFrame\n\n")
-                        }
-                        if (!info.alive) {
-                            val exitFrame = termJson.encodeToString(
-                                TerminalStreamFrame.serializer(),
-                                TerminalStreamFrame(type = "exit", exitCode = info.exitCode ?: -1),
-                            )
-                            outbound.send("event: exit\ndata: $exitFrame\n\n")
-                            outbound.close()
-                            writerJob.join()
-                            return@coroutineScope
-                        }
-                        val heartbeatJob = launch {
-                            while (isActive) {
-                                delay(15_000L)
-                                outbound.trySend(": heartbeat\n\n")
-                            }
-                        }
-                        val collectorJob = launch {
-                            flow.transformWhile { ev ->
-                                emit(ev)
-                                ev.type != "exit"
-                            }.collect { ev: TerminalEvent ->
-                                val payload = termJson.encodeToString(
-                                    TerminalStreamFrame.serializer(),
-                                    TerminalStreamFrame(type = ev.type, data = ev.data, exitCode = ev.exitCode),
-                                )
-                                val frame = "event: ${ev.type}\ndata: $payload\n\n"
-                                outbound.send(frame)
-                            }
-                            heartbeatJob.cancel()
-                            outbound.close()
-                        }
-                        writerJob.join()
-                        collectorJob.cancel()
-                        heartbeatJob.cancel()
-                    } finally {
-                        shutdownWatcher?.dispose()
-                        outbound.close()
-                    }
-                }
-            } catch (_: ClosedWriteChannelException) {
-            } catch (_: IOException) {
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                controller.ptySessionManager.detachSubscriber(termId)
-            }
+        controller.ptySessionManager.attachSubscriber(termId)
+        try {
+            call.respondTerminalSseStream(
+                serverScope = serverScope,
+                initialHistory = info.history,
+                alive = info.alive,
+                exitCode = info.exitCode,
+                eventsFlow = flow,
+                typeOf = { it.type },
+                dataOf = { it.data },
+                exitCodeOf = { it.exitCode },
+            )
+        } finally {
+            controller.ptySessionManager.detachSubscriber(termId)
         }
     }
 
@@ -209,6 +326,14 @@ internal fun Route.installTerminalAndMiniappRoutes(
         val req = call.receive<TerminalInputRequest>()
         if (req.data.length > MAX_TERMINAL_INPUT_CHARS) {
             call.respond(HttpStatusCode.PayloadTooLarge, ApiErrorResponse("Terminal input exceeds 64 KB limit"))
+            return@post
+        }
+        val remote = parseRemoteTerminalId(termId)
+        if (remote != null) {
+            when (val res = controller.remoteTerminalClient.input(remote.deviceId, remote.remoteTermId, req.data)) {
+                is RemoteTerminalResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteTerminalResult.Error -> call.respondRemoteTerminalError(res)
+            }
             return@post
         }
         val ok = withContext(Dispatchers.IO) {
@@ -224,6 +349,14 @@ internal fun Route.installTerminalAndMiniappRoutes(
     post("/v1/terminals/{termId}/resize") {
         val termId = call.parameters["termId"].orEmpty().trim()
         val req = call.receive<TerminalResizeRequest>()
+        val remote = parseRemoteTerminalId(termId)
+        if (remote != null) {
+            when (val res = controller.remoteTerminalClient.resize(remote.deviceId, remote.remoteTermId, req.cols, req.rows)) {
+                is RemoteTerminalResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteTerminalResult.Error -> call.respondRemoteTerminalError(res)
+            }
+            return@post
+        }
         val ok = withContext(Dispatchers.IO) {
             controller.ptySessionManager.resize(termId, req.cols, req.rows)
         }
@@ -236,6 +369,14 @@ internal fun Route.installTerminalAndMiniappRoutes(
 
     delete("/v1/terminals/{termId}") {
         val termId = call.parameters["termId"].orEmpty().trim()
+        val remote = parseRemoteTerminalId(termId)
+        if (remote != null) {
+            when (val res = controller.remoteTerminalClient.close(remote.deviceId, remote.remoteTermId)) {
+                is RemoteTerminalResult.Ok -> call.respond(HealthResponse(ok = true))
+                is RemoteTerminalResult.Error -> call.respondRemoteTerminalError(res)
+            }
+            return@delete
+        }
         val ok = controller.ptySessionManager.kill(termId)
         if (!ok) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Terminal not found: $termId"))
@@ -399,6 +540,150 @@ $cspMeta
     }
 }
 
+private data class ParsedRemoteTerminalId(
+    val deviceId: String,
+    val remoteTermId: String,
+)
+
+private fun parseRemoteTerminalId(termId: String): ParsedRemoteTerminalId? {
+    if (!termId.startsWith("rt:")) return null
+    val rest = termId.removePrefix("rt:")
+    val sep = rest.indexOf(':')
+    if (sep <= 0 || sep >= rest.lastIndex) return null
+    return ParsedRemoteTerminalId(
+        deviceId = rest.substring(0, sep),
+        remoteTermId = rest.substring(sep + 1),
+    )
+}
+
+private suspend fun ApplicationCall.respondMissingRemoteTerminalTarget(
+    controller: SoraController,
+    botIdParam: String,
+) {
+    val parsedDevice = botIdParam.removePrefix("remote:").substringBefore(':').trim()
+    val online = parsedDevice.isNotEmpty() && controller.isRelayLiveInitialized &&
+        controller.relayLive.devices.value.any { it.deviceId == parsedDevice && it.online }
+    if (!online) {
+        respond(
+            HttpStatusCode.ServiceUnavailable,
+            TerminalErrorResponse(error = "Device is offline", code = "device_offline"),
+        )
+    } else if (!controller.remoteTerminalClient.supportsRemoteTerminal(parsedDevice)) {
+        respond(
+            HttpStatusCode.Conflict,
+            TerminalErrorResponse(
+                error = RemoteTerminalClient.CODE_UNSUPPORTED,
+                code = RemoteTerminalClient.CODE_UNSUPPORTED,
+            ),
+        )
+    } else {
+        respond(
+            HttpStatusCode.NotFound,
+            TerminalErrorResponse(error = "Remote bot not found: $botIdParam", code = "bot_not_found"),
+        )
+    }
+}
+
+private suspend fun ApplicationCall.respondRemoteTerminalError(err: RemoteTerminalResult.Error) {
+    val status = when (err.code) {
+        RemoteTerminalClient.CODE_UNSUPPORTED -> HttpStatusCode.Conflict
+        "not_found" -> HttpStatusCode.NotFound
+        "permission_denied" -> HttpStatusCode.Forbidden
+        "device_offline" -> HttpStatusCode.ServiceUnavailable
+        "payload_too_large" -> HttpStatusCode.PayloadTooLarge
+        "bad_request" -> HttpStatusCode.BadRequest
+        else -> HttpStatusCode.BadGateway
+    }
+    respond(status, TerminalErrorResponse(error = err.message, code = err.code))
+}
+
+private suspend fun <T> ApplicationCall.respondTerminalSseStream(
+    serverScope: CoroutineScope,
+    initialHistory: String,
+    alive: Boolean,
+    exitCode: Int?,
+    eventsFlow: kotlinx.coroutines.flow.Flow<T>,
+    typeOf: (T) -> String,
+    dataOf: (T) -> String,
+    exitCodeOf: (T) -> Int?,
+) {
+    response.cacheControl(CacheControl.NoCache(null))
+    response.header(HttpHeaders.Connection, "keep-alive")
+    response.header("X-Accel-Buffering", "no")
+    respondBytesWriter(contentType = ContentType.Text.EventStream) {
+        val outbound = Channel<String>(capacity = 256, onBufferOverflow = BufferOverflow.SUSPEND)
+        try {
+            coroutineScope {
+                val parentJob = coroutineContext[Job]
+                val shutdownWatcher = serverScope.coroutineContext[Job]?.invokeOnCompletion {
+                    outbound.close()
+                    parentJob?.cancel()
+                }
+                try {
+                    val writerJob = launch {
+                        for (frame in outbound) {
+                            writeStringUtf8(frame)
+                            flush()
+                        }
+                    }
+                    if (initialHistory.isNotEmpty()) {
+                        val initFrame = termJson.encodeToString(
+                            TerminalStreamFrame.serializer(),
+                            TerminalStreamFrame(type = "history", data = initialHistory),
+                        )
+                        outbound.send("event: history\ndata: $initFrame\n\n")
+                    }
+                    if (!alive) {
+                        val exitFrame = termJson.encodeToString(
+                            TerminalStreamFrame.serializer(),
+                            TerminalStreamFrame(type = "exit", exitCode = exitCode ?: -1),
+                        )
+                        outbound.send("event: exit\ndata: $exitFrame\n\n")
+                        outbound.close()
+                        writerJob.join()
+                        return@coroutineScope
+                    }
+                    val heartbeatJob = launch {
+                        while (isActive) {
+                            delay(15_000L)
+                            outbound.trySend(": heartbeat\n\n")
+                        }
+                    }
+                    val collectorJob = launch {
+                        eventsFlow.transformWhile { ev ->
+                            emit(ev)
+                            typeOf(ev) != "exit"
+                        }.collect { ev ->
+                            val type = typeOf(ev)
+                            val payload = termJson.encodeToString(
+                                TerminalStreamFrame.serializer(),
+                                TerminalStreamFrame(
+                                    type = type,
+                                    data = dataOf(ev),
+                                    exitCode = exitCodeOf(ev),
+                                ),
+                            )
+                            outbound.send("event: $type\ndata: $payload\n\n")
+                        }
+                        heartbeatJob.cancel()
+                        outbound.close()
+                    }
+                    writerJob.join()
+                    collectorJob.cancel()
+                    heartbeatJob.cancel()
+                } finally {
+                    shutdownWatcher?.dispose()
+                    outbound.close()
+                }
+            }
+        } catch (_: ClosedWriteChannelException) {
+        } catch (_: IOException) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+    }
+}
+
 private fun TerminalInfo.toDto() = TerminalInfoDto(
     id = id,
     botId = botId,
@@ -407,4 +692,21 @@ private fun TerminalInfo.toDto() = TerminalInfoDto(
     alive = alive,
     createdAt = createdAt,
     history = history,
+    isRemote = false,
+    deviceId = null,
+)
+
+private fun RemoteTerminalSnapshot.toRemoteDto(
+    deviceId: String,
+    workspaceBotId: String,
+) = TerminalInfoDto(
+    id = "rt:$deviceId:$id",
+    botId = workspaceBotId,
+    cwd = cwd,
+    shell = shell,
+    alive = alive,
+    createdAt = createdAt,
+    history = history,
+    isRemote = true,
+    deviceId = deviceId,
 )

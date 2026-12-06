@@ -277,6 +277,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             controller.runtimeHost.botSessionId(targetBot.id)?.let { sid ->
                 controller.autoRetryController.cancel(sid)
             }
+            runCatching { controller.ptySessionManager.killForBot(targetBot.id) }
             runCatching { controller.timerService.deleteByTarget(targetBot.id) }
             val removed = controller.botRegistry.removeBot(id, byIdOnly = true)
             if (removed == null) {

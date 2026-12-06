@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { HostApiError } from "../api/hostClient";
 import type { HostTerminalInfoDto } from "../api/types";
 import { BrandIcon } from "../features/shared/BrandAssets";
 import { useI18n } from "../i18n";
@@ -22,13 +23,21 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
   const client = useConnectionStore((s) => s.client);
   const dark = useSettingsStore((s) => s.dark);
   const themePreset = useSettingsStore((s) => s.themePreset);
-  const workbenchRoot = useWorkbenchStore((s) => s.workbenchRoot);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const setTabPayload = useWorkbenchStore((s) => s.setTabPayload);
   const initialFreshRef = useRef(Boolean(context.payload?.fresh));
+  const targetBotId = context.scopeId || context.botId || "home";
+  const savedTermIdRef = useRef<string | null>(
+    typeof context.payload?.termId === "string" && context.payload.termId.trim()
+      ? context.payload.termId.trim()
+      : null,
+  );
 
   const [termInfo, setTermInfo] = useState<HostTerminalInfoDto | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [disconnected, setDisconnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [remoteUnsupported, setRemoteUnsupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -59,13 +68,24 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
       streamStopRef.current?.();
       streamStopRef.current = null;
       setError(null);
+      setRemoteUnsupported(false);
       setExitCode(null);
       setDisconnected(false);
       if (!isRetry) setReconnecting(false);
 
+      if (fresh) {
+        savedTermIdRef.current = null;
+      }
+
       try {
-        const cwd = workbenchRoot || undefined;
-        const info = await client.createTerminal({ cwd, fresh });
+        const term = xtermRef.current;
+        const info = await client.createTerminal({
+          botId: targetBotId,
+          fresh,
+          termId: !fresh ? savedTermIdRef.current ?? termIdRef.current ?? undefined : undefined,
+          cols: term && term.cols > 0 ? term.cols : undefined,
+          rows: term && term.rows > 0 ? term.rows : undefined,
+        });
         if (!mountedRef.current || attachGenRef.current !== gen) {
           return;
         }
@@ -74,8 +94,11 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
         setDisconnected(false);
         setTermInfo(info);
         termIdRef.current = info.id;
+        savedTermIdRef.current = info.id;
+        if (context.tabId) {
+          setTabPayload(context.tabId, { termId: info.id, fresh: false }, context.scopeId);
+        }
 
-        const term = xtermRef.current;
         if (!term) return;
 
         let wroteInitialHistory = false;
@@ -105,6 +128,11 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
           },
           (err) => {
             if (!mountedRef.current || attachGenRef.current !== gen) return;
+            if (err instanceof HostApiError && (err.code === "remote_terminal_unsupported" || err.status === 409)) {
+              setReconnecting(false);
+              setRemoteUnsupported(true);
+              return;
+            }
             const attempt = reconnectAttemptRef.current;
             if (attempt < 3) {
               reconnectAttemptRef.current = attempt + 1;
@@ -130,10 +158,14 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
       } catch (err) {
         if (!mountedRef.current || attachGenRef.current !== gen) return;
         setReconnecting(false);
+        if (err instanceof HostApiError && (err.code === "remote_terminal_unsupported" || err.status === 409)) {
+          setRemoteUnsupported(true);
+          return;
+        }
         setError(err instanceof Error ? err.message : "Failed to start terminal");
       }
     },
-    [clearReconnectTimer, client, workbenchRoot],
+    [clearReconnectTimer, client, context.scopeId, context.tabId, setTabPayload, targetBotId],
   );
 
   useEffect(() => {
@@ -231,6 +263,11 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
     };
   }, [dark, themePreset]);
 
+  const remoteDeviceLabel = useMemo(() => {
+    if (!termInfo?.isRemote || !termInfo.deviceId) return null;
+    return relayDevices.find((d) => d.deviceId === termInfo.deviceId)?.name || termInfo.deviceId;
+  }, [relayDevices, termInfo?.deviceId, termInfo?.isRemote]);
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div
@@ -238,6 +275,14 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
         style={{ borderBottom: "0.5px solid var(--pi-hairline)" }}
       >
         <div className="flex min-w-0 items-center gap-2">
+          {remoteDeviceLabel && (
+            <span
+              className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+              style={{ background: "var(--pi-accent-soft)", color: "var(--pi-accent)" }}
+            >
+              {remoteDeviceLabel}
+            </span>
+          )}
           {termInfo && (
             <span
               className="truncate text-[11.5px]"
@@ -292,6 +337,18 @@ export default function TerminalPanel({ context }: { context: WorkbenchPanelCont
           <Button variant="secondary" size="sm" onClick={() => void attachTerminal(false)}>
             {t("term.reconnect")}
           </Button>
+        </div>
+      )}
+
+      {remoteUnsupported && (
+        <div
+          className="px-3 py-2 text-[12px]"
+          style={{
+            background: "var(--pi-wash)",
+            color: "var(--pi-ink-secondary)",
+          }}
+        >
+          {t("term.remoteUnsupported")}
         </div>
       )}
 

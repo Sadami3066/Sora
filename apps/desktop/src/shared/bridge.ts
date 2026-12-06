@@ -44,6 +44,14 @@ export interface BrowserTabState {
   canGoBack: boolean;
   canGoForward: boolean;
   error: string | null;
+  ownerScopeId?: string;
+}
+
+export interface BrowserOpenTabRequest {
+  url: string;
+  scopeId?: string;
+  tabId?: string;
+  source?: "agent" | "link" | "popup";
 }
 
 export interface BrowserNavState {
@@ -136,6 +144,7 @@ export interface BrowserControlState {
   action?: string;
   url?: string;
   tabId?: string;
+  scopeId?: string;
 }
 
 export interface BrowserSiteStorageItem {
@@ -226,13 +235,19 @@ export interface DesktopBridge {
   listCrashLogs(): Promise<DesktopCrashRecord[]>;
   clearCrashLogs(): Promise<void>;
   onWindowMaximizedChange(cb: (maximized: boolean) => void): () => void;
-  browserMount(bounds: BrowserBounds, url?: string, tabId?: string): Promise<BrowserNavState>;
+  browserMount(
+    bounds: BrowserBounds,
+    url?: string,
+    tabId?: string,
+    scopeId?: string,
+  ): Promise<BrowserNavState>;
   browserSetBounds(bounds: BrowserBounds, tabId?: string): Promise<void>;
   browserHide(tabId?: string): Promise<void>;
-  browserNavigate(rawUrl: string, tabId?: string): Promise<BrowserNavState>;
-  browserCreateTab(bounds: BrowserBounds, url?: string): Promise<BrowserNavState>;
+  browserNavigate(rawUrl: string, tabId?: string, scopeId?: string): Promise<BrowserNavState>;
+  browserCreateTab(bounds: BrowserBounds, url?: string, scopeId?: string): Promise<BrowserNavState>;
   browserSwitchTab(tabId: string, bounds: BrowserBounds): Promise<BrowserNavState>;
   browserCloseTab(tabId: string): Promise<BrowserNavState>;
+  browserCloseScope(scopeId: string): Promise<void>;
   browserBack(tabId?: string): Promise<BrowserNavState>;
   browserForward(tabId?: string): Promise<BrowserNavState>;
   browserReload(tabId?: string): Promise<BrowserNavState>;
@@ -258,15 +273,15 @@ export interface DesktopBridge {
   browserGetDownloads(): Promise<BrowserDownloadItem[]>;
   browserClearDownloads(): Promise<void>;
   browserOpenDownload(savePath: string): Promise<void>;
-  browserStopAgentControl(): Promise<void>;
-  browserResumeAgentControl(): Promise<void>;
+  browserStopAgentControl(scopeId?: string): Promise<void>;
+  browserResumeAgentControl(scopeId?: string): Promise<void>;
   browserGetStorageSummary(): Promise<BrowserStorageSummary>;
   browserSetPersistSession(persist: boolean): Promise<BrowserStorageSummary>;
   browserClearDomainCookies(domain: string): Promise<BrowserStorageSummary>;
   browserClearCache(): Promise<void>;
   browserClearAllData(): Promise<BrowserStorageSummary>;
   onBrowserState(cb: (state: BrowserNavState) => void): () => void;
-  onBrowserOpenTabRequest(cb: (url: string) => void): () => void;
+  onBrowserOpenTabRequest(cb: (req: BrowserOpenTabRequest) => void): () => void;
   onBrowserDownloads(cb: (items: BrowserDownloadItem[]) => void): () => void;
   onBrowserFindResult(cb: (result: BrowserFindResult) => void): () => void;
   onBrowserControlState(cb: (state: BrowserControlState) => void): () => void;
@@ -309,6 +324,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserCreateTab: "sora:browser-create-tab",
   browserSwitchTab: "sora:browser-switch-tab",
   browserCloseTab: "sora:browser-close-tab",
+  browserCloseScope: "sora:browser-close-scope",
   browserBack: "sora:browser-back",
   browserForward: "sora:browser-forward",
   browserReload: "sora:browser-reload",

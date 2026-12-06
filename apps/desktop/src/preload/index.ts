@@ -6,6 +6,7 @@ import {
   type BrowserDownloadItem,
   type BrowserFindResult,
   type BrowserNavState,
+  type BrowserOpenTabRequest,
   type BrowserPreferences,
   type DesktopBridge,
   type DesktopHostStatusEvent,
@@ -87,19 +88,21 @@ const bridge: DesktopBridge = {
       ipcRenderer.removeListener(DESKTOP_IPC_CHANNELS.windowMaximizedChanged, listener);
     };
   },
-  browserMount: (bounds: BrowserBounds, url?: string, tabId?: string) =>
-    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserMount, bounds, url, tabId),
+  browserMount: (bounds: BrowserBounds, url?: string, tabId?: string, scopeId?: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserMount, bounds, url, tabId, scopeId),
   browserSetBounds: (bounds: BrowserBounds, tabId?: string) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserSetBounds, bounds, tabId),
   browserHide: (tabId?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserHide, tabId),
-  browserNavigate: (rawUrl: string, tabId?: string) =>
-    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserNavigate, rawUrl, tabId),
-  browserCreateTab: (bounds: BrowserBounds, url?: string) =>
-    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCreateTab, bounds, url),
+  browserNavigate: (rawUrl: string, tabId?: string, scopeId?: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserNavigate, rawUrl, tabId, scopeId),
+  browserCreateTab: (bounds: BrowserBounds, url?: string, scopeId?: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCreateTab, bounds, url, scopeId),
   browserSwitchTab: (tabId: string, bounds: BrowserBounds) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserSwitchTab, tabId, bounds),
   browserCloseTab: (tabId: string) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCloseTab, tabId),
+  browserCloseScope: (scopeId: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCloseScope, scopeId),
   browserBack: (tabId?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserBack, tabId),
   browserForward: (tabId?: string) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserForward, tabId),
@@ -138,8 +141,10 @@ const bridge: DesktopBridge = {
   browserClearDownloads: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserClearDownloads),
   browserOpenDownload: (savePath: string) =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserOpenDownload, savePath),
-  browserStopAgentControl: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserStopAgentControl),
-  browserResumeAgentControl: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserResumeAgentControl),
+  browserStopAgentControl: (scopeId?: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserStopAgentControl, scopeId),
+  browserResumeAgentControl: (scopeId?: string) =>
+    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserResumeAgentControl, scopeId),
   browserGetStorageSummary: () =>
     ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserGetStorageSummary),
   browserSetPersistSession: (persist: boolean) =>
@@ -158,8 +163,15 @@ const bridge: DesktopBridge = {
     };
   },
   onBrowserOpenTabRequest: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, url: string) => {
-      if (typeof url === "string" && url) cb(url);
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: string | BrowserOpenTabRequest,
+    ) => {
+      if (typeof payload === "string" && payload) {
+        cb({ url: payload });
+      } else if (payload && typeof payload === "object" && typeof payload.url === "string" && payload.url) {
+        cb(payload);
+      }
     };
     ipcRenderer.on(DESKTOP_IPC_CHANNELS.browserOpenTabRequested, listener);
     return () => {
