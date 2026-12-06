@@ -167,6 +167,14 @@ class RelayLive(
     fun readPresentedArtifact(botId: String, artifactId: String): PresentedArtifactSnapshot? =
         server.readPresentedArtifact(botId, artifactId)
 
+    fun registerPresentedFile(
+        botId: String,
+        path: String,
+        mime: String?,
+        name: String?,
+        cwd: String? = null,
+    ): Pair<String, Long>? = server.registerPresentedFile(botId, path, mime, name, cwd)
+
     fun sendRawFrame(frame: JsonObject): Boolean = send(frame)
 
     fun updateSuperHostFromHttp(info: RelaySuperHostInfo?, reason: String = "switch") {

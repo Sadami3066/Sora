@@ -729,6 +729,33 @@ class HistoryMapperTest {
         assertEquals(1_700_000_123_456L, mapped[1].startedAt)
     }
 
+    @Test
+    fun mapsGroupDispatchPrefixToGroupTurnSourceAndFormatsLifecycleUpdates() {
+        val entries = listOf(
+            user("[Group Message] (CoreTeam)\nCheck logs", 10L),
+            assistant(listOf(TextContent("Checked.")), timestamp = 20L),
+        )
+        val mapped = HistoryMapper.mapEntries(entries)
+        assertEquals(2, mapped.size)
+        assertEquals("Check logs", mapped[0].text)
+        assertEquals(TurnSource.GROUP, mapped[0].injectedSource)
+
+        val formatted = GroupLifecycleNotices.formatNoticeMessage(
+            listOf(
+                GroupLifecycleNotice(
+                    kind = GroupLifecycleEventKind.JOINED,
+                    groupId = "g-1",
+                    groupName = "CoreTeam",
+                    summary = "Joined group.",
+                    timestamp = 1L,
+                ),
+            ),
+        )
+        assertTrue(formatted.startsWith("<group_lifecycle_updates>"))
+        assertTrue(formatted.endsWith("</group_lifecycle_updates>"))
+        assertTrue(formatted.contains("[joined] CoreTeam (g-1): Joined group."))
+    }
+
     private companion object {
         const val TIMESTAMP = "2026-10-29T10:00:00Z"
     }

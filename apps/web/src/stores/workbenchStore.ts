@@ -46,6 +46,9 @@ export function previewTargetKey(target: OpenPreviewTarget): string {
   if (target.source === "fs") {
     return `fs:${target.deviceId ?? "local"}:${target.root}:${target.path}`;
   }
+  if (target.source === "group-artifact") {
+    return `gart:${target.groupId}:${target.botRef}:${target.artifactId ?? target.path}`;
+  }
   return target.source === "workspace"
     ? `ws:${target.botId}:${target.path}`
     : `art:${target.sessionId}:${target.path}`;

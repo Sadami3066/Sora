@@ -64,6 +64,7 @@ function GroupCardRenderer({
       <PresentCard
         sessionId={sessionId ?? ""}
         items={payloadObj.items as PresentedItem[]}
+        groupContext={{ groupId, botRef }}
         fetchArtifact={
           client
             ? (item, download) =>

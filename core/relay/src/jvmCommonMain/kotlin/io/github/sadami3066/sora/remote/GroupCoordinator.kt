@@ -14,6 +14,8 @@ import io.github.sadami3066.sora.runtime.CAPABILITIES_NOTICE_CUSTOM_TYPE
 import io.github.sadami3066.sora.runtime.GroupAttachmentMeta
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupFeedPage
+import io.github.sadami3066.sora.runtime.GroupLifecycleEventKind
+import io.github.sadami3066.sora.runtime.GroupLifecycleNotice
 import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessage
 import io.github.sadami3066.sora.runtime.GroupMessageImage
@@ -26,6 +28,7 @@ import io.github.sadami3066.sora.runtime.GroupReplyStatus
 import io.github.sadami3066.sora.runtime.GroupRuntimeEvent
 import io.github.sadami3066.sora.runtime.GroupStore
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
+import io.github.sadami3066.sora.runtime.GROUP_LIFECYCLE_NOTICE_CUSTOM_TYPE
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.QuestionAnswer
@@ -60,6 +63,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -98,6 +102,7 @@ class GroupCoordinator(
     private val clock: () -> Long = System::currentTimeMillis,
     private val outboxStore: GroupOutboxStore = GroupOutboxStore(groupStore.storageDir, clock),
     private val stagingCacheDir: File = File(groupStore.storageDir, "_transfer_cache"),
+    private val registerPresentedArtifact: ((botId: String, path: String, mime: String?, name: String?, cwd: String?) -> Pair<String, Long>?)? = null,
 ) {
     private val groupsState = MutableStateFlow<List<ProjectGroup>>(emptyList())
     val groups: StateFlow<List<ProjectGroup>> = groupsState.asStateFlow()
@@ -250,6 +255,9 @@ class GroupCoordinator(
     }
 
     suspend fun getGroup(groupId: String): ProjectGroup? = groupStore.getGroup(groupId)
+
+    suspend fun hasBotParticipated(groupId: String, botRef: String): Boolean =
+        groupStore.hasBotReply(groupId, canonicalizeRef(botRef)) || groupStore.hasBotReply(groupId, botRef)
 
     suspend fun onRelayOnline(remoteSnapshot: List<ProjectGroup>? = null): List<ProjectGroup> {
         val gateway = relayGateway ?: return listGroups()
@@ -1282,10 +1290,12 @@ class GroupCoordinator(
     suspend fun resolveWorkingDirForLocalBot(botId: String, defaultCwd: String): String {
         val selfDeviceId = selfDeviceIdProvider()
         val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceId, botId)
-        val group = groupStore.listGroups().firstOrNull { canonicalRef in it.memberBotRefs }
-            ?: return defaultCwd
+        val localFallbackRef = SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId)
+        val group = groupStore.listGroups().firstOrNull {
+            canonicalRef in it.memberBotRefs || localFallbackRef in it.memberBotRefs
+        } ?: return defaultCwd
         val workingDir = group.workingDir ?: return defaultCwd
-        if (workingDir.deviceId != selfDeviceId) return defaultCwd
+        if (workingDir.deviceId != selfDeviceId && workingDir.deviceId != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) return defaultCwd
         val path = workingDir.path.trim()
         return path.ifEmpty { defaultCwd }
     }
@@ -1293,7 +1303,8 @@ class GroupCoordinator(
     suspend fun resolveWorkingDirForGroup(groupId: String): String? {
         val group = groupStore.getGroup(groupId) ?: return null
         val workingDir = group.workingDir ?: return null
-        if (workingDir.deviceId != selfDeviceIdProvider()) return null
+        val selfDeviceId = selfDeviceIdProvider()
+        if (workingDir.deviceId != selfDeviceId && workingDir.deviceId != SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) return null
         return workingDir.path.trim().takeIf { it.isNotEmpty() }
     }
 
@@ -1301,10 +1312,18 @@ class GroupCoordinator(
         val fileClient = remoteFileClient ?: return emptyList()
         val selfDeviceId = selfDeviceIdProvider()
         val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceId, botId)
-        val group = groupsState.value.firstOrNull { canonicalRef in it.memberBotRefs }
-            ?: return emptyList()
+        val localFallbackRef = SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId)
+        val allGroups = groupsState.value.ifEmpty {
+            runCatching { kotlinx.coroutines.runBlocking { groupStore.listGroups() } }.getOrDefault(emptyList())
+        }
+        val group = allGroups.firstOrNull {
+            canonicalRef in it.memberBotRefs || localFallbackRef in it.memberBotRefs
+        } ?: return emptyList()
         val workingDir = group.workingDir ?: return emptyList()
-        if (workingDir.deviceId == selfDeviceId || workingDir.path.isBlank()) return emptyList()
+        if (workingDir.deviceId == selfDeviceId ||
+            workingDir.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID ||
+            workingDir.path.isBlank()
+        ) return emptyList()
         val hostName = resolveDeviceDisplayName(workingDir.deviceId, botsProvider())
         return GroupWorkingDirTools.build(
             remoteFileClient = fileClient,
@@ -1327,8 +1346,10 @@ class GroupCoordinator(
     suspend fun buildGroupPromptSections(botId: String, sandboxDir: String): Map<String, String> {
         val selfDeviceId = selfDeviceIdProvider()
         val canonicalRef = SuperRuntime.canonicalBotRef(selfDeviceId, botId)
-        val group = groupStore.listGroups().firstOrNull { canonicalRef in it.memberBotRefs }
-            ?: return emptyMap()
+        val localFallbackRef = SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId)
+        val group = groupStore.listGroups().firstOrNull {
+            canonicalRef in it.memberBotRefs || localFallbackRef in it.memberBotRefs
+        } ?: return emptyMap()
         val effectiveCwd = resolveWorkingDirForLocalBot(botId, sandboxDir)
         val allBots = botsProvider()
         val botsByRef = allBots.associateBy { b ->
@@ -1342,11 +1363,12 @@ class GroupCoordinator(
             val baseName = member?.botName?.takeIf { it.isNotBlank() } ?: ref.substringAfterLast(':', ref)
             val dev = member?.deviceName?.takeIf { it.isNotBlank() }
             val labeled = if (dev != null) "$baseName ($dev)" else baseName
-            if (ref == canonicalRef) "$labeled (you)" else labeled
+            if (ref == canonicalRef || ref == localFallbackRef) "$labeled (you)" else labeled
         }
 
         val sections = LinkedHashMap<String, String>()
         val contextLines = buildList {
+            add("<group_context>")
             add("You belong to project group \"${group.name}\" (id: ${group.id}).")
             add(
                 "Your name in this group is \"$selfBotName\" (botId: $botId, canonical ref: $canonicalRef). " +
@@ -1357,7 +1379,7 @@ class GroupCoordinator(
             }
             val workingDir = group.workingDir
             if (workingDir != null) {
-                if (workingDir.deviceId == selfDeviceId) {
+                if (workingDir.deviceId == selfDeviceId || workingDir.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
                     add("Shared group working directory on this device: ${workingDir.path}")
                 } else {
                     val hostName = resolveDeviceDisplayName(workingDir.deviceId, allBots)
@@ -1380,7 +1402,9 @@ class GroupCoordinator(
                 add("Project brief:")
                 add(group.projectBrief.trim())
             }
+            add("Message source convention: turns prefixed with \"[Group Message]\" come from the shared group thread; direct user messages without that prefix come from your 1-on-1 chat.")
             add("You operate independently inside the group without direct access to other group members' private threads.")
+            add("</group_context>")
         }
         sections["group_context"] = contextLines.joinToString("\n")
 
@@ -1396,7 +1420,7 @@ class GroupCoordinator(
                 }
             }.getOrDefault("")
             if (personaContent.isNotEmpty()) {
-                sections["bot_persona"] = personaContent
+                sections["bot_persona"] = "<bot_persona>\n$personaContent\n</bot_persona>"
             }
         }
         return sections
@@ -1670,18 +1694,19 @@ class GroupCoordinator(
     }
 
     private suspend fun handleToolFinished(runId: String, event: RuntimeEvent.ToolFinished) {
-        trackerMutex.withLock {
-            activeByRunId[runId]?.let { active ->
-                if (active.text.isNotEmpty()) active.sawToolSinceLastText = true
-            }
+        val activeBotId: String? = trackerMutex.withLock {
+            val active = activeByRunId[runId] ?: return@withLock null
+            if (active.text.isNotEmpty()) active.sawToolSinceLastText = true
+            active.botId
         }
-        if (event.isError || event.name != "present" || event.result.isBlank()) return
-        val rootObj = runCatching { cardJson.parseToJsonElement(event.result) as? JsonObject }.getOrNull() ?: return
-        val items = rootObj["items"] as? JsonArray ?: return
-        if (items.isEmpty()) return
+        if (event.isError || event.name != "present" || event.result.isBlank() || activeBotId == null) return
+        val rawRoot = runCatching { cardJson.parseToJsonElement(event.result) as? JsonObject }.getOrNull() ?: return
+        val rawItems = rawRoot["items"] as? JsonArray ?: return
+        if (rawItems.isEmpty()) return
+        val enrichedRoot = enrichPresentedCardRoot(activeBotId, rawRoot)
         val cardObj = buildJsonObject {
             put("customType", "sora.present")
-            put("payload", rootObj)
+            put("payload", enrichedRoot)
         }
         val snapshot: GroupReply? = trackerMutex.withLock {
             val active = activeByRunId[runId] ?: return@withLock null
@@ -1695,9 +1720,60 @@ class GroupCoordinator(
         }
     }
 
+    private suspend fun enrichPresentedCardRoot(botId: String, rootObj: JsonObject): JsonObject {
+        val registrar = registerPresentedArtifact ?: return rootObj
+        val items = rootObj["items"] as? JsonArray ?: return rootObj
+        val selfDeviceId = selfDeviceIdProvider()
+        val botDefaultCwd = botsProvider().firstOrNull {
+            it.botId == botId && (it.deviceId == selfDeviceId || it.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID)
+        }?.cwd.orEmpty()
+        val effectiveCwd = resolveWorkingDirForLocalBot(botId, botDefaultCwd).takeIf { it.isNotBlank() }
+        var changed = false
+        val enrichedItems = buildJsonArray {
+            for (element in items) {
+                val obj = element as? JsonObject
+                if (obj == null) {
+                    add(element)
+                    continue
+                }
+                val rawType = (obj["type"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+                val rawPath = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim()
+                val existingId = (obj["artifactId"] as? JsonPrimitive)?.contentOrNull?.trim()
+                if (rawType !in PRESENT_ARTIFACT_TYPES || rawPath.isNullOrEmpty() || !existingId.isNullOrEmpty()) {
+                    add(obj)
+                    continue
+                }
+                val mime = (obj["mime"] as? JsonPrimitive)?.contentOrNull
+                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull
+                val reg = registrar(botId, rawPath, mime, name, effectiveCwd)
+                if (reg == null) {
+                    add(obj)
+                    continue
+                }
+                changed = true
+                add(
+                    buildJsonObject {
+                        for ((k, v) in obj) put(k, v)
+                        put("artifactId", reg.first)
+                        put("artifactSize", reg.second)
+                    },
+                )
+            }
+        }
+        if (!changed) return rootObj
+        return buildJsonObject {
+            for ((k, v) in rootObj) {
+                if (k == "items") put("items", enrichedItems) else put(k, v)
+            }
+        }
+    }
+
     private suspend fun handleCustomMessage(runId: String, event: RuntimeEvent.PluginCustomMessage) {
         if (!event.display) return
-        if (event.customType == CAPABILITIES_NOTICE_CUSTOM_TYPE || event.customType == TODO_WRITE_CUSTOM_TYPE) return
+        if (event.customType == CAPABILITIES_NOTICE_CUSTOM_TYPE ||
+            event.customType == TODO_WRITE_CUSTOM_TYPE ||
+            event.customType == GROUP_LIFECYCLE_NOTICE_CUSTOM_TYPE
+        ) return
         val parsedPayload = runCatching {
             val trimmed = event.payload.trim()
             if (trimmed.isEmpty()) JsonNull else cardJson.parseToJsonElement(trimmed)
@@ -2085,6 +2161,7 @@ class GroupCoordinator(
         groupStore.replaceGroups(finalGroups)
         groupsState.value = finalGroups
         emitControl(GroupRuntimeEvent.GroupsChanged(finalGroups))
+        emitLifecycleNoticesForDiff(prevGroups, finalGroups)
         reconfigureAffectedLocalBots(prevGroups, finalGroups)
     }
 
@@ -2092,11 +2169,150 @@ class GroupCoordinator(
         val nextGroups = groupStore.listGroups()
         groupsState.value = nextGroups
         emitControl(GroupRuntimeEvent.GroupsChanged(nextGroups))
+        emitLifecycleNoticesForDiff(prevGroups, nextGroups)
         reconfigureAffectedLocalBots(prevGroups, nextGroups)
     }
 
+    private suspend fun emitLifecycleNoticesForDiff(
+        prevGroups: List<ProjectGroup>,
+        nextGroups: List<ProjectGroup>,
+    ) {
+        val selfDeviceId = selfDeviceIdProvider()
+        val now = clock()
+        val botsByRef = botsProvider().associateBy { canonicalizeRef(it.botRef) }
+        fun displayMember(ref: String): String {
+            val canonical = canonicalizeRef(ref)
+            return botsByRef[canonical]?.botName?.takeIf { it.isNotBlank() }
+                ?: canonical.substringAfterLast(':', canonical)
+        }
+        fun localBotId(ref: String): String? {
+            val parsed = SuperRuntime.parseAnyBotRef(ref, selfDeviceId) ?: return null
+            return if (parsed.first == selfDeviceId || parsed.first == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
+                parsed.second
+            } else {
+                null
+            }
+        }
+        val prevById = prevGroups.associateBy { it.id }
+        val nextById = nextGroups.associateBy { it.id }
+
+        for (gNext in nextGroups) {
+            val gPrev = prevById[gNext.id]
+            val prevMembers = gPrev?.memberBotRefs.orEmpty()
+            val nextMembers = gNext.memberBotRefs
+            val added = nextMembers.filterNot { it in prevMembers }
+            val removed = prevMembers.filterNot { it in nextMembers }
+            val settingsChanges = if (gPrev != null) {
+                buildList {
+                    if (gPrev.name != gNext.name) add("name changed to \"${gNext.name}\"")
+                    if (gPrev.projectBrief != gNext.projectBrief) {
+                        add(
+                            if (gNext.projectBrief.isBlank()) "project brief cleared"
+                            else "project brief updated: ${gNext.projectBrief.trim().take(120)}",
+                        )
+                    }
+                    if (gPrev.workingDir != gNext.workingDir) {
+                        val wd = gNext.workingDir
+                        add(
+                            if (wd == null) "working directory reset to default"
+                            else "working directory changed to ${wd.path} (${resolveDeviceDisplayName(wd.deviceId, botsProvider())})",
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            for (ref in nextMembers) {
+                val botId = localBotId(ref) ?: continue
+                if (gPrev == null || ref in added) {
+                    val wdInfo = gNext.workingDir?.let { "; workingDir=${it.path}" }.orEmpty()
+                    val briefInfo = gNext.projectBrief.takeIf { it.isNotBlank() }?.let { "; brief=${it.trim().take(120)}" }.orEmpty()
+                    val others = nextMembers.filterNot { it == ref }.joinToString(", ", transform = ::displayMember)
+                    val membersInfo = if (others.isNotEmpty()) "; members=$others" else ""
+                    groupStore.enqueueLifecycleNotice(
+                        botId,
+                        GroupLifecycleNotice(
+                            kind = GroupLifecycleEventKind.JOINED,
+                            groupId = gNext.id,
+                            groupName = gNext.name,
+                            summary = "Joined group \"${gNext.name}\"$wdInfo$briefInfo$membersInfo.",
+                            timestamp = now,
+                        ),
+                    )
+                } else {
+                    val otherAdded = added.filterNot { it == ref }
+                    if (otherAdded.isNotEmpty()) {
+                        groupStore.enqueueLifecycleNotice(
+                            botId,
+                            GroupLifecycleNotice(
+                                kind = GroupLifecycleEventKind.MEMBER_JOINED,
+                                groupId = gNext.id,
+                                groupName = gNext.name,
+                                summary = "Added member(s): ${otherAdded.joinToString(", ", transform = ::displayMember)}.",
+                                timestamp = now,
+                            ),
+                        )
+                    }
+                    val otherRemoved = removed.filterNot { it == ref }
+                    if (otherRemoved.isNotEmpty()) {
+                        groupStore.enqueueLifecycleNotice(
+                            botId,
+                            GroupLifecycleNotice(
+                                kind = GroupLifecycleEventKind.MEMBER_REMOVED,
+                                groupId = gNext.id,
+                                groupName = gNext.name,
+                                summary = "Removed member(s): ${otherRemoved.joinToString(", ", transform = ::displayMember)}.",
+                                timestamp = now,
+                            ),
+                        )
+                    }
+                    if (settingsChanges.isNotEmpty()) {
+                        groupStore.enqueueLifecycleNotice(
+                            botId,
+                            GroupLifecycleNotice(
+                                kind = GroupLifecycleEventKind.SETTINGS_UPDATED,
+                                groupId = gNext.id,
+                                groupName = gNext.name,
+                                summary = settingsChanges.joinToString("; ") + ".",
+                                timestamp = now,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        for (gPrev in prevGroups) {
+            val gNext = nextById[gPrev.id]
+            val removedRefs = if (gNext == null) {
+                gPrev.memberBotRefs
+            } else {
+                gPrev.memberBotRefs.filterNot { it in gNext.memberBotRefs }
+            }
+            for (ref in removedRefs) {
+                val botId = localBotId(ref) ?: continue
+                val isDisband = gNext == null
+                groupStore.enqueueLifecycleNotice(
+                    botId,
+                    GroupLifecycleNotice(
+                        kind = if (isDisband) GroupLifecycleEventKind.GROUP_DISBANDED else GroupLifecycleEventKind.REMOVED_FROM_GROUP,
+                        groupId = gPrev.id,
+                        groupName = gPrev.name,
+                        summary = if (isDisband) {
+                            "Group \"${gPrev.name}\" was disbanded; your working directory and tools reverted to your standalone workspace."
+                        } else {
+                            "You were removed from group \"${gPrev.name}\"; your working directory and tools reverted to your standalone workspace."
+                        },
+                        timestamp = now,
+                    ),
+                )
+            }
+        }
+    }
+
     private suspend fun cancelGroupTrackedTurns(groupId: String, targetBotRef: String?) {
-        val toCancel = trackerMutex.withLock {
+        val (toCancel, activeBotIdsToStop) = trackerMutex.withLock {
             val cancelled = mutableListOf<Pair<String, String>>()
             val pendingIt = pendingByDispatchId.entries.iterator()
             while (pendingIt.hasNext()) {
@@ -2107,18 +2323,23 @@ class GroupCoordinator(
                     pendingIt.remove()
                 }
             }
+            val activeIds = mutableSetOf<String>()
             val activeIt = activeByRunId.entries.iterator()
             while (activeIt.hasNext()) {
                 val entry = activeIt.next()
                 val slot = entry.value
                 if (slot.groupId == groupId && (targetBotRef == null || slot.botRef == targetBotRef)) {
+                    activeIds += slot.botId
                     activeIt.remove()
                 }
             }
-            cancelled
+            cancelled to activeIds.toList()
         }
         for ((botId, dispatchId) in toCancel) {
             runCatching { runtimeHost.cancelQueuedDispatch(botId, dispatchId) }
+        }
+        for (botId in activeBotIdsToStop) {
+            runCatching { runtimeHost.stopBot(botId, cancelQueuedDispatches = false) }
         }
     }
 
@@ -2135,7 +2356,7 @@ class GroupCoordinator(
         for (ref in affectedRefs) {
             val botId = SuperRuntime.parseAnyBotRef(ref, selfDeviceId)?.second ?: continue
             if (runtimeHost.botSessionId(botId) != null) {
-                runCatching { runtimeHost.reconfigureBotSession(botId) }
+                runCatching { runtimeHost.reconfigureBotSession(botId, forceReattach = true) }
             }
         }
     }
@@ -2145,7 +2366,7 @@ class GroupCoordinator(
         for (group in groups) {
             for (ref in group.memberBotRefs) {
                 val parsed = SuperRuntime.parseAnyBotRef(ref, selfDeviceId) ?: continue
-                if (parsed.first == selfDeviceId) {
+                if (parsed.first == selfDeviceId || parsed.first == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
                     out[SuperRuntime.canonicalBotRef(selfDeviceId, parsed.second)] = group
                 }
             }
@@ -2542,6 +2763,7 @@ class GroupCoordinator(
         private const val RELAY_DELTA_SYNC_MS = 500L
         private const val ATTACHMENT_PROGRESS_INTERVAL_MS = 150L
         private const val TODO_WRITE_CUSTOM_TYPE = "todo_write"
+        private val PRESENT_ARTIFACT_TYPES = setOf("file", "image", "video", "html")
         private val OFFLINE_ERROR_CODES = setOf("device_offline", "offline", "not_connected", "unreachable", "timeout")
     }
 }

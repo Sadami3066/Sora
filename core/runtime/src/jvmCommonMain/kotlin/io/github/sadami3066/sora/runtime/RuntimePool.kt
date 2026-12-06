@@ -358,7 +358,7 @@ internal class RuntimePool(
     internal fun isCurrentHandle(sessionId: String, handle: RuntimeHandle): Boolean =
         handles[sessionId] === handle
 
-    suspend fun reconfigureSession(sessionId: String) {
+    suspend fun reconfigureSession(sessionId: String, forceReattach: Boolean = false) {
         while (true) {
             awaitLifecycle(sessionId)
             val gate = CompletableDeferred<Unit>()
@@ -379,7 +379,7 @@ internal class RuntimePool(
                         } else {
                             handle.cwd
                         }
-                        if (!isPersistedSession(handle) && handle.cwd == desiredCwd) {
+                        if (!forceReattach && !isPersistedSession(handle) && handle.cwd == desiredCwd) {
                             draftHandleToRefresh = handle
                             return@withLock
                         }

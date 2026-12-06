@@ -376,6 +376,12 @@ class FakeAgentRuntime(
         sessionModels[sessionId]?.let { sessionModels[sessionId] = it.copy(thinkingLevel = thinkingLevel) }
     }
 
+    val reconfiguredBots = mutableListOf<Pair<String, Boolean>>()
+
+    override suspend fun reconfigureBotSession(botId: String, forceReattach: Boolean) {
+        reconfiguredBots += botId to forceReattach
+    }
+
     override suspend fun currentConfig(): ModelConfig = ModelConfig()
 
     suspend fun emitFor(sessionId: String, event: RuntimeEvent) {

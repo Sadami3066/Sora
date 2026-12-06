@@ -251,6 +251,13 @@ class AppGraph(context: Context) : AppDependencies {
             relayGateway = relayLive,
             remoteTransport = remoteTransport,
             remoteFileClient = remoteFileClient,
+            registerPresentedArtifact = { botId, path, mime, name, cwd ->
+                if (relayLiveLazy.isInitialized()) {
+                    relayLive.registerPresentedFile(botId, path, mime, name, cwd)
+                } else {
+                    null
+                }
+            },
             deviceNameProvider = { devId ->
                 if (devId == currentSelfDeviceId()) {
                     localDeviceDisplayName().takeIf { it.isNotBlank() }
@@ -1165,6 +1172,9 @@ class AppGraph(context: Context) : AppDependencies {
                 null
             }
         },
+        drainPendingGroupNotices = { botId ->
+            groupStore.drainLifecycleNotices(botId)
+        },
     )
 
     private fun localDeviceDisplayName(): String =
@@ -1206,7 +1216,7 @@ class AppGraph(context: Context) : AppDependencies {
             defaultModel = null,
             groupId = group?.id,
             groupName = group?.name,
-            groupWorkingDir = group?.workingDir?.path,
+            groupWorkingDir = group?.workingDir?.takeIf { it.deviceId == bot.deviceId }?.path,
         )
     }
 

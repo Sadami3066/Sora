@@ -148,4 +148,11 @@ class SessionJsonlHistoryOpsTest {
         assertTrue(preview.text.length <= SessionJsonlHistoryOps.MAX_PREVIEW_CHARS)
         assertTrue(preview.timestamp > 0L)
     }
+
+    @Test
+    fun stripsGroupDispatchPrefixWithOrWithoutGroupName() {
+        assertEquals("Build app", SessionJsonlHistoryOps.stripDispatchPrefix("[Group Message]\nBuild app"))
+        assertEquals("Build app", SessionJsonlHistoryOps.stripDispatchPrefix("[Group Message] (Core)\nBuild app"))
+        assertEquals("Direct hello", SessionJsonlHistoryOps.stripDispatchPrefix("Direct hello"))
+    }
 }

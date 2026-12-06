@@ -516,7 +516,7 @@ class SoraController(
     }
     val botDispatchTracker: BotDispatchTracker by botDispatchTrackerLazy
 
-    private val runtimeHostLazy = lazy {
+    private val runtimeHostLazy: Lazy<AgentRuntimeHost> = lazy {
         AgentRuntimeHost(
             homeDir = paths.homeDir,
             botsDir = paths.botsDir,
@@ -593,6 +593,21 @@ class SoraController(
             resolveWorkingDir = { ws ->
                 groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
             },
+            drainPendingGroupNotices = { botId ->
+                groupStore.drainLifecycleNotices(botId)
+            },
+            groupTurnLabelProvider = { botId ->
+                if (groupCoordinatorLazy.isInitialized()) {
+                    val selfId = currentSelfDeviceId()
+                    val canonical = SuperRuntime.canonicalBotRef(selfId, botId)
+                    groupCoordinator.groups.value.firstOrNull { g ->
+                        canonical in g.memberBotRefs ||
+                            SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId) in g.memberBotRefs
+                    }?.name
+                } else {
+                    null
+                }
+            },
         )
     }
     val runtimeHost: AgentRuntimeHost by runtimeHostLazy
@@ -600,7 +615,7 @@ class SoraController(
     val groupStore: GroupStore by lazy {
         GroupStore(File(paths.homeDir, "groups"))
     }
-    private val groupCoordinatorLazy = lazy {
+    private val groupCoordinatorLazy: Lazy<GroupCoordinator> = lazy {
         GroupCoordinator(
             scope = scope,
             groupStore = groupStore,
@@ -650,6 +665,13 @@ class SoraController(
                 } else {
                     _remoteBots.value.firstOrNull { it.deviceId == devId }?.deviceName?.takeIf { it.isNotBlank() }
                         ?: relayLive.devices.value.firstOrNull { it.deviceId == devId }?.name?.takeIf { it.isNotBlank() }
+                }
+            },
+            registerPresentedArtifact = { botId, path, mime, name, cwd ->
+                if (relayLiveLazy.isInitialized()) {
+                    relayLive.registerPresentedFile(botId, path, mime, name, cwd)
+                } else {
+                    null
                 }
             },
         )

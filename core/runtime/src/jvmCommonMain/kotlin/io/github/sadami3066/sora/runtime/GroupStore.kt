@@ -458,6 +458,46 @@ class GroupStore(
     private fun normalizeMemberRefs(refs: List<String>): List<String> =
         refs.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 256 }.distinct()
 
+    suspend fun hasBotReply(groupId: String, botRef: String): Boolean = mutex.withLock {
+        if (!GROUP_ID_REGEX.matches(groupId)) return@withLock false
+        val targetRef = botRef.trim()
+        if (targetRef.isEmpty()) return@withLock false
+        readMessagesLocked(groupId).any { msg ->
+            msg.replies.any { it.botRef == targetRef } || targetRef in msg.targetBotRefs
+        }
+    }
+
+    suspend fun enqueueLifecycleNotice(botId: String, notice: GroupLifecycleNotice) = mutex.withLock {
+        val file = noticeFileLocked(botId) ?: return@withLock
+        val existing = readNoticesLocked(file)
+        val next = (existing + notice).takeLast(GroupLifecycleNotices.MAX_PENDING_PER_BOT)
+        atomicWrite(file, GroupLifecycleNotices.encodeNotices(next).toString())
+    }
+
+    suspend fun drainLifecycleNotices(botId: String): List<GroupLifecycleNotice> = mutex.withLock {
+        val file = noticeFileLocked(botId) ?: return@withLock emptyList()
+        val notices = readNoticesLocked(file)
+        if (file.exists()) {
+            runCatching { file.delete() }
+        }
+        notices
+    }
+
+    private fun noticeFileLocked(botId: String): File? {
+        val clean = botId.trim()
+        if (clean.isEmpty()) return null
+        val safe = clean.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        if (safe.isEmpty()) return null
+        return File(File(rootDir, "pending_notices"), "$safe.json")
+    }
+
+    private fun readNoticesLocked(file: File): List<GroupLifecycleNotice> {
+        if (!file.isFile) return emptyList()
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
+        val parsed = runCatching { JSON.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+        return GroupLifecycleNotices.decodeNotices(parsed)
+    }
+
     private fun feedFile(groupId: String): File {
         require(GROUP_ID_REGEX.matches(groupId)) { "Invalid group id: $groupId" }
         return File(File(rootDir, groupId), "feed.json")

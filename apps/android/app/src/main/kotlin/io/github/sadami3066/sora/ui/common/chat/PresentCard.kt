@@ -95,13 +95,21 @@ data class PresentedItem(
 interface RemotePresentContext {
     val deviceName: String
     val supportsArtifacts: Boolean
+    val supportsPathFallback: Boolean
+        get() = false
     fun cachedFile(artifactId: String, name: String, size: Long?): File?
+    fun cachedFileByPath(path: String, name: String): File? = null
     suspend fun fetch(
         artifactId: String,
         name: String,
         size: Long?,
         onProgress: (Long, Long) -> Unit,
     ): Result<File>
+    suspend fun fetchByPath(
+        path: String,
+        name: String,
+        onProgress: (Long, Long) -> Unit,
+    ): Result<File> = Result.failure(IllegalStateException("Path fallback unavailable"))
 }
 
 fun parsePresentedItems(trace: ToolTrace): List<PresentedItem>? {
@@ -272,32 +280,45 @@ private fun rememberRemoteArtifactState(
     autoPullMaxBytes: Long?,
 ): RemoteArtifactState {
     val artifactId = item.artifactId
+    val rawPath = item.path.orEmpty().trim()
+    val hasPathFallback = rawPath.isNotBlank() && remoteContext.supportsPathFallback
     val scope = rememberCoroutineScope()
-    var localFile by remember(artifactId, item.name, item.artifactSize, remoteContext) {
+    var localFile by remember(artifactId, rawPath, item.name, item.artifactSize, remoteContext) {
         mutableStateOf(
-            artifactId?.let { remoteContext.cachedFile(it, item.name, item.artifactSize) },
+            artifactId?.let { remoteContext.cachedFile(it, item.name, item.artifactSize) }
+                ?: rawPath.takeIf { it.isNotBlank() }?.let { remoteContext.cachedFileByPath(it, item.name) },
         )
     }
-    var loading by remember(artifactId) { mutableStateOf(false) }
-    var failed by remember(artifactId) { mutableStateOf(false) }
-    var downloaded by remember(artifactId) { mutableStateOf(0L) }
-    var total by remember(artifactId) { mutableStateOf(item.artifactSize ?: 0L) }
+    var loading by remember(artifactId, rawPath) { mutableStateOf(false) }
+    var failed by remember(artifactId, rawPath) { mutableStateOf(false) }
+    var downloaded by remember(artifactId, rawPath) { mutableStateOf(0L) }
+    var total by remember(artifactId, rawPath) { mutableStateOf(item.artifactSize ?: 0L) }
 
     fun pullNow(onDone: (File) -> Unit) {
-        val id = artifactId ?: return
-        val existing = remoteContext.cachedFile(id, item.name, item.artifactSize)
+        val existing = artifactId?.let { remoteContext.cachedFile(it, item.name, item.artifactSize) }
+            ?: rawPath.takeIf { it.isNotBlank() }?.let { remoteContext.cachedFileByPath(it, item.name) }
         if (existing != null) {
             localFile = existing
             onDone(existing)
             return
         }
-        if (loading || !remoteContext.supportsArtifacts) return
+        val canTryArtifact = artifactId != null && remoteContext.supportsArtifacts
+        if (loading || (!canTryArtifact && !hasPathFallback)) return
         loading = true
         failed = false
         scope.launch {
-            val res = remoteContext.fetch(id, item.name, item.artifactSize) { done, size ->
-                downloaded = done
-                total = size
+            var res: Result<File> = Result.failure(IllegalStateException("Unavailable"))
+            if (canTryArtifact) {
+                res = remoteContext.fetch(artifactId!!, item.name, item.artifactSize) { done, size ->
+                    downloaded = done
+                    total = size
+                }
+            }
+            if (res.isFailure && hasPathFallback) {
+                res = remoteContext.fetchByPath(rawPath, item.name) { done, size ->
+                    downloaded = done
+                    total = size
+                }
             }
             loading = false
             res.fold(
@@ -313,10 +334,10 @@ private fun rememberRemoteArtifactState(
         }
     }
 
-    LaunchedEffect(artifactId, remoteContext) {
-        val id = artifactId ?: return@LaunchedEffect
+    LaunchedEffect(artifactId, rawPath, remoteContext) {
         val maxBytes = autoPullMaxBytes ?: return@LaunchedEffect
-        if (localFile != null || !remoteContext.supportsArtifacts) return@LaunchedEffect
+        val canTryArtifact = artifactId != null && remoteContext.supportsArtifacts
+        if (localFile != null || (!canTryArtifact && !hasPathFallback)) return@LaunchedEffect
         val expectedSize = item.artifactSize ?: 0L
         if (expectedSize <= maxBytes) {
             pullNow {}
@@ -341,8 +362,8 @@ private fun RemotePresentedImageItem(
     remoteContext: RemotePresentContext,
 ) {
     val label = item.title ?: item.name
-    val artifactId = item.artifactId
-    if (artifactId == null) {
+    val canPath = !item.path.isNullOrBlank() && remoteContext.supportsPathFallback
+    if (item.artifactId == null && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_unavailable), DdIcons.Image, colors)
         return
     }
@@ -352,7 +373,7 @@ private fun RemotePresentedImageItem(
         PresentedImageItem(item.copy(path = cached.absolutePath), root, colors)
         return
     }
-    if (!remoteContext.supportsArtifacts) {
+    if (!remoteContext.supportsArtifacts && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_upgrade), DdIcons.Image, colors)
         return
     }
@@ -374,8 +395,8 @@ private fun RemotePresentedHtmlItem(
     remoteContext: RemotePresentContext,
 ) {
     val label = item.title ?: item.name
-    val artifactId = item.artifactId
-    if (artifactId == null) {
+    val canPath = !item.path.isNullOrBlank() && remoteContext.supportsPathFallback
+    if (item.artifactId == null && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_unavailable), DdIcons.Globe, colors)
         return
     }
@@ -385,7 +406,7 @@ private fun RemotePresentedHtmlItem(
         PresentedHtmlItem(item.copy(path = cached.absolutePath), root, colors)
         return
     }
-    if (!remoteContext.supportsArtifacts) {
+    if (!remoteContext.supportsArtifacts && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_upgrade), DdIcons.Globe, colors)
         return
     }
@@ -408,8 +429,8 @@ private fun RemotePresentedVideoItem(
     onOpenFile: (String) -> Unit,
 ) {
     val label = item.title ?: item.name
-    val artifactId = item.artifactId
-    if (artifactId == null) {
+    val canPath = !item.path.isNullOrBlank() && remoteContext.supportsPathFallback
+    if (item.artifactId == null && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_unavailable), DdIcons.Play, colors)
         return
     }
@@ -424,7 +445,7 @@ private fun RemotePresentedVideoItem(
         )
         return
     }
-    if (!remoteContext.supportsArtifacts) {
+    if (!remoteContext.supportsArtifacts && !canPath) {
         PresentedRemoteStatusRow(label, stringResource(R.string.present_remote_upgrade), DdIcons.Play, colors)
         return
     }
@@ -446,8 +467,8 @@ private fun RemotePresentedFileItem(
     onOpenFile: (String) -> Unit,
     onShareFile: (String) -> Unit,
 ) {
-    val artifactId = item.artifactId
-    if (artifactId == null) {
+    val canPath = !item.path.isNullOrBlank() && remoteContext.supportsPathFallback
+    if (item.artifactId == null && !canPath) {
         PresentedRemoteStatusRow(item.name, stringResource(R.string.present_remote_unavailable), DdIcons.File, colors)
         return
     }
@@ -462,7 +483,7 @@ private fun RemotePresentedFileItem(
         )
         return
     }
-    if (!remoteContext.supportsArtifacts) {
+    if (!remoteContext.supportsArtifacts && !canPath) {
         PresentedRemoteStatusRow(item.name, stringResource(R.string.present_remote_upgrade), DdIcons.File, colors)
         return
     }

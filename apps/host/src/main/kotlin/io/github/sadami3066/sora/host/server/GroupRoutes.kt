@@ -313,7 +313,11 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
         }
         val (deviceId, botId) = parsed
         val canonicalRef = SuperRuntime.canonicalBotRef(deviceId, botId)
-        if (canonicalRef !in group.memberBotRefs && rawBotRef !in group.memberBotRefs) {
+        val isMemberOrParticipant =
+            canonicalRef in group.memberBotRefs ||
+                rawBotRef in group.memberBotRefs ||
+                controller.groupCoordinator.hasBotParticipated(groupId, canonicalRef)
+        if (!isMemberOrParticipant) {
             call.respond(HttpStatusCode.Forbidden, ApiErrorResponse("Bot is not a member of group $groupId"))
             return@get
         }
@@ -394,12 +398,24 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
             }
         }
         if (rawPath.isNotBlank()) {
-            val remoteWd = group.workingDir?.takeIf { it.deviceId == deviceId }?.path?.trimEnd('/')
-            val useDeviceFs = remoteWd != null && (rawPath == remoteWd || rawPath.startsWith("$remoteWd/"))
-            val dl = if (useDeviceFs) {
+            val normalizedRaw = rawPath.replace('\\', '/')
+            val workspaceRelative = when {
+                normalizedRaw.startsWith("/workspace/") -> normalizedRaw.removePrefix("/workspace/").trimStart('/')
+                normalizedRaw.startsWith("workspace/") -> normalizedRaw.removePrefix("workspace/").trimStart('/')
+                else -> null
+            }
+            val isAbsPath = workspaceRelative == null &&
+                (rawPath.startsWith("/") || (rawPath.length >= 3 && rawPath[1] == ':' && (rawPath[2] == '\\' || rawPath[2] == '/')))
+            val supportsDeviceFs = controller.remoteTransport.supportsPeerCapability(deviceId, RemoteFileClient.CAP_DEVICE_FS)
+            val dl = if (isAbsPath && supportsDeviceFs) {
                 controller.remoteFileClient.downloadDeviceToCacheFile(deviceId, rawPath, cacheRoot)
             } else {
-                controller.remoteFileClient.downloadToCacheFile(deviceId, botId, rawPath, cacheRoot)
+                val relPath = (workspaceRelative ?: normalizedRaw).trimStart('/')
+                if (relPath.isNotEmpty()) {
+                    controller.remoteFileClient.downloadToCacheFile(deviceId, botId, relPath, cacheRoot)
+                } else {
+                    RemoteFileResult.Error("bad_request", "Invalid artifact path")
+                }
             }
             when (dl) {
                 is RemoteFileResult.Ok -> respondSafeRawFile(call, dl.value, rawName ?: dl.value.name, download)

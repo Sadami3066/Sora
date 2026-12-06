@@ -92,6 +92,8 @@ internal class RuntimeRuns(
     private val ensureHandleModelConfigured: suspend (RuntimeHandle) -> Unit = {},
     private val updateBotPreview: (String, BotMessagePreview?) -> Unit = { _, _ -> },
     private val refreshBotPreviewFromDisk: (String) -> Unit = {},
+    private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
+    private val groupTurnLabelProvider: (String) -> String? = { null },
 ) {
     private val dispatchQueueLock = Any()
     private val pendingDispatches = ConcurrentHashMap<String, ArrayDeque<PendingSoraDispatch>>()
@@ -204,7 +206,11 @@ internal class RuntimeRuns(
                 dispatchId = if (source == TurnSource.GROUP) dispatchId else null,
             ),
         )
-        val wirePrompt = if (source == TurnSource.SORA_DISPATCH) formatSoraWirePrompt(cleanText) else cleanText
+        val wirePrompt = when (source) {
+            TurnSource.SORA_DISPATCH -> formatSoraWirePrompt(cleanText)
+            TurnSource.GROUP -> formatGroupWirePrompt(cleanText, groupTurnLabelProvider(botId))
+            else -> cleanText
+        }
         backgroundScope.launch {
             runTurn(handle, runId, wirePrompt, images)
         }
@@ -926,6 +932,7 @@ internal class RuntimeRuns(
         try {
             runCatching { ensureHandleModelConfigured(handle) }
             publishCapabilityChanges(handle, runId)
+            publishPendingGroupLifecycleNotices(handle)
             val prompt = if (handle.state.turnSource == TurnSource.USER) text else ""
             emit(handle, RuntimeEvent.RunStarted(runId, System.currentTimeMillis(), prompt))
             emitActivity(handle, runId, RuntimeActivity.Thinking)
@@ -994,6 +1001,33 @@ internal class RuntimeRuns(
         }
         emit(handle, RuntimeEvent.CapabilitiesChanged(runId, delta))
         writeCapabilityBaseline(handle, current)
+    }
+
+    private suspend fun publishPendingGroupLifecycleNotices(handle: RuntimeHandle) {
+        val botId = handle.botId?.takeIf { it.isNotBlank() } ?: return
+        val notices = try {
+            drainPendingGroupNotices(botId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logWarn(TAG, "drain group lifecycle notices failed bot=$botId", error)
+            return
+        }
+        if (notices.isEmpty()) return
+        val message = GroupLifecycleNotices.formatNoticeMessage(notices)
+        if (message.isBlank()) return
+        try {
+            handle.session.appendCustomMessage(
+                GROUP_LIFECYCLE_NOTICE_CUSTOM_TYPE,
+                GroupLifecycleNotices.encodeNotices(notices).toString(),
+                message,
+                display = false,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logWarn(TAG, "group lifecycle notice append failed session=${handle.session.sessionId}", error)
+        }
     }
 
     private suspend fun writeCapabilityBaseline(handle: RuntimeHandle, snapshot: CapabilitySnapshot) {
@@ -1240,6 +1274,13 @@ internal class RuntimeRuns(
         private fun formatSoraWirePrompt(cleanText: String): String {
             val prefix = SessionJsonlHistoryOps.SORA_DISPATCH_PREFIX
             return if (cleanText.startsWith(prefix)) cleanText else "$prefix\n$cleanText"
+        }
+
+        private fun formatGroupWirePrompt(cleanText: String, groupName: String?): String {
+            val prefix = SessionJsonlHistoryOps.GROUP_DISPATCH_PREFIX
+            if (cleanText.startsWith(prefix)) return cleanText
+            val label = groupName?.trim()?.takeIf { it.isNotEmpty() }
+            return if (label != null) "$prefix ($label)\n$cleanText" else "$prefix\n$cleanText"
         }
 
         private fun sanitizeFileName(raw: String): String =

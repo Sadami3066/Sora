@@ -830,6 +830,7 @@ internal fun GroupChatScreen(
                                 relayState = relayState,
                                 remoteTransport = remoteTransport,
                                 remoteArtifactClient = remoteArtifactClient,
+                                remoteFileClient = remoteFileClient,
                                 attachmentRoot = groupAttachmentRoot,
                                 onOpenAttachment = { att ->
                                     if (downloadingAttachmentId == att.id) return@GroupFeedMessageItem
@@ -1528,6 +1529,7 @@ private fun GroupFeedMessageItem(
     relayState: RelayLiveState,
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
+    remoteFileClient: RemoteFileClient?,
     attachmentRoot: File,
     onOpenAttachment: (GroupAttachmentMeta) -> Unit,
     onOpenBot: (botRef: String) -> Unit,
@@ -1735,6 +1737,7 @@ private fun GroupFeedMessageItem(
                 relayState = relayState,
                 remoteTransport = remoteTransport,
                 remoteArtifactClient = remoteArtifactClient,
+                remoteFileClient = remoteFileClient,
                 attachmentRoot = attachmentRoot,
                 canForward = availableMentionRefs.any { it != reply.botRef },
                 onOpenBot = { onOpenBot(reply.botRef) },
@@ -1788,6 +1791,7 @@ private fun GroupReplyCard(
     relayState: RelayLiveState,
     remoteTransport: RemoteAgentTransport,
     remoteArtifactClient: RemoteArtifactClient,
+    remoteFileClient: RemoteFileClient?,
     attachmentRoot: File,
     canForward: Boolean,
     onOpenBot: () -> Unit,
@@ -1865,16 +1869,21 @@ private fun GroupReplyCard(
         remoteDeviceNames = remoteDeviceNames,
     )
     val botRemote = bot?.remote
-    val remoteContext = if (botRemote != null) {
+    val effectiveRemoteDeviceId = botRemote?.deviceId
+        ?: reply.deviceId.takeIf { it.isNotBlank() && it != selfDeviceId && it != "local" }
+    val effectiveRemoteBotId = botRemote?.botId
+        ?: reply.botRef.substringAfterLast(':', "").takeIf { it.isNotBlank() }
+    val remoteContext = if (effectiveRemoteDeviceId != null && effectiveRemoteBotId != null) {
         rememberRemotePresentContext(
-            deviceId = botRemote.deviceId,
-            deviceName = botRemote.deviceName,
-            botId = botRemote.botId,
+            deviceId = effectiveRemoteDeviceId,
+            deviceName = botRemote?.deviceName ?: remoteDeviceNames[effectiveRemoteDeviceId] ?: effectiveRemoteDeviceId,
+            botId = effectiveRemoteBotId,
             attachmentRoot = attachmentRoot,
-            isRemoteOnline = botRemote.online,
+            isRemoteOnline = botRemote?.online ?: true,
             relayState = relayState,
             remoteTransport = remoteTransport,
             remoteArtifactClient = remoteArtifactClient,
+            remoteFileClient = remoteFileClient,
         )
     } else {
         null

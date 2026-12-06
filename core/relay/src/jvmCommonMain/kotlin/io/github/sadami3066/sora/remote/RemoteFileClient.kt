@@ -616,18 +616,34 @@ class RemoteFileClient(
         return RemoteFileResult.Ok(offset)
     }
 
+    fun cachedDeviceFile(deviceId: String, remotePath: String, cacheDir: File): File? =
+        cachedFileByKey("fs:$deviceId:$remotePath", remotePath, cacheDir)
+
+    fun cachedWorkspaceFile(deviceId: String, botId: String, remotePath: String, cacheDir: File): File? =
+        cachedFileByKey("$deviceId:$botId:$remotePath", remotePath, cacheDir)
+
+    private fun cachedFileByKey(cacheKey: String, remotePath: String, cacheDir: File): File? {
+        val target = cacheTargetFile(cacheKey, remotePath, cacheDir)
+        return target.takeIf { it.isFile && it.length() > 0L }
+    }
+
+    private fun cacheTargetFile(cacheKey: String, remotePath: String, cacheDir: File): File {
+        val keyBytes = MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+        val folderKey = keyBytes.take(8).joinToString("") { "%02x".format(it) }
+        val fileName = remotePath.replace('\\', '/').substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file.bin" }
+        val bucketDir = File(cacheDir, folderKey)
+        return File(bucketDir, fileName)
+    }
+
     private suspend fun downloadToCacheFileInternal(
         cacheKey: String,
         remotePath: String,
         cacheDir: File,
         downloader: suspend (OutputStream) -> RemoteFileResult<Long>,
     ): RemoteFileResult<File> {
-        val keyBytes = MessageDigest.getInstance("SHA-256")
-            .digest(cacheKey.toByteArray(Charsets.UTF_8))
-        val folderKey = keyBytes.take(8).joinToString("") { "%02x".format(it) }
-        val fileName = remotePath.replace('\\', '/').substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file.bin" }
-        val bucketDir = File(cacheDir, folderKey).apply { mkdirs() }
-        val target = File(bucketDir, fileName)
+        val target = cacheTargetFile(cacheKey, remotePath, cacheDir)
+        val bucketDir = target.parentFile?.apply { mkdirs() } ?: cacheDir.apply { mkdirs() }
         val tmp = File(bucketDir, ".tmp-${UUID.randomUUID()}.part")
         try {
             val outcome = withContext(ioDispatcher) {

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 private const val REMINDER_PREFIX = "[Reminder]"
 private const val BOT_UPDATE_PREFIX = "[Bot update]"
 private const val SORA_DISPATCH_PREFIX = SessionJsonlHistoryOps.SORA_DISPATCH_PREFIX
+private const val GROUP_DISPATCH_PREFIX = SessionJsonlHistoryOps.GROUP_DISPATCH_PREFIX
 
 object HistoryMapper {
     fun mapEntries(
@@ -127,8 +128,9 @@ object HistoryMapper {
                                 )
                             } else {
                                 val isSoraDispatch = trimmedStart.startsWith(SORA_DISPATCH_PREFIX)
-                                val cleanedText = if (isSoraDispatch) {
-                                    trimmedStart.removePrefix(SORA_DISPATCH_PREFIX).trimStart('\n', '\r', ' ')
+                                val isGroupDispatch = !isSoraDispatch && trimmedStart.startsWith(GROUP_DISPATCH_PREFIX)
+                                val cleanedText = if (isSoraDispatch || isGroupDispatch) {
+                                    SessionJsonlHistoryOps.stripDispatchPrefix(trimmedStart)
                                 } else {
                                     text
                                 }
@@ -147,7 +149,11 @@ object HistoryMapper {
                                     role = AssistantRole.USER,
                                     text = displayText,
                                     startedAt = timestamp,
-                                    injectedSource = if (isSoraDispatch) TurnSource.SORA_DISPATCH else null,
+                                    injectedSource = when {
+                                        isSoraDispatch -> TurnSource.SORA_DISPATCH
+                                        isGroupDispatch -> TurnSource.GROUP
+                                        else -> null
+                                    },
                                 )
                             }
                         }

@@ -856,6 +856,15 @@ export type OpenPreviewTarget =
       path: string;
       name: string;
       mime?: string;
+    }
+  | {
+      source: "group-artifact";
+      groupId: string;
+      botRef: string;
+      artifactId?: string;
+      path: string;
+      name: string;
+      mime?: string;
     };
 
 export interface HostBotDispatchDto {

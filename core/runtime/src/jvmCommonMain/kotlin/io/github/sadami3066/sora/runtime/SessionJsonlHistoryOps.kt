@@ -20,7 +20,19 @@ import kotlinx.serialization.json.jsonObject
  */
 object SessionJsonlHistoryOps {
     internal const val SORA_DISPATCH_PREFIX = "[From Sora]"
+    internal const val GROUP_DISPATCH_PREFIX = "[Group Message]"
     internal const val BOT_UPDATE_PREFIX = "[Bot update]"
+
+    internal fun stripDispatchPrefix(trimmedStart: String): String = when {
+        trimmedStart.startsWith(SORA_DISPATCH_PREFIX) ->
+            trimmedStart.removePrefix(SORA_DISPATCH_PREFIX).trimStart('\n', '\r', ' ')
+        trimmedStart.startsWith(GROUP_DISPATCH_PREFIX) -> {
+            val nl = trimmedStart.indexOf('\n')
+            if (nl >= 0) trimmedStart.substring(nl + 1).trimStart('\n', '\r', ' ')
+            else trimmedStart.removePrefix(GROUP_DISPATCH_PREFIX).trimStart()
+        }
+        else -> trimmedStart
+    }
     const val MAX_PREVIEW_CHARS = 120
     private const val PREVIEW_TAIL_BYTES = 24 * 1024L
     private val WHITESPACE_RE = Regex("\\s+")
@@ -99,9 +111,7 @@ object SessionJsonlHistoryOps {
     }
 
     fun normalizePreviewText(raw: String, maxChars: Int = MAX_PREVIEW_CHARS): String {
-        val clean = raw
-            .trim()
-            .removePrefix(SORA_DISPATCH_PREFIX)
+        val clean = stripDispatchPrefix(raw.trim())
             .trim()
             .replace(WHITESPACE_RE, " ")
         if (clean.isEmpty()) return ""
@@ -205,8 +215,7 @@ object SessionJsonlHistoryOps {
                 if (rawText.startsWith(BOT_UPDATE_PREFIX)) continue
                 count++
                 if (preview.isEmpty()) {
-                    val clean = rawText
-                        .removePrefix(SORA_DISPATCH_PREFIX)
+                    val clean = stripDispatchPrefix(rawText)
                         .trim()
                         .replace(Regex("\\s+"), " ")
                     if (clean.isNotEmpty()) {

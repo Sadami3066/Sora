@@ -519,6 +519,12 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
             configuredProviderIds = deps.configuredProviderIds,
             resolveWorkingDir = { ws -> deps.resolveWorkingDir(ws.id, ws.cwd) },
+            drainPendingGroupNotices = deps.drainPendingGroupNotices,
+            groupTurnLabelProvider = { botId ->
+                val selfId = deps.selfDeviceIdProvider()
+                deps.groupInfoForBotRef(SuperRuntime.canonicalBotRef(selfId, botId))?.name
+                    ?: deps.groupInfoForBotRef(SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId))?.name
+            },
         )
     }
 
@@ -823,7 +829,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                 busy = botSessionId != null && botSessionId in busySessions,
                 groupId = group?.id,
                 groupName = group?.name,
-                groupWorkingDir = group?.workingDir?.path,
+                groupWorkingDir = group?.workingDir?.takeIf { it.deviceId == selfId }?.path,
             )
         }
     }

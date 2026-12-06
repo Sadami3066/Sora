@@ -47,6 +47,8 @@ class AgentRuntimeHost internal constructor(
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
     private val configuredProviderIds: (() -> Set<String>)? = null,
     private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
+    private val groupTurnLabelProvider: (String) -> String? = { null },
 ) : AgentRuntime {
     constructor(
         homeDir: File,
@@ -69,6 +71,8 @@ class AgentRuntimeHost internal constructor(
         selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
         configuredProviderIds: (() -> Set<String>)? = null,
         resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+        drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
+        groupTurnLabelProvider: (String) -> String? = { null },
     ) : this(
         homeDir = homeDir,
         botsDir = botsDir,
@@ -89,6 +93,8 @@ class AgentRuntimeHost internal constructor(
         selfDeviceIdProvider = selfDeviceIdProvider,
         configuredProviderIds = configuredProviderIds,
         resolveWorkingDir = resolveWorkingDir,
+        drainPendingGroupNotices = drainPendingGroupNotices,
+        groupTurnLabelProvider = groupTurnLabelProvider,
     )
 
     private val eventsBuffer = MutableSharedFlow<SessionRuntimeEvent>(
@@ -175,6 +181,8 @@ class AgentRuntimeHost internal constructor(
         ensureHandleModelConfigured = { handle -> pool.syncHandleModel(handle, forceDefaultForDraft = false) },
         updateBotPreview = ::setBotPreview,
         refreshBotPreviewFromDisk = ::refreshBotPreviewAsync,
+        drainPendingGroupNotices = drainPendingGroupNotices,
+        groupTurnLabelProvider = groupTurnLabelProvider,
     )
 
     private val translator: RuntimeEventTranslator = RuntimeEventTranslator(
@@ -485,9 +493,9 @@ class AgentRuntimeHost internal constructor(
 
     override suspend fun reloadSession(sessionId: String): String = pool.reload(sessionId)
 
-    override suspend fun reconfigureBotSession(botId: String) {
+    override suspend fun reconfigureBotSession(botId: String, forceReattach: Boolean) {
         val sid = pool.botSessionId(botId) ?: return
-        pool.reconfigureSession(sid)
+        pool.reconfigureSession(sid, forceReattach = forceReattach)
     }
 
     suspend fun reloadMcp() {

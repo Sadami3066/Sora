@@ -84,4 +84,5 @@ internal class RuntimeGraphDeps(
     val groupPromptSections: suspend (botId: String, sandboxDir: String) -> Map<String, String> = { _, _ -> emptyMap() },
     val groupExtraTools: (botId: String, localCwd: String) -> List<CodingTool> = { _, _ -> emptyList() },
     val groupInfoForBotRef: (botRef: String) -> ProjectGroup? = { null },
+    val drainPendingGroupNotices: suspend (botId: String) -> List<io.github.sadami3066.sora.runtime.GroupLifecycleNotice> = { emptyList() },
 )

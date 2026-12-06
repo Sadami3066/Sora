@@ -492,7 +492,7 @@ interface SessionCommands {
 
     suspend fun reloadSession(sessionId: String): String
 
-    suspend fun reconfigureBotSession(botId: String) = Unit
+    suspend fun reconfigureBotSession(botId: String, forceReattach: Boolean = false) = Unit
 
     suspend fun send(sessionId: String, text: String, images: List<ImagePart> = emptyList())
 

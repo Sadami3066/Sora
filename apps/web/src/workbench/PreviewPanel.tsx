@@ -171,8 +171,28 @@ export default function PreviewPanel({
 
     const kind = classifyPreviewKind(
       target.name,
-      target.source === "artifact" ? target.mime : undefined,
+      target.source === "artifact" || target.source === "group-artifact" ? target.mime : undefined,
     );
+
+    const fetchPreviewBlob = async (tTarget: OpenPreviewTarget, download: boolean): Promise<Blob> => {
+      if (tTarget.source === "fs") {
+        return client.fetchFsRaw(tTarget.root, tTarget.path, download, tTarget.deviceId);
+      }
+      if (tTarget.source === "workspace") {
+        return client.fetchBotFileRaw(tTarget.botId, tTarget.path, download);
+      }
+      if (tTarget.source === "group-artifact") {
+        return client.fetchGroupArtifact(
+          tTarget.groupId,
+          tTarget.botRef,
+          tTarget.artifactId ?? "_path",
+          tTarget.path || undefined,
+          tTarget.name,
+          download,
+        );
+      }
+      return client.fetchSessionArtifact(tTarget.sessionId, tTarget.path, download);
+    };
 
     const load = async () => {
       setLoading(true);
@@ -180,12 +200,7 @@ export default function PreviewPanel({
 
       try {
         if (kind === "pdf" || kind === "image" || kind === "video") {
-          const rawBlob =
-            target.source === "fs"
-              ? await client.fetchFsRaw(target.root, target.path, false, target.deviceId)
-              : target.source === "workspace"
-                ? await client.fetchBotFileRaw(target.botId, target.path, false)
-                : await client.fetchSessionArtifact(target.sessionId, target.path, false);
+          const rawBlob = await fetchPreviewBlob(target, false);
           if (cancelled) return;
           const typed =
             kind === "pdf"
@@ -199,12 +214,7 @@ export default function PreviewPanel({
         }
 
         if (kind === "docx") {
-          const rawBlob =
-            target.source === "fs"
-              ? await client.fetchFsRaw(target.root, target.path, false, target.deviceId)
-              : target.source === "workspace"
-                ? await client.fetchBotFileRaw(target.botId, target.path, false)
-                : await client.fetchSessionArtifact(target.sessionId, target.path, false);
+          const rawBlob = await fetchPreviewBlob(target, false);
           if (cancelled) return;
           const buf = await rawBlob.arrayBuffer();
           const result = await mammoth.convertToHtml({ arrayBuffer: buf });
@@ -241,11 +251,7 @@ export default function PreviewPanel({
           return;
         }
 
-        const rawBlob = await client.fetchSessionArtifact(
-          target.sessionId,
-          target.path,
-          false,
-        );
+        const rawBlob = await fetchPreviewBlob(target, false);
         if (cancelled) return;
         const text = await rawBlob.text();
         if (cancelled) return;
@@ -374,7 +380,16 @@ export default function PreviewPanel({
           ? await client.fetchFsRaw(activeTarget.root, activeTarget.path, true, activeTarget.deviceId)
           : activeTarget.source === "workspace"
             ? await client.fetchBotFileRaw(activeTarget.botId, activeTarget.path, true)
-            : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);
+            : activeTarget.source === "group-artifact"
+              ? await client.fetchGroupArtifact(
+                  activeTarget.groupId,
+                  activeTarget.botRef,
+                  activeTarget.artifactId ?? "_path",
+                  activeTarget.path || undefined,
+                  activeTarget.name,
+                  true,
+                )
+              : await client.fetchSessionArtifact(activeTarget.sessionId, activeTarget.path, true);
       triggerDownload(blob, activeTarget.name);
     } catch {
       void 0;

@@ -248,6 +248,9 @@ object SuperWireCodec {
         put("online", bp.online)
         put("enabledInSuper", bp.enabledInSuper)
         put("busy", bp.busy)
+        bp.groupId?.takeIf { it.isNotBlank() }?.let { put("groupId", it) }
+        bp.groupName?.takeIf { it.isNotBlank() }?.let { put("groupName", it) }
+        bp.groupWorkingDir?.takeIf { it.isNotBlank() }?.let { put("groupWorkingDir", it) }
         bp.defaultModel?.let { m ->
             put(
                 "defaultModel",
@@ -326,6 +329,9 @@ object SuperWireCodec {
             enabledInSuper = obj.bool("enabledInSuper") ?: true,
             defaultModel = defaultModel,
             busy = obj.bool("busy") ?: false,
+            groupId = obj.str("groupId"),
+            groupName = obj.str("groupName"),
+            groupWorkingDir = obj.str("groupWorkingDir"),
         )
     }
 

@@ -457,7 +457,7 @@ class GroupCoordinatorTest {
             assertTrue(groupContext.contains("QA (Phone)"))
             assertTrue(groupContext.contains("Keep core modules modular."))
             assertTrue(groupContext.contains(projectDir.absolutePath))
-            assertEquals("You are an obsessive Kotlin reviewer.", sections["bot_persona"])
+            assertEquals("<bot_persona>\nYou are an obsessive Kotlin reviewer.\n</bot_persona>", sections["bot_persona"])
         } finally {
             fixture.close()
             projectDir.deleteRecursively()
@@ -708,13 +708,152 @@ class GroupCoordinatorTest {
         }
     }
 
+    @Test
+    fun presentToolFinishRegistersPresentedArtifactAndEnrichesCard() = runTest {
+        val registeredCalls = mutableListOf<List<String?>>()
+        val fixture = Fixture(
+            this,
+            registerPresentedArtifact = { botId, path, mime, name, cwd ->
+                registeredCalls += listOf(botId, path, mime, name, cwd)
+                "art-123" to 4096L
+            },
+        )
+        try {
+            val wdDir = File(fixture.rootDir, "shared-wd").apply { mkdirs() }
+            val group = fixture.coordinator.createGroup(
+                name = "Media",
+                workingDir = GroupWorkingDir(deviceId = "pc", path = wdDir.absolutePath),
+                memberBotRefs = listOf("bot:pc:api"),
+            )
+            fixture.runtime.registerBotSession("api", "sess-api")
+            fixture.coordinator.sendMessage(group.id, "Show photo")
+            settle()
+
+            val runId = "run-" + fixture.runtime.dispatched.single().second
+            val presentResult = """{"items":[{"type":"image","path":"photo.png","name":"photo.png","mime":"image/png"}]}"""
+            fixture.runtime.emitFor(
+                "sess-api",
+                RuntimeEvent.ToolFinished(
+                    runId = runId,
+                    callId = "tc-1",
+                    name = "present",
+                    result = presentResult,
+                    isError = false,
+                    durationMs = 5L,
+                ),
+            )
+            fixture.runtime.emitFor("sess-api", RuntimeEvent.RunFinished(runId, "Here it is", RunStatus.DONE, 20L))
+            settle()
+
+            assertEquals(1, registeredCalls.size)
+            assertEquals(listOf("api", "photo.png", "image/png", "photo.png", wdDir.absolutePath), registeredCalls.single())
+            val reply = fixture.coordinator.listMessages(group.id).messages.single().replies.single()
+            val itemObj = reply.cards.single().jsonObject["payload"]!!.jsonObject["items"]!!.let {
+                it as kotlinx.serialization.json.JsonArray
+            }.single().jsonObject
+            assertEquals("art-123", itemObj["artifactId"]?.jsonPrimitive?.content)
+            assertEquals("4096", itemObj["artifactSize"]?.jsonPrimitive?.content)
+            assertTrue(fixture.coordinator.hasBotParticipated(group.id, "bot:pc:api"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun lifecycleNoticesAreQueuedDrainedAndKickDisbandStopAndReconfigure() = runTest {
+        val fixture = Fixture(this)
+        try {
+            val group = fixture.coordinator.createGroup(
+                name = "AlphaTeam",
+                projectBrief = "Build app",
+                memberBotRefs = listOf("bot:pc:api"),
+            )
+            settle()
+
+            val joinNotices = fixture.groupStore.drainLifecycleNotices("api")
+            assertEquals(1, joinNotices.size)
+            assertEquals(io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.JOINED, joinNotices.single().kind)
+            assertTrue(fixture.groupStore.drainLifecycleNotices("api").isEmpty())
+
+            fixture.coordinator.inviteMembers(group.id, listOf("bot:pc:build"))
+            settle()
+            val apiMemberJoined = fixture.groupStore.drainLifecycleNotices("api")
+            assertEquals(
+                io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.MEMBER_JOINED,
+                apiMemberJoined.single().kind,
+            )
+            val buildJoined = fixture.groupStore.drainLifecycleNotices("build")
+            assertEquals(
+                io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.JOINED,
+                buildJoined.single().kind,
+            )
+
+            fixture.coordinator.updateGroup(group.id, name = "AlphaRenamed", projectBrief = "Updated brief")
+            settle()
+            val settingsNotice = fixture.groupStore.drainLifecycleNotices("api").single()
+            assertEquals(io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.SETTINGS_UPDATED, settingsNotice.kind)
+            assertTrue(settingsNotice.summary.contains("AlphaRenamed"))
+
+            val sections = fixture.coordinator.buildGroupPromptSections("api", "/bots/api")
+            val ctx = sections["group_context"].orEmpty()
+            assertTrue(ctx.startsWith("<group_context>"))
+            assertTrue(ctx.endsWith("</group_context>"))
+            assertTrue(ctx.contains("[Group Message]"))
+
+            fixture.runtime.registerBotSession("build", "sess-build")
+            fixture.coordinator.sendMessage(group.id, "@Build run task", targetBotRefs = listOf("bot:pc:build"))
+            settle()
+
+            fixture.runtime.reconfiguredBots.clear()
+            fixture.runtime.stoppedBots.clear()
+            fixture.coordinator.kickMember(group.id, "bot:pc:build")
+            settle()
+            assertTrue(fixture.runtime.stoppedBots.any { it.first == "build" && !it.second })
+            assertTrue(fixture.runtime.reconfiguredBots.contains("build" to true))
+            val kickNotices = fixture.groupStore.drainLifecycleNotices("build")
+            assertEquals(
+                listOf(
+                    io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.SETTINGS_UPDATED,
+                    io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.REMOVED_FROM_GROUP,
+                ),
+                kickNotices.map { it.kind },
+            )
+            val apiOtherRemoved = fixture.groupStore.drainLifecycleNotices("api")
+            assertEquals(
+                io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.MEMBER_REMOVED,
+                apiOtherRemoved.single().kind,
+            )
+
+            fixture.runtime.registerBotSession("api", "sess-api")
+            fixture.coordinator.sendMessage(group.id, "Active before disband")
+            settle()
+            fixture.runtime.reconfiguredBots.clear()
+            fixture.runtime.stoppedBots.clear()
+
+            fixture.coordinator.deleteGroup(group.id)
+            settle()
+            assertTrue(fixture.runtime.stoppedBots.any { it.first == "api" && !it.second })
+            assertTrue(fixture.runtime.reconfiguredBots.contains("api" to true))
+            val disbandNotice = fixture.groupStore.drainLifecycleNotices("api").single()
+            assertEquals(
+                io.github.sadami3066.sora.runtime.GroupLifecycleEventKind.GROUP_DISBANDED,
+                disbandNotice.kind,
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun TestScope.settle() {
         repeat(32) {
             runCurrent()
         }
     }
 
-    private class Fixture(testScope: TestScope) {
+    private class Fixture(
+        testScope: TestScope,
+        registerPresentedArtifact: ((botId: String, path: String, mime: String?, name: String?, cwd: String?) -> Pair<String, Long>?)? = null,
+    ) {
         val rootDir: File = Files.createTempDirectory("group-coord-test").toFile()
         var now: Long = 1_000L
         var phoneOnline: Boolean = true
@@ -808,6 +947,7 @@ class GroupCoordinatorTest {
                 ioDispatcher = StandardTestDispatcher(testScope.testScheduler),
             ),
             clock = { now++ },
+            registerPresentedArtifact = registerPresentedArtifact,
         )
 
         fun close() {

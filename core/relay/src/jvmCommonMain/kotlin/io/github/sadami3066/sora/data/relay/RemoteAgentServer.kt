@@ -153,6 +153,21 @@ class RemoteAgentServer(
     fun readPresentedArtifact(botId: String, artifactId: String): PresentedArtifactSnapshot? =
         presentedArtifacts.readFull(botId, artifactId)
 
+    fun registerPresentedFile(
+        botId: String,
+        path: String,
+        mime: String?,
+        name: String?,
+        cwd: String? = null,
+    ): Pair<String, Long>? {
+        val cleanBotId = botId.trim()
+        val cleanPath = path.trim()
+        if (cleanBotId.isEmpty() || cleanPath.isEmpty()) return null
+        val file = resolvePresentedLocalFile(cleanPath, cwd) ?: File(cleanPath)
+        val registered = presentedArtifacts.register(cleanBotId, file, mime, name) ?: return null
+        return registered.artifactId to registered.size
+    }
+
     init {
         scope.launch {
             host.events.collect { event -> onRuntimeEvent(event) }
