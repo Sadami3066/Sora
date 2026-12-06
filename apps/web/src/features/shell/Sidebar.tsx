@@ -125,6 +125,7 @@ export function Sidebar({
   const inbox = useSuperStore((s) => s.inbox);
   const unreadInboxCount = useSuperStore((s) => s.unreadInboxCount);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
+  const hostSettings = useSettingsStore((s) => s.hostSettings);
   const groups = useGroupStore((s) => s.groups);
   const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
   const busyByGroup = useGroupStore((s) => s.busyByGroup);
@@ -259,6 +260,11 @@ export function Sidebar({
     const peerDevice = bot.deviceId ? deviceById.get(bot.deviceId) : undefined;
     const devicePlatform = isRemote ? peerDevice?.platform : desktopEnv?.platform;
     const deviceCaps = bot.capabilities ?? peerDevice?.capabilities;
+    const deviceLabel = (
+      isRemote
+        ? bot.deviceName || peerDevice?.name || ""
+        : bot.deviceName || hostSettings?.deviceName || t("files.deviceLocal")
+    ).trim();
     const preview = bot.lastMessagePreview?.trim() || "";
     const timeText = formatRelativeTimestamp(bot.lastMessageAt, locale);
 
@@ -281,7 +287,7 @@ export function Sidebar({
               onClick={() => onSelectBot(bot.id)}
               className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 text-left"
             >
-              <div className="flex w-[36px] shrink-0 flex-col items-center gap-[3px]">
+              <div className="relative h-[36px] w-[36px] shrink-0 flex items-center justify-center">
                 <BotAvatar
                   avatar={bot.avatar}
                   name={bot.name}
@@ -290,38 +296,52 @@ export function Sidebar({
                   dark={dark}
                   size={34}
                 />
-                <div className="flex items-center justify-center gap-[3px] leading-none">
-                  <span
-                    className="h-[5px] w-[5px] rounded-full"
-                    style={{ background: online ? "#22C55E" : "#EF4444" }}
+                <span
+                  className="absolute -right-[2px] -bottom-[2px] flex h-[15px] w-[15px] items-center justify-center rounded-full"
+                  style={{
+                    background: "var(--pi-surface)",
+                    boxShadow: "0 0 0 1.5px var(--pi-chrome)",
+                    color: "var(--pi-ink-secondary)",
+                    opacity: online ? 1 : 0.72,
+                  }}
+                >
+                  <DevicePlatformIcon
+                    platform={devicePlatform}
+                    capabilities={deviceCaps}
+                    size={9}
                   />
                   <span
-                    className="inline-flex items-center justify-center"
+                    className="absolute -right-[1.5px] -bottom-[1.5px] h-[6.5px] w-[6.5px] rounded-full"
                     style={{
-                      color: "var(--pi-ink-tertiary)",
-                      opacity: online ? 0.9 : 0.65,
+                      background: online ? "#22C55E" : "#9CA3AF",
+                      boxShadow: "0 0 0 1.3px var(--pi-surface)",
                     }}
-                  >
-                    <DevicePlatformIcon
-                      platform={devicePlatform}
-                      capabilities={deviceCaps}
-                      size={10}
-                    />
-                  </span>
-                </div>
+                  />
+                </span>
               </div>
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="min-w-0 flex-1 truncate text-[13.5px] leading-[1.3]"
-                    style={{
-                      color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
-                      fontWeight: selected ? 600 : 500,
-                    }}
-                  >
-                    {bot.name}
-                  </span>
+                  <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                    <span
+                      className="min-w-0 truncate text-[13.5px] leading-[1.3]"
+                      style={{
+                        color: selected ? "var(--pi-ink)" : "var(--pi-ink-secondary)",
+                        fontWeight: selected ? 600 : 500,
+                      }}
+                    >
+                      {bot.name}
+                    </span>
+                    {deviceLabel && (
+                      <span
+                        className="max-w-[78px] shrink-0 truncate text-[11px] leading-[1.2] font-normal"
+                        style={{ color: "var(--pi-ink-tertiary)", opacity: 0.8 }}
+                        title={deviceLabel}
+                      >
+                        {deviceLabel}
+                      </span>
+                    )}
+                  </div>
 
                   {(hasQuestion || busy || unread || timeText) && (
                     <div className="flex shrink-0 items-center gap-1.5">

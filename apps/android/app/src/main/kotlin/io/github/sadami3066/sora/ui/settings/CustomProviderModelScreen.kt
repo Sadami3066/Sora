@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.data.CustomProviderModel
 import io.github.sadami3066.sora.design.DdChip
@@ -49,10 +51,12 @@ fun CustomProviderModelScreen(
     model: CustomProviderModel?,
     onBack: () -> Unit,
     onSave: (CustomProviderModel) -> Unit,
+    onAutoUpdate: ((CustomProviderModel) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    val isEditing = model != null && onAutoUpdate != null
     var id by remember(model?.id) { mutableStateOf(model?.id.orEmpty()) }
     var name by remember(model?.id) { mutableStateOf(model?.name.orEmpty()) }
     var contextWindow by remember(model?.id) { mutableStateOf(model?.contextWindow?.toString().orEmpty()) }
@@ -61,8 +65,6 @@ fun CustomProviderModelScreen(
     var reasoning by remember(model?.id) { mutableStateOf(model?.reasoning ?: false) }
     var thinkingLevels by remember(model?.id) { mutableStateOf(model?.thinkingLevels.orEmpty()) }
     var confirmDelete by remember { mutableStateOf(false) }
-
-    BackHandler(onBack = onBack)
 
     val trimmedId = id.trim()
     val contextValue = contextWindow.trim().toLongOrNull()
@@ -77,9 +79,8 @@ fun CustomProviderModelScreen(
     }
     val missingThinkingLevel = reasoning && thinkingLevels.isEmpty()
 
-    fun save() {
-        if (error != null || missingThinkingLevel) return
-        onSave(
+    val validDraft = remember(trimmedId, name, contextValue, maxTokensValue, supportsImages, reasoning, thinkingLevels, error, missingThinkingLevel) {
+        if (error == null && !missingThinkingLevel) {
             CustomProviderModel(
                 id = trimmedId,
                 name = name.trim().ifBlank { trimmedId },
@@ -88,19 +89,56 @@ fun CustomProviderModelScreen(
                 supportsImages = supportsImages,
                 reasoning = reasoning,
                 thinkingLevels = if (reasoning) thinkingLevels else emptySet(),
-            ),
-        )
+            )
+        } else {
+            null
+        }
+    }
+
+    var lastEmitted by remember(model?.id) { mutableStateOf(model) }
+    var savedHint by remember(model?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(validDraft, isEditing) {
+        if (!isEditing || validDraft == null || validDraft == lastEmitted) return@LaunchedEffect
+        delay(280)
+        onAutoUpdate?.invoke(validDraft)
+        lastEmitted = validDraft
+        savedHint = true
+    }
+
+    val flushAndBack: () -> Unit = {
+        if (isEditing && validDraft != null && validDraft != lastEmitted) {
+            onAutoUpdate?.invoke(validDraft)
+            lastEmitted = validDraft
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = flushAndBack)
+
+    fun save() {
+        val draft = validDraft ?: return
+        onSave(draft)
     }
 
     DdPageScaffold(
         topBar = {
             DdIconButton(
                 icon = DdIcons.ArrowLeft,
-                onClick = onBack,
+                onClick = flushAndBack,
                 contentDescription = stringResource(R.string.settings_back),
                 tint = colors.ink,
                 iconSize = 21.dp,
             )
+            if (isEditing && savedHint) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.settings_autosave_saved),
+                    style = DdType.micro,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.padding(end = DdSpacing.Md),
+                )
+            }
         },
         modifier = modifier,
     ) {
@@ -194,13 +232,15 @@ fun CustomProviderModelScreen(
                     color = colors.danger,
                 )
             }
-            Spacer(Modifier.height(DdSpacing.Lg))
-            DdPrimaryButton(
-                text = stringResource(R.string.settings_custom_provider_save),
-                onClick = ::save,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = error == null && !missingThinkingLevel,
-            )
+            if (!isEditing) {
+                Spacer(Modifier.height(DdSpacing.Lg))
+                DdPrimaryButton(
+                    text = stringResource(R.string.settings_custom_provider_save),
+                    onClick = ::save,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = error == null && !missingThinkingLevel,
+                )
+            }
             if (onDelete != null) {
                 Spacer(Modifier.height(DdSpacing.Lg))
                 DdGroupCard {

@@ -285,6 +285,10 @@
     <string name="settings_custom_provider_new">New custom provider</string>
     <string name="settings_custom_provider_edit">Edit custom provider</string>
     <string name="settings_custom_provider_save">Save</string>
+    <string name="settings_custom_provider_create">Create provider</string>
+    <string name="settings_custom_provider_save_key">Save key</string>
+    <string name="settings_autosave_saving">Saving…</string>
+    <string name="settings_autosave_saved">Saved</string>
     <string name="settings_custom_provider_cancel">Cancel</string>
     <string name="settings_custom_provider_name">Name</string>
     <string name="settings_custom_provider_name_hint">e.g. My Provider</string>

@@ -17,8 +17,7 @@
     <string name="agents_doc_default_file">Instructions</string>
     <string name="agents_doc_placeholder">Describe what this bot should do…</string>
     <string name="agents_doc_counter">%1$d chars</string>
-    <string name="agents_doc_note">Changes apply to new sessions.</string>
-    <string name="agents_doc_save">Save</string>
+    <string name="agents_doc_note">Auto-saved for new sessions.</string>
     <string name="agents_doc_delete">Delete</string>
     <string name="agents_doc_cancel">Cancel</string>
     <string name="agents_doc_too_large">Content exceeds the 64 KB limit.</string>
@@ -28,9 +27,6 @@
     <string name="agents_doc_delete_title">Delete instructions?</string>
     <string name="agents_doc_delete_message">This deletes the bot instructions.</string>
     <string name="agents_doc_delete_confirm">Delete</string>
-    <string name="agents_doc_discard_title">Discard changes?</string>
-    <string name="agents_doc_discard_message">Your edits have not been saved.</string>
-    <string name="agents_doc_discard_confirm">Discard</string>
     <string name="remote_capabilities_load_failed">Could not load capabilities. Try again.</string>
     <string name="remote_capabilities_save_failed">Save failed. Try again.</string>
     <string name="bot_super_dispatch_enabled">Connect to Sora</string>

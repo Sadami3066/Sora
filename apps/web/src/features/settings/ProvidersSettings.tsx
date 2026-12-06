@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconKey } from "@tabler/icons-react";
 import { normalizeThinkingLevel } from "../../api/mappers";
+import { useAutoSave } from "../../hooks/useAutoSave";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import type {
   HostCustomProviderDto,
   HostOAuthStatusDto,
@@ -137,6 +139,70 @@ export function ProvidersSettings() {
     setError(null);
     setCustomModalOpen(true);
   };
+
+  const buildCustomModels = (text: string, prevModels: HostCustomProviderDto["models"] = []) => {
+    const prevModelsById = new Map(prevModels.map((m) => [m.id, m]));
+    return text
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((id) => {
+        const prev = prevModelsById.get(id);
+        return prev
+          ? { ...prev, id }
+          : {
+              id,
+              name: id,
+              supportsImages: false,
+              reasoning: false,
+              thinkingLevels: ["OFF"],
+            };
+      });
+  };
+
+  const parsedCustomModels = useMemo(
+    () => buildCustomModels(customModelsText, editingCustom?.models),
+    [customModelsText, editingCustom?.models],
+  );
+  const customValid =
+    Boolean(customName.trim()) &&
+    (customUrl.trim().startsWith("http://") || customUrl.trim().startsWith("https://")) &&
+    parsedCustomModels.length > 0;
+  const customDraftKey = `${customName.trim()}\u0000${customProtocol}\u0000${customUrl.trim()}\u0000${parsedCustomModels.map((m) => m.id).join(",")}`;
+  const customBaselineKey = editingCustom
+    ? `${editingCustom.name.trim()}\u0000${editingCustom.api}\u0000${editingCustom.baseUrl.trim()}\u0000${editingCustom.models.map((m) => m.id).join(",")}`
+    : "";
+
+  const customAutoSave = useAutoSave({
+    value: {
+      name: customName.trim(),
+      api: customProtocol,
+      baseUrl: customUrl.trim(),
+      models: parsedCustomModels,
+    },
+    serializedKey: customDraftKey,
+    baselineKey: customBaselineKey,
+    resetKey: editingCustom?.id ?? "new",
+    enabled: Boolean(client && customModalOpen && editingCustom && customValid),
+    debounceMs: 500,
+    onSave: async (draft) => {
+      if (!client || !editingCustom) return;
+      const target = editingCustom;
+      await saveCustomProvider(client, {
+        id: target.id,
+        name: draft.name,
+        api: draft.api,
+        baseUrl: draft.baseUrl,
+        apiKey: "",
+        models: draft.models,
+      });
+      setEditingCustom((prev) =>
+        prev && prev.id === target.id
+          ? { ...prev, name: draft.name, api: draft.api, baseUrl: draft.baseUrl, models: draft.models }
+          : prev,
+      );
+    },
+  });
 
   return (
     <div className="space-y-5">
@@ -497,15 +563,26 @@ export function ProvidersSettings() {
 
       <Dialog
         open={customModalOpen}
-        onOpenChange={setCustomModalOpen}
-        title={t("providers.addCustom")}
+        onOpenChange={(open) => {
+          if (!open && editingCustom) {
+            void customAutoSave.flush();
+          }
+          setCustomModalOpen(open);
+        }}
+        title={editingCustom ? t("common.edit") : t("providers.addCustom")}
       >
         <div className="space-y-3">
           <div className="space-y-1">
             <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
               {t("providers.customName")}
             </label>
-            <Input value={customName} onChange={(e) => setCustomName(e.target.value)} />
+            <Input
+              value={customName}
+              onChange={(e) => setCustomName(e.target.value)}
+              onBlur={() => {
+                if (editingCustom) void customAutoSave.flush();
+              }}
+            />
           </div>
           <div className="space-y-1">
             <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
@@ -529,6 +606,9 @@ export function ProvidersSettings() {
             <Input
               value={customUrl}
               onChange={(e) => setCustomUrl(e.target.value)}
+              onBlur={() => {
+                if (editingCustom) void customAutoSave.flush();
+              }}
               placeholder="https://api.openai.com/v1"
             />
           </div>
@@ -536,12 +616,42 @@ export function ProvidersSettings() {
             <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
               {t("providers.apiKey")}
             </label>
-            <Input
-              type="password"
-              value={customKey}
-              onChange={(e) => setCustomKey(e.target.value)}
-              placeholder={editingCustom?.keyHint || t("providers.keyPlaceholder")}
-            />
+            <div className="flex items-center gap-2">
+              <Input
+                type="password"
+                value={customKey}
+                onChange={(e) => setCustomKey(e.target.value)}
+                placeholder={editingCustom?.keyHint || t("providers.keyPlaceholder")}
+                className="flex-1"
+              />
+              {editingCustom && customKey.trim() && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || !customValid}
+                  onClick={() => {
+                    if (!client || !editingCustom || !customValid) return;
+                    setBusy(true);
+                    setError(null);
+                    void saveCustomProvider(client, {
+                      id: editingCustom.id,
+                      name: customName.trim(),
+                      api: customProtocol,
+                      baseUrl: customUrl.trim(),
+                      apiKey: customKey.trim(),
+                      models: parsedCustomModels,
+                    })
+                      .then(() => {
+                        setCustomKey("");
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {t("providers.saveKey")}
+                </Button>
+              )}
+            </div>
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between">
@@ -572,6 +682,9 @@ export function ProvidersSettings() {
             <Input
               value={customModelsText}
               onChange={(e) => setCustomModelsText(e.target.value)}
+              onBlur={() => {
+                if (editingCustom) void customAutoSave.flush();
+              }}
               placeholder="gpt-4o, deepseek-chat"
             />
           </div>
@@ -580,51 +693,56 @@ export function ProvidersSettings() {
               {error}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setCustomModalOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() => {
-                if (!client) return;
-                const prevModelsById = new Map(
-                  (editingCustom?.models ?? []).map((m) => [m.id, m]),
-                );
-                const models = customModelsText
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-                  .map((id) => {
-                    const prev = prevModelsById.get(id);
-                    return prev
-                      ? { ...prev, id }
-                      : {
-                          id,
-                          name: id,
-                          supportsImages: false,
-                          reasoning: false,
-                          thinkingLevels: ["OFF"],
-                        };
-                  });
-                setBusy(true);
-                setError(null);
-                void saveCustomProvider(client, {
-                  id: editingCustom?.id,
-                  name: customName.trim(),
-                  api: customProtocol,
-                  baseUrl: customUrl.trim(),
-                  apiKey: customKey.trim(),
-                  models,
-                })
-                  .then(() => setCustomModalOpen(false))
-                  .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              {t("common.save")}
-            </Button>
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <div>
+              {editingCustom && (
+                <AutoSaveBadge
+                  status={customAutoSave.status}
+                  error={customAutoSave.error}
+                  onRetry={() => void customAutoSave.saveNow()}
+                />
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              {editingCustom ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    void customAutoSave.flush();
+                    setCustomModalOpen(false);
+                  }}
+                >
+                  {t("common.done")}
+                </Button>
+              ) : (
+                <>
+                  <Button variant="ghost" onClick={() => setCustomModalOpen(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!client) return;
+                      setBusy(true);
+                      setError(null);
+                      void saveCustomProvider(client, {
+                        name: customName.trim(),
+                        api: customProtocol,
+                        baseUrl: customUrl.trim(),
+                        apiKey: customKey.trim(),
+                        models: parsedCustomModels,
+                      })
+                        .then(() => setCustomModalOpen(false))
+                        .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    {t("common.save")}
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </Dialog>

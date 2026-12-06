@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconUser } from "@tabler/icons-react";
 import type { HostBotDto, HostBotPolicyDto } from "../../api/types";
+import { type AutoSaveStatus, useAutoSave } from "../../hooks/useAutoSave";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -15,6 +16,7 @@ import {
   Switch,
   Textarea,
 } from "../../ui";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { BrandIcon } from "../shared/BrandAssets";
 import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
 import { BotAvatarPicker } from "./BotAvatarPicker";
@@ -53,12 +55,23 @@ export function BotSettingsView({
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [enabledInSuper, setEnabledInSuper] = useState(bot.enabledInSuper ?? true);
   const [agentsDoc, setAgentsDoc] = useState("");
+  const [agentsDocBaseline, setAgentsDocBaseline] = useState("");
   const [policy, setPolicy] = useState<HostBotPolicyDto | null>(null);
   const [detailsStatus, setDetailsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [immediateStatus, setImmediateStatus] = useState<AutoSaveStatus>("idle");
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const immediateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestBotRef = useRef(bot);
+  latestBotRef.current = bot;
+
+  useEffect(() => {
+    return () => {
+      if (immediateTimerRef.current !== null) clearTimeout(immediateTimerRef.current);
+    };
+  }, []);
 
   const fetchDetails = useCallback(
     (targetBot: HostBotDto) => {
@@ -66,7 +79,9 @@ export function BotSettingsView({
       setDetailsStatus("loading");
       void loadBotDetails(client, targetBot.id)
         .then((res) => {
-          setAgentsDoc(res.doc.content ?? "");
+          const content = res.doc.content ?? "";
+          setAgentsDoc(content);
+          setAgentsDocBaseline(content);
           setPolicy(res.policy);
           if (typeof res.policy.superEnabled === "boolean") {
             setEnabledInSuper(res.policy.superEnabled);
@@ -81,19 +96,109 @@ export function BotSettingsView({
   );
 
   useEffect(() => {
+    const currentBot = latestBotRef.current;
     setSection("identity");
-    setName(bot.name);
-    setIntro(bot.intro ?? "");
-    setAvatarDraft(bot.avatar ?? "");
+    setName(currentBot.name);
+    setIntro(currentBot.intro ?? "");
+    setAvatarDraft(currentBot.avatar ?? "");
     setClearAvatarFlag(false);
-    setDefaultModel(bot.defaultModel ?? "");
-    setCustomCwdDraft(bot.customCwd ?? "");
+    setDefaultModel(currentBot.defaultModel ?? "");
+    setCustomCwdDraft(currentBot.customCwd ?? "");
     setClearCustomCwdFlag(false);
-    setEnabledInSuper(bot.enabledInSuper ?? true);
+    setEnabledInSuper(currentBot.enabledInSuper ?? true);
     setSaveError(null);
+    setImmediateStatus("idle");
     setPolicy(null);
-    fetchDetails(bot);
-  }, [bot, fetchDetails]);
+    fetchDetails(currentBot);
+  }, [bot.id, fetchDetails]);
+
+  const runImmediateSave = useCallback(
+    async (task: () => Promise<void>) => {
+      if (!client) return;
+      setSaveError(null);
+      setImmediateStatus("saving");
+      if (immediateTimerRef.current !== null) clearTimeout(immediateTimerRef.current);
+      try {
+        await task();
+        setImmediateStatus("saved");
+        immediateTimerRef.current = setTimeout(() => {
+          setImmediateStatus((prev) => (prev === "saved" ? "idle" : prev));
+        }, 1800);
+      } catch (err) {
+        setImmediateStatus("error");
+        setSaveError(err instanceof Error ? err.message : "Failed to save settings");
+      }
+    },
+    [client],
+  );
+
+  const profileAutoSave = useAutoSave({
+    value: { name: name.trim(), intro: intro.trim() },
+    serializedKey: `${name.trim()}\u0000${intro.trim()}`,
+    baselineKey: `${bot.name.trim()}\u0000${(bot.intro ?? "").trim()}`,
+    resetKey: bot.id,
+    enabled: Boolean(client) && detailsStatus === "ready" && name.trim().length > 0,
+    debounceMs: 450,
+    onSave: async (draft) => {
+      if (!client) return;
+      await updateBotProfile(client, bot.id, {
+        name: draft.name,
+        intro: draft.intro,
+        clearIntro: !draft.intro,
+      });
+    },
+  });
+
+  const docAutoSave = useAutoSave({
+    value: agentsDoc,
+    serializedKey: agentsDoc,
+    baselineKey: agentsDocBaseline,
+    resetKey: bot.id,
+    enabled: Boolean(client) && detailsStatus === "ready",
+    debounceMs: 500,
+    onSave: async (content) => {
+      if (!client) return;
+      await saveAgentsDoc(client, bot.id, content);
+      setAgentsDocBaseline(content);
+    },
+  });
+
+  const persistPolicy = useCallback(
+    (nextPolicy: HostBotPolicyDto, nextSuperEnabled: boolean = enabledInSuper) => {
+      setPolicy(nextPolicy);
+      if (!client) return;
+      const hasPlugins =
+        bot.isRemote ||
+        (nextPolicy.availablePlugins?.length ?? 0) > 0 ||
+        (nextPolicy.plugins?.length ?? 0) > 0;
+      void runImmediateSave(() =>
+        updateBotPolicy(client, bot.id, {
+          allCapabilities: bot.isHome ? true : nextPolicy.allCapabilities,
+          skills: nextPolicy.skills,
+          ...(hasPlugins ? { plugins: nextPolicy.plugins ?? [] } : {}),
+          mcpServers: nextPolicy.mcpServers,
+          ...(nextPolicy.screenToolsSupported ? { screenTools: Boolean(nextPolicy.screenTools) } : {}),
+          ...(nextPolicy.miniappToolsSupported ? { miniappTools: Boolean(nextPolicy.miniappTools) } : {}),
+          ...(nextPolicy.browserToolsSupported ? { browserTools: Boolean(nextPolicy.browserTools) } : {}),
+          memoryScope: nextPolicy.memoryScope,
+          memoryDispatch: nextPolicy.memoryDispatch,
+          superEnabled: nextSuperEnabled,
+          disabledBaseTools: nextPolicy.disabledBaseTools ?? [],
+        }).then(() => undefined),
+      );
+    },
+    [bot.id, bot.isHome, bot.isRemote, client, enabledInSuper, runImmediateSave, updateBotPolicy],
+  );
+
+  const combinedStatus: AutoSaveStatus =
+    immediateStatus === "error" || profileAutoSave.status === "error" || docAutoSave.status === "error"
+      ? "error"
+      : immediateStatus === "saving" || profileAutoSave.status === "saving" || docAutoSave.status === "saving"
+        ? "saving"
+        : immediateStatus === "saved" || profileAutoSave.status === "saved" || docAutoSave.status === "saved"
+          ? "saved"
+          : "idle";
+  const combinedError = profileAutoSave.error || docAutoSave.error || saveError;
 
   const modelOptions = useMemo(() => {
     const opts = [{ value: "__inherit__", label: t("bot.modelInherit") }];
@@ -127,54 +232,6 @@ export function BotSettingsView({
     },
   ];
 
-  const handleSave = async () => {
-    if (!client || detailsStatus !== "ready" || busy) return;
-    setBusy(true);
-    setSaveError(null);
-    try {
-      await updateBotProfile(client, bot.id, {
-        name: name.trim() || bot.name,
-        intro: intro.trim(),
-        clearIntro: !intro.trim(),
-        ...(avatarDraft && avatarDraft !== (bot.avatar ?? "") ? { avatar: avatarDraft } : {}),
-        ...(clearAvatarFlag ? { clearAvatar: true } : {}),
-        defaultModel: defaultModel || undefined,
-        updateDefaultModel: !bot.isRemote,
-        enabledInSuper,
-        ...(clearCustomCwdFlag
-          ? { clearCustomCwd: true }
-          : customCwdDraft !== (bot.customCwd ?? "")
-            ? { customCwd: customCwdDraft }
-            : {}),
-      });
-      await saveAgentsDoc(client, bot.id, agentsDoc);
-      if (policy) {
-        const hasPlugins =
-          bot.isRemote ||
-          (policy.availablePlugins?.length ?? 0) > 0 ||
-          (policy.plugins?.length ?? 0) > 0;
-        await updateBotPolicy(client, bot.id, {
-          allCapabilities: bot.isHome ? true : policy.allCapabilities,
-          skills: policy.skills,
-          ...(hasPlugins ? { plugins: policy.plugins ?? [] } : {}),
-          mcpServers: policy.mcpServers,
-          ...(policy.screenToolsSupported ? { screenTools: Boolean(policy.screenTools) } : {}),
-          ...(policy.miniappToolsSupported ? { miniappTools: Boolean(policy.miniappTools) } : {}),
-          ...(policy.browserToolsSupported ? { browserTools: Boolean(policy.browserTools) } : {}),
-          memoryScope: policy.memoryScope,
-          memoryDispatch: policy.memoryDispatch,
-          superEnabled: enabledInSuper,
-          disabledBaseTools: policy.disabledBaseTools ?? [],
-        });
-      }
-      onBack();
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Failed to save settings");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div
       className="pi-mgmt-shell flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -185,16 +242,26 @@ export function BotSettingsView({
         style={{ background: "var(--pi-chrome)" }}
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void profileAutoSave.flush();
+              void docAutoSave.flush();
+              onBack();
+            }}
+          >
             <BrandIcon name="navigation/back" size={15} />
             <span>{t("common.back")}</span>
           </Button>
           <h1 className="truncate text-[13.5px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-            {bot.name}
+            {name.trim() || bot.name}
           </h1>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <AutoSaveBadge status={combinedStatus} error={combinedError} />
           <Button
             type="button"
             variant="secondary"
@@ -217,15 +284,6 @@ export function BotSettingsView({
               {t("bot.deleteBot")}
             </Button>
           )}
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={busy || detailsStatus !== "ready"}
-            onClick={() => void handleSave()}
-          >
-            {t("bot.save")}
-          </Button>
         </div>
       </header>
 
@@ -304,10 +362,16 @@ export function BotSettingsView({
                     onChange={(nextAvatar) => {
                       setAvatarDraft(nextAvatar);
                       setClearAvatarFlag(false);
+                      void runImmediateSave(() =>
+                        updateBotProfile(client!, bot.id, { avatar: nextAvatar }),
+                      );
                     }}
                     onReset={() => {
                       setAvatarDraft("");
                       setClearAvatarFlag(true);
+                      void runImmediateSave(() =>
+                        updateBotProfile(client!, bot.id, { clearAvatar: true }),
+                      );
                     }}
                   />
 
@@ -323,6 +387,7 @@ export function BotSettingsView({
                       id="bot-settings-name"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
+                      onBlur={() => void profileAutoSave.flush()}
                     />
                   </div>
 
@@ -338,6 +403,7 @@ export function BotSettingsView({
                       id="bot-settings-intro"
                       value={intro}
                       onChange={(e) => setIntro(e.target.value)}
+                      onBlur={() => void profileAutoSave.flush()}
                       placeholder={t("bot.introPlaceholder")}
                     />
                   </div>
@@ -353,7 +419,16 @@ export function BotSettingsView({
                       <Select
                         ariaLabel={t("wb.model")}
                         value={defaultModel || "__inherit__"}
-                        onValueChange={(v) => setDefaultModel(v === "__inherit__" ? "" : v)}
+                        onValueChange={(v) => {
+                          const nextModel = v === "__inherit__" ? "" : v;
+                          setDefaultModel(nextModel);
+                          void runImmediateSave(() =>
+                            updateBotProfile(client!, bot.id, {
+                              defaultModel: nextModel || undefined,
+                              updateDefaultModel: true,
+                            }),
+                          );
+                        }}
                         options={modelOptions}
                         className="w-full"
                       />
@@ -407,6 +482,9 @@ export function BotSettingsView({
                               onClick={() => {
                                 setCustomCwdDraft("");
                                 setClearCustomCwdFlag(Boolean(bot.customCwd));
+                                void runImmediateSave(() =>
+                                  updateBotProfile(client!, bot.id, { clearCustomCwd: true }),
+                                );
                               }}
                             >
                               {t("bot.cwdReset")}
@@ -428,7 +506,12 @@ export function BotSettingsView({
                     </span>
                     <Switch
                       checked={enabledInSuper}
-                      onCheckedChange={setEnabledInSuper}
+                      onCheckedChange={(checked) => {
+                        setEnabledInSuper(checked);
+                        void runImmediateSave(async () => {
+                          await updateBotProfile(client!, bot.id, { enabledInSuper: checked });
+                        });
+                      }}
                     />
                   </div>
                 </div>
@@ -455,6 +538,7 @@ export function BotSettingsView({
                       rows={16}
                       value={agentsDoc}
                       onChange={(e) => setAgentsDoc(e.target.value)}
+                      onBlur={() => void docAutoSave.flush()}
                       placeholder={t("bot.instructionsPlaceholder")}
                       style={{ fontFamily: "var(--pi-font-mono)" }}
                     />
@@ -467,7 +551,7 @@ export function BotSettingsView({
                   bot={bot}
                   policy={policy}
                   detailsStatus={detailsStatus}
-                  onChangePolicy={setPolicy}
+                  onChangePolicy={(nextPolicy) => persistPolicy(nextPolicy)}
                   onRetryDetails={() => fetchDetails(bot)}
                 />
               )}
@@ -500,6 +584,7 @@ export function BotSettingsView({
         danger
         onConfirm={() => {
           if (!client) return;
+          setBusy(true);
           void deleteBot(client, bot.id)
             .then(() => {
               useSessionStore.getState().syncBots(useBotStore.getState().bots, locale, client);
@@ -509,7 +594,8 @@ export function BotSettingsView({
             .catch((err) => {
               setSaveError(err instanceof Error ? err.message : "Failed to delete bot");
               setConfirmDelete(false);
-            });
+            })
+            .finally(() => setBusy(false));
         }}
       />
 
@@ -525,9 +611,15 @@ export function BotSettingsView({
           if (!picked) {
             setCustomCwdDraft("");
             setClearCustomCwdFlag(Boolean(bot.customCwd));
+            void runImmediateSave(() =>
+              updateBotProfile(client!, bot.id, { clearCustomCwd: true }),
+            );
           } else {
             setCustomCwdDraft(picked.path);
             setClearCustomCwdFlag(false);
+            void runImmediateSave(() =>
+              updateBotProfile(client!, bot.id, { customCwd: picked.path }),
+            );
           }
         }}
       />

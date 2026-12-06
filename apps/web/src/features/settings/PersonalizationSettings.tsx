@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useAutoSave } from "../../hooks/useAutoSave";
 import { useI18n } from "../../i18n";
 import { resizeImageToDataUrl } from "../../lib/avatar";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, InfoTip, Input, NoticeBar, Textarea } from "../../ui";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { PiBrandMark } from "../shared/BrandAssets";
 
 export function PersonalizationSettings() {
@@ -17,28 +19,47 @@ export function PersonalizationSettings() {
   const [instructionDraft, setInstructionDraft] = useState(
     hostSettings?.customSystemInstruction ?? "",
   );
-  const [nicknameSaved, setNicknameSaved] = useState(false);
-  const [instructionSaved, setInstructionSaved] = useState(false);
-  const [savingNickname, setSavingNickname] = useState(false);
-  const [savingInstruction, setSavingInstruction] = useState(false);
   const [savingAvatar, setSavingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
-  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
-    return () => {
-      for (const id of timersRef.current) clearTimeout(id);
-      timersRef.current = [];
-    };
-  }, []);
-
-  useEffect(() => {
-    if (hostSettings) {
+    if (hostSettings && !hydratedRef.current) {
+      hydratedRef.current = true;
       setNicknameDraft(hostSettings.userNickname ?? "");
       setInstructionDraft(hostSettings.customSystemInstruction ?? "");
     }
   }, [hostSettings]);
+
+  const nicknameBaseline = (hostSettings?.userNickname ?? "").trim();
+  const instructionBaseline = (hostSettings?.customSystemInstruction ?? "").trim();
+
+  const nicknameAutoSave = useAutoSave({
+    value: nicknameDraft.trim(),
+    serializedKey: nicknameDraft.trim(),
+    baselineKey: nicknameBaseline,
+    enabled: Boolean(client && hostSettings),
+    debounceMs: 450,
+    onSave: async (value) => {
+      if (!client) return;
+      const ok = await patchHostSettings(client, { userNickname: value });
+      if (!ok) throw new Error(t("conn.retry"));
+    },
+  });
+
+  const instructionAutoSave = useAutoSave({
+    value: instructionDraft.trim(),
+    serializedKey: instructionDraft.trim(),
+    baselineKey: instructionBaseline,
+    enabled: Boolean(client && hostSettings),
+    debounceMs: 450,
+    onSave: async (value) => {
+      if (!client) return;
+      const ok = await patchHostSettings(client, { customSystemInstruction: value });
+      if (!ok) throw new Error(t("conn.retry"));
+    },
+  });
 
   if (!hostSettings) {
     return (
@@ -48,9 +69,6 @@ export function PersonalizationSettings() {
     );
   }
 
-  const nicknameDirty = nicknameDraft.trim() !== (hostSettings.userNickname ?? "").trim();
-  const instructionDirty =
-    instructionDraft.trim() !== (hostSettings.customSystemInstruction ?? "").trim();
   const avatarUrl = hostSettings.userAvatar?.trim() || "";
   const fallbackInitial = (hostSettings.userNickname || hostSettings.deviceName || "")
     .trim()
@@ -145,50 +163,43 @@ export function PersonalizationSettings() {
       </div>
 
       <div className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center">
-        <div className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
-          {t("settings.nicknameLabel")}
+        <div className="flex items-center gap-2">
+          <span className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+            {t("settings.nicknameLabel")}
+          </span>
+          <AutoSaveBadge
+            status={nicknameAutoSave.status}
+            error={nicknameAutoSave.error}
+            onRetry={() => void nicknameAutoSave.saveNow()}
+          />
         </div>
 
-        <div className="flex items-center gap-2 sm:w-[290px]">
+        <div className="sm:w-[290px]">
           <Input
             value={nicknameDraft}
             maxLength={64}
             placeholder={t("settings.nicknamePlaceholder")}
-            onChange={(e) => {
-              setNicknameDraft(e.target.value);
-              setNicknameSaved(false);
-            }}
+            onChange={(e) => setNicknameDraft(e.target.value)}
+            onBlur={() => void nicknameAutoSave.flush()}
           />
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!client || !nicknameDirty || savingNickname}
-            onClick={() => {
-              if (!client || savingNickname) return;
-              setSavingNickname(true);
-              void patchHostSettings(client, { userNickname: nicknameDraft.trim() })
-                .then((ok) => {
-                  if (!ok) return;
-                  setNicknameSaved(true);
-                  const id = setTimeout(() => setNicknameSaved(false), 1600);
-                  timersRef.current.push(id);
-                })
-                .finally(() => setSavingNickname(false));
-            }}
-          >
-            {nicknameSaved ? t("bot.saved") : t("common.save")}
-          </Button>
         </div>
       </div>
 
       <div className="space-y-3 py-4">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
-            {t("settings.customInstructionLabel")}
-          </span>
-          <InfoTip
-            text={t("settings.customInstructionDesc")}
-            label={t("settings.customInstructionLabel")}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+              {t("settings.customInstructionLabel")}
+            </span>
+            <InfoTip
+              text={t("settings.customInstructionDesc")}
+              label={t("settings.customInstructionLabel")}
+            />
+          </div>
+          <AutoSaveBadge
+            status={instructionAutoSave.status}
+            error={instructionAutoSave.error}
+            onRetry={() => void instructionAutoSave.saveNow()}
           />
         </div>
 
@@ -196,35 +207,9 @@ export function PersonalizationSettings() {
           rows={5}
           value={instructionDraft}
           placeholder={t("settings.customInstructionPlaceholder")}
-          onChange={(e) => {
-            setInstructionDraft(e.target.value);
-            setInstructionSaved(false);
-          }}
+          onChange={(e) => setInstructionDraft(e.target.value)}
+          onBlur={() => void instructionAutoSave.flush()}
         />
-
-        <div className="flex justify-end">
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={!client || !instructionDirty || savingInstruction}
-            onClick={() => {
-              if (!client || savingInstruction) return;
-              setSavingInstruction(true);
-              void patchHostSettings(client, {
-                customSystemInstruction: instructionDraft.trim(),
-              })
-                .then((ok) => {
-                  if (!ok) return;
-                  setInstructionSaved(true);
-                  const id = setTimeout(() => setInstructionSaved(false), 1600);
-                  timersRef.current.push(id);
-                })
-                .finally(() => setSavingInstruction(false));
-            }}
-          >
-            {instructionSaved ? t("bot.saved") : t("common.save")}
-          </Button>
-        </div>
       </div>
     </div>
   );

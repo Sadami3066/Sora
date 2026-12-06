@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -822,26 +823,41 @@ private fun DrawerWorkspaceRow(
             } else {
                 DdIcons.Mobile
             }
-            Column(
-                modifier = Modifier.width(38.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            val deviceLabel = meta.sourceDevice?.takeIf { it.isNotBlank() }
+                ?: localDeviceName.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.files_device_local)
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 BotAvatar(workspace = workspace, size = 36.dp)
-                Spacer(Modifier.height(3.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(17.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Box(
-                        Modifier
-                            .size(5.dp)
+                        modifier = Modifier
+                            .size(16.dp)
                             .clip(CircleShape)
-                            .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFFEF4444)),
-                    )
-                    DdIcon(
-                        icon = platformIcon,
-                        tint = if (deviceOnline) colors.inkTertiary else colors.inkTertiary.copy(alpha = 0.65f),
-                        size = 10.dp,
+                            .background(colors.surface)
+                            .border(1.2.dp, colors.paper, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DdIcon(
+                            icon = platformIcon,
+                            tint = if (deviceOnline) colors.inkSecondary else colors.inkTertiary.copy(alpha = 0.65f),
+                            size = 10.dp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (deviceOnline) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                            .border(1.2.dp, colors.surface, CircleShape),
                     )
                 }
             }
@@ -857,22 +873,39 @@ private fun DrawerWorkspaceRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = workspace.name,
+                    Row(
                         modifier = Modifier.weight(1f),
-                        style = DdType.label.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = when {
-                            meta.offline -> colors.inkTertiary
-                            active -> colors.accent
-                            else -> colors.ink
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = workspace.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = DdType.label.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = when {
+                                meta.offline -> colors.inkTertiary
+                                active -> colors.accent
+                                else -> colors.ink
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (deviceLabel.isNotBlank()) {
+                            Text(
+                                text = deviceLabel,
+                                modifier = Modifier.widthIn(max = 84.dp),
+                                style = DdType.micro.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = colors.inkTertiary.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     if (timestampText != null) {
                         Text(
                             text = timestampText,

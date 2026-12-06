@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAutoSave } from "../../hooks/useAutoSave";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import {
   IconAlertTriangle,
   IconBrowser,
@@ -100,6 +102,17 @@ export function BrowserSettings() {
   useEffect(() => {
     setHomepageDraft(browserHomepage);
   }, [browserHomepage]);
+
+  const homepageAutoSave = useAutoSave({
+    value: homepageDraft.trim(),
+    serializedKey: homepageDraft.trim(),
+    baselineKey: browserHomepage.trim(),
+    enabled: true,
+    debounceMs: 500,
+    onSave: (value) => {
+      setBrowserHomepage(value);
+    },
+  });
 
   const patchPrefs = async (patch: Partial<BrowserPreferences>) => {
     setPrefs((prev) => ({ ...prev, ...patch }));
@@ -330,36 +343,25 @@ export function BrowserSettings() {
           </div>
 
           <div className="space-y-2 py-3">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
-                {t("settings.browserHomepage")}
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+                  {t("settings.browserHomepage")}
+                </div>
+                <div className="mt-0.5 text-[12px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                  {t("settings.browserHomepageDesc")}
+                </div>
               </div>
-              <div className="mt-0.5 text-[12px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                {t("settings.browserHomepageDesc")}
-              </div>
+              <AutoSaveBadge status={homepageAutoSave.status} error={homepageAutoSave.error} />
             </div>
-            <form
-              className="flex flex-wrap items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setBrowserHomepage(homepageDraft);
-                showNotice(t("settings.browserHomepageSaved"));
-              }}
-            >
+            <div className="flex flex-wrap items-center gap-2">
               <Input
                 value={homepageDraft}
                 onChange={(e) => setHomepageDraft(e.target.value)}
+                onBlur={() => void homepageAutoSave.flush()}
                 placeholder={t("settings.browserHomepagePlaceholder")}
                 className="h-8.5 min-w-[220px] flex-1 text-[12.5px]"
               />
-              <Button
-                type="submit"
-                variant="secondary"
-                size="sm"
-                disabled={homepageDraft.trim() === browserHomepage.trim()}
-              >
-                {t("common.save")}
-              </Button>
               {browserHomepage.trim() !== DEFAULT_BROWSER_HOMEPAGE && (
                 <Button
                   type="button"
@@ -374,7 +376,7 @@ export function BrowserSettings() {
                   {t("settings.browserHomepageReset")}
                 </Button>
               )}
-            </form>
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-3 py-3">

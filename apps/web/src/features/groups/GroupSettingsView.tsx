@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import type { GroupWorkingDirDto, HostBotDto, ProjectGroupDto } from "../../api/types";
+import { useAutoSave } from "../../hooks/useAutoSave";
 import { useI18n } from "../../i18n";
 import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useGroupStore } from "../../stores/groupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, ConfirmDialog } from "../../ui";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { BotAvatar, BrandIcon, DevicePlatformIcon } from "../shared/BrandAssets";
 import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
 import { botRefForHostBot } from "./mentionUtils";
@@ -45,9 +47,8 @@ export function GroupSettingsView({
   const [brief, setBrief] = useState(group.projectBrief);
   const [wdDeviceId, setWdDeviceId] = useState(group.workingDir?.deviceId ?? "");
   const [wdPath, setWdPath] = useState(group.workingDir?.path ?? "");
-  const [dirty, setDirty] = useState(false);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingWd, setSavingWd] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,16 +57,61 @@ export function GroupSettingsView({
     setBrief(group.projectBrief);
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
-    setDirty(false);
+    setError(null);
   }, [group.id]);
 
   useEffect(() => {
-    if (dirty) return;
-    setName(group.name);
-    setBrief(group.projectBrief);
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
-  }, [dirty, group.name, group.projectBrief, group.workingDir?.deviceId, group.workingDir?.path]);
+  }, [group.workingDir?.deviceId, group.workingDir?.path]);
+
+  const draftMetaKey = `${name.trim()}\u0000${brief.trim()}`;
+  const baselineMetaKey = `${group.name.trim()}\u0000${group.projectBrief.trim()}`;
+  const nameValidationError = name.trim() ? null : t("group.nameRequired");
+
+  const metaAutoSave = useAutoSave({
+    value: { name: name.trim(), brief: brief.trim() },
+    serializedKey: draftMetaKey,
+    baselineKey: baselineMetaKey,
+    resetKey: group.id,
+    enabled: Boolean(client) && name.trim().length > 0,
+    debounceMs: 450,
+    onSave: async (draft) => {
+      if (!client) return;
+      await updateGroup(client, group.id, {
+        name: draft.name,
+        projectBrief: draft.brief,
+      });
+      await refreshBots(client);
+    },
+  });
+
+  const persistWorkingDir = async (nextDeviceId: string, nextPath: string) => {
+    if (!client) return;
+    const prevDev = wdDeviceId;
+    const prevPath = wdPath;
+    setWdDeviceId(nextDeviceId);
+    setWdPath(nextPath);
+    setSavingWd(true);
+    setError(null);
+    try {
+      const clearWorkingDir = !nextDeviceId || !nextPath.trim();
+      const workingDir: GroupWorkingDirDto | null = clearWorkingDir
+        ? null
+        : { deviceId: nextDeviceId, path: nextPath.trim() };
+      await updateGroup(client, group.id, {
+        workingDir,
+        clearWorkingDir,
+      });
+      await refreshBots(client);
+    } catch (err) {
+      setWdDeviceId(prevDev);
+      setWdPath(prevPath);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingWd(false);
+    }
+  };
 
   const botByRef = useMemo(() => {
     const map = new Map<string, HostBotDto>();
@@ -108,37 +154,6 @@ export function GroupSettingsView({
     return { label: wdDeviceId, platform: undefined, capabilities: undefined };
   }, [bots, desktopEnv?.platform, hostSettings?.deviceName, localDeviceId, relayDevices, t, wdDeviceId]);
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!client) return;
-    const cleanName = name.trim();
-    if (!cleanName) {
-      setError(t("group.nameRequired"));
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const clearWorkingDir = !wdDeviceId || !wdPath.trim();
-      const workingDir: GroupWorkingDirDto | null = clearWorkingDir
-        ? null
-        : { deviceId: wdDeviceId, path: wdPath.trim() };
-      await updateGroup(client, group.id, {
-        name: cleanName,
-        projectBrief: brief.trim(),
-        workingDir,
-        clearWorkingDir,
-      });
-      setDirty(false);
-      await refreshBots(client);
-      onBack();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleInvite = async (bot: HostBotDto) => {
     if (!client) return;
     setError(null);
@@ -164,22 +179,32 @@ export function GroupSettingsView({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-6">
       <div className="mx-auto w-full max-w-[540px] space-y-6">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={t("common.back")}
-            className="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors hover:bg-[var(--pi-hover)]"
-            style={{ color: "var(--pi-ink-secondary)" }}
-          >
-            <BrandIcon name="navigation/back" size={16} />
-          </button>
-          <h1 className="text-[16px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-            {t("group.settings")}
-          </h1>
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                void metaAutoSave.flush();
+                onBack();
+              }}
+              aria-label={t("common.back")}
+              className="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors hover:bg-[var(--pi-hover)]"
+              style={{ color: "var(--pi-ink-secondary)" }}
+            >
+              <BrandIcon name="navigation/back" size={16} />
+            </button>
+            <h1 className="text-[16px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+              {t("group.settings")}
+            </h1>
+          </div>
+          <AutoSaveBadge
+            status={savingWd ? "saving" : metaAutoSave.status}
+            error={metaAutoSave.error}
+            onRetry={() => void metaAutoSave.saveNow()}
+          />
         </div>
 
-        <form onSubmit={handleSave} className="space-y-4">
+        <div className="space-y-4">
           <div className="space-y-1.5">
             <label className="block text-[12.5px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
               {t("group.name")}
@@ -187,9 +212,10 @@ export function GroupSettingsView({
             <input
               value={name}
               onChange={(e) => {
-                setDirty(true);
                 setName(e.target.value);
+                setError(null);
               }}
+              onBlur={() => void metaAutoSave.flush()}
               maxLength={64}
               className="h-9 w-full rounded-[9px] px-3 text-[13.5px] outline-none"
               style={{
@@ -206,10 +232,8 @@ export function GroupSettingsView({
             </label>
             <textarea
               value={brief}
-              onChange={(e) => {
-                setDirty(true);
-                setBrief(e.target.value);
-              }}
+              onChange={(e) => setBrief(e.target.value)}
+              onBlur={() => void metaAutoSave.flush()}
               placeholder={t("group.briefPlaceholder")}
               rows={3}
               className="min-h-[84px] max-h-[168px] w-full resize-none overflow-y-auto rounded-[9px] px-3 py-2 text-[13px] outline-none"
@@ -256,11 +280,8 @@ export function GroupSettingsView({
                   <button
                     type="button"
                     aria-label={t("group.workingDirNone")}
-                    onClick={() => {
-                      setDirty(true);
-                      setWdDeviceId("");
-                      setWdPath("");
-                    }}
+                    disabled={savingWd}
+                    onClick={() => void persistWorkingDir("", "")}
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--pi-hover)]"
                     style={{ color: "var(--pi-ink-tertiary)" }}
                   >
@@ -276,6 +297,7 @@ export function GroupSettingsView({
                 type="button"
                 variant="secondary"
                 size="sm"
+                disabled={savingWd}
                 onClick={() => setFolderPickerOpen(true)}
               >
                 {t("files.switchFolder")}
@@ -291,32 +313,20 @@ export function GroupSettingsView({
             initialPath={wdPath || undefined}
             allowUnset
             onSelect={(picked) => {
-              setDirty(true);
               if (!picked) {
-                setWdDeviceId("");
-                setWdPath("");
+                void persistWorkingDir("", "");
                 return;
               }
-              setWdDeviceId(picked.deviceId);
-              setWdPath(picked.path);
+              void persistWorkingDir(picked.deviceId, picked.path);
             }}
           />
 
-          {error && (
+          {(nameValidationError || error) && (
             <div className="text-[12.5px]" style={{ color: "var(--pi-danger)" }}>
-              {error}
+              {nameValidationError || error}
             </div>
           )}
-
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={onBack}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" variant="primary" disabled={saving}>
-              {t("common.save")}
-            </Button>
-          </div>
-        </form>
+        </div>
 
         <div className="space-y-2 border-t pt-4" style={{ borderColor: "var(--pi-hairline)" }}>
           <div className="text-[12.5px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>

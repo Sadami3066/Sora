@@ -22,11 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +48,6 @@ import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdListRow
 import io.github.sadami3066.sora.design.DdPressable
-import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSearchField
 import io.github.sadami3066.sora.design.DdSectionLabel
@@ -321,10 +322,16 @@ internal fun MemoryEntityDetailSheet(
     val colors = soraColors()
     val scope = rememberCoroutineScope()
     var mergePickerOpen by remember { mutableStateOf(false) }
+    var pendingEntityFlush by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val handleDismiss: () -> Unit = {
+        pendingEntityFlush?.invoke()
+        onDismiss()
+    }
 
     DdSubPageHost(
         title = stringResource(R.string.memory_entity_sheet_title),
-        onDismiss = onDismiss,
+        onDismiss = handleDismiss,
         backContentDescription = stringResource(R.string.memory_back),
     ) {
         when {
@@ -364,6 +371,57 @@ internal fun MemoryEntityDetailSheet(
                 var relLabel by remember(entity.id) { mutableStateOf("") }
                 var relTarget by remember(entity.id) { mutableStateOf("") }
                 var addingRelation by remember(entity.id) { mutableStateOf(false) }
+
+                val initialPayload = remember(entity.id, entity.revision) {
+                    val initAliases = entity.aliases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MemoryLimits.MAX_ALIASES_PER_ENTITY)
+                    val initSummary = entity.summary.orEmpty().trim()
+                    EntityEditorPayload(
+                        id = entity.id,
+                        canonicalName = entity.canonicalName.trim(),
+                        entityType = entity.entityType,
+                        aliases = initAliases,
+                        summary = initSummary.takeIf { it.isNotEmpty() },
+                        clearSummary = initSummary.isBlank(),
+                        pinned = entity.pinned,
+                    )
+                }
+                var lastSavedPayload by remember(entity.id, entity.revision) { mutableStateOf(initialPayload) }
+                val currentPayload = remember(entity.id, name, entityType, aliasesText, summary, pinned) {
+                    if (name.isBlank()) {
+                        null
+                    } else {
+                        val parsedAliases = aliasesText.split(',', '，')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .take(MemoryLimits.MAX_ALIASES_PER_ENTITY)
+                        val cleanSummary = summary.trim()
+                        EntityEditorPayload(
+                            id = entity.id,
+                            canonicalName = name.trim(),
+                            entityType = entityType,
+                            aliases = parsedAliases,
+                            summary = cleanSummary.takeIf { it.isNotEmpty() },
+                            clearSummary = cleanSummary.isBlank(),
+                            pinned = pinned,
+                        )
+                    }
+                }
+                pendingEntityFlush = {
+                    val payload = currentPayload
+                    if (payload != null && payload != lastSavedPayload) {
+                        lastSavedPayload = payload
+                        onSaveEntity(payload)
+                    }
+                }
+                LaunchedEffect(currentPayload) {
+                    val payload = currentPayload ?: return@LaunchedEffect
+                    if (payload == lastSavedPayload) return@LaunchedEffect
+                    val toggleChanged = payload.entityType != lastSavedPayload.entityType || payload.pinned != lastSavedPayload.pinned
+                    if (!toggleChanged) delay(450)
+                    lastSavedPayload = payload
+                    onSaveEntity(payload)
+                }
 
                 Column(
                     modifier = Modifier
@@ -431,31 +489,6 @@ internal fun MemoryEntityDetailSheet(
                         )
                         DdSwitch(checked = pinned, onCheckedChange = { pinned = it })
                     }
-
-                    Spacer(Modifier.height(DdSpacing.Md))
-                    DdPrimaryButton(
-                        text = stringResource(R.string.memory_save),
-                        enabled = name.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val parsedAliases = aliasesText.split(',', '，')
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                                .distinct()
-                                .take(MemoryLimits.MAX_ALIASES_PER_ENTITY)
-                            onSaveEntity(
-                                EntityEditorPayload(
-                                    id = entity.id,
-                                    canonicalName = name.trim(),
-                                    entityType = entityType,
-                                    aliases = parsedAliases,
-                                    summary = summary.trim().takeIf { it.isNotEmpty() },
-                                    clearSummary = summary.isBlank(),
-                                    pinned = pinned,
-                                ),
-                            )
-                        },
-                    )
 
                     Spacer(Modifier.height(DdSpacing.Xl))
                     DdHairline()

@@ -1,6 +1,8 @@
 package io.github.sadami3066.sora.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -10,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,17 +106,20 @@ fun CustomProviderEditorScreen(
     entry: CustomProviderEntry?,
     onBack: () -> Unit,
     onSave: (CustomProviderEntry) -> Unit,
+    onAutoSave: ((CustomProviderEntry) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onDiscoverModels: (suspend (String, String, CustomProviderProtocol) -> Result<List<DiscoveredModel>>)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    val isEditing = entry != null && onAutoSave != null
     var name by remember(entry?.id) { mutableStateOf(entry?.name.orEmpty()) }
     var protocol by remember(entry?.id) {
         mutableStateOf(CustomProviderProtocol.fromValue(entry?.api.orEmpty()) ?: CustomProviderProtocol.OpenAiCompletions)
     }
     var baseUrl by remember(entry?.id) { mutableStateOf(entry?.baseUrl.orEmpty()) }
     var apiKey by remember(entry?.id) { mutableStateOf(entry?.apiKey.orEmpty()) }
+    var committedApiKey by remember(entry?.id) { mutableStateOf(entry?.apiKey.orEmpty()) }
     val models = remember(entry?.id) {
         mutableStateListOf<ModelDraft>().apply {
             entry?.models?.forEach { model -> add(model.toDraft()) }
@@ -128,29 +135,61 @@ fun CustomProviderEditorScreen(
     val trimmedName = name.trim()
     val trimmedBaseUrl = baseUrl.trim()
     val trimmedApiKey = apiKey.trim()
+    val effectiveApiKey = if (isEditing) committedApiKey.trim().ifEmpty { trimmedApiKey } else trimmedApiKey
     val error = when {
         trimmedName.isEmpty() -> R.string.settings_custom_provider_error_name
         trimmedBaseUrl.isEmpty() -> R.string.settings_custom_provider_error_base_url
         !trimmedBaseUrl.startsWith("http://") && !trimmedBaseUrl.startsWith("https://") ->
             R.string.settings_custom_provider_error_base_url_scheme
-        trimmedApiKey.isEmpty() -> R.string.settings_custom_provider_error_api_key
+        effectiveApiKey.isEmpty() -> R.string.settings_custom_provider_error_api_key
         models.isEmpty() -> R.string.settings_custom_provider_error_models
         models.any { it.id.trim().isEmpty() } -> R.string.settings_custom_provider_error_model_id
         else -> null
     }
 
-    fun save() {
-        if (error != null) return
-        onSave(
+    val modelSnapshot = models.map { it.toModel() }
+    val validEntry = remember(entry?.id, trimmedName, protocol, trimmedBaseUrl, effectiveApiKey, modelSnapshot, error) {
+        if (error == null) {
             CustomProviderEntry(
                 id = entry?.id ?: CustomProviderStore.newId(),
                 name = trimmedName,
                 api = protocol.value,
                 baseUrl = trimmedBaseUrl,
-                apiKey = trimmedApiKey,
-                models = models.map { it.toModel() },
-            ),
-        )
+                apiKey = effectiveApiKey,
+                models = modelSnapshot,
+            )
+        } else {
+            null
+        }
+    }
+
+    var lastSavedEntry by remember(entry?.id) { mutableStateOf(entry) }
+    var savedHint by remember(entry?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(validEntry, isEditing) {
+        if (!isEditing || validEntry == null || validEntry == lastSavedEntry) return@LaunchedEffect
+        val structureChanged = validEntry.api != lastSavedEntry?.api ||
+            validEntry.models != lastSavedEntry?.models ||
+            validEntry.apiKey != lastSavedEntry?.apiKey
+        if (!structureChanged) delay(350)
+        onAutoSave?.invoke(validEntry)
+        lastSavedEntry = validEntry
+        savedHint = true
+    }
+
+    val flushAndBack: () -> Unit = {
+        if (isEditing && validEntry != null && validEntry != lastSavedEntry) {
+            onAutoSave?.invoke(validEntry)
+            lastSavedEntry = validEntry
+        }
+        onBack()
+    }
+
+    BackHandler(enabled = modelEditor == null, onBack = flushAndBack)
+
+    fun save() {
+        val built = validEntry ?: return
+        onSave(built)
     }
 
     val editor = modelEditor
@@ -158,6 +197,15 @@ fun CustomProviderEditorScreen(
         CustomProviderModelScreen(
             model = editor.model,
             onBack = { modelEditor = null },
+            onAutoUpdate = if (editor.model != null) {
+                { updated ->
+                    if (editor.index < models.size) {
+                        models[editor.index] = updated.toDraft()
+                    }
+                }
+            } else {
+                null
+            },
             onSave = { model ->
                 if (editor.index < models.size) {
                     models[editor.index] = model.toDraft()
@@ -182,11 +230,20 @@ fun CustomProviderEditorScreen(
         topBar = {
             DdIconButton(
                 icon = DdIcons.ArrowLeft,
-                onClick = onBack,
+                onClick = flushAndBack,
                 contentDescription = stringResource(R.string.settings_back),
                 tint = colors.ink,
                 iconSize = 21.dp,
             )
+            if (isEditing && savedHint) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.settings_autosave_saved),
+                    style = DdType.micro,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.padding(end = DdSpacing.Md),
+                )
+            }
         },
         modifier = modifier,
     ) {
@@ -255,6 +312,15 @@ fun CustomProviderEditorScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 visualTransformation = PasswordVisualTransformation(),
             )
+            if (isEditing && trimmedApiKey.isNotEmpty() && trimmedApiKey != committedApiKey.trim()) {
+                Row(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    DdTextAction(
+                        text = stringResource(R.string.settings_custom_provider_save_key),
+                        onClick = { committedApiKey = trimmedApiKey },
+                    )
+                }
+            }
             Spacer(Modifier.height(DdSpacing.Md))
             DdSectionLabel(
                 stringResource(R.string.settings_custom_provider_models),
@@ -340,13 +406,15 @@ fun CustomProviderEditorScreen(
                     color = colors.danger,
                 )
             }
-            Spacer(Modifier.height(DdSpacing.Lg))
-            DdPrimaryButton(
-                text = stringResource(R.string.settings_custom_provider_save),
-                onClick = ::save,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = error == null,
-            )
+            if (!isEditing) {
+                Spacer(Modifier.height(DdSpacing.Lg))
+                DdPrimaryButton(
+                    text = stringResource(R.string.settings_custom_provider_create),
+                    onClick = ::save,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = error == null,
+                )
+            }
             if (onDelete != null) {
                 Spacer(Modifier.height(DdSpacing.Lg))
                 DdGroupCard {

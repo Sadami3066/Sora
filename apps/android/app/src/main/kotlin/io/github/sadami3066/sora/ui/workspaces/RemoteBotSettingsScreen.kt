@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.ui.workspaces
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +50,7 @@ import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
+import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.RemoteBotCapabilitiesSnapshot
@@ -63,6 +65,8 @@ import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
 import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,8 +134,12 @@ fun RemoteBotSettingsScreen(
 
     var showAvatarSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var cropSource by rememberSaveable(workspace.id) { mutableStateOf<String?>(null) }
-    var showRenameDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
-    var showIntroDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var nameDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.name) }
+    var introDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.intro.orEmpty()) }
+    var lastSavedName by remember(workspace.id) { mutableStateOf(workspace.name.trim()) }
+    var lastSavedIntro by remember(workspace.id) { mutableStateOf(workspace.intro.orEmpty().trim()) }
+    var savedHint by remember(workspace.id) { mutableStateOf(false) }
+    val nameErrorRes = workspaceNameError(nameDraft, existingNamesOnDevice, preset = workspace.name.trim())
     var showAgentsDoc by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showArchiveResetDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
@@ -248,6 +256,9 @@ fun RemoteBotSettingsScreen(
             onUpdateRemoteBot(name, intro, clearIntro, avatarDataUrl, clearAvatar).fold(
                 onSuccess = {
                     profileSaving = false
+                    if (name != null) lastSavedName = name
+                    if (clearIntro) lastSavedIntro = "" else if (intro != null) lastSavedIntro = intro
+                    savedHint = true
                 },
                 onFailure = { error ->
                     profileSaving = false
@@ -256,6 +267,38 @@ fun RemoteBotSettingsScreen(
             )
         }
     }
+
+    LaunchedEffect(supportsBotManage, nameDraft, introDraft, workspace.id) {
+        if (!supportsBotManage) return@LaunchedEffect
+        val cleanName = nameDraft.trim()
+        val cleanIntro = introDraft.trim()
+        val nextName = cleanName.takeIf { nameErrorRes == null && it != lastSavedName }
+        val clearIntro = cleanIntro.isEmpty() && lastSavedIntro.isNotEmpty()
+        val nextIntro = cleanIntro.takeIf { it.isNotEmpty() && it != lastSavedIntro }
+        if (nextName == null && nextIntro == null && !clearIntro) return@LaunchedEffect
+        delay(450)
+        if (!profileSaving) {
+            submitProfileUpdate(name = nextName, intro = nextIntro, clearIntro = clearIntro)
+        }
+    }
+
+    val flushAndBack: () -> Unit = {
+        if (supportsBotManage) {
+            val cleanName = nameDraft.trim()
+            val cleanIntro = introDraft.trim()
+            val nextName = cleanName.takeIf { nameErrorRes == null && it != lastSavedName }
+            val clearIntro = cleanIntro.isEmpty() && lastSavedIntro.isNotEmpty()
+            val nextIntro = cleanIntro.takeIf { it.isNotEmpty() && it != lastSavedIntro }
+            if (nextName != null || nextIntro != null || clearIntro) {
+                scope.launch(NonCancellable) {
+                    onUpdateRemoteBot(nextName, nextIntro, clearIntro, null, false)
+                }
+            }
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = flushAndBack)
 
     DdPageScaffold(
         topBar = {
@@ -266,7 +309,7 @@ fun RemoteBotSettingsScreen(
             ) {
                 DdIconButton(
                     icon = DdIcons.ArrowLeft,
-                    onClick = onBack,
+                    onClick = flushAndBack,
                     contentDescription = stringResource(R.string.workspace_settings_back),
                     tint = colors.ink,
                     iconSize = 21.dp,
@@ -275,6 +318,13 @@ fun RemoteBotSettingsScreen(
                     Box(Modifier.padding(end = 16.dp)) {
                         DdSpinner(size = 16.dp, strokeWidth = 1.6.dp)
                     }
+                } else if (savedHint) {
+                    Text(
+                        text = stringResource(R.string.settings_autosave_saved),
+                        style = DdType.micro,
+                        color = colors.inkTertiary,
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
                 }
             }
         },
@@ -332,27 +382,6 @@ fun RemoteBotSettingsScreen(
                         showChevron = true,
                         modifier = Modifier.testTag("remote_bot_settings_avatar"),
                     )
-                    DdRowDivider(leadingInset = 50.dp)
-                    DdListRow(
-                        icon = DdIcons.Pen,
-                        title = stringResource(R.string.workspace_name_placeholder),
-                        value = workspace.name,
-                        enabled = !profileSaving,
-                        onClick = { showRenameDialog = true },
-                        showChevron = true,
-                        modifier = Modifier.testTag("remote_bot_settings_name"),
-                    )
-                    DdRowDivider(leadingInset = 50.dp)
-                    DdListRow(
-                        icon = DdIcons.Info,
-                        title = stringResource(R.string.bot_intro),
-                        value = workspace.intro?.takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.bot_intro_placeholder),
-                        enabled = !profileSaving,
-                        onClick = { showIntroDialog = true },
-                        showChevron = true,
-                        modifier = Modifier.testTag("remote_bot_settings_intro"),
-                    )
                     if (onUpdateRemoteCustomCwd != null) {
                         DdRowDivider(leadingInset = 50.dp)
                         if (supportsDeviceFs && remoteFileClient != null) {
@@ -390,6 +419,34 @@ fun RemoteBotSettingsScreen(
                             )
                         }
                     }
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                    DdSectionLabel(stringResource(R.string.workspace_name_placeholder))
+                    DdTextField(
+                        value = nameDraft,
+                        onValueChange = { if (it.length <= MAX_WORKSPACE_NAME_LENGTH) nameDraft = it },
+                        placeholder = stringResource(R.string.workspace_name_placeholder),
+                        testTag = "remote_bot_settings_name",
+                    )
+                    if (nameErrorRes != null) {
+                        Text(
+                            text = stringResource(nameErrorRes),
+                            style = DdType.bodySmall,
+                            color = colors.danger,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                    DdSectionLabel(stringResource(R.string.bot_intro))
+                    DdTextField(
+                        value = introDraft,
+                        onValueChange = { if (it.length <= MAX_INTRO_LENGTH) introDraft = it },
+                        placeholder = stringResource(R.string.bot_intro_placeholder),
+                        testTag = "remote_bot_settings_intro",
+                    )
                 }
                 if (profileError != null) {
                     Text(
@@ -801,38 +858,6 @@ fun RemoteBotSettingsScreen(
                 submitProfileUpdate(clearAvatar = true)
             },
             onDismiss = { showAvatarSheet = false },
-        )
-    }
-
-    if (showRenameDialog) {
-        WorkspaceNameDialog(
-            initial = workspace.name,
-            existingNames = existingNamesOnDevice,
-            onConfirm = { nextName ->
-                showRenameDialog = false
-                val trimmed = nextName.trim()
-                if (trimmed.isNotEmpty() && trimmed != workspace.name.trim()) {
-                    submitProfileUpdate(name = trimmed)
-                }
-            },
-            onDismiss = { showRenameDialog = false },
-        )
-    }
-
-    if (showIntroDialog) {
-        BotIntroDialog(
-            initial = workspace.intro.orEmpty(),
-            onConfirm = { text ->
-                showIntroDialog = false
-                val trimmed = text.trim()
-                val initialTrimmed = workspace.intro.orEmpty().trim()
-                val clearIntro = trimmed.isEmpty() && initialTrimmed.isNotEmpty()
-                val nextIntro = trimmed.takeIf { it.isNotEmpty() && it != initialTrimmed }
-                if (nextIntro != null || clearIntro) {
-                    submitProfileUpdate(intro = nextIntro, clearIntro = clearIntro)
-                }
-            },
-            onDismiss = { showIntroDialog = false },
         )
     }
 

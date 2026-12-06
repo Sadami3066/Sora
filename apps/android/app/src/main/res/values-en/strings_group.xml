@@ -30,7 +30,6 @@
     <string name="group_status_aborted">Stopped</string>
     <string name="group_retry">Retry</string>
     <string name="group_not_found">Group not found</string>
-    <string name="group_save">Save</string>
     <string name="group_cancel">Cancel</string>
     <string name="group_back">Back</string>
     <string name="group_stage_contacting">Connecting…</string>

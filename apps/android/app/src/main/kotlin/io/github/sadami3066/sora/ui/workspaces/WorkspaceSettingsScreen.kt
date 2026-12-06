@@ -1,9 +1,11 @@
 package io.github.sadami3066.sora.ui.workspaces
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
@@ -51,6 +53,7 @@ import io.github.sadami3066.sora.design.DdSheet
 import io.github.sadami3066.sora.design.DdSheetHeader
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSwitch
+import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdRowHorizontalPadding
 import io.github.sadami3066.sora.design.soraColors
@@ -68,6 +71,7 @@ import io.github.sadami3066.sora.ui.common.chat.ThinkingEffortSlider
 import io.github.sadami3066.sora.ui.common.chat.thinkingLabel
 import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -107,8 +111,12 @@ fun WorkspaceSettingsScreen(
     var showAgentsDoc by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showAvatarSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var cropSource by rememberSaveable(workspace.id) { mutableStateOf<String?>(null) }
-    var showIntroDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
-    var showRenameDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var nameDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.name) }
+    var introDraft by rememberSaveable(workspace.id) { mutableStateOf(workspace.intro.orEmpty()) }
+    var lastSavedName by remember(workspace.id) { mutableStateOf(workspace.name.trim()) }
+    var lastSavedIntro by remember(workspace.id) { mutableStateOf(workspace.intro.orEmpty().trim()) }
+    var savedHint by remember(workspace.id) { mutableStateOf(false) }
+    val nameErrorRes = workspaceNameError(nameDraft, existingNames, preset = workspace.name.trim())
     var showArchiveResetDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showDefaultModelSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
@@ -168,15 +176,59 @@ fun WorkspaceSettingsScreen(
         scope.launch { workspaceToolPolicies.update(workspace.cwd, next) }
     }
 
+    LaunchedEffect(nameDraft, introDraft, workspace.id) {
+        val cleanName = nameDraft.trim()
+        val cleanIntro = introDraft.trim()
+        val nameDirty = nameErrorRes == null && cleanName != lastSavedName
+        val introDirty = cleanIntro != lastSavedIntro
+        if (!nameDirty && !introDirty) return@LaunchedEffect
+        delay(450)
+        if (nameErrorRes == null && cleanName != lastSavedName) {
+            onRename(cleanName)
+            lastSavedName = cleanName
+            savedHint = true
+        }
+        if (cleanIntro != lastSavedIntro) {
+            onIntroChange(cleanIntro)
+            lastSavedIntro = cleanIntro
+            savedHint = true
+        }
+    }
+
+    val flushAndBack: () -> Unit = {
+        val cleanName = nameDraft.trim()
+        val cleanIntro = introDraft.trim()
+        if (nameErrorRes == null && cleanName != lastSavedName) {
+            onRename(cleanName)
+            lastSavedName = cleanName
+        }
+        if (cleanIntro != lastSavedIntro) {
+            onIntroChange(cleanIntro)
+            lastSavedIntro = cleanIntro
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = flushAndBack)
+
     DdPageScaffold(
         topBar = {
             DdIconButton(
                 icon = DdIcons.ArrowLeft,
-                onClick = onBack,
+                onClick = flushAndBack,
                 contentDescription = stringResource(R.string.workspace_settings_back),
                 tint = colors.ink,
                 iconSize = 21.dp,
             )
+            if (savedHint) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.settings_autosave_saved),
+                    style = DdType.micro,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.padding(end = 16.dp),
+                )
+            }
         },
         modifier = modifier.testTag("workspace_settings"),
     ) {
@@ -233,25 +285,6 @@ fun WorkspaceSettingsScreen(
                     showChevron = true,
                     modifier = Modifier.testTag("bot_settings_avatar"),
                 )
-                DdRowDivider(leadingInset = 50.dp)
-                DdListRow(
-                    icon = DdIcons.Pen,
-                    title = stringResource(R.string.workspace_name_placeholder),
-                    value = workspace.name,
-                    onClick = { showRenameDialog = true },
-                    showChevron = true,
-                    modifier = Modifier.testTag("bot_settings_name"),
-                )
-                DdRowDivider(leadingInset = 50.dp)
-                DdListRow(
-                    icon = DdIcons.Info,
-                    title = stringResource(R.string.bot_intro),
-                    value = workspace.intro?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.bot_intro_placeholder),
-                    onClick = { showIntroDialog = true },
-                    showChevron = true,
-                    modifier = Modifier.testTag("bot_settings_intro"),
-                )
                 if (onUpdateCustomCwd != null && localDeviceFileSystem != null) {
                     DdRowDivider(leadingInset = 50.dp)
                     val boundCwd = workspace.customCwd?.takeIf { it.isNotBlank() }
@@ -276,6 +309,34 @@ fun WorkspaceSettingsScreen(
                         },
                     )
                 }
+            }
+            Spacer(Modifier.height(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                DdSectionLabel(stringResource(R.string.workspace_name_placeholder))
+                DdTextField(
+                    value = nameDraft,
+                    onValueChange = { if (it.length <= MAX_WORKSPACE_NAME_LENGTH) nameDraft = it },
+                    placeholder = stringResource(R.string.workspace_name_placeholder),
+                    testTag = "bot_settings_name",
+                )
+                if (nameErrorRes != null) {
+                    Text(
+                        text = stringResource(nameErrorRes),
+                        style = DdType.bodySmall,
+                        color = colors.danger,
+                        modifier = Modifier.padding(start = 2.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                DdSectionLabel(stringResource(R.string.bot_intro))
+                DdTextField(
+                    value = introDraft,
+                    onValueChange = { if (it.length <= MAX_INTRO_LENGTH) introDraft = it },
+                    placeholder = stringResource(R.string.bot_intro_placeholder),
+                    testTag = "bot_settings_intro",
+                )
             }
             Spacer(Modifier.height(20.dp))
             DdSectionLabel(stringResource(R.string.bot_capabilities))
@@ -516,29 +577,6 @@ fun WorkspaceSettingsScreen(
                 onAvatarPicked(null)
             },
             onDismiss = { showAvatarSheet = false },
-        )
-    }
-
-    if (showIntroDialog) {
-        BotIntroDialog(
-            initial = workspace.intro.orEmpty(),
-            onConfirm = { text ->
-                showIntroDialog = false
-                onIntroChange(text)
-            },
-            onDismiss = { showIntroDialog = false },
-        )
-    }
-
-    if (showRenameDialog) {
-        WorkspaceNameDialog(
-            initial = workspace.name,
-            existingNames = existingNames,
-            onConfirm = { name ->
-                showRenameDialog = false
-                onRename(name)
-            },
-            onDismiss = { showRenameDialog = false },
         )
     }
 

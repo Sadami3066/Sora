@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { HostSuperSettingsDto, HostSuperTeamBotDto } from "../../api/types";
+import { useAutoSave } from "../../hooks/useAutoSave";
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -20,6 +21,7 @@ import {
   TabsTrigger,
   Textarea,
 } from "../../ui";
+import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { BotAvatar } from "../shared/BrandAssets";
 import type { ManagementSectionId } from "./ManagementWorkspace";
 
@@ -56,22 +58,17 @@ export function SuperManagementPanel({
   const [docStatus, setDocStatus] = useState<"loading" | "ready" | "error">("loading");
   const [docError, setDocError] = useState<string | null>(null);
   const [agentsDoc, setAgentsDoc] = useState("");
-  const [rulesSaved, setRulesSaved] = useState(false);
+  const [agentsDocBaseline, setAgentsDocBaseline] = useState("");
 
   const [settingsDraft, setSettingsDraft] = useState<HostSuperSettingsDto | null>(null);
-  const [limitsDirty, setLimitsDirty] = useState(false);
   const [confirmResetDefaults, setConfirmResetDefaults] = useState(false);
-  const [limitsSaved, setLimitsSaved] = useState(false);
 
   const updateSettingsDraft = (next: HostSuperSettingsDto) => {
-    setLimitsSaved(false);
-    setLimitsDirty(true);
     setSettingsDraft(next);
   };
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hostStatus = superState?.hostStatus ?? hostInfo?.status ?? null;
   const hostReadOnly =
@@ -86,19 +83,15 @@ export function SuperManagementPanel({
     setDocError(null);
     try {
       const doc = await client.getSuperAgentsDoc();
-      setAgentsDoc(doc.content ?? "");
+      const content = doc.content ?? "";
+      setAgentsDoc(content);
+      setAgentsDocBaseline(content);
       setDocStatus("ready");
     } catch (err) {
       setDocStatus("error");
       setDocError(err instanceof Error ? err.message : t("super.rulesLoadFailed"));
     }
   }, [client, t]);
-
-  useEffect(() => {
-    return () => {
-      if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
-    };
-  }, []);
 
   useEffect(() => {
     if (!client) return;
@@ -113,16 +106,42 @@ export function SuperManagementPanel({
   }, [client, loadRulesDoc, refreshHost, refreshSuperSettings, refreshTeam]);
 
   useEffect(() => {
-    if (superSettings && !limitsDirty) {
+    if (superSettings && !settingsDraft) {
       setSettingsDraft(superSettings);
     }
-  }, [limitsDirty, superSettings]);
+  }, [settingsDraft, superSettings]);
 
-  const markSaved = (setter: (v: boolean) => void) => {
-    setter(true);
-    if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
-    savedTimerRef.current = setTimeout(() => setter(false), 1800);
-  };
+  const rulesAutoSave = useAutoSave({
+    value: agentsDoc,
+    serializedKey: agentsDoc,
+    baselineKey: agentsDocBaseline,
+    enabled: Boolean(client && docStatus === "ready" && !hostReadOnly),
+    debounceMs: 500,
+    onSave: async (content) => {
+      if (!client) return;
+      await client.saveSuperAgentsDoc(content);
+      setAgentsDocBaseline(content);
+    },
+  });
+
+  const limitsKey = settingsDraft
+    ? `${settingsDraft.stallTimeoutMinutes}:${settingsDraft.questionTimeoutMinutes}:${settingsDraft.coalesceWindowMs}:${settingsDraft.receiptMaxChars}`
+    : "";
+  const limitsBaselineKey = superSettings
+    ? `${superSettings.stallTimeoutMinutes}:${superSettings.questionTimeoutMinutes}:${superSettings.coalesceWindowMs}:${superSettings.receiptMaxChars}`
+    : "";
+
+  const limitsAutoSave = useAutoSave({
+    value: settingsDraft,
+    serializedKey: limitsKey,
+    baselineKey: limitsBaselineKey,
+    enabled: Boolean(client && settingsDraft && superSettings && !hostReadOnly),
+    debounceMs: 500,
+    onSave: async (draft) => {
+      if (!client || !draft) return;
+      await updateSuperSettings(client, draft);
+    },
+  });
 
   const groupedTeam = useMemo(() => {
     const byDevice = new Map<
@@ -334,10 +353,8 @@ export function SuperManagementPanel({
                 rows={13}
                 disabled={busy || hostReadOnly}
                 value={agentsDoc}
-                onChange={(e) => {
-                  setAgentsDoc(e.target.value);
-                  if (rulesSaved) setRulesSaved(false);
-                }}
+                onChange={(e) => setAgentsDoc(e.target.value)}
+                onBlur={() => void rulesAutoSave.flush()}
                 placeholder={t("bot.instructionsPlaceholder")}
                 style={{ fontFamily: "var(--pi-font-mono)" }}
               />
@@ -354,7 +371,7 @@ export function SuperManagementPanel({
                       .deleteSuperAgentsDoc()
                       .then(() => {
                         setAgentsDoc("");
-                        markSaved(setRulesSaved);
+                        setAgentsDocBaseline("");
                       })
                       .catch((err) =>
                         setError(err instanceof Error ? err.message : "Failed to clear rules"),
@@ -364,32 +381,11 @@ export function SuperManagementPanel({
                 >
                   {t("super.clearInstructions")}
                 </Button>
-                <div className="flex items-center gap-2.5">
-                  {rulesSaved && (
-                    <span className="text-[12px] font-medium" style={{ color: "var(--pi-success)" }}>
-                      {t("super.savedFeedback")}
-                    </span>
-                  )}
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busy || hostReadOnly || docStatus !== "ready"}
-                    onClick={() => {
-                      if (!client) return;
-                      setBusy(true);
-                      setError(null);
-                      void client
-                        .saveSuperAgentsDoc(agentsDoc)
-                        .then(() => markSaved(setRulesSaved))
-                        .catch((err) =>
-                          setError(err instanceof Error ? err.message : "Failed to save rules"),
-                        )
-                        .finally(() => setBusy(false));
-                    }}
-                  >
-                    {t("common.save")}
-                  </Button>
-                </div>
+                <AutoSaveBadge
+                  status={rulesAutoSave.status}
+                  error={rulesAutoSave.error}
+                  onRetry={() => void rulesAutoSave.saveNow()}
+                />
               </div>
             </Card>
           )}
@@ -508,34 +504,11 @@ export function SuperManagementPanel({
                 >
                   {t("super.teamResetDefaults")}
                 </Button>
-                <div className="flex items-center gap-2.5">
-                  {limitsSaved && (
-                    <span className="text-[12px] font-medium" style={{ color: "var(--pi-success)" }}>
-                      {t("super.savedFeedback")}
-                    </span>
-                  )}
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busy || hostReadOnly}
-                    onClick={() => {
-                      if (!client) return;
-                      setBusy(true);
-                      setError(null);
-                      void updateSuperSettings(client, settingsDraft)
-                        .then(() => {
-                          setLimitsDirty(false);
-                          markSaved(setLimitsSaved);
-                        })
-                        .catch((err) =>
-                          setError(err instanceof Error ? err.message : "Failed to save settings"),
-                        )
-                        .finally(() => setBusy(false));
-                    }}
-                  >
-                    {t("common.save")}
-                  </Button>
-                </div>
+                <AutoSaveBadge
+                  status={limitsAutoSave.status}
+                  error={limitsAutoSave.error}
+                  onRetry={() => void limitsAutoSave.saveNow()}
+                />
               </div>
             </Card>
           ) : (
@@ -556,16 +529,11 @@ export function SuperManagementPanel({
         danger={false}
         onConfirm={() => {
           setConfirmResetDefaults(false);
-          setLimitsDirty(false);
           setSettingsDraft({ ...DEFAULT_SUPER_SETTINGS });
           if (!client) return;
           setBusy(true);
           setError(null);
           void updateSuperSettings(client, DEFAULT_SUPER_SETTINGS)
-            .then(() => {
-              setLimitsDirty(false);
-              markSaved(setLimitsSaved);
-            })
             .catch((err) => setError(err instanceof Error ? err.message : "Failed to reset settings"))
             .finally(() => setBusy(false));
         }}

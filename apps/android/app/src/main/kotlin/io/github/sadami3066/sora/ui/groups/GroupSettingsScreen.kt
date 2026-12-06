@@ -1,5 +1,6 @@
 package io.github.sadami3066.sora.ui.groups
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +38,10 @@ import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdPageScaffold
 import io.github.sadami3066.sora.design.DdPressable
-import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdSpacing
+import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdTextArea
 import io.github.sadami3066.sora.design.DdTextField
@@ -53,6 +54,8 @@ import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -102,20 +105,95 @@ internal fun GroupSettingsScreen(
     var brief by rememberSaveable(group.id) { mutableStateOf(group.projectBrief) }
     var wdDeviceId by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.deviceId.orEmpty()) }
     var wdPath by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.path.orEmpty()) }
-    var dirty by rememberSaveable(group.id) { mutableStateOf(false) }
-    LaunchedEffect(group.name, group.projectBrief, group.workingDir?.deviceId, group.workingDir?.path) {
-        if (!dirty) {
-            name = group.name
-            brief = group.projectBrief
-            wdDeviceId = group.workingDir?.deviceId.orEmpty()
-            wdPath = group.workingDir?.path.orEmpty()
-        }
+    var lastSavedName by remember(group.id) { mutableStateOf(group.name.trim()) }
+    var lastSavedBrief by remember(group.id) { mutableStateOf(group.projectBrief.trim()) }
+    var savedHint by remember(group.id) { mutableStateOf(false) }
+
+    LaunchedEffect(group.workingDir?.deviceId, group.workingDir?.path) {
+        wdDeviceId = group.workingDir?.deviceId.orEmpty()
+        wdPath = group.workingDir?.path.orEmpty()
     }
 
     var folderPickerOpen by remember { mutableStateOf(false) }
     var confirmDisband by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    suspend fun persistMeta(cleanName: String, cleanBrief: String) {
+        val targetCoordinator = coordinator ?: return
+        busy = true
+        error = null
+        runCatching {
+            targetCoordinator.updateGroup(
+                groupId = group.id,
+                name = cleanName,
+                projectBrief = cleanBrief,
+            )
+        }.onSuccess {
+            lastSavedName = cleanName
+            lastSavedBrief = cleanBrief
+            savedHint = true
+        }.onFailure { err ->
+            error = err.message ?: err.toString()
+        }
+        busy = false
+    }
+
+    fun persistWorkingDir(nextDeviceId: String, nextPath: String) {
+        val targetCoordinator = coordinator ?: return
+        val prevDev = wdDeviceId
+        val prevPath = wdPath
+        wdDeviceId = nextDeviceId
+        wdPath = nextPath
+        busy = true
+        error = null
+        scope.launch {
+            runCatching {
+                val clearWorkingDir = nextDeviceId.isBlank() || nextPath.trim().isEmpty()
+                val dir = if (clearWorkingDir) null else GroupWorkingDir(nextDeviceId, nextPath.trim())
+                targetCoordinator.updateGroup(
+                    groupId = group.id,
+                    workingDir = dir,
+                    clearWorkingDir = clearWorkingDir,
+                )
+            }.onSuccess {
+                savedHint = true
+            }.onFailure { err ->
+                wdDeviceId = prevDev
+                wdPath = prevPath
+                error = err.message ?: err.toString()
+            }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(name, brief, group.id) {
+        val cleanName = name.trim()
+        val cleanBrief = brief.trim()
+        if (cleanName.isEmpty()) return@LaunchedEffect
+        if (cleanName == lastSavedName && cleanBrief == lastSavedBrief) return@LaunchedEffect
+        delay(450)
+        persistMeta(cleanName, cleanBrief)
+    }
+
+    val flushAndBack: () -> Unit = {
+        val cleanName = name.trim()
+        val cleanBrief = brief.trim()
+        if (coordinator != null && cleanName.isNotEmpty() && (cleanName != lastSavedName || cleanBrief != lastSavedBrief)) {
+            scope.launch(NonCancellable) {
+                runCatching {
+                    coordinator.updateGroup(
+                        groupId = group.id,
+                        name = cleanName,
+                        projectBrief = cleanBrief,
+                    )
+                }
+            }
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = flushAndBack)
 
     val workspaceByRef = remember(workspaces, selfDeviceId) {
         workspaces.associateBy { canonicalBotRefForWorkspace(it, selfDeviceId) }
@@ -145,7 +223,7 @@ internal fun GroupSettingsScreen(
         topBar = {
             DdIconButton(
                 icon = DdIcons.ArrowLeft,
-                onClick = onBack,
+                onClick = flushAndBack,
                 contentDescription = stringResource(R.string.group_back),
             )
             Text(
@@ -156,6 +234,17 @@ internal fun GroupSettingsScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (busy) {
+                DdSpinner(size = 15.dp, strokeWidth = 1.6.dp)
+                Spacer(Modifier.width(DdSpacing.Md))
+            } else if (savedHint) {
+                Text(
+                    text = stringResource(R.string.settings_autosave_saved),
+                    style = DdType.micro,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.padding(end = DdSpacing.Md),
+                )
+            }
         },
     ) {
         Column(
@@ -170,7 +259,7 @@ internal fun GroupSettingsScreen(
                 value = name,
                 onValueChange = {
                     name = it
-                    dirty = true
+                    error = if (it.trim().isEmpty()) nameRequiredText else null
                 },
                 placeholder = stringResource(R.string.group_name_placeholder),
             )
@@ -178,10 +267,7 @@ internal fun GroupSettingsScreen(
             DdSectionLabel(stringResource(R.string.group_brief))
             DdTextArea(
                 value = brief,
-                onValueChange = {
-                    brief = it
-                    dirty = true
-                },
+                onValueChange = { brief = it },
                 placeholder = stringResource(R.string.group_brief_placeholder),
                 minHeight = 96.dp,
                 maxHeight = 180.dp,
@@ -226,11 +312,7 @@ internal fun GroupSettingsScreen(
                             }
                             DdIconButton(
                                 icon = DdIcons.Close,
-                                onClick = {
-                                    wdDeviceId = ""
-                                    wdPath = ""
-                                    dirty = true
-                                },
+                                onClick = { persistWorkingDir("", "") },
                                 contentDescription = stringResource(R.string.files_clear_folder),
                                 iconSize = 16.dp,
                             )
@@ -256,42 +338,6 @@ internal fun GroupSettingsScreen(
                     color = colors.danger,
                 )
             }
-
-            DdPrimaryButton(
-                text = stringResource(R.string.group_save),
-                enabled = !busy && coordinator != null,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val cleanName = name.trim()
-                    if (cleanName.isEmpty()) {
-                        error = nameRequiredText
-                        return@DdPrimaryButton
-                    }
-                    val targetCoordinator = coordinator ?: return@DdPrimaryButton
-                    busy = true
-                    error = null
-                    scope.launch {
-                        runCatching {
-                            val clearWorkingDir = wdDeviceId.isBlank() || wdPath.trim().isEmpty()
-                            val dir = if (clearWorkingDir) null else GroupWorkingDir(wdDeviceId, wdPath.trim())
-                            targetCoordinator.updateGroup(
-                                groupId = group.id,
-                                name = cleanName,
-                                projectBrief = brief.trim(),
-                                workingDir = dir,
-                                clearWorkingDir = clearWorkingDir,
-                            )
-                        }.onSuccess {
-                            busy = false
-                            dirty = false
-                            onBack()
-                        }.onFailure { err ->
-                            busy = false
-                            error = err.message ?: err.toString()
-                        }
-                    }
-                },
-            )
 
             DdSectionLabel(stringResource(R.string.group_members))
             if (group.memberBotRefs.isEmpty()) {
@@ -398,14 +444,12 @@ internal fun GroupSettingsScreen(
             allowUnset = true,
             onDismiss = { folderPickerOpen = false },
             onSelect = { devId, path ->
-                wdDeviceId = devId
-                wdPath = path
-                dirty = true
+                folderPickerOpen = false
+                persistWorkingDir(devId, path)
             },
             onClear = {
-                wdDeviceId = ""
-                wdPath = ""
-                dirty = true
+                folderPickerOpen = false
+                persistWorkingDir("", "")
             },
         )
     }

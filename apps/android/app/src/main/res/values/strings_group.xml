@@ -30,7 +30,6 @@
     <string name="group_status_aborted">已停止</string>
     <string name="group_retry">重试</string>
     <string name="group_not_found">群组不存在</string>
-    <string name="group_save">保存</string>
     <string name="group_cancel">取消</string>
     <string name="group_back">返回</string>
     <string name="group_stage_contacting">正在联系…</string>

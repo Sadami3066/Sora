@@ -291,6 +291,10 @@
     <string name="settings_custom_provider_new">新建自定义服务商</string>
     <string name="settings_custom_provider_edit">编辑自定义服务商</string>
     <string name="settings_custom_provider_save">保存</string>
+    <string name="settings_custom_provider_create">创建服务商</string>
+    <string name="settings_custom_provider_save_key">保存密钥</string>
+    <string name="settings_autosave_saving">正在保存…</string>
+    <string name="settings_autosave_saved">已自动保存</string>
     <string name="settings_custom_provider_cancel">取消</string>
     <string name="settings_custom_provider_name">名称</string>
     <string name="settings_custom_provider_name_hint">例如 My Provider</string>

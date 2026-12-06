@@ -30,7 +30,6 @@ import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
 import io.github.sadami3066.sora.data.AGENT_DOC_MAX_BYTES
 import io.github.sadami3066.sora.data.AgentDocStore
 import io.github.sadami3066.sora.design.DdDialog
-import io.github.sadami3066.sora.design.DdPrimaryButton
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
 import io.github.sadami3066.sora.design.DdTextAction
@@ -39,6 +38,8 @@ import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.common.DdSubPageHost
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -75,7 +76,7 @@ fun AgentsDocSheet(
     var draft by rememberSaveable(cwd) { mutableStateOf("") }
     var draftRestored by rememberSaveable(cwd) { mutableStateOf(false) }
     var errorRes by remember { mutableStateOf<Int?>(null) }
-    var confirmDiscard by remember { mutableStateOf(false) }
+    var savedHint by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val defaultFileName = stringResource(R.string.agents_doc_default_file)
 
@@ -95,37 +96,35 @@ fun AgentsDocSheet(
     val tooLarge = bytes > AGENT_DOC_MAX_BYTES
     val dirty = !loading && draft != initial
 
-    val close: () -> Unit = {
-        if (dirty) {
-            confirmDiscard = true
-        } else {
-            onDismiss()
+    LaunchedEffect(draft, loading, tooLarge) {
+        if (loading || tooLarge || draft == initial) return@LaunchedEffect
+        delay(500)
+        if (!saving) {
+            saving = true
+            errorRes = null
+            val ok = agentDocStore.save(cwd, draft)
+            saving = false
+            if (ok) {
+                initial = draft
+                hasDoc = draft.isNotEmpty()
+                savedHint = true
+                onSaved()
+            } else {
+                errorRes = R.string.agents_doc_save_failed
+            }
         }
     }
 
-    val cancelDiscard: () -> Unit = {
-        confirmDiscard = false
-    }
-
-    val save: () -> Unit = {
-        if (!saving) {
-            if (tooLarge) {
-                errorRes = R.string.agents_doc_too_large
-            } else {
-                saving = true
-                errorRes = null
-                scope.launch {
-                    val ok = agentDocStore.save(cwd, draft)
-                    saving = false
-                    if (ok) {
-                        onSaved()
-                        onDismiss()
-                    } else {
-                        errorRes = R.string.agents_doc_save_failed
-                    }
+    val close: () -> Unit = {
+        if (dirty && !tooLarge) {
+            val contentToSave = draft
+            scope.launch(NonCancellable) {
+                if (agentDocStore.save(cwd, contentToSave)) {
+                    onSaved()
                 }
             }
         }
+        onDismiss()
     }
 
     val delete: () -> Unit = {
@@ -167,12 +166,15 @@ fun AgentsDocSheet(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                DdPrimaryButton(
-                    text = stringResource(R.string.agents_doc_save),
-                    onClick = save,
-                    modifier = Modifier.width(148.dp).testTag("agents_doc_save"),
-                    enabled = !loading && !saving && !tooLarge,
-                )
+                if (saving) {
+                    DdSpinner(size = 15.dp, strokeWidth = 1.6.dp)
+                } else if (savedHint) {
+                    Text(
+                        text = stringResource(R.string.settings_autosave_saved),
+                        style = DdType.micro,
+                        color = colors.inkTertiary,
+                    )
+                }
             }
         },
     ) {
@@ -240,37 +242,6 @@ fun AgentsDocSheet(
         }
     }
 
-    if (confirmDiscard) {
-        DdDialog(
-            onDismissRequest = cancelDiscard,
-            modifier = Modifier.testTag("agents_doc_discard_dialog"),
-            title = stringResource(R.string.agents_doc_discard_title),
-            content = {
-                Text(
-                    text = stringResource(R.string.agents_doc_discard_message),
-                    style = DdType.bodySmall,
-                    color = colors.inkSecondary,
-                )
-            },
-            actions = {
-                DdTextAction(
-                    text = stringResource(R.string.agents_doc_cancel),
-                    onClick = cancelDiscard,
-                    color = colors.inkSecondary,
-                )
-                DdTextAction(
-                    text = stringResource(R.string.agents_doc_discard_confirm),
-                    onClick = {
-                        confirmDiscard = false
-                        onDismiss()
-                    },
-                    color = colors.danger,
-                    modifier = Modifier.testTag("agents_doc_discard_confirm"),
-                )
-            },
-        )
-    }
-
     val haptic = rememberHapticFeedback()
     if (confirmDelete) {
         DdDialog(
@@ -322,7 +293,7 @@ fun RemoteAgentsDocSheet(
     var draft by remember { mutableStateOf("") }
     var loadError by remember { mutableStateOf<String?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var confirmDiscard by remember { mutableStateOf(false) }
+    var savedHint by remember { mutableStateOf(false) }
     val loadFailedFallback = stringResource(R.string.agents_doc_load_failed)
     val saveFailedFallback = stringResource(R.string.agents_doc_save_failed)
 
@@ -347,35 +318,35 @@ fun RemoteAgentsDocSheet(
     val tooLarge = bytes > AGENT_DOC_MAX_BYTES
     val dirty = !loading && loadError == null && draft != initial
 
-    val close: () -> Unit = {
-        if (dirty) {
-            confirmDiscard = true
-        } else {
-            onDismiss()
-        }
-    }
-
-    val cancelDiscard: () -> Unit = {
-        confirmDiscard = false
-    }
-
-    val save: () -> Unit = {
-        if (!loading && loadError == null && !saving && !tooLarge) {
+    LaunchedEffect(draft, loading, loadError, tooLarge) {
+        if (loading || loadError != null || tooLarge || draft == initial) return@LaunchedEffect
+        delay(500)
+        if (!saving) {
             saving = true
             saveError = null
-            scope.launch {
-                saveContent(draft).fold(
-                    onSuccess = {
-                        saving = false
-                        onDismiss()
-                    },
-                    onFailure = { error ->
-                        saving = false
-                        saveError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
-                    },
-                )
+            val targetDraft = draft
+            saveContent(targetDraft).fold(
+                onSuccess = {
+                    initial = targetDraft
+                    saving = false
+                    savedHint = true
+                },
+                onFailure = { error ->
+                    saving = false
+                    saveError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                },
+            )
+        }
+    }
+
+    val close: () -> Unit = {
+        if (dirty && !tooLarge) {
+            val targetDraft = draft
+            scope.launch(NonCancellable) {
+                saveContent(targetDraft)
             }
         }
+        onDismiss()
     }
 
     DdSubPageHost(
@@ -385,19 +356,24 @@ fun RemoteAgentsDocSheet(
         modifier = Modifier.testTag("remote_agents_doc_sheet"),
         backContentDescription = stringResource(R.string.workspace_settings_back),
         bottomBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.weight(1f))
-                DdPrimaryButton(
-                    text = stringResource(R.string.agents_doc_save),
-                    onClick = save,
-                    modifier = Modifier.width(148.dp).testTag("remote_agents_doc_save"),
-                    enabled = !loading && loadError == null && !saving && !tooLarge,
-                )
+            if (saving || savedHint) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    if (saving) {
+                        DdSpinner(size = 15.dp, strokeWidth = 1.6.dp)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.settings_autosave_saved),
+                            style = DdType.micro,
+                            color = colors.inkTertiary,
+                        )
+                    }
+                }
             }
         },
     ) {
@@ -485,36 +461,5 @@ fun RemoteAgentsDocSheet(
                 Spacer(Modifier.height(10.dp))
             }
         }
-    }
-
-    if (confirmDiscard) {
-        DdDialog(
-            onDismissRequest = cancelDiscard,
-            modifier = Modifier.testTag("agents_doc_discard_dialog"),
-            title = stringResource(R.string.agents_doc_discard_title),
-            content = {
-                Text(
-                    text = stringResource(R.string.agents_doc_discard_message),
-                    style = DdType.bodySmall,
-                    color = colors.inkSecondary,
-                )
-            },
-            actions = {
-                DdTextAction(
-                    text = stringResource(R.string.agents_doc_cancel),
-                    onClick = cancelDiscard,
-                    color = colors.inkSecondary,
-                )
-                DdTextAction(
-                    text = stringResource(R.string.agents_doc_discard_confirm),
-                    onClick = {
-                        confirmDiscard = false
-                        onDismiss()
-                    },
-                    color = colors.danger,
-                    modifier = Modifier.testTag("agents_doc_discard_confirm"),
-                )
-            },
-        )
     }
 }

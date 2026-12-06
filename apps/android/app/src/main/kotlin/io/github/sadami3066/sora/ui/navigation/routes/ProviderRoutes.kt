@@ -82,6 +82,16 @@ internal fun CustomProviderEditorRoute(
         onDiscoverModels = { baseUrl, apiKey, protocol ->
             ProviderModelDiscovery.fetch(baseUrl, apiKey, protocol)
         },
+        onAutoSave = { updated ->
+            if (!closing) {
+                scope.launch {
+                    withContext(NonCancellable) {
+                        dependencies.customProviderStore.saveEntry(updated)
+                        dependencies.reloadCustomProviders()
+                    }
+                }
+            }
+        },
         onSave = { updated ->
             if (closing) return@CustomProviderEditorScreen
             closing = true
