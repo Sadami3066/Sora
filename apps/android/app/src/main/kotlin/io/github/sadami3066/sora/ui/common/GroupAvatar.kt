@@ -1,4 +1,4 @@
-package io.github.sadami3066.sora.ui.groups
+package io.github.sadami3066.sora.ui.common
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +20,6 @@ import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
-import io.github.sadami3066.sora.ui.common.BotAvatar
 
 @Composable
 internal fun GroupAvatar(

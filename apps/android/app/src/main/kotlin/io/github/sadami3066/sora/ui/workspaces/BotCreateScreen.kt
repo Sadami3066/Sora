@@ -67,7 +67,7 @@ import io.github.sadami3066.sora.ui.common.AvatarCropDialog
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
 import io.github.sadami3066.sora.ui.common.PiBrandMark
-import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
 import io.github.sadami3066.sora.ui.remoteDevicePlatformIcon
 
 @Composable

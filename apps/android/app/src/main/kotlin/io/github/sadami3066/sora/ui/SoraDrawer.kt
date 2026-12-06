@@ -92,10 +92,10 @@ import io.github.sadami3066.sora.ui.common.resolveSuperModePillStyle
 import io.github.sadami3066.sora.ui.common.superModeShimmer
 import io.github.sadami3066.sora.ui.common.workspaceMenuActions
 import io.github.sadami3066.sora.ui.common.workspaceRowMeta
-import io.github.sadami3066.sora.ui.groups.GroupAvatar
-import io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace
-import io.github.sadami3066.sora.ui.groups.isBlueprintGrouped
-import io.github.sadami3066.sora.ui.groups.normalizedGroupedBotKeys
+import io.github.sadami3066.sora.ui.common.GroupAvatar
+import io.github.sadami3066.sora.ui.common.canonicalBotRefForWorkspace
+import io.github.sadami3066.sora.ui.common.isBlueprintGrouped
+import io.github.sadami3066.sora.ui.common.normalizedGroupedBotKeys
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -112,7 +112,7 @@ internal fun formatCompactRelativeTimestamp(
 ): String? {
     if (timestamp == null || timestamp <= 0L) return null
     val zdt = Instant.ofEpochMilli(timestamp).atZone(zoneId)
-    val today = LocalDate.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
     val date = zdt.toLocalDate()
     return when {
         date == today -> zdt.format(DRAWER_TIME_FORMATTER)

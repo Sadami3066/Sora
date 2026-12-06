@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.ui.common.chat.commandQuery
 
 import io.github.sadami3066.sora.ui.common.chat.ChatErrorNoticeBar
 import io.github.sadami3066.sora.ui.common.chat.ChatTurn
+import io.github.sadami3066.sora.ui.common.chat.JumpToBottomChip
 import io.github.sadami3066.sora.ui.common.chat.LoadEarlierPill
 import io.github.sadami3066.sora.ui.common.chat.QueuedUserBubble
 import io.github.sadami3066.sora.ui.common.chat.expandVisibleMessages
@@ -1180,62 +1181,6 @@ private fun EmptyState(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun JumpToBottomChip(
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val colors = soraColors()
-    val motionEnabled = LocalDdMotionEnabled.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val feedbackColor = if (colors.surface.luminance() < 0.45f) Color.White else colors.ink
-    val wash by animateFloatAsState(
-        targetValue = if (pressed) DdAlpha.Press else 0f,
-        animationSpec = if (!motionEnabled || pressed) snap() else tween(DdMotion.PRESS_OUT, easing = DdMotion.EaseOut),
-        label = "jump-bottom-wash",
-    )
-    val label = stringResource(R.string.assistant_jump_bottom)
-    Box(
-        modifier = modifier
-            .heightIn(min = 44.dp)
-            .semantics { contentDescription = label }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .testTag("jump_to_bottom"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .height(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, colors.hairline.copy(alpha = 0.65f), CircleShape)
-                .indication(interaction, ripple(color = feedbackColor.copy(alpha = DdAlpha.Ripple)))
-                .drawWithContent {
-                    drawContent()
-                    if (wash > 0f) drawRect(feedbackColor.copy(alpha = wash))
-                }
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            DdIcon(icon = DdIcons.ChevronDown, tint = colors.inkSecondary, size = 13.dp)
-            Text(
-                text = label,
-                style = DdType.chip,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }

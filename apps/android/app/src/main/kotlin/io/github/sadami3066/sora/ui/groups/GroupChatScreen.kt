@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -118,9 +119,10 @@ import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.github.sadami3066.sora.runtime.UserQuestion
-import io.github.sadami3066.sora.ui.chat.JumpToBottomChip
 import io.github.sadami3066.sora.ui.common.BotAvatar
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 import io.github.sadami3066.sora.ui.common.SoraAtmosphereSurface
+import io.github.sadami3066.sora.ui.common.canonicalBotRefForWorkspace
 import io.github.sadami3066.sora.ui.common.chat.ActivityGifIcon
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
 import io.github.sadami3066.sora.ui.common.chat.AttachmentPreviewDialog
@@ -138,13 +140,14 @@ import io.github.sadami3066.sora.ui.common.chat.copyToClipboard
 import io.github.sadami3066.sora.ui.common.chat.parsePresentedItems
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
 import io.github.sadami3066.sora.ui.common.chat.rememberChatScrollController
+import io.github.sadami3066.sora.ui.common.chat.rememberSuperWindowInsets
+import io.github.sadami3066.sora.ui.common.chat.shareResolvedAttachment
+import io.github.sadami3066.sora.ui.common.chat.JumpToBottomChip
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImportFailure
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImporter
 import io.github.sadami3066.sora.ui.common.chat.state.MAX_ATTACHMENTS
 import io.github.sadami3066.sora.ui.formatCompactRelativeTimestamp
 import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
-import io.github.sadami3066.sora.ui.superagent.rememberSuperWindowInsets
-import io.github.sadami3066.sora.ui.superagent.shareResolvedAttachment
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -188,6 +191,7 @@ internal fun GroupChatScreen(
 ) {
     val colors = soraColors()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val motionEnabled = LocalDdMotionEnabled.current
@@ -509,7 +513,7 @@ internal fun GroupChatScreen(
                         if (ref.kind == AttachmentKind.IMAGE) {
                             val normalized = ImageNormalizer.normalize(file, ref.mime.ifBlank { guessMime(file.name) })
                             if (normalized == null) {
-                                errorText = context.getString(R.string.group_unsupported_attachment, ref.name)
+                                errorText = resources.getString(R.string.group_unsupported_attachment, ref.name)
                                 break
                             }
                             images += GroupMessageImage(
@@ -520,7 +524,7 @@ internal fun GroupChatScreen(
                         } else if (file.isFile) {
                             val sizeBytes = file.length()
                             if (sizeBytes > RemoteFileClient.MAX_TRANSFER_BYTES) {
-                                errorText = context.getString(R.string.group_attachment_too_large, ref.name)
+                                errorText = resources.getString(R.string.group_attachment_too_large, ref.name)
                                 break
                             }
                             val attId = "gatt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -543,7 +547,7 @@ internal fun GroupChatScreen(
                                 kind = if (ref.kind == AttachmentKind.TEXT) "text" else "file",
                             )
                         } else {
-                            errorText = context.getString(R.string.group_unsupported_attachment, ref.name)
+                            errorText = resources.getString(R.string.group_unsupported_attachment, ref.name)
                             break
                         }
                     }
@@ -847,7 +851,7 @@ internal fun GroupChatScreen(
                                         }.onSuccess { resolved ->
                                             previewAttachment = resolved
                                         }.onFailure { err ->
-                                            actionError = err.message ?: context.getString(R.string.group_attachment_failed)
+                                            actionError = err.message ?: resources.getString(R.string.group_attachment_failed)
                                         }
                                         downloadingAttachmentId = null
                                     }
@@ -937,7 +941,7 @@ internal fun GroupChatScreen(
                                             }
                                             previewAttachment = ref to file
                                         }.onFailure { err ->
-                                            actionError = err.message ?: context.getString(R.string.group_attachment_failed)
+                                            actionError = err.message ?: resources.getString(R.string.group_attachment_failed)
                                         }
                                     }
                                 },
@@ -1414,7 +1418,7 @@ internal fun GroupChatScreen(
         }
         val sourceBotName = workspaceByRef[sourceReply.botRef]?.name ?: sourceReply.botName
         val applyForward: (List<GroupMentionOption>) -> Unit = { targets ->
-            val prefix = context.getString(R.string.group_forward_prefix, sourceBotName)
+            val prefix = resources.getString(R.string.group_forward_prefix, sourceBotName)
             val snippet = forwardedText.trim().take(600)
             quotedMessage = QuotedMessage(
                 sourceReply.messageId.hashCode().toLong(),

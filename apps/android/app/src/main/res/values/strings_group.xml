@@ -22,7 +22,6 @@
     <string name="group_load_earlier">加载更早消息</string>
     <string name="group_settings">群组设置</string>
     <string name="group_allow_in_super">加入 Sora 助手团队</string>
-    <string name="group_allow_in_super_desc">开启后，Sora 可直接调用该群组协同完成任务</string>
     <string name="group_disband">解散群组</string>
     <string name="group_disband_confirm">确认解散「%1$s」？成员 Bot 及其对话记录不会被删除。</string>
     <string name="group_status_queued">排队中</string>

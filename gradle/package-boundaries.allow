@@ -2,5 +2,3 @@
 # 格式：<模块或 ui>/<源文件相对路径>|<被 import 的类>
 # 新增条目必须在任务卡里说明理由；M3 的 state holder / design 组件化会逐条删掉这些。
 ui/io/github/sadami3066/sora/ui/chat/ChatScreen.kt|io.github.sadami3066.sora.ui.goal.GoalBar
-ui/io/github/sadami3066/sora/ui/sessions/FilterSessionSearch.kt|io.github.sadami3066.sora.ui.chat.SessionSearchHit
-ui/io/github/sadami3066/sora/ui/sessions/SessionSearchScreen.kt|io.github.sadami3066.sora.ui.chat.SessionSearchHit

@@ -263,9 +263,6 @@ export function GroupSettingsView({
               <div className="text-[13px] font-medium" style={{ color: "var(--pi-ink)" }}>
                 {t("group.allowInSuper")}
               </div>
-              <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                {t("group.allowInSuperDesc")}
-              </div>
             </div>
             <Switch
               checked={enabledInSuper}

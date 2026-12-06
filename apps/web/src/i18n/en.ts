@@ -822,7 +822,6 @@ export const en: Record<I18nKey, string> = {
   "super.teamAdvancedHide": "Hide advanced",
   "super.teamResetDefaults": "Reset defaults",
   "group.allowInSuper": "Allow in Sora team",
-  "group.allowInSuperDesc": "Let Sora dispatch tasks to this group as a coordinated team",
 
   "goal.roundsProgress": "Round {current} / {max}",
   "goal.roundOnly": "Round {current}",
@@ -1102,7 +1101,6 @@ export const en: Record<I18nKey, string> = {
   "auto.groupMembersLabel": "Group Recipients",
   "auto.groupMembersAll": "All group members",
   "auto.groupMembersSelected": "{count}/{total} selected: {names}",
-  "auto.groupMembersHint": "Leave unchecked or select all to notify every member in this group.",
   "auto.groupBroadcastTag": "All members",
   "auto.targetOfflineSuffix": " (Offline)",
   "auto.targetUpgradeSuffix": " (Upgrade required)",

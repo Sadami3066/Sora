@@ -2,7 +2,6 @@ package io.github.sadami3066.sora.ui.navigation.routes
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.core.AppDependencies
@@ -24,7 +23,7 @@ internal fun FilesRoute(
         ?: rootDir.name.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.files_remote_title)
     val resolvedDevice = localDeviceName.trim().takeIf { it.isNotEmpty() }
-        ?: LocalContext.current.getString(R.string.files_device_local)
+        ?: stringResource(R.string.files_device_local)
     WorkspaceFileBrowserScreen(
         source = WorkspaceFileSource.Local(
             rootDir = rootDir,

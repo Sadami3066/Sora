@@ -22,7 +22,6 @@
     <string name="group_load_earlier">Load earlier</string>
     <string name="group_settings">Group Settings</string>
     <string name="group_allow_in_super">Allow in Sora team</string>
-    <string name="group_allow_in_super_desc">Let Sora dispatch tasks to this group as a coordinated team</string>
     <string name="group_disband">Disband Group</string>
     <string name="group_disband_confirm">Disband \"%1$s\"? Member Bots and their chat histories will be kept.</string>
     <string name="group_status_queued">Queued</string>

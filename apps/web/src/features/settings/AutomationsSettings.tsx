@@ -1126,9 +1126,6 @@ export function AutomationsSettings({
                   );
                 })()}
               </div>
-              <p className="text-[11px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                {t("auto.groupMembersHint")}
-              </p>
             </div>
           )}
 

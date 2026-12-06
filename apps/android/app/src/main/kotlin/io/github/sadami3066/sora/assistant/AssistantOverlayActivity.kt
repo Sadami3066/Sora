@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sadami3066.sora.SoraApplication
@@ -60,8 +61,8 @@ import io.github.sadami3066.sora.ui.common.chat.AttachmentSource
 import io.github.sadami3066.sora.ui.common.chat.AttachmentSourceSheet
 import io.github.sadami3066.sora.ui.common.chat.CameraCaptureSheet
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
-import io.github.sadami3066.sora.ui.groups.isWorkspaceGrouped
-import io.github.sadami3066.sora.ui.groups.normalizedGroupedBotKeys
+import io.github.sadami3066.sora.ui.common.isWorkspaceGrouped
+import io.github.sadami3066.sora.ui.common.normalizedGroupedBotKeys
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImportFailure
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImporter
 import io.github.sadami3066.sora.ui.common.chat.state.MAX_ATTACHMENTS
@@ -69,7 +70,7 @@ import io.github.sadami3066.sora.ui.common.shareChooser
 import io.github.sadami3066.sora.ui.common.ProvideHostFiles
 import io.github.sadami3066.sora.ui.common.chat.ProvidePluginManager
 import io.github.sadami3066.sora.ui.groups.buildGroupMentionOptions
-import io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace
+import io.github.sadami3066.sora.ui.common.canonicalBotRefForWorkspace
 import io.github.sadami3066.sora.ui.groups.extractMentionTargets
 import io.github.sadami3066.sora.ui.groups.groupFileSha256
 import io.github.sadami3066.sora.ui.groups.mergeGroupMessages
@@ -325,6 +326,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                 }
             }
             val context = LocalContext.current
+            val resources = LocalResources.current
             val missingFileMessage = stringResource(R.string.assistant_attach_missing)
             val shareFailedMessage = stringResource(R.string.present_share_failed)
             val shareTitle = stringResource(R.string.assistant_attach_share)
@@ -475,12 +477,12 @@ class AssistantOverlayActivity : ComponentActivity() {
                                 val file = graph.attachmentStore.file(ref, groupAttachmentRoot)
                                 if (ref.kind == AttachmentKind.IMAGE) {
                                     val normalized = ImageNormalizer.normalize(file, ref.mime.ifBlank { guessMime(file.name) })
-                                        ?: error(context.getString(R.string.group_unsupported_attachment, ref.name))
+                                        ?: error(resources.getString(R.string.group_unsupported_attachment, ref.name))
                                     images += GroupMessageImage(normalized.data, normalized.mimeType, ref.name)
                                 } else if (file.isFile) {
                                     val sizeBytes = file.length()
                                     if (sizeBytes > RemoteFileClient.MAX_TRANSFER_BYTES) {
-                                        error(context.getString(R.string.group_attachment_too_large, ref.name))
+                                        error(resources.getString(R.string.group_attachment_too_large, ref.name))
                                     }
                                     val attId = "gatt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
                                     val safeName = ref.name.substringAfterLast('/').substringAfterLast('\\')
@@ -550,7 +552,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                                 }.onSuccess { (ref, file) ->
                                     preview = AssistantOverlayPreview(ref, file)
                                 }.onFailure { err ->
-                                    groupActionError = err.message ?: context.getString(R.string.group_attachment_failed)
+                                    groupActionError = err.message ?: resources.getString(R.string.group_attachment_failed)
                                 }
                                 groupDownloadingAttachmentId = null
                             }

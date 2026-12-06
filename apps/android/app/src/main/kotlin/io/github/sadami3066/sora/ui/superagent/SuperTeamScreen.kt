@@ -51,10 +51,10 @@ import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.common.BotAvatar
-import io.github.sadami3066.sora.ui.groups.GroupAvatar
-import io.github.sadami3066.sora.ui.groups.isBlueprintGrouped
-import io.github.sadami3066.sora.ui.groups.normalizedGroupedBotKeys
-import io.github.sadami3066.sora.ui.groups.resolveGroupMemberWorkspaces
+import io.github.sadami3066.sora.ui.common.GroupAvatar
+import io.github.sadami3066.sora.ui.common.isBlueprintGrouped
+import io.github.sadami3066.sora.ui.common.normalizedGroupedBotKeys
+import io.github.sadami3066.sora.ui.common.resolveGroupMemberWorkspaces
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch

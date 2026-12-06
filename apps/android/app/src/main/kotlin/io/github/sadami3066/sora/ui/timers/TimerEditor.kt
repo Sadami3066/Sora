@@ -59,7 +59,7 @@ import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.PiBrandMark
 import io.github.sadami3066.sora.ui.common.rememberHapticFeedback
-import io.github.sadami3066.sora.ui.groups.GroupAvatar
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -570,13 +570,6 @@ private fun GroupMembersDropdownRow(
             }
             Spacer(Modifier.height(DdSpacing.Xs))
         }
-
-        Text(
-            text = stringResource(R.string.timers_group_members_hint),
-            style = DdType.micro,
-            color = colors.inkTertiary,
-            modifier = Modifier.padding(bottom = DdSpacing.Sm),
-        )
     }
 }
 

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import io.github.sadami3066.sora.ui.common.DeviceFsDeviceOption
+import io.github.sadami3066.sora.ui.common.DevicePathUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -369,12 +372,13 @@ fun FileBrowserScreen(
         }
         selectLocalRoot(id, path)
     }
-    val rootLabel = remember(localRoots, selectedLocalRootPath, browsingRoot) {
+    val resources = LocalResources.current
+    val rootLabel = remember(localRoots, selectedLocalRootPath, browsingRoot, resources) {
         localRoots.firstOrNull { DevicePathUtils.normalize(it.path) == DevicePathUtils.normalize(selectedLocalRootPath) }?.label
             ?: when (browsingRoot) {
-                FileBrowserRoot.SHARED -> context.getString(R.string.files_root_shared)
-                FileBrowserRoot.SYSTEM -> context.getString(R.string.files_root_system)
-                FileBrowserRoot.PRIVATE -> context.getString(R.string.files_root_private)
+                FileBrowserRoot.SHARED -> resources.getString(R.string.files_root_shared)
+                FileBrowserRoot.SYSTEM -> resources.getString(R.string.files_root_system)
+                FileBrowserRoot.PRIVATE -> resources.getString(R.string.files_root_private)
             }
     }
 

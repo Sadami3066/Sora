@@ -54,7 +54,8 @@ import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
-import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.canonicalBotRefForWorkspace
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -286,23 +287,14 @@ internal fun GroupSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(DdSpacing.Md),
                 ) {
-                    Column(
+                    Text(
+                        text = stringResource(R.string.group_allow_in_super),
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(DdSpacing.Xxs),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.group_allow_in_super),
-                            style = DdType.body,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = stringResource(R.string.group_allow_in_super_desc),
-                            style = DdType.bodySmall,
-                            color = colors.inkTertiary,
-                        )
-                    }
+                        style = DdType.body,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     DdSwitch(
                         checked = enabledInSuper,
                         onCheckedChange = { next ->

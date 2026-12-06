@@ -51,7 +51,8 @@ import io.github.sadami3066.sora.runtime.GroupWorkingDir
 import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.common.BotAvatar
-import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.canonicalBotRefForWorkspace
 import kotlinx.coroutines.launch
 
 @Composable

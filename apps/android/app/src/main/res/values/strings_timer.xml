@@ -86,6 +86,5 @@
     <string name="timers_group_members_label">群内接收成员</string>
     <string name="timers_group_members_all">全组成员（群发）</string>
     <string name="timers_group_members_selected">已选 %1$d/%2$d 位：%3$s</string>
-    <string name="timers_group_members_hint">未单独勾选或全选时将默认发给当前群内全部成员。</string>
     <string name="timers_group_broadcast_tag">全组成员</string>
 </resources>

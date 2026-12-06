@@ -1,4 +1,4 @@
-package io.github.sadami3066.sora.ui.files
+package io.github.sadami3066.sora.ui.common
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement

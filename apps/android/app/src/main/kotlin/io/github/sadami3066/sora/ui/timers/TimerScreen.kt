@@ -60,7 +60,7 @@ import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.DelayedLoadingBlock
 import io.github.sadami3066.sora.ui.common.PiBrandMark
-import io.github.sadami3066.sora.ui.groups.GroupAvatar
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 import io.github.sadami3066.sora.runtime.CronSummary
 import io.github.sadami3066.sora.runtime.Timer
 import io.github.sadami3066.sora.runtime.TimerError

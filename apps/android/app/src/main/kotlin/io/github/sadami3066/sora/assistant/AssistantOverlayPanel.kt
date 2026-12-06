@@ -77,7 +77,7 @@ import io.github.sadami3066.sora.ui.common.chat.ScrollFollowPolicy
 import io.github.sadami3066.sora.ui.common.chat.presentedCardLookup
 import io.github.sadami3066.sora.ui.common.chat.rememberChatScrollController
 import io.github.sadami3066.sora.ui.common.chat.AskQuestionCard
-import io.github.sadami3066.sora.ui.groups.GroupAvatar
+import io.github.sadami3066.sora.ui.common.GroupAvatar
 import io.github.sadami3066.sora.ui.groups.GroupFeedMessageItem
 import io.github.sadami3066.sora.ui.navigation.rememberRemotePresentContext
 import kotlinx.coroutines.delay

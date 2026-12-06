@@ -820,7 +820,6 @@ export const zhCN = {
   "super.teamAdvancedHide": "收起高级设置",
   "super.teamResetDefaults": "恢复默认",
   "group.allowInSuper": "加入 Sora 助手团队",
-  "group.allowInSuperDesc": "开启后，Sora 可作为整体团队调度该群组处理协作任务",
 
   "goal.roundsProgress": "第 {current} / {max} 轮",
   "goal.roundOnly": "第 {current} 轮",
@@ -1100,7 +1099,6 @@ export const zhCN = {
   "auto.groupMembersLabel": "群内接收成员",
   "auto.groupMembersAll": "全组成员（群发）",
   "auto.groupMembersSelected": "已选 {count}/{total} 位：{names}",
-  "auto.groupMembersHint": "未单独勾选或全选时将默认发给当前群内全部成员。",
   "auto.groupBroadcastTag": "全组成员",
   "auto.targetOfflineSuffix": "（离线）",
   "auto.targetUpgradeSuffix": "（需升级客户端）",

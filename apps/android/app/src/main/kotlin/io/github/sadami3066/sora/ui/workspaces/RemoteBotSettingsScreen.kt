@@ -63,7 +63,7 @@ import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
-import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
+import io.github.sadami3066.sora.ui.common.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
