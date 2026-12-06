@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,9 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -36,6 +40,8 @@ import androidx.compose.ui.unit.sp
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 
 internal enum class FloatingBubbleRing {
     NONE,
@@ -52,6 +58,12 @@ internal fun FloatingBubble(
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    val context = LocalContext.current
+    val presetId = BotAvatarPresets.normalizeSoraPresetId(LocalSoraAvatarPresetId.current)
+    val bubbleBitmap by produceState<ImageBitmap?>(initialValue = null, presetId, colors.dark) {
+        value = BotAvatarPresets.loadAssetImageBitmap(context, presetId, colors.dark)
+    }
+    val bubbleShape = RoundedCornerShape(13.dp)
     val description = if (pending > 0) {
         stringResource(R.string.floating_bubble_pending, pending)
     } else {
@@ -65,14 +77,28 @@ internal fun FloatingBubble(
         contentAlignment = Alignment.Center,
     ) {
         FloatingLongPressRing(ring)
-        Image(
-            painter = painterResource(mood.drawable()),
-            contentDescription = null,
-            modifier = Modifier
-                .size(FloatingBubbleSize)
-                .floatingLift(RoundedCornerShape(13.dp), colors),
-            contentScale = ContentScale.Fit,
-        )
+        val bitmap = bubbleBitmap
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(FloatingBubbleSize)
+                    .floatingLift(bubbleShape, colors)
+                    .clip(bubbleShape),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Image(
+                painter = painterResource(mood.drawable()),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(FloatingBubbleSize)
+                    .floatingLift(bubbleShape, colors)
+                    .clip(bubbleShape),
+                contentScale = ContentScale.Crop,
+            )
+        }
         if (pending > 0) {
             Box(
                 Modifier

@@ -142,7 +142,7 @@ const initialBrowserHomepage = (() => {
 })();
 
 export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
-  themePreset: normalizeThemePresetId(readStored<string>("sora:themePreset", "pi")),
+  themePreset: normalizeThemePresetId(readStored<string>("sora:themePreset", "minimal")),
   appearance: readStored<AppearanceMode>("sora:appearance", "system"),
   fontStyle: readStored<FontStyleId>("sora:fontStyle", "manrope"),
   customAccent: initialCustomAccent,
@@ -216,12 +216,12 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   },
 
   resetAppearance: () => {
-    writeStored("sora:themePreset", "pi");
+    writeStored("sora:themePreset", "minimal");
     writeStored("sora:appearance", "system");
     writeStored("sora:fontStyle", "manrope");
     writeStored("sora:customAccent", "");
     set({
-      themePreset: "pi",
+      themePreset: "minimal",
       appearance: "system",
       fontStyle: "manrope",
       customAccent: null,

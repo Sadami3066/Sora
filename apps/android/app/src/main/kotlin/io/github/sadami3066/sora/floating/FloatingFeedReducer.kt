@@ -181,6 +181,11 @@ fun reduceFloatingFeed(
     }
 
     is FloatingFeedEvent.Completed -> {
+        if (event.whileForeground) {
+            return state.copy(
+                stagedDeliveries = state.stagedDeliveries - event.sessionId,
+            )
+        }
         val completion = FloatingCompletion(
             sessionId = event.sessionId,
             title = event.title,
@@ -192,8 +197,8 @@ fun reduceFloatingFeed(
         )
         val completed = (listOf(completion) + state.completed.filterNot { it.sessionId == event.sessionId })
             .take(FLOATING_COMPLETED_LIMIT)
-        val dismissed = (liveDismissedKeys(state.dismissedCardKeys, completed).toList() +
-            listOfNotNull(completion.key.takeIf { event.whileForeground }))
+        val dismissed = liveDismissedKeys(state.dismissedCardKeys, completed)
+            .toList()
             .takeLast(FLOATING_DISMISSED_LIMIT)
             .toCollection(LinkedHashSet())
         state.copy(

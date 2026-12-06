@@ -30,6 +30,7 @@ import io.github.sadami3066.sora.data.FloatingWindowPreferences
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.floating.FloatingWindowController
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.runtime.GoalPhase
 import io.github.sadami3066.sora.runtime.JobStatus
@@ -370,6 +371,10 @@ class AgentService : Service() {
             captureGate = graph.floatingWindowCaptureGate,
             groups = graph.groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
             selfDeviceId = { graph.superRuntime.selfDeviceId },
+            soraAvatarPresetId = graph.appPreferences.preferences
+                .map { BotAvatarPresets.normalizeSoraPresetId(it.soraAvatarPresetId) }
+                .distinctUntilChanged()
+                .stateIn(scope, SharingStarted.Eagerly, BotAvatarPresets.DEFAULT_SORA_PRESET_ID),
         )
         floatingWindow = controller
         controller.start()

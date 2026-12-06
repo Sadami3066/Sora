@@ -834,7 +834,7 @@ private fun DrawerWorkspaceRow(
                 badgeRingColor = colors.paper,
                 statusRingColor = colors.surface,
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(11.dp))
             val yesterdayLabel = stringResource(R.string.relative_yesterday)
             val timestampText = remember(workspace.lastMessageAt, yesterdayLabel) {
                 formatCompactRelativeTimestamp(workspace.lastMessageAt, yesterdayLabel)
@@ -844,12 +844,12 @@ private fun DrawerWorkspaceRow(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = workspace.name,
@@ -870,9 +870,9 @@ private fun DrawerWorkspaceRow(
                         if (deviceLabel.isNotBlank()) {
                             Text(
                                 text = deviceLabel,
-                                modifier = Modifier.widthIn(max = 84.dp),
-                                style = DdType.micro.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                                color = colors.inkTertiary.copy(alpha = 0.78f),
+                                modifier = Modifier.widthIn(max = 68.dp),
+                                style = DdType.micro.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                                color = colors.inkTertiary.copy(alpha = 0.65f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 softWrap = false,
@@ -882,8 +882,8 @@ private fun DrawerWorkspaceRow(
                     if (timestampText != null) {
                         Text(
                             text = timestampText,
-                            style = DdType.micro.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                            color = colors.inkTertiary,
+                            style = DdType.micro.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                            color = colors.inkTertiary.copy(alpha = 0.72f),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -901,8 +901,8 @@ private fun DrawerWorkspaceRow(
                             Text(
                                 text = previewText,
                                 modifier = Modifier.weight(1f),
-                                style = DdType.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                                color = colors.inkSecondary,
+                                style = DdType.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                                color = colors.inkSecondary.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

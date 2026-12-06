@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +55,7 @@ import io.github.sadami3066.sora.service.AgentService
 import io.github.sadami3066.sora.theme.HostTheme
 import io.github.sadami3066.sora.service.AppVisibility
 import io.github.sadami3066.sora.service.NotificationCenter
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 import io.github.sadami3066.sora.ui.common.chat.AttachmentSource
 import io.github.sadami3066.sora.ui.common.chat.AttachmentSourceSheet
 import io.github.sadami3066.sora.ui.common.chat.CameraCaptureSheet
@@ -722,6 +724,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                 if (prefs != null && resolvedEntryMode != null) {
                     ProvidePluginManager(graph.pluginManager) {
                         ProvideHostFiles(graph.hostFiles) {
+                    CompositionLocalProvider(LocalSoraAvatarPresetId provides prefs.soraAvatarPresetId) {
                     val groupedBotKeys = remember(groups, selfDeviceId) {
                         normalizedGroupedBotKeys(groups, selfDeviceId)
                     }
@@ -897,6 +900,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                         },
                     ),
                 )
+                    }
                 if (attachSheetOpen) {
                     AttachmentSourceSheet(
                         onDismiss = { attachSheetOpen = false },

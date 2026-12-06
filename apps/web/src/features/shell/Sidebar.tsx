@@ -287,22 +287,22 @@ export function Sidebar({
               type="button"
               disabled={offline}
               onClick={() => onSelectBot(bot.id)}
-              className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 text-left"
+              className="flex min-h-[46px] min-w-0 flex-1 items-center gap-3 text-left"
             >
-              <div className="relative h-[36px] w-[36px] shrink-0 flex items-center justify-center">
+              <div className="relative h-[34px] w-[34px] shrink-0 flex items-center justify-center">
                 <BotAvatar
                   avatar={bot.avatar}
                   name={bot.name}
                   isHome={bot.isHome}
                   isRemote={bot.isRemote}
                   dark={dark}
-                  size={34}
+                  size={33}
                 />
                 <span
-                  className="absolute -right-[2px] -bottom-[2px] flex h-[15px] w-[15px] items-center justify-center rounded-full"
+                  className="absolute -right-[2px] -bottom-[2px] flex h-[13.5px] w-[13.5px] items-center justify-center rounded-full"
                   style={{
                     background: "var(--pi-surface)",
-                    boxShadow: "0 0 0 1.5px var(--pi-chrome)",
+                    boxShadow: "0 0 0 1.4px var(--pi-chrome)",
                     color: "var(--pi-ink-secondary)",
                     opacity: online ? 1 : 0.72,
                   }}
@@ -310,20 +310,20 @@ export function Sidebar({
                   <DevicePlatformIcon
                     platform={devicePlatform}
                     capabilities={deviceCaps}
-                    size={9}
+                    size={8}
                   />
                   <span
-                    className="absolute -right-[1.5px] -bottom-[1.5px] h-[6.5px] w-[6.5px] rounded-full"
+                    className="absolute -right-[1.5px] -bottom-[1.5px] h-[5.5px] w-[5.5px] rounded-full"
                     style={{
                       background: online ? "#22C55E" : "#9CA3AF",
-                      boxShadow: "0 0 0 1.3px var(--pi-surface)",
+                      boxShadow: "0 0 0 1.2px var(--pi-surface)",
                     }}
                   />
                 </span>
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
                     <span
                       className="min-w-0 truncate text-[13.5px] leading-[1.3]"
@@ -336,8 +336,8 @@ export function Sidebar({
                     </span>
                     {deviceLabel && (
                       <span
-                        className="max-w-[78px] shrink-0 truncate text-[11px] leading-[1.2] font-normal"
-                        style={{ color: "var(--pi-ink-tertiary)", opacity: 0.8 }}
+                        className="min-w-0 max-w-[60px] shrink truncate text-[10px] leading-[1.2] font-normal"
+                        style={{ color: "var(--pi-ink-tertiary)", opacity: 0.65 }}
                         title={deviceLabel}
                       >
                         {deviceLabel}
@@ -355,7 +355,7 @@ export function Sidebar({
                         />
                       ) : busy ? (
                         <IconLoader2
-                          size={12.5}
+                          size={12}
                           stroke={2}
                           className="animate-spin"
                           style={{ color: "var(--pi-accent)" }}
@@ -368,8 +368,8 @@ export function Sidebar({
                       ) : null}
                       {timeText && (
                         <span
-                          className="pi-row-time-hide whitespace-nowrap text-[11px] leading-none tabular-nums"
-                          style={{ color: "var(--pi-ink-tertiary)" }}
+                          className="pi-row-time-hide whitespace-nowrap text-[10px] leading-none tabular-nums"
+                          style={{ color: "var(--pi-ink-tertiary)", opacity: 0.72 }}
                         >
                           {timeText}
                         </span>
@@ -380,8 +380,8 @@ export function Sidebar({
 
                 {preview && (
                   <div
-                    className="mt-0.5 truncate text-[12px] leading-[1.3]"
-                    style={{ color: "var(--pi-ink-tertiary)" }}
+                    className="mt-0.5 truncate text-[11.5px] leading-[1.3]"
+                    style={{ color: "var(--pi-ink-tertiary)", opacity: 0.85 }}
                   >
                     {preview}
                   </div>
@@ -876,8 +876,8 @@ export function Sidebar({
                                       ) : null}
                                       {gTime && (
                                         <span
-                                          className="pi-row-time-hide whitespace-nowrap text-[11px] leading-none tabular-nums"
-                                          style={{ color: "var(--pi-ink-tertiary)" }}
+                                          className="pi-row-time-hide whitespace-nowrap text-[10px] leading-none tabular-nums"
+                                          style={{ color: "var(--pi-ink-tertiary)", opacity: 0.72 }}
                                         >
                                           {gTime}
                                         </span>
@@ -886,8 +886,8 @@ export function Sidebar({
                                   )}
                                 </div>
                                 <div
-                                  className="mt-0.5 truncate text-[12px] leading-[1.3]"
-                                  style={{ color: "var(--pi-ink-tertiary)" }}
+                                  className="mt-0.5 truncate text-[11.5px] leading-[1.3]"
+                                  style={{ color: "var(--pi-ink-tertiary)", opacity: 0.85 }}
                                 >
                                   {gPreview ||
                                     (group.memberBotRefs.length === 1

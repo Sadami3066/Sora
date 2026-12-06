@@ -130,7 +130,7 @@ class FloatingFeedTest {
     }
 
     @Test
-    fun foregroundCompletionKeepsPanelEntryWithoutCard() = runTest(dispatcher) {
+    fun foregroundCompletionDoesNotRecordCompletedOrBumpBadge() = runTest(dispatcher) {
         val runtime = FakeAgentRuntime().apply {
             extraProjects += bot("bot-1", "会话")
         }
@@ -142,9 +142,9 @@ class FloatingFeedTest {
         runCurrent()
 
         val state = feed.state.value
-        assertEquals("答复内容", state.completed.single().text)
+        assertTrue(state.completed.isEmpty())
         assertNull(floatingEventCard(state))
-        assertEquals(1, floatingPendingCount(state))
+        assertEquals(0, floatingPendingCount(state))
         feed.stop()
     }
 

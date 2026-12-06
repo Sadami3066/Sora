@@ -145,9 +145,9 @@ internal fun BotAvatarWithDeviceBadge(
     } else {
         DdIcons.Mobile
     }
-    val containerSize = avatarSize + 4.dp
-    val badgeSize = (avatarSize * 0.44f).coerceIn(13.dp, 18.dp)
-    val dotSize = (badgeSize * 0.44f).coerceIn(6.dp, 8.dp)
+    val containerSize = avatarSize + 3.dp
+    val badgeSize = (avatarSize * 0.40f).coerceIn(12.dp, 16.dp)
+    val dotSize = (badgeSize * 0.44f).coerceIn(5.5.dp, 7.dp)
     Box(
         modifier = modifier.size(containerSize),
         contentAlignment = Alignment.Center,

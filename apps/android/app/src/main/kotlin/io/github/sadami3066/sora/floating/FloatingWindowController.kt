@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -52,6 +53,8 @@ import io.github.sadami3066.sora.conversation.ActiveRunView
 import io.github.sadami3066.sora.service.AppVisibility
 import io.github.sadami3066.sora.theme.HostTheme
 import io.github.sadami3066.sora.theme.ThemeController
+import io.github.sadami3066.sora.ui.common.BotAvatarPresets
+import io.github.sadami3066.sora.ui.common.LocalSoraAvatarPresetId
 import io.github.sadami3066.sora.service.NotificationCenter
 import io.github.sadami3066.sora.vscreen.VirtualScreenController
 import io.github.sadami3066.sora.vscreen.VirtualScreenRuntime
@@ -87,6 +90,7 @@ class FloatingWindowController(
     private val captureGate: FloatingWindowCaptureGate? = null,
     private val groups: StateFlow<List<ProjectGroup>> = MutableStateFlow(emptyList()),
     private val selfDeviceId: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
+    private val soraAvatarPresetId: StateFlow<String> = MutableStateFlow(BotAvatarPresets.DEFAULT_SORA_PRESET_ID),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -445,30 +449,33 @@ class FloatingWindowController(
         host.start()
         val compose = host.composeView(windowContext)
         compose.setContent {
+            val avatarPresetId by soraAvatarPresetId.collectAsState()
             HostTheme(controller = themeController) {
-                val surface by surfaceUi.collectAsState()
-                val content = surface
-                if (content != null) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(FloatingSurfaceWindowPadding),
-                        horizontalAlignment = if (content.alignEnd) Alignment.End else Alignment.Start,
-                    ) {
-                        val body = content.body
-                        val preview = content.preview
-                        if (content.anchoredBottom) {
-                            if (preview != null) {
-                                SurfacePreview(preview)
-                                if (body != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                CompositionLocalProvider(LocalSoraAvatarPresetId provides avatarPresetId) {
+                    val surface by surfaceUi.collectAsState()
+                    val content = surface
+                    if (content != null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(FloatingSurfaceWindowPadding),
+                            horizontalAlignment = if (content.alignEnd) Alignment.End else Alignment.Start,
+                        ) {
+                            val body = content.body
+                            val preview = content.preview
+                            if (content.anchoredBottom) {
+                                if (preview != null) {
+                                    SurfacePreview(preview)
+                                    if (body != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                                }
+                                if (body != null) FloatingScaledSurface { SurfaceBody(body) }
+                            } else {
+                                if (body != null) {
+                                    FloatingScaledSurface { SurfaceBody(body) }
+                                    if (preview != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
+                                }
+                                if (preview != null) SurfacePreview(preview)
                             }
-                            if (body != null) FloatingScaledSurface { SurfaceBody(body) }
-                        } else {
-                            if (body != null) {
-                                FloatingScaledSurface { SurfaceBody(body) }
-                                if (preview != null) Spacer(Modifier.height(FloatingSurfaceBlockGap))
-                            }
-                            if (preview != null) SurfacePreview(preview)
                         }
                     }
                 }
@@ -640,10 +647,13 @@ class FloatingWindowController(
         host.start()
         val compose = host.composeView(windowContext)
         compose.setContent {
+            val avatarPresetId by soraAvatarPresetId.collectAsState()
             HostTheme(controller = themeController) {
-                val state by bubbleState.collectAsState()
-                val bubbleRing by ring.collectAsState()
-                FloatingBubble(mood = state.mood, pending = state.pending, ring = bubbleRing)
+                CompositionLocalProvider(LocalSoraAvatarPresetId provides avatarPresetId) {
+                    val state by bubbleState.collectAsState()
+                    val bubbleRing by ring.collectAsState()
+                    FloatingBubble(mood = state.mood, pending = state.pending, ring = bubbleRing)
+                }
             }
         }
         val view = FloatingTouchInterceptor(windowContext).apply {

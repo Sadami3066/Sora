@@ -1,6 +1,6 @@
 import { syncNativeThemeAppearance } from "./bridge";
 
-export type ThemePresetId = "pi" | "minimal" | "oceanic" | "tokyo-night";
+export type ThemePresetId = "minimal" | "pi" | "oceanic" | "tokyo-night";
 export type AppearanceMode = "system" | "light" | "dark";
 export type FontStyleId = "manrope" | "open-runde" | "lora" | "fredoka" | "system";
 
@@ -308,15 +308,6 @@ const DARK_TOKYO_NIGHT: SoraColorPalette = {
 };
 
 export const THEME_PRESETS: Record<ThemePresetId, ThemePresetDefinition> = {
-  pi: {
-    id: "pi",
-    nameZh: "Sora",
-    nameEn: "Sora",
-    descZh: "白云晴空与星空",
-    descEn: "Cloudscape & Starfield",
-    light: LIGHT_PI,
-    dark: DARK_PI,
-  },
   minimal: {
     id: "minimal",
     nameZh: "Minimal",
@@ -325,6 +316,15 @@ export const THEME_PRESETS: Record<ThemePresetId, ThemePresetDefinition> = {
     descEn: "Pure monochrome ink",
     light: LIGHT_MINIMAL,
     dark: DARK_MINIMAL,
+  },
+  pi: {
+    id: "pi",
+    nameZh: "Sora",
+    nameEn: "Sora",
+    descZh: "白云晴空与星空",
+    descEn: "Cloudscape & Starfield",
+    light: LIGHT_PI,
+    dark: DARK_PI,
   },
   oceanic: {
     id: "oceanic",
@@ -352,9 +352,9 @@ const LEGACY_PRESET_MAP: Record<string, ThemePresetId> = {
 };
 
 export function normalizeThemePresetId(raw: string | null | undefined): ThemePresetId {
-  if (!raw) return "pi";
+  if (!raw) return "minimal";
   if (raw in THEME_PRESETS) return raw as ThemePresetId;
-  return LEGACY_PRESET_MAP[raw] ?? "pi";
+  return LEGACY_PRESET_MAP[raw] ?? "minimal";
 }
 
 export const FONT_STYLES: Array<{
@@ -399,7 +399,7 @@ export function resolveThemePalette(
   preset: ThemePresetId,
   appearance: AppearanceMode,
 ): SoraColorPalette {
-  const def = THEME_PRESETS[normalizeThemePresetId(preset)] ?? THEME_PRESETS.pi;
+  const def = THEME_PRESETS[normalizeThemePresetId(preset)] ?? THEME_PRESETS.minimal;
   if (def.fixedMode === "light") return def.light;
   if (def.fixedMode === "dark") return def.dark;
   const prefersDark =
