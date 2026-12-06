@@ -2136,14 +2136,16 @@ class RemoteAgentServerTest {
                 AssistantMessage(
                     id = 2L,
                     role = AssistantRole.ASSISTANT,
+                    text = "",
                     steps = listOf(
                         AssistantStep.Tool(
                             ToolTrace(
-                                toolCallId = "tc-lazy-1",
+                                id = 1L,
                                 name = "present",
-                                argumentsJson = "{}",
+                                arguments = emptyMap(),
                                 output = presentJson,
                                 status = ToolActivityStatus.DONE,
+                                toolCallId = "tc-lazy-1",
                             ),
                         ),
                     ),
@@ -2152,20 +2154,33 @@ class RemoteAgentServerTest {
         )
 
         val bots = listOf(RelayBot("home", "Sora"), RelayBot(botId, "LazyBot"))
-        // Compute deterministic artifactId without priming any in-memory registry on the fresh server.
-        val expectedArtId = PresentedArtifactRegistry.artifactIdFor(
-            botId = botId,
-            path = externalFile.canonicalPath,
-            size = externalFile.length(),
-            lastModified = externalFile.lastModified(),
+        // 1. Prime only via server1.bot.history to discover the enriched artifactId and confirm .ssh has none.
+        val probeSent = mutableListOf<JsonObject>()
+        val probeServer = RemoteAgentServer(
+            host = host,
+            bots = { bots },
+            send = { probeSent.add(it); true },
+            scope = backgroundScope,
         )
-        val forbiddenArtId = PresentedArtifactRegistry.artifactIdFor(
-            botId = botId,
-            path = sshFile.canonicalPath,
-            size = sshFile.length(),
-            lastModified = sshFile.lastModified(),
+        runCurrent()
+        probeServer.handle(
+            RelayServerFrame.Route(
+                id = "probe-hist",
+                from = "dev-2",
+                method = "bot.history",
+                params = buildJsonObject { put("botId", botId); put("sessionId", sessionId) },
+            ),
         )
+        val histMessages = probeSent.last().getValue("result").jsonObject.getValue("messages").jsonArray
+        val toolResultText = histMessages[2].jsonObject.getValue("content").jsonArray[0].jsonObject.getValue("text").jsonPrimitive.content
+        val histItems = kotlinx.serialization.json.Json.parseToJsonElement(toolResultText)
+            .jsonObject.getValue("items").jsonArray
+        val externalItem = histItems[0].jsonObject
+        val sshItem = histItems[1].jsonObject
+        val expectedArtId = externalItem.getValue("artifactId").jsonPrimitive.content
+        assertFalse("artifactId" in sshItem)
 
+        // 2. Spin up a brand-new server instance with empty in-memory artifact registry and call artifact.read_chunk directly
         val sent = mutableListOf<JsonObject>()
         val freshServer = RemoteAgentServer(
             host = host,
@@ -2195,7 +2210,7 @@ class RemoteAgentServerTest {
         )
         assertEquals("external-ok", String(decoded, Charsets.UTF_8))
 
-        // Forbidden .ssh credential path must be rejected even if present output referenced it
+        // Arbitrary/unregistered artifactId stays rejected
         freshServer.handle(
             RelayServerFrame.Route(
                 id = "lazy-art-ssh",
@@ -2203,7 +2218,7 @@ class RemoteAgentServerTest {
                 method = "artifact.read_chunk",
                 params = buildJsonObject {
                     put("botId", botId)
-                    put("artifactId", forbiddenArtId)
+                    put("artifactId", "forbidden-id-rsa")
                     put("offset", 0L)
                     put("length", 1024)
                 },

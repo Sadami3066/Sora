@@ -501,11 +501,11 @@ class SoraController(
         val cleanBot = botId?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedPath = when {
             cleanBot == null || cleanBot == "super" -> {
-                val home = botRegistry.homeWorkspace()
-                if (home != null && groupCoordinatorLazy.isInitialized()) {
+                val home = botRegistry.homeBot()
+                if (groupCoordinatorLazy.isInitialized()) {
                     groupCoordinator.resolveWorkingDirForLocalBot(home.id, home.defaultWorkingDir())
                 } else {
-                    home?.defaultWorkingDir() ?: paths.defaultWorkspaceDir.absolutePath
+                    home.defaultWorkingDir()
                 }
             }
             cleanBot.startsWith("group:") -> {

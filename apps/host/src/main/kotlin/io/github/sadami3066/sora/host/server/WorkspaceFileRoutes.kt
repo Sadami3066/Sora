@@ -2428,7 +2428,7 @@ private fun collectGitDiff(rootDir: File, safeRelPath: String?, staged: Boolean 
     return GitDiffResponse(path = safeRelPath, diff = text, truncated = truncated)
 }
 
-private const val MAX_RAW_SERVE_BYTES = 100L * 1024L * 1024L
+internal const val MAX_RAW_SERVE_BYTES = 100L * 1024L * 1024L
 private const val MAX_STREAM_ATTACHMENT_BYTES = 100L * 1024L * 1024L
 private const val MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 private const val ATTACHMENTS_DIR_NAME = ".sora-attachments"
