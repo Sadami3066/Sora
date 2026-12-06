@@ -12,6 +12,7 @@ data class HomeWorkspaceProfile(
     val avatar: String? = null,
     val intro: String? = null,
     val enabledInSuper: Boolean = true,
+    val customCwd: String? = null,
 )
 
 interface WorkspaceDirectory {

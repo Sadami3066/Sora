@@ -27,12 +27,13 @@ internal class WorkspaceController(
         avatar: String? = null,
         intro: String? = null,
         enabledInSuper: Boolean = true,
+        customCwd: String? = null,
         onCreated: () -> Unit = {},
     ) {
         scope.launch {
             try {
                 val workspace = withContext(ioDispatcher) {
-                    runtime.createWorkspace(name, avatar, intro).also { created ->
+                    runtime.createWorkspaceWithCustomCwd(name, avatar, intro, customCwd).also { created ->
                         if (!enabledInSuper) {
                             runtime.updateWorkspaceSuperEnabled(created.id, false)
                         }
@@ -80,6 +81,19 @@ internal class WorkspaceController(
         scope.launch {
             try {
                 withContext(ioDispatcher) { runtime.updateWorkspaceSuperEnabled(workspaceId, enabled) }
+                refreshWorkspaces()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                update { it.copy(error = userFacingError(error.message ?: createWorkspaceFailedText())) }
+            }
+        }
+    }
+
+    fun updateCustomCwd(workspaceId: String, customCwd: String?) {
+        scope.launch {
+            try {
+                withContext(ioDispatcher) { runtime.updateWorkspaceCustomCwd(workspaceId, customCwd) }
                 refreshWorkspaces()
             } catch (cancelled: CancellationException) {
                 throw cancelled

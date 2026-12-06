@@ -518,7 +518,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             },
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
             configuredProviderIds = deps.configuredProviderIds,
-            resolveWorkingDir = { ws -> deps.resolveWorkingDir(ws.id, ws.cwd) },
+            resolveWorkingDir = { ws -> deps.resolveWorkingDir(ws.id, ws.defaultWorkingDir()) },
             drainPendingGroupNotices = deps.drainPendingGroupNotices,
             groupTurnLabelProvider = { botId ->
                 val selfId = deps.selfDeviceIdProvider()

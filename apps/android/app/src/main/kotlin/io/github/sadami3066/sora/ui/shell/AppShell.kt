@@ -1601,15 +1601,32 @@ internal fun AppShell(
                                 onOpenFiles = {
                                     val workspace = state.workspaces.firstOrNull { it.id == state.currentWorkspaceId }
                                     val remote = workspace?.remote
-                                    if (remote != null && remote.online && workspace.id in remoteFilesWorkspaceIds) {
-                                        navigator.push(
-                                            AppDestination.RemoteFiles(
-                                                deviceId = remote.deviceId,
-                                                deviceName = remote.deviceName,
-                                                botId = remote.botId,
-                                                botName = remote.botName,
-                                            ),
-                                        )
+                                    if (remote != null) {
+                                        if (remote.online && workspace.id in remoteFilesWorkspaceIds) {
+                                            navigator.push(
+                                                AppDestination.RemoteFiles(
+                                                    deviceId = remote.deviceId,
+                                                    deviceName = remote.deviceName,
+                                                    botId = remote.botId,
+                                                    botName = remote.botName,
+                                                ),
+                                            )
+                                        }
+                                    } else if (workspace != null) {
+                                        scope.launch {
+                                            val effectiveDir = withContext(Dispatchers.IO) {
+                                                groupCoordinator?.resolveWorkingDirForLocalBot(
+                                                    workspace.id,
+                                                    workspace.defaultWorkingDir(),
+                                                ) ?: workspace.defaultWorkingDir()
+                                            }
+                                            navigator.push(
+                                                AppDestination.Files(
+                                                    rootPath = effectiveDir,
+                                                    title = workspace.name,
+                                                ),
+                                            )
+                                        }
                                     } else {
                                         navigator.push(AppDestination.Files(attachmentRoot.absolutePath))
                                     }
@@ -1809,12 +1826,26 @@ internal fun AppShell(
                             onPendingShareConsumed = { pendingGroupShare = null },
                             onOpenMemberBot = ::openBotFromGroup,
                             onOpenWorkingDir = { devId, path ->
-                                navigator.push(
-                                    AppDestination.Files(
-                                        rootPath = path,
-                                        deviceId = devId.takeIf { it.isNotBlank() && it != selfDevId && it != "local" },
-                                    ),
-                                )
+                                val activeGroup = currentGroup
+                                val isRemote = devId.isNotBlank() && devId != selfDevId && devId != "local"
+                                if (isRemote && activeGroup != null) {
+                                    val devName = remoteDevices.firstOrNull { it.deviceId == devId }?.name ?: devId
+                                    navigator.push(
+                                        AppDestination.RemoteFiles(
+                                            deviceId = devId,
+                                            deviceName = devName,
+                                            botId = "group:${activeGroup.id}",
+                                            botName = activeGroup.name,
+                                        ),
+                                    )
+                                } else {
+                                    navigator.push(
+                                        AppDestination.Files(
+                                            rootPath = path,
+                                            title = activeGroup?.name,
+                                        ),
+                                    )
+                                }
                             },
                             onOpenSettings = { gid -> navigator.push(AppDestination.GroupSettings(gid)) },
                             onOpenFile = openGroupFile,
@@ -1972,9 +2003,9 @@ internal fun AppShell(
                     }
                 },
                 onOpenRemoteFiles = { workspace ->
+                    drawerOpen = false
                     val remote = workspace.remote
                     if (remote != null) {
-                        drawerOpen = false
                         navigator.push(
                             AppDestination.RemoteFiles(
                                 deviceId = remote.deviceId,
@@ -1983,6 +2014,21 @@ internal fun AppShell(
                                 botName = remote.botName,
                             ),
                         )
+                    } else {
+                        scope.launch {
+                            val effectiveDir = withContext(Dispatchers.IO) {
+                                groupCoordinator?.resolveWorkingDirForLocalBot(
+                                    workspace.id,
+                                    workspace.defaultWorkingDir(),
+                                ) ?: workspace.defaultWorkingDir()
+                            }
+                            navigator.push(
+                                AppDestination.Files(
+                                    rootPath = effectiveDir,
+                                    title = workspace.name,
+                                ),
+                            )
+                        }
                     }
                 },
                 onSettings = ::openSettings,

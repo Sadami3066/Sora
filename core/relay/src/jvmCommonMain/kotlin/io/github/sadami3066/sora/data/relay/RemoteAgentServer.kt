@@ -115,7 +115,7 @@ class RemoteAgentServer(
     private val expandSkillPrompt: suspend (String, String) -> String = { _, text -> text },
     private val timerService: () -> TimerService? = { null },
     private val hostEpoch: Long = System.currentTimeMillis(),
-    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
     private val resolveGroupWorkingDir: suspend (String) -> String? = { null },
     private val onGroupTurnDispatched: suspend (sessionId: String, botId: String, groupId: String, groupMessageId: String, queued: Boolean) -> Unit = { _, _, _, _, _ -> },
     private val onGroupRemotePrompt: (suspend (botId: String, groupId: String, groupMessageId: String, text: String, images: List<ImagePart>, attempt: Int, mode: GroupDispatchMode) -> GroupPromptRemoteResult)? = null,
@@ -2102,11 +2102,18 @@ class RemoteAgentServer(
         val avatar = parseOptionalAvatarForWrite(frame.params)
         val intro = frame.params.optionalNullableString("intro")
         val enabledInSuper = frame.params.booleanOrNull("enabledInSuper")
-        val created = host.createWorkspace(
-            name = name,
-            avatar = avatar,
-            intro = intro,
-        )
+        val customCwd = frame.params.optionalNullableString("cwd")?.trim()?.takeIf { it.isNotEmpty() }
+        val created = try {
+            host.createWorkspaceWithCustomCwd(
+                name = name,
+                avatar = avatar,
+                intro = intro,
+                customCwd = customCwd,
+            )
+        } catch (err: IllegalArgumentException) {
+            reject(frame, "bad_request", err.message ?: "invalid workspace parameters")
+            return
+        }
         if (enabledInSuper != null) {
             host.updateWorkspaceSuperEnabled(created.id, enabledInSuper)
         }
@@ -2115,7 +2122,17 @@ class RemoteAgentServer(
         respondOk(
             frame.id,
             buildJsonObject {
-                put("bot", serializeBot(created.id, created.name, frameAvatarOrStored(created.avatar), created.intro, finalEnabled))
+                put(
+                    "bot",
+                    serializeBot(
+                        id = created.id,
+                        name = created.name,
+                        avatar = frameAvatarOrStored(created.avatar),
+                        intro = created.intro,
+                        enabledInSuper = finalEnabled,
+                        customCwd = created.customCwd,
+                    ),
+                )
             },
         )
     }
@@ -2152,6 +2169,16 @@ class RemoteAgentServer(
                 deleteManagedAvatar(previousAvatar)
             }
         }
+        val hasCwd = frame.params.containsKey("cwd")
+        if (hasCwd) {
+            val rawCwd = frame.params.optionalNullableString("cwd")?.trim()?.takeIf { it.isNotEmpty() }
+            try {
+                host.updateWorkspaceCustomCwd(botId, rawCwd)
+            } catch (err: IllegalArgumentException) {
+                reject(frame, "bad_request", err.message ?: "invalid working directory")
+                return
+            }
+        }
         val enabledInSuper = frame.params.booleanOrNull("enabledInSuper")
         if (enabledInSuper != null) {
             host.updateWorkspaceSuperEnabled(botId, enabledInSuper)
@@ -2160,11 +2187,22 @@ class RemoteAgentServer(
         val finalName = refreshed?.name ?: nextName
         val finalAvatar = refreshed?.avatar ?: nextAvatar
         val finalEnabled = refreshed?.enabledInSuper ?: enabledInSuper ?: true
+        val finalCustomCwd = refreshed?.customCwd ?: existingWorkspace?.customCwd
         onBotsChanged()
         respondOk(
             frame.id,
             buildJsonObject {
-                put("bot", serializeBot(botId, finalName, frameAvatarOrStored(finalAvatar), refreshed?.intro ?: nextIntro, finalEnabled))
+                put(
+                    "bot",
+                    serializeBot(
+                        id = botId,
+                        name = finalName,
+                        avatar = frameAvatarOrStored(finalAvatar),
+                        intro = refreshed?.intro ?: nextIntro,
+                        enabledInSuper = finalEnabled,
+                        customCwd = finalCustomCwd,
+                    ),
+                )
             },
         )
     }
@@ -3783,12 +3821,14 @@ class RemoteAgentServer(
         avatar: String?,
         intro: String? = null,
         enabledInSuper: Boolean? = null,
+        customCwd: String? = null,
     ): JsonObject = buildJsonObject {
         put("id", id)
         put("name", name)
         avatar?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
         intro?.trim()?.take(RelayFrames.MAX_BOT_INTRO_LENGTH)?.takeIf { it.isNotEmpty() }?.let { put("intro", it) }
         enabledInSuper?.let { put("enabledInSuper", it) }
+        customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customCwd", it) }
     }
 
     private fun isProviderConfigured(configured: Set<String>?, providerId: String): Boolean =

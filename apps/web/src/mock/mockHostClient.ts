@@ -263,12 +263,15 @@ export class MockHostClient extends HostClient {
     intro?: string;
     avatar?: string;
     targetDeviceId?: string;
+    customCwd?: string;
   }): Promise<HostBotDto> {
     const id = `mock-bot-${++this.nextId}`;
+    const customCwd = body.customCwd?.trim() || null;
     const created: HostBotDto = {
       id,
       name: body.name?.trim() || "新 Bot",
-      cwd: `/home/sora/.sora/bots/${id}/workspace`,
+      cwd: customCwd ?? `/home/sora/.sora/bots/${id}/workspace`,
+      customCwd,
       isHome: false,
       avatar: body.avatar || null,
       intro: body.intro?.trim() || "",
@@ -309,6 +312,8 @@ export class MockHostClient extends HostClient {
       clearAvatar?: boolean;
       defaultModel?: string;
       defaultThinkingLevel?: string;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ): Promise<HostBotDto> {
     const bot = this.data.bots.find((b) => b.id === botId);
@@ -320,6 +325,13 @@ export class MockHostClient extends HostClient {
     else if (body.avatar !== undefined) bot.avatar = body.avatar;
     if (body.defaultModel !== undefined) bot.defaultModel = body.defaultModel;
     if (body.defaultThinkingLevel !== undefined) bot.defaultThinkingLevel = body.defaultThinkingLevel;
+    if (body.clearCustomCwd) {
+      bot.customCwd = null;
+      bot.cwd = `/home/sora/.sora/bots/${bot.id}/workspace`;
+    } else if (body.customCwd !== undefined && body.customCwd) {
+      bot.customCwd = body.customCwd;
+      bot.cwd = body.customCwd;
+    }
     return clone(bot);
   }
 

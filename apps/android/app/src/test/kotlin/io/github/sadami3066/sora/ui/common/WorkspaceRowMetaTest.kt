@@ -62,6 +62,7 @@ class WorkspaceRowMetaTest {
         assertEquals(
             listOf(
                 WorkspaceMenuAction.RESET_SESSION,
+                WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.RENAME,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,
@@ -72,6 +73,7 @@ class WorkspaceRowMetaTest {
         assertEquals(
             listOf(
                 WorkspaceMenuAction.RESET_SESSION,
+                WorkspaceMenuAction.FILES,
                 WorkspaceMenuAction.RENAME,
                 WorkspaceMenuAction.PIN,
                 WorkspaceMenuAction.SETTINGS,

@@ -22,6 +22,7 @@ data class RemoteBotSummary(
     val name: String,
     val avatar: String? = null,
     val enabledInSuper: Boolean? = null,
+    val customCwd: String? = null,
 )
 
 data class RemoteBotArchiveItem(
@@ -51,6 +52,7 @@ class RemoteBotAdminClient(
         avatarDataUrl: String? = null,
         intro: String? = null,
         enabledInSuper: Boolean? = null,
+        customCwd: String? = null,
     ): RemoteAdminResult<RemoteBotSummary> {
         checkReady(deviceId, CAP_BOT_MANAGE)?.let { return it }
         val cleanName = name.trim()
@@ -62,6 +64,7 @@ class RemoteBotAdminClient(
             avatarDataUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { put("avatar", it) }
             intro?.trim()?.takeIf { it.isNotEmpty() }?.let { put("intro", it) }
             enabledInSuper?.let { put("enabledInSuper", it) }
+            customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
         }
         return when (val outcome = transport.callWithOutcome(deviceId, "bot.create", params)) {
             is RemoteCallOutcome.Ok -> {
@@ -82,6 +85,8 @@ class RemoteBotAdminClient(
         intro: String? = null,
         clearIntro: Boolean = false,
         enabledInSuper: Boolean? = null,
+        customCwd: String? = null,
+        clearCustomCwd: Boolean = false,
     ): RemoteAdminResult<RemoteBotSummary> {
         checkReady(deviceId, CAP_BOT_MANAGE)?.let { return it }
         val params = buildJsonObject {
@@ -98,6 +103,11 @@ class RemoteBotAdminClient(
                 intro?.trim()?.let { put("intro", it) }
             }
             enabledInSuper?.let { put("enabledInSuper", it) }
+            if (clearCustomCwd) {
+                put("cwd", JsonNull)
+            } else {
+                customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
+            }
         }
         return when (val outcome = transport.callWithOutcome(deviceId, "bot.update", params)) {
             is RemoteCallOutcome.Ok -> {
@@ -224,6 +234,7 @@ class RemoteBotAdminClient(
             name = obj.stringOrNull("name") ?: id,
             avatar = obj.stringOrNull("avatar"),
             enabledInSuper = obj["enabledInSuper"]?.jsonPrimitive?.booleanOrNull,
+            customCwd = obj.stringOrNull("customCwd"),
         )
     }
 

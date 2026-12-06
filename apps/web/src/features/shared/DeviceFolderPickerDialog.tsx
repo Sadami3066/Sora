@@ -18,6 +18,7 @@ export function DeviceFolderPickerDialog({
   title,
   initialDeviceId,
   initialPath,
+  lockedDeviceId,
   allowUnset = false,
   onSelect,
 }: {
@@ -26,6 +27,7 @@ export function DeviceFolderPickerDialog({
   title?: string;
   initialDeviceId?: string | null;
   initialPath?: string | null;
+  lockedDeviceId?: string | null;
   allowUnset?: boolean;
   onSelect: (result: { deviceId: string; path: string } | null) => void;
 }) {
@@ -172,20 +174,21 @@ export function DeviceFolderPickerDialog({
     wasOpenRef.current = true;
     setMkdirOpen(false);
     setMkdirName("");
+    const preferredDeviceId = lockedDeviceId ?? initialDeviceId;
     const initVal =
-      initialDeviceId &&
-      initialDeviceId !== "local" &&
-      initialDeviceId !== localDeviceId &&
-      deviceOptions.some((opt) => opt.value === initialDeviceId)
-        ? initialDeviceId
+      preferredDeviceId &&
+      preferredDeviceId !== "local" &&
+      preferredDeviceId !== localDeviceId &&
+      deviceOptions.some((opt) => opt.value === preferredDeviceId)
+        ? preferredDeviceId
         : LOCAL_SENTINEL;
     setSelectedDeviceVal(initVal);
     const sameInitialDevice =
       (initVal === LOCAL_SENTINEL &&
-        (!initialDeviceId || initialDeviceId === "local" || initialDeviceId === localDeviceId)) ||
-      initVal === initialDeviceId;
+        (!preferredDeviceId || preferredDeviceId === "local" || preferredDeviceId === localDeviceId)) ||
+      initVal === preferredDeviceId;
     void loadDeviceRootsAndInitialDir(initVal, sameInitialDevice ? initialPath : undefined);
-  }, [deviceOptions, initialDeviceId, initialPath, loadDeviceRootsAndInitialDir, localDeviceId, open]);
+  }, [deviceOptions, initialDeviceId, initialPath, loadDeviceRootsAndInitialDir, localDeviceId, lockedDeviceId, open]);
 
   const handleDeviceChange = (nextVal: string) => {
     setSelectedDeviceVal(nextVal);
@@ -235,24 +238,26 @@ export function DeviceFolderPickerDialog({
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-[180px] flex-1">
-            <Select
-              value={selectedDeviceVal}
-              onValueChange={handleDeviceChange}
-              ariaLabel={t("files.deviceLabel")}
-              options={deviceOptions.map((opt) => ({
-                value: opt.value,
-                label: opt.label,
-                leading: (
-                  <DevicePlatformIcon
-                    platform={opt.platform}
-                    capabilities={opt.capabilities}
-                    size={13.5}
-                  />
-                ),
-              }))}
-            />
-          </div>
+          {!lockedDeviceId && (
+            <div className="min-w-[180px] flex-1">
+              <Select
+                value={selectedDeviceVal}
+                onValueChange={handleDeviceChange}
+                ariaLabel={t("files.deviceLabel")}
+                options={deviceOptions.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                  leading: (
+                    <DevicePlatformIcon
+                      platform={opt.platform}
+                      capabilities={opt.capabilities}
+                      size={13.5}
+                    />
+                  ),
+                }))}
+              />
+            </div>
+          )}
           <Button
             type="button"
             variant="secondary"

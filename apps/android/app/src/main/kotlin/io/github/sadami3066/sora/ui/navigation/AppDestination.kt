@@ -121,14 +121,24 @@ sealed interface AppDestination {
     data class Files(
         val rootPath: String,
         val deviceId: String? = null,
+        val title: String? = null,
     ) : AppDestination {
         override val routeKey: String = buildString {
             append(FILES_PREFIX)
             append(encodeRoutePath(rootPath))
             val dev = deviceId?.trim()?.takeIf { it.isNotEmpty() }
-            if (dev != null) {
-                append(FILES_DEVICE_QUERY)
-                append(encodeRoutePath(dev))
+            val label = title?.trim()?.takeIf { it.isNotEmpty() }
+            if (dev != null || label != null) {
+                var sep = '?'
+                if (dev != null) {
+                    append("${sep}device=")
+                    append(encodeRoutePath(dev))
+                    sep = '&'
+                }
+                if (label != null) {
+                    append("${sep}title=")
+                    append(encodeRoutePath(label))
+                }
             }
         }
         override val depth: Int = 1
@@ -239,7 +249,8 @@ sealed interface AppDestination {
         private const val GROUP_MEMBER_INFIX = "/members/"
         private const val GROUP_SETTINGS_SUFFIX = "/settings"
         private const val FILES_PREFIX = "files/"
-        private const val FILES_DEVICE_QUERY = "?device="
+        private const val FILES_TITLE_PARAM = "title="
+        private const val FILES_DEVICE_PARAM = "device="
         private const val REMOTE_FILES_PREFIX = "remote-files/"
         private const val BOT_CREATE_ROUTE = "bots/create"
         private const val BOT_CREATE_PREFIX = "bots/create/"
@@ -360,13 +371,28 @@ sealed interface AppDestination {
 
             routeKey.startsWith(FILES_PREFIX) -> {
                 val raw = routeKey.removePrefix(FILES_PREFIX)
-                val queryIdx = raw.indexOf(FILES_DEVICE_QUERY)
+                val queryIdx = raw.indexOf('?')
                 if (queryIdx < 0) {
                     decodeRoutePath(raw)?.let(::Files)
                 } else {
                     val path = decodeRoutePath(raw.substring(0, queryIdx))
-                    val dev = decodeRoutePath(raw.substring(queryIdx + FILES_DEVICE_QUERY.length))
-                    if (path != null && dev != null) Files(path, dev) else null
+                    val params = raw.substring(queryIdx + 1).split('&')
+                    var dev: String? = null
+                    var title: String? = null
+                    var valid = path != null
+                    for (part in params) {
+                        when {
+                            part.startsWith(FILES_DEVICE_PARAM) -> {
+                                val parsed = decodeRoutePath(part.removePrefix(FILES_DEVICE_PARAM))
+                                if (parsed == null) valid = false else dev = parsed
+                            }
+                            part.startsWith(FILES_TITLE_PARAM) -> {
+                                val parsed = decodeRoutePath(part.removePrefix(FILES_TITLE_PARAM))
+                                if (parsed == null) valid = false else title = parsed
+                            }
+                        }
+                    }
+                    if (valid && path != null) Files(path, dev, title) else null
                 }
             }
 

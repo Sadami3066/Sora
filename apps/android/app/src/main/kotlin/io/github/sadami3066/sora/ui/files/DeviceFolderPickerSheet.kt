@@ -156,6 +156,7 @@ internal fun DeviceFolderPickerSheet(
     initialDeviceId: String?,
     initialPath: String?,
     allowUnset: Boolean,
+    lockedDeviceId: String? = null,
     onDismiss: () -> Unit,
     onSelect: (deviceId: String, path: String) -> Unit,
     onClear: () -> Unit = {},
@@ -164,10 +165,11 @@ internal fun DeviceFolderPickerSheet(
     val scope = rememberCoroutineScope()
     val localLabel = localDeviceName.ifBlank { stringResource(R.string.files_device_local) }
     val resolvedLocalId = selfDeviceId.ifBlank { "local" }
+    val lockedTarget = lockedDeviceId?.trim()?.takeIf { it.isNotEmpty() }
 
-    val deviceOptions = remember(resolvedLocalId, localLabel, remoteDevices, localDeviceFileSystem) {
+    val deviceOptions = remember(resolvedLocalId, localLabel, remoteDevices, localDeviceFileSystem, lockedTarget) {
         buildList {
-            if (localDeviceFileSystem != null) {
+            if (localDeviceFileSystem != null && (lockedTarget == null || lockedTarget == resolvedLocalId || lockedTarget == "local")) {
                 add(
                     DeviceFsDeviceOption(
                         id = resolvedLocalId,
@@ -179,6 +181,7 @@ internal fun DeviceFolderPickerSheet(
             }
             for (d in remoteDevices) {
                 if (d.deviceId == resolvedLocalId) continue
+                if (lockedTarget != null && d.deviceId != lockedTarget) continue
                 if (!d.online || RemoteFileClient.CAP_DEVICE_FS !in d.capabilities) continue
                 add(
                     DeviceFsDeviceOption(
@@ -192,8 +195,8 @@ internal fun DeviceFolderPickerSheet(
         }
     }
 
-    var selectedDeviceId by remember {
-        val preferred = initialDeviceId?.trim().orEmpty()
+    var selectedDeviceId by remember(lockedTarget, deviceOptions) {
+        val preferred = lockedTarget ?: initialDeviceId?.trim().orEmpty()
         val match = deviceOptions.firstOrNull { it.id == preferred } ?: deviceOptions.firstOrNull()
         mutableStateOf(match?.id ?: resolvedLocalId)
     }
@@ -315,7 +318,7 @@ internal fun DeviceFolderPickerSheet(
                 .padding(bottom = DdSpacing.Lg),
             verticalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
         ) {
-            if (deviceOptions.isNotEmpty()) {
+            if (lockedTarget == null && deviceOptions.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

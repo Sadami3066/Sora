@@ -161,6 +161,32 @@ class RuntimeWorkspacesTest {
         assertEquals(global, workspaces.defaultModelForBot(bot.id, bot.cwd, global))
     }
 
+    @Test
+    fun customCwdPersistsResetsAndDoesNotDeleteUserDirectory() = runBlocking {
+        val externalDir = File(root, "external-repo").apply { mkdirs() }
+        val sentinel = File(externalDir, "README.md").apply { writeText("keep") }
+
+        val bot = workspaces.create("RepoBot", customCwd = externalDir.absolutePath)
+        assertEquals(externalDir.absolutePath, bot.customCwd)
+        assertEquals(externalDir.absolutePath, bot.defaultWorkingDir())
+        assertEquals(File(botsDir, "${bot.id}/workspace").absolutePath, bot.cwd)
+
+        workspaces.updateCustomCwd(AgentRuntimeHost.HOME_ID, externalDir.absolutePath)
+        assertEquals(externalDir.absolutePath, workspaces.find(AgentRuntimeHost.HOME_ID).customCwd)
+        workspaces.updateCustomCwd(AgentRuntimeHost.HOME_ID, null)
+        assertEquals(null, workspaces.find(AgentRuntimeHost.HOME_ID).customCwd)
+
+        val reset = workspaces.updateCustomCwd(bot.id, "   ")
+        assertEquals(null, reset?.customCwd)
+        assertEquals(bot.cwd, reset?.defaultWorkingDir())
+
+        workspaces.updateCustomCwd(bot.id, externalDir.absolutePath)
+        workspaces.delete(bot.id)
+        assertFalse(workspaces.botRootDir(bot.id).exists())
+        assertTrue(externalDir.isDirectory)
+        assertEquals("keep", sentinel.readText())
+    }
+
     private class FakeWorkspaceDirectory : WorkspaceDirectory {
         val entries = mutableListOf<RuntimeWorkspace>()
         var homeDefaultModel: ModelConfig? = null

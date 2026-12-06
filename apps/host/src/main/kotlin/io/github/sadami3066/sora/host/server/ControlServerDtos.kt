@@ -70,6 +70,7 @@ data class BotDto(
     val id: String,
     val name: String,
     val cwd: String,
+    val customCwd: String? = null,
     val isHome: Boolean,
     val avatar: String? = null,
     val intro: String? = null,
@@ -101,6 +102,7 @@ data class AddBotRequest(
     val targetDeviceId: String? = null,
     val avatar: String? = null,
     val enabledInSuper: Boolean = true,
+    val customCwd: String? = null,
 )
 
 @Serializable
@@ -129,6 +131,8 @@ data class UpdateBotRequest(
     val defaultThinkingLevel: String? = null,
     val updateDefaultModel: Boolean = false,
     val enabledInSuper: Boolean? = null,
+    val customCwd: String? = null,
+    val clearCustomCwd: Boolean = false,
 )
 
 @Serializable

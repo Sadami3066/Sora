@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.remote.RemoteArtifactResult
 import io.github.sadami3066.sora.remote.RemoteFileResult
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantStep
+import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -256,7 +257,7 @@ private suspend fun resolveWorkspaceFileTarget(
         val group = controller.groupCoordinator.getGroup(groupId) ?: return null
         val wd = group.workingDir ?: return null
         val selfId = controller.currentSelfDeviceId()
-        return if (wd.deviceId == selfId) {
+        return if (wd.deviceId == selfId || wd.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
             FileTarget.Local(id = rawId, rootDir = File(wd.path))
         } else {
             val devName = if (controller.isRelayLiveInitialized) {
@@ -268,7 +269,7 @@ private suspend fun resolveWorkspaceFileTarget(
                 workspaceId = rawId,
                 deviceId = wd.deviceId,
                 remoteBotId = rawId,
-                displayRoot = "$devName:${group.name}",
+                displayRoot = "$devName:${wd.path}",
             )
         }
     }
@@ -277,11 +278,12 @@ private suspend fun resolveWorkspaceFileTarget(
             workspaceId = rawId,
             deviceId = rb.deviceId,
             remoteBotId = rb.botId,
-            displayRoot = "${rb.deviceName}:${rb.botName}",
+            displayRoot = rb.customCwd?.takeIf { it.isNotBlank() }?.let { "${rb.deviceName}:$it" }
+                ?: "${rb.deviceName}:${rb.botName}",
         )
     }
     val bot = controller.botRegistry.findBotById(rawId) ?: return null
-    val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.cwd)
+    val effectiveCwd = controller.groupCoordinator.resolveWorkingDirForLocalBot(bot.id, bot.defaultWorkingDir())
     return FileTarget.Local(id = bot.id, rootDir = File(effectiveCwd))
 }
 

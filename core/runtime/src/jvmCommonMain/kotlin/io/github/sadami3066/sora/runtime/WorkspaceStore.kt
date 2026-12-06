@@ -125,6 +125,7 @@ class WorkspaceStore(private val store: KeyValueStore) {
                             intro = item.text("intro")?.trim()?.takeIf { it.isNotEmpty() },
                             defaultModel = decodeModelConfig(item["defaultModel"] as? JsonObject),
                             enabledInSuper = (item["enabledInSuper"] as? JsonPrimitive)?.booleanOrNull ?: true,
+                            customCwd = item.text("customCwd")?.trim()?.takeIf { it.isNotEmpty() },
                         ),
                     )
                 }
@@ -144,6 +145,7 @@ class WorkspaceStore(private val store: KeyValueStore) {
                     workspace.avatar?.let { put("avatar", it) }
                     workspace.intro?.let { put("intro", it) }
                     workspace.defaultModel?.let { put("defaultModel", encodeModelConfig(it)) }
+                    workspace.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customCwd", it) }
                 },
             )
         }
@@ -172,11 +174,13 @@ class WorkspaceStore(private val store: KeyValueStore) {
         val avatar = obj.text("avatar")?.trim()?.takeIf { it.isNotEmpty() }
         val intro = obj.text("intro")?.trim()?.takeIf { it.isNotEmpty() }
         val enabledInSuper = (obj["enabledInSuper"] as? JsonPrimitive)?.booleanOrNull ?: true
+        val customCwd = obj.text("customCwd")?.trim()?.takeIf { it.isNotEmpty() }
         return HomeWorkspaceProfile(
             name = name,
             avatar = avatar,
             intro = intro,
             enabledInSuper = enabledInSuper,
+            customCwd = customCwd,
         )
     }
 
@@ -185,6 +189,7 @@ class WorkspaceStore(private val store: KeyValueStore) {
         put("enabledInSuper", profile.enabledInSuper)
         profile.avatar?.trim()?.takeIf { it.isNotEmpty() }?.let { put("avatar", it) }
         profile.intro?.trim()?.takeIf { it.isNotEmpty() }?.let { put("intro", it) }
+        profile.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customCwd", it) }
     }
 
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull

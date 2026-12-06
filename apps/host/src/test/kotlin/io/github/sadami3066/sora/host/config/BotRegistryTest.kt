@@ -100,4 +100,43 @@ class BotRegistryTest {
         assertTrue("blocked-mcp" in policy.mcpServers)
         assertNotNull(registry.findBot("WorkBot"))
     }
+
+    @Test
+    fun customCwdOverridesWorkingDirWithoutAffectingPolicyOrSafeDelete() = runBlocking {
+        registry.ensureDefaultHomeBot()
+        val projectDir = File(tempDir, "user-project").apply { mkdirs() }
+        val sentinelFile = File(projectDir, "keep-me.txt").apply { writeText("important") }
+
+        val bot = registry.addBot(name = "ProjectBot", customCwd = projectDir.absolutePath)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), bot.customCwd)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), bot.defaultWorkingDir())
+        assertTrue(File(bot.cwd).toPath().startsWith(paths.botsDir.toPath()))
+
+        registry.policyStore.update(
+            paths.normalizePath(bot.cwd),
+            WorkspaceToolPolicy(
+                allCapabilities = false,
+                skills = setOf("my-skill"),
+                memoryScope = MemoryAccessScope.WORK_ONLY,
+            ),
+        )
+        val (policyFromCustom, _) = registry.resolvePolicySync(projectDir.absolutePath)
+        assertEquals(MemoryAccessScope.WORK_ONLY, policyFromCustom.effectiveMemoryScope())
+        assertTrue("my-skill" in policyFromCustom.skills)
+
+        val homeUpdated = registry.updateBot(registry.homeBot().id, customCwd = projectDir.absolutePath)
+        assertEquals(paths.normalizePath(projectDir.absolutePath), homeUpdated?.customCwd)
+        val homeReset = registry.updateBot(registry.homeBot().id, clearCustomCwd = true)
+        assertNull(homeReset?.customCwd)
+
+        val clearedBot = registry.updateBot(bot.id, clearCustomCwd = true)
+        assertNull(clearedBot?.customCwd)
+        assertEquals(clearedBot?.cwd, clearedBot?.defaultWorkingDir())
+
+        registry.updateBot(bot.id, customCwd = projectDir.absolutePath)
+        registry.removeBot(bot.id, byIdOnly = true)
+        assertFalse(File(paths.botsDir, bot.id).exists())
+        assertTrue(projectDir.isDirectory)
+        assertEquals("important", sentinelFile.readText())
+    }
 }

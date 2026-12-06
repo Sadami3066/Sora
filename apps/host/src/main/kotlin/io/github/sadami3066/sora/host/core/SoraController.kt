@@ -591,7 +591,7 @@ class SoraController(
             selfDeviceIdProvider = ::currentSelfDeviceId,
             configuredProviderIds = ::configuredProviderIds,
             resolveWorkingDir = { ws ->
-                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.defaultWorkingDir())
             },
             drainPendingGroupNotices = { botId ->
                 groupStore.drainLifecycleNotices(botId)
@@ -635,7 +635,7 @@ class SoraController(
                         isLocal = true,
                         isHome = ws.isHome,
                         online = true,
-                        cwd = ws.cwd,
+                        cwd = ws.defaultWorkingDir(),
                     )
                 }
                 val remote = _remoteBots.value.map { rb ->
@@ -983,7 +983,7 @@ class SoraController(
             osTag = platform.profile.os.id,
             timerService = { timerService },
             resolveWorkingDir = { ws ->
-                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.defaultWorkingDir())
             },
             resolveGroupWorkingDir = { groupId ->
                 groupCoordinator.resolveWorkingDirForGroup(groupId)

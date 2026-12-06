@@ -152,8 +152,230 @@ internal object RemoteFileBrowserLogic {
     fun isUpgradeCode(code: String): Boolean =
         code == "capability_unavailable" || code == "upgrade_required" || code == "unsupported_method"
 
-    private fun normalize(path: String): String =
+    internal fun normalize(path: String): String =
         path.trim().trim('/').split('/').filter { it.isNotEmpty() }.joinToString("/")
+}
+
+sealed interface WorkspaceFileSource {
+    val stableKey: String
+    val title: String
+    val deviceName: String
+
+    data class Remote(
+        val deviceId: String,
+        override val deviceName: String,
+        val botId: String,
+        val botName: String,
+        val remoteFileClient: RemoteFileClient,
+        val transport: RemoteAgentTransport,
+    ) : WorkspaceFileSource {
+        override val stableKey: String = "remote:$deviceId:$botId"
+        override val title: String = botName
+    }
+
+    data class Local(
+        val rootDir: File,
+        override val title: String,
+        override val deviceName: String,
+    ) : WorkspaceFileSource {
+        override val stableKey: String = "local:${rootDir.absolutePath}"
+    }
+}
+
+internal object LocalWorkspaceFileOps {
+    private const val MAX_SEARCH_RESULTS = 500
+    private const val COPY_BUFFER_BYTES = 16 * 1024
+
+    fun resolveContained(rootDir: File, relativePath: String): File? {
+        val rootCanonical = runCatching { rootDir.canonicalFile }.getOrNull() ?: return null
+        val clean = RemoteFileBrowserLogic.normalize(relativePath)
+        val segments = if (clean.isEmpty()) emptyList() else clean.split('/')
+        if (segments.any { it == "." || it == ".." || it == ".git" }) return null
+        val candidate = if (clean.isEmpty()) rootCanonical else File(rootCanonical, clean)
+        val candidateCanonical = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+        val rootPath = rootCanonical.toPath()
+        val candidatePath = candidateCanonical.toPath()
+        if (candidatePath != rootPath && !candidatePath.startsWith(rootPath)) return null
+        return candidateCanonical
+    }
+
+    private fun toItem(rootCanonical: File, file: File): RemoteFileItem? {
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        val rootPath = rootCanonical.toPath()
+        val filePath = canonical.toPath()
+        if (filePath != rootPath && !filePath.startsWith(rootPath)) return null
+        val rel = rootPath.relativize(filePath).toString().replace(File.separatorChar, '/')
+        if (rel.isEmpty() || rel.split('/').any { it == ".git" || it == ".." }) return null
+        val isDir = file.isDirectory
+        return RemoteFileItem(
+            name = file.name,
+            path = rel,
+            isDirectory = isDir,
+            size = if (isDir) 0L else file.length(),
+            modifiedAt = file.lastModified(),
+            mimeType = if (isDir) null else guessMime(file.name),
+        )
+    }
+
+    fun list(rootDir: File, relativePath: String, query: String?): RemoteFileResult<List<RemoteFileItem>> {
+        if (!rootDir.exists()) {
+            val clean = RemoteFileBrowserLogic.normalize(relativePath)
+            return if (clean.isEmpty()) {
+                RemoteFileResult.Ok(emptyList())
+            } else {
+                RemoteFileResult.Error("not_found", "Directory does not exist")
+            }
+        }
+        val rootCanonical = runCatching { rootDir.canonicalFile }.getOrNull()
+            ?: return RemoteFileResult.Error("io_error", "Invalid root directory")
+        val targetDir = resolveContained(rootCanonical, relativePath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (!targetDir.isDirectory) {
+            return RemoteFileResult.Error("io_error", "Not a directory")
+        }
+        val normalizedQuery = query?.trim()?.takeIf { it.isNotEmpty() }
+        val items = if (normalizedQuery == null) {
+            targetDir.listFiles().orEmpty()
+                .filterNot { it.name == ".git" }
+                .mapNotNull { toItem(rootCanonical, it) }
+        } else {
+            val matches = ArrayList<RemoteFileItem>()
+            val queue = ArrayDeque<File>()
+            queue.add(targetDir)
+            while (queue.isNotEmpty() && matches.size < MAX_SEARCH_RESULTS) {
+                val dir = queue.removeFirst()
+                val children = dir.listFiles().orEmpty()
+                for (child in children) {
+                    if (child.name == ".git") continue
+                    val item = toItem(rootCanonical, child) ?: continue
+                    if (child.name.contains(normalizedQuery, ignoreCase = true)) {
+                        matches += item
+                        if (matches.size >= MAX_SEARCH_RESULTS) break
+                    }
+                    if (child.isDirectory) {
+                        queue.add(child)
+                    }
+                }
+            }
+            matches
+        }
+        return RemoteFileResult.Ok(RemoteFileBrowserLogic.sortEntries(items))
+    }
+
+    fun resolvePreviewFile(rootDir: File, relativePath: String): RemoteFileResult<File> {
+        val target = resolveContained(rootDir, relativePath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (!target.isFile) return RemoteFileResult.Error("not_found", "File not found")
+        return RemoteFileResult.Ok(target)
+    }
+
+    fun mkdir(rootDir: File, relativePath: String): RemoteFileResult<Unit> {
+        val clean = RemoteFileBrowserLogic.normalize(relativePath)
+        if (clean.isEmpty()) return RemoteFileResult.Error("bad_request", "Folder name required")
+        if (!rootDir.exists() && !rootDir.mkdirs()) {
+            return RemoteFileResult.Error("io_error", "Failed to create root directory")
+        }
+        val target = resolveContained(rootDir, clean)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (target.exists()) return RemoteFileResult.Error("already_exists", "Already exists")
+        return if (target.mkdirs()) {
+            RemoteFileResult.Ok(Unit)
+        } else {
+            RemoteFileResult.Error("io_error", "Failed to create folder")
+        }
+    }
+
+    fun rename(rootDir: File, fromPath: String, toPath: String): RemoteFileResult<Unit> {
+        val from = resolveContained(rootDir, fromPath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden source path")
+        val to = resolveContained(rootDir, toPath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden target path")
+        if (!from.exists()) return RemoteFileResult.Error("not_found", "Source not found")
+        if (to.exists()) return RemoteFileResult.Error("already_exists", "Target already exists")
+        return if (from.renameTo(to)) {
+            RemoteFileResult.Ok(Unit)
+        } else {
+            RemoteFileResult.Error("io_error", "Rename failed")
+        }
+    }
+
+    fun delete(rootDir: File, relativePath: String, recursive: Boolean): RemoteFileResult<Unit> {
+        val clean = RemoteFileBrowserLogic.normalize(relativePath)
+        if (clean.isEmpty()) return RemoteFileResult.Error("forbidden", "Cannot delete workspace root")
+        val target = resolveContained(rootDir, clean)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (!target.exists()) return RemoteFileResult.Error("not_found", "Target not found")
+        val ok = if (recursive) target.deleteRecursively() else target.delete()
+        return if (ok) {
+            RemoteFileResult.Ok(Unit)
+        } else {
+            RemoteFileResult.Error("io_error", "Delete failed")
+        }
+    }
+
+    fun uploadFromStream(
+        rootDir: File,
+        targetPath: String,
+        inputStream: java.io.InputStream,
+        totalBytes: Long?,
+        overwrite: Boolean,
+        onProgress: (Long, Long) -> Unit,
+    ): RemoteFileResult<Unit> {
+        if (!rootDir.exists() && !rootDir.mkdirs()) {
+            return RemoteFileResult.Error("io_error", "Failed to prepare directory")
+        }
+        val target = resolveContained(rootDir, targetPath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (target.exists() && !overwrite) {
+            return RemoteFileResult.Error("already_exists", "File already exists")
+        }
+        target.parentFile?.mkdirs()
+        return runCatching {
+            val expectedTotal = totalBytes ?: 0L
+            target.outputStream().use { out ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                var transferred = 0L
+                while (true) {
+                    val read = inputStream.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    transferred += read
+                    onProgress(transferred, maxOf(expectedTotal, transferred))
+                }
+            }
+            RemoteFileResult.Ok(Unit)
+        }.getOrElse { err ->
+            RemoteFileResult.Error("io_error", err.message ?: "Upload failed")
+        }
+    }
+
+    fun downloadToStream(
+        rootDir: File,
+        relativePath: String,
+        outputStream: java.io.OutputStream,
+        onProgress: (Long, Long) -> Unit,
+    ): RemoteFileResult<Unit> {
+        val target = resolveContained(rootDir, relativePath)
+            ?: return RemoteFileResult.Error("forbidden", "Forbidden path")
+        if (!target.isFile) return RemoteFileResult.Error("not_found", "File not found")
+        return runCatching {
+            val total = target.length()
+            target.inputStream().use { input ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                var transferred = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    outputStream.write(buffer, 0, read)
+                    transferred += read
+                    onProgress(transferred, total)
+                }
+            }
+            RemoteFileResult.Ok(Unit)
+        }.getOrElse { err ->
+            RemoteFileResult.Error("io_error", err.message ?: "Export failed")
+        }
+    }
 }
 
 private sealed interface RemoteFileListingUi {
@@ -199,18 +421,49 @@ fun RemoteFileBrowserScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    WorkspaceFileBrowserScreen(
+        source = WorkspaceFileSource.Remote(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            botId = botId,
+            botName = botName,
+            remoteFileClient = remoteFileClient,
+            transport = transport,
+        ),
+        onBack = onBack,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun WorkspaceFileBrowserScreen(
+    source: WorkspaceFileSource,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = soraColors()
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val isRelayOnline by transport.isRelayOnline.collectAsStateWithLifecycle()
-    val devices by transport.devices.collectAsStateWithLifecycle()
-    val deviceOnline = isRelayOnline && (devices.firstOrNull { it.deviceId == deviceId }?.online == true)
-    val supportsFiles = remember(devices, deviceOnline, deviceId) {
-        transport.supportsPeerCapability(deviceId, RemoteFileClient.CAP_WORKSPACE_FILES)
+    val remoteSource = source as? WorkspaceFileSource.Remote
+    val isRelayOnlineState = remoteSource?.transport?.isRelayOnline?.collectAsStateWithLifecycle()
+    val devicesState = remoteSource?.transport?.devices?.collectAsStateWithLifecycle()
+    val isRelayOnline = isRelayOnlineState?.value ?: true
+    val devices = devicesState?.value.orEmpty()
+    val deviceOnline = if (remoteSource != null) {
+        isRelayOnline && (devices.firstOrNull { it.deviceId == remoteSource.deviceId }?.online == true)
+    } else {
+        true
     }
-    var currentPath by rememberSaveable(deviceId, botId) { mutableStateOf("") }
-    var searchQuery by rememberSaveable(deviceId, botId) { mutableStateOf("") }
+    val supportsFiles = if (remoteSource != null) {
+        remember(devices, deviceOnline, remoteSource.deviceId) {
+            remoteSource.transport.supportsPeerCapability(remoteSource.deviceId, RemoteFileClient.CAP_WORKSPACE_FILES)
+        }
+    } else {
+        true
+    }
+    var currentPath by rememberSaveable(source.stableKey) { mutableStateOf("") }
+    var searchQuery by rememberSaveable(source.stableKey) { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
     var refreshEpoch by remember { mutableIntStateOf(0) }
     var listing by remember { mutableStateOf<RemoteFileListingUi>(RemoteFileListingUi.Loading) }
@@ -247,7 +500,7 @@ fun RemoteFileBrowserScreen(
         debouncedQuery = searchQuery.trim()
     }
 
-    LaunchedEffect(currentPath, debouncedQuery, refreshEpoch, deviceOnline, supportsFiles) {
+    LaunchedEffect(source.stableKey, currentPath, debouncedQuery, refreshEpoch, deviceOnline, supportsFiles) {
         if (!deviceOnline) {
             listing = RemoteFileListingUi.Offline
             return@LaunchedEffect
@@ -258,12 +511,22 @@ fun RemoteFileBrowserScreen(
         }
         listing = RemoteFileListingUi.Loading
         val queryArg = debouncedQuery.takeIf { it.isNotEmpty() }
-        listing = when (val result = remoteFileClient.list(deviceId, botId, currentPath, queryArg)) {
-            is RemoteFileResult.Ok -> RemoteFileListingUi.Ready(RemoteFileBrowserLogic.sortEntries(result.value.entries))
-            is RemoteFileResult.Error -> when {
-                RemoteFileBrowserLogic.isOfflineCode(result.code) -> RemoteFileListingUi.Offline
-                RemoteFileBrowserLogic.isUpgradeCode(result.code) -> RemoteFileListingUi.UpgradeRequired
-                else -> RemoteFileListingUi.Failed(result.message.ifBlank { loadFailedText })
+        listing = when (source) {
+            is WorkspaceFileSource.Remote -> {
+                when (val result = source.remoteFileClient.list(source.deviceId, source.botId, currentPath, queryArg)) {
+                    is RemoteFileResult.Ok -> RemoteFileListingUi.Ready(RemoteFileBrowserLogic.sortEntries(result.value.entries))
+                    is RemoteFileResult.Error -> when {
+                        RemoteFileBrowserLogic.isOfflineCode(result.code) -> RemoteFileListingUi.Offline
+                        RemoteFileBrowserLogic.isUpgradeCode(result.code) -> RemoteFileListingUi.UpgradeRequired
+                        else -> RemoteFileListingUi.Failed(result.message.ifBlank { loadFailedText })
+                    }
+                }
+            }
+            is WorkspaceFileSource.Local -> {
+                when (val result = withContext(Dispatchers.IO) { LocalWorkspaceFileOps.list(source.rootDir, currentPath, queryArg) }) {
+                    is RemoteFileResult.Ok -> RemoteFileListingUi.Ready(result.value)
+                    is RemoteFileResult.Error -> RemoteFileListingUi.Failed(result.message.ifBlank { loadFailedText })
+                }
             }
         }
     }
@@ -316,15 +579,25 @@ fun RemoteFileBrowserScreen(
                 val input = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
                     ?: return@withContext RemoteFileResult.Error("io_error", opFailedText)
                 input.use { stream ->
-                    remoteFileClient.uploadFromStream(
-                        deviceId = deviceId,
-                        botId = botId,
-                        remotePath = targetPath,
-                        inputStream = stream,
-                        totalBytes = size,
-                        overwrite = overwrite,
-                        onProgress = { progress -> onProgress(progress.transferred, progress.total) },
-                    )
+                    when (source) {
+                        is WorkspaceFileSource.Remote -> source.remoteFileClient.uploadFromStream(
+                            deviceId = source.deviceId,
+                            botId = source.botId,
+                            remotePath = targetPath,
+                            inputStream = stream,
+                            totalBytes = size,
+                            overwrite = overwrite,
+                            onProgress = { progress -> onProgress(progress.transferred, progress.total) },
+                        )
+                        is WorkspaceFileSource.Local -> LocalWorkspaceFileOps.uploadFromStream(
+                            rootDir = source.rootDir,
+                            targetPath = targetPath,
+                            inputStream = stream,
+                            totalBytes = size,
+                            overwrite = overwrite,
+                            onProgress = onProgress,
+                        )
+                    }
                 }
             }
             when (result) {
@@ -351,7 +624,7 @@ fun RemoteFileBrowserScreen(
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val meta = queryUploadMeta(context, uri)
-        if (meta.size != null && meta.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
+        if (source is WorkspaceFileSource.Remote && meta.size != null && meta.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
             Toast.makeText(context, tooLargeText, Toast.LENGTH_SHORT).show()
             return@rememberLauncherForActivityResult
         }
@@ -395,13 +668,21 @@ fun RemoteFileBrowserScreen(
                 val out = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
                     ?: return@withContext RemoteFileResult.Error("io_error", saveFailedText)
                 out.use { stream ->
-                    remoteFileClient.downloadToStream(
-                        deviceId = deviceId,
-                        botId = botId,
-                        remotePath = item.path,
-                        outputStream = stream,
-                        onProgress = { progress -> onProgress(progress.transferred, progress.total) },
-                    )
+                    when (source) {
+                        is WorkspaceFileSource.Remote -> source.remoteFileClient.downloadToStream(
+                            deviceId = source.deviceId,
+                            botId = source.botId,
+                            remotePath = item.path,
+                            outputStream = stream,
+                            onProgress = { progress -> onProgress(progress.transferred, progress.total) },
+                        )
+                        is WorkspaceFileSource.Local -> LocalWorkspaceFileOps.downloadToStream(
+                            rootDir = source.rootDir,
+                            relativePath = item.path,
+                            outputStream = stream,
+                            onProgress = onProgress,
+                        )
+                    }
                 }
             }
             when (result) {
@@ -415,35 +696,56 @@ fun RemoteFileBrowserScreen(
         }
     }
 
-    fun openRemoteFile(entry: RemoteFileItem) {
-        if (entry.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
-            Toast.makeText(context, tooLargeText, Toast.LENGTH_SHORT).show()
-            return
-        }
-        startTransfer(uploading = false, fileName = entry.name, totalBytes = entry.size) { onProgress ->
-            val result = remoteFileClient.downloadToCacheFile(
-                deviceId = deviceId,
-                botId = botId,
-                remotePath = entry.path,
-                cacheDir = remoteCacheDir,
-                onProgress = { progress -> onProgress(progress.transferred, progress.total) },
-            )
-            when (result) {
-                is RemoteFileResult.Ok -> previewTarget = RemotePreviewTarget(entry, result.value)
-                is RemoteFileResult.Error -> {
-                    Toast.makeText(context, errorMessageFor(result.code, opFailedText), Toast.LENGTH_SHORT).show()
+    fun openWorkspaceFile(entry: RemoteFileItem) {
+        when (source) {
+            is WorkspaceFileSource.Local -> {
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        LocalWorkspaceFileOps.resolvePreviewFile(source.rootDir, entry.path)
+                    }
+                    when (result) {
+                        is RemoteFileResult.Ok -> previewTarget = RemotePreviewTarget(entry, result.value)
+                        is RemoteFileResult.Error -> {
+                            Toast.makeText(context, errorMessageFor(result.code, opFailedText), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            is WorkspaceFileSource.Remote -> {
+                if (entry.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
+                    Toast.makeText(context, tooLargeText, Toast.LENGTH_SHORT).show()
+                    return
+                }
+                startTransfer(uploading = false, fileName = entry.name, totalBytes = entry.size) { onProgress ->
+                    val result = source.remoteFileClient.downloadToCacheFile(
+                        deviceId = source.deviceId,
+                        botId = source.botId,
+                        remotePath = entry.path,
+                        cacheDir = remoteCacheDir,
+                        onProgress = { progress -> onProgress(progress.transferred, progress.total) },
+                    )
+                    when (result) {
+                        is RemoteFileResult.Ok -> previewTarget = RemotePreviewTarget(entry, result.value)
+                        is RemoteFileResult.Error -> {
+                            Toast.makeText(context, errorMessageFor(result.code, opFailedText), Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }
     }
 
-    fun saveRemoteFileCopy(entry: RemoteFileItem) {
-        if (entry.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
+    fun saveWorkspaceFileCopy(entry: RemoteFileItem) {
+        if (source is WorkspaceFileSource.Remote && entry.size > RemoteFileClient.MAX_TRANSFER_BYTES) {
             Toast.makeText(context, tooLargeText, Toast.LENGTH_SHORT).show()
             return
         }
         pendingSaveItem = entry
-        pendingSaveCachedFile = null
+        pendingSaveCachedFile = if (source is WorkspaceFileSource.Local) {
+            LocalWorkspaceFileOps.resolveContained(source.rootDir, entry.path)?.takeIf { it.isFile }
+        } else {
+            null
+        }
         saveDocumentLauncher.launch(entry.name)
     }
 
@@ -469,14 +771,14 @@ fun RemoteFileBrowserScreen(
             Spacer(Modifier.width(DdSpacing.Xs))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = botName,
+                    text = source.title,
                     style = DdType.heading,
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "$deviceName · ${stringResource(R.string.files_remote_title)}",
+                    text = "${source.deviceName} · ${stringResource(R.string.files_remote_title)}",
                     style = DdType.micro,
                     color = colors.inkTertiary,
                     maxLines = 1,
@@ -626,18 +928,18 @@ fun RemoteFileBrowserScreen(
                                             searchQuery = ""
                                             currentPath = entry.path
                                         } else {
-                                            openRemoteFile(entry)
+                                            openWorkspaceFile(entry)
                                         }
                                     },
                                     onOpenMenu = { rowMenuTarget = entry },
                                     onDismissMenu = { rowMenuTarget = null },
                                     onPreview = {
                                         rowMenuTarget = null
-                                        openRemoteFile(entry)
+                                        openWorkspaceFile(entry)
                                     },
                                     onSaveCopy = {
                                         rowMenuTarget = null
-                                        saveRemoteFileCopy(entry)
+                                        saveWorkspaceFileCopy(entry)
                                     },
                                     onRename = {
                                         rowMenuTarget = null
@@ -704,7 +1006,14 @@ fun RemoteFileBrowserScreen(
                 scope.launch {
                     dialogSubmitting = true
                     dialogError = null
-                    when (val result = remoteFileClient.mkdir(deviceId, botId, targetPath)) {
+                    when (
+                        val result = when (source) {
+                            is WorkspaceFileSource.Remote -> source.remoteFileClient.mkdir(source.deviceId, source.botId, targetPath)
+                            is WorkspaceFileSource.Local -> withContext(Dispatchers.IO) {
+                                LocalWorkspaceFileOps.mkdir(source.rootDir, targetPath)
+                            }
+                        }
+                    ) {
                         is RemoteFileResult.Ok -> {
                             dialogSubmitting = false
                             newFolderOpen = false
@@ -741,7 +1050,14 @@ fun RemoteFileBrowserScreen(
                 scope.launch {
                     dialogSubmitting = true
                     dialogError = null
-                    when (val result = remoteFileClient.rename(deviceId, botId, target.path, toPath)) {
+                    when (
+                        val result = when (source) {
+                            is WorkspaceFileSource.Remote -> source.remoteFileClient.rename(source.deviceId, source.botId, target.path, toPath)
+                            is WorkspaceFileSource.Local -> withContext(Dispatchers.IO) {
+                                LocalWorkspaceFileOps.rename(source.rootDir, target.path, toPath)
+                            }
+                        }
+                    ) {
                         is RemoteFileResult.Ok -> {
                             dialogSubmitting = false
                             renameTarget = null
@@ -767,7 +1083,14 @@ fun RemoteFileBrowserScreen(
                 scope.launch {
                     dialogSubmitting = true
                     dialogError = null
-                    when (val result = remoteFileClient.delete(deviceId, botId, target.path, recursive = target.isDirectory)) {
+                    when (
+                        val result = when (source) {
+                            is WorkspaceFileSource.Remote -> source.remoteFileClient.delete(source.deviceId, source.botId, target.path, recursive = target.isDirectory)
+                            is WorkspaceFileSource.Local -> withContext(Dispatchers.IO) {
+                                LocalWorkspaceFileOps.delete(source.rootDir, target.path, recursive = target.isDirectory)
+                            }
+                        }
+                    ) {
                         is RemoteFileResult.Ok -> {
                             dialogSubmitting = false
                             deleteTarget = null

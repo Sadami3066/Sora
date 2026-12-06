@@ -45,7 +45,7 @@ internal fun workspaceMenuActions(
         (supportsBotManage || supportsBotCapabilities || supportsBotControls)
     return buildList {
         if (meta.canResetSession) add(WorkspaceMenuAction.RESET_SESSION)
-        if (remote != null && remote.online && supportsWorkspaceFiles) {
+        if (meta.manageable || (remote != null && remote.online && supportsWorkspaceFiles)) {
             add(WorkspaceMenuAction.FILES)
         }
         if (meta.manageable) add(WorkspaceMenuAction.RENAME)

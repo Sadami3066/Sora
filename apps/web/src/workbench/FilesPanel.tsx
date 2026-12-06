@@ -4,16 +4,25 @@ import { classifyAttachmentKind, formatAttachmentSize } from "../api/mappers";
 import { HostApiError } from "../api/hostClient";
 import type { HostGitStatusResponse, HostWorkspaceFileEntryDto } from "../api/types";
 import { BrandIcon, DevicePlatformIcon } from "../features/shared/BrandAssets";
-import { DeviceFolderPickerDialog } from "../features/shared/DeviceFolderPickerDialog";
 import { useI18n } from "../i18n";
 import { revealInFileManager } from "../platform/bridge";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
+import { useGroupStore } from "../stores/groupStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { SUPER_SESSION_ID, useSuperStore } from "../stores/superStore";
 import { useWorkbenchStore } from "../stores/workbenchStore";
-import { Button, ConfirmDialog, ContextMenu, ContextMenuItem, ContextMenuSeparator, Dialog, IconButton, Input } from "../ui";
+import {
+  Button,
+  ConfirmDialog,
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  Dialog,
+  IconButton,
+  Input,
+} from "../ui";
 import type { WorkbenchPanelContext } from "./registry";
 
 function fileToBase64(file: File): Promise<string> {
@@ -57,46 +66,80 @@ export default function FilesPanel({
   const desktopEnv = useConnectionStore((s) => s.desktopEnv);
   const isElectron = Boolean(desktopEnv?.isElectron);
   const bots = useBotStore((s) => s.bots);
+  const groups = useGroupStore((s) => s.groups);
+  const selectedGroupId = useGroupStore((s) => s.selectedGroupId);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
   const relayDevices = useSettingsStore((s) => s.relayDevices);
   const hostSettings = useSettingsStore((s) => s.hostSettings);
-  const workbenchRoot = useWorkbenchStore((s) => s.workbenchRoot);
-  const workbenchDeviceId = useWorkbenchStore((s) => s.workbenchDeviceId);
-  const setWorkbenchRoot = useWorkbenchStore((s) => s.setWorkbenchRoot);
-  const setWorkbenchTarget = useWorkbenchStore((s) => s.setWorkbenchTarget);
   const openFileInPreview = useWorkbenchStore((s) => s.openFileInPreview);
+
+  const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
+  const isGroupView = context.activeView === "group" || context.botId.startsWith("group:");
+  const activeGroupId = isGroupView
+    ? (context.botId.startsWith("group:") ? context.botId.slice("group:".length) : selectedGroupId || "")
+    : "";
+  const activeGroup = useMemo(
+    () => (activeGroupId ? groups.find((g) => g.id === activeGroupId) ?? null : null),
+    [activeGroupId, groups],
+  );
+  const targetWorkspaceId = isGroupView
+    ? (activeGroupId ? `group:${activeGroupId}` : "")
+    : context.activeView === "super"
+      ? "home"
+      : activeBotId || "home";
+  const activeBot = useMemo(
+    () => (isGroupView ? null : bots.find((b) => b.id === targetWorkspaceId) ?? null),
+    [bots, isGroupView, targetWorkspaceId],
+  );
 
   const localBot = bots.find((b) => !b.isRemote);
   const localDeviceId = localBot?.deviceId || relayStatus?.deviceId || "";
-  const isRemoteWorkbench = Boolean(
-    workbenchDeviceId && workbenchDeviceId !== "local" && workbenchDeviceId !== localDeviceId,
+  const groupMissingWorkingDir = Boolean(isGroupView && activeGroup && !activeGroup.workingDir);
+  const effectiveDeviceId = isGroupView
+    ? activeGroup?.workingDir?.deviceId ?? ""
+    : activeBot?.deviceId ?? "";
+  const isRemoteTarget = Boolean(
+    effectiveDeviceId &&
+      effectiveDeviceId !== "local" &&
+      effectiveDeviceId !== localDeviceId,
   );
-  const apiDeviceId = isRemoteWorkbench ? workbenchDeviceId : null;
+  const canBrowseWorkspace = Boolean(targetWorkspaceId && !groupMissingWorkingDir);
+
   const activeDeviceMeta = useMemo(() => {
-    if (!isRemoteWorkbench) {
+    if (!isRemoteTarget) {
       return {
         label: localBot?.deviceName || hostSettings?.deviceName || t("files.deviceLocal"),
         platform: desktopEnv?.platform,
         capabilities: undefined,
       };
     }
-    const relay = relayDevices.find((d) => d.deviceId === workbenchDeviceId);
+    const relay = relayDevices.find((d) => d.deviceId === effectiveDeviceId);
     return {
-      label: relay?.name || workbenchDeviceId,
+      label: relay?.name || activeBot?.deviceName || effectiveDeviceId,
       platform: relay?.platform,
-      capabilities: relay?.capabilities,
+      capabilities: relay?.capabilities ?? activeBot?.capabilities,
     };
-  }, [desktopEnv?.platform, hostSettings?.deviceName, isRemoteWorkbench, localBot?.deviceName, relayDevices, t, workbenchDeviceId]);
+  }, [
+    activeBot?.capabilities,
+    activeBot?.deviceName,
+    desktopEnv?.platform,
+    effectiveDeviceId,
+    hostSettings?.deviceName,
+    isRemoteTarget,
+    localBot?.deviceName,
+    relayDevices,
+    t,
+  ]);
 
-  const activeBotId = useSessionStore((s) => s.activeBotId) || context.botId || "";
   const composerTargetKey =
     context.activeView === "super"
       ? SUPER_SESSION_ID
-      : context.activeView === "group" && context.botId.startsWith("group:")
-        ? context.botId
+      : isGroupView && activeGroupId
+        ? `group:${activeGroupId}`
         : activeBotId;
   const setComposerText = useSessionStore((s) => s.setComposerText);
 
+  const [rootLabel, setRootLabel] = useState("");
   const [currentPath, setCurrentPath] = useState("");
   const [entries, setEntries] = useState<HostWorkspaceFileEntryDto[]>([]);
   const [gitStatus, setGitStatus] = useState<HostGitStatusResponse | null>(null);
@@ -105,7 +148,6 @@ export default function FilesPanel({
   const [query, setQuery] = useState("");
   const [searchEntries, setSearchEntries] = useState<HostWorkspaceFileEntryDto[] | null>(null);
 
-  const [rootDialogOpen, setRootDialogOpen] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirDraft, setMkdirDraft] = useState("");
   const [newFileOpen, setNewFileOpen] = useState(false);
@@ -121,38 +163,35 @@ export default function FilesPanel({
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
 
-  useEffect(() => {
-    if (!client || workbenchRoot) return;
-    let cancelled = false;
-    void client
-      .getStatus()
-      .then((status) => {
-        if (!cancelled && status.homeDir) {
-          setWorkbenchRoot(status.homeDir);
-        }
-      })
-      .catch(() => void 0);
-    return () => {
-      cancelled = true;
-    };
-  }, [client, setWorkbenchRoot, workbenchRoot]);
+  const displayRootPath =
+    rootLabel ||
+    (isGroupView
+      ? activeGroup?.workingDir?.path || ""
+      : activeBot?.cwd || "");
 
   const loadDir = useCallback(
     async (relPath: string) => {
-      if (!client || !workbenchRoot) return;
+      if (!client || !canBrowseWorkspace || !targetWorkspaceId) {
+        setEntries([]);
+        setCurrentPath("");
+        setRootLabel("");
+        setGitStatus(null);
+        return;
+      }
       const seq = ++loadSeqRef.current;
       setLoading(true);
       setError(null);
       try {
-        const res = await client.listFs(workbenchRoot, relPath, apiDeviceId);
+        const res = await client.listBotFiles(targetWorkspaceId, relPath);
         if (loadSeqRef.current !== seq) return;
         setEntries(res.entries);
         setCurrentPath(res.path);
-        if (isRemoteWorkbench) {
+        setRootLabel(res.root || "");
+        if (isRemoteTarget) {
           setGitStatus(null);
         } else {
           void client
-            .getFsGitStatus(workbenchRoot)
+            .getBotGitStatus(targetWorkspaceId)
             .then((st) => {
               if (loadSeqRef.current === seq) setGitStatus(st);
             })
@@ -169,27 +208,30 @@ export default function FilesPanel({
         }
       }
     },
-    [apiDeviceId, client, isRemoteWorkbench, workbenchRoot],
+    [canBrowseWorkspace, client, isRemoteTarget, targetWorkspaceId],
   );
+
+  const targetReloadKey = `${targetWorkspaceId}:${activeGroup?.workingDir?.deviceId ?? ""}:${activeGroup?.workingDir?.path ?? ""}:${activeBot?.customCwd ?? ""}`;
 
   useEffect(() => {
     setCurrentPath("");
     setQuery("");
     setSearchEntries(null);
     setGitStatus(null);
+    setRootLabel("");
     void loadDir("");
-  }, [workbenchRoot, apiDeviceId, loadDir]);
+  }, [targetReloadKey, loadDir]);
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed || !client || !workbenchRoot) {
+    if (!trimmed || !client || !canBrowseWorkspace || !targetWorkspaceId) {
       setSearchEntries(null);
       return undefined;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       void client
-        .searchFs(workbenchRoot, trimmed, currentPath, apiDeviceId)
+        .searchBotFiles(targetWorkspaceId, trimmed, currentPath)
         .then((res) => {
           if (!cancelled) setSearchEntries(res.entries);
         })
@@ -201,7 +243,7 @@ export default function FilesPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [apiDeviceId, client, currentPath, query, workbenchRoot]);
+  }, [canBrowseWorkspace, client, currentPath, query, targetWorkspaceId]);
 
   const segments = currentPath ? currentPath.split("/").filter(Boolean) : [];
   const visibleEntries = searchEntries ?? entries;
@@ -213,11 +255,10 @@ export default function FilesPanel({
       void loadDir(entry.path);
       return;
     }
-    if (!workbenchRoot) return;
+    if (!targetWorkspaceId) return;
     openFileInPreview({
-      source: "fs",
-      deviceId: apiDeviceId,
-      root: workbenchRoot,
+      source: "workspace",
+      botId: targetWorkspaceId,
       path: entry.path,
       name: entry.name,
     });
@@ -243,7 +284,7 @@ export default function FilesPanel({
     items: Array<{ rel: string; name: string; dataBase64: string }>,
     allowOverwriteFirst = false,
   ) => {
-    if (!client || !workbenchRoot) return;
+    if (!client || !canBrowseWorkspace || !targetWorkspaceId) return;
     setError(null);
     let idx = 0;
     try {
@@ -251,9 +292,7 @@ export default function FilesPanel({
         const item = items[idx]!;
         const overwrite = idx === 0 ? allowOverwriteFirst : false;
         try {
-          await client.uploadFs({
-            root: workbenchRoot,
-            deviceId: apiDeviceId,
+          await client.uploadBotFile(targetWorkspaceId, {
             path: item.rel,
             dataBase64: item.dataBase64,
             overwrite,
@@ -289,11 +328,6 @@ export default function FilesPanel({
     }
   };
 
-  const handleChangeRoot = () => {
-    setModalError(null);
-    setRootDialogOpen(true);
-  };
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div
@@ -301,11 +335,9 @@ export default function FilesPanel({
         style={{ borderBottom: "0.5px solid var(--pi-hairline)" }}
       >
         <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleChangeRoot}
-            title={workbenchRoot || t("files.chooseRoot")}
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[7px] px-2 py-1 text-left text-[11.5px] transition-colors hover:bg-[var(--pi-hover)]"
+          <div
+            title={displayRootPath || activeGroup?.name || activeBot?.name || ""}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[7px] px-2 py-1 text-left text-[11.5px]"
             style={{
               background: "var(--pi-surface)",
               color: "var(--pi-ink-secondary)",
@@ -319,7 +351,7 @@ export default function FilesPanel({
               size={13.5}
               className="shrink-0"
             />
-            {isRemoteWorkbench && (
+            {isRemoteTarget && (
               <span
                 className="shrink-0 font-sans text-[11px] font-medium"
                 style={{ color: "var(--pi-accent)" }}
@@ -327,8 +359,10 @@ export default function FilesPanel({
                 {activeDeviceMeta.label}
               </span>
             )}
-            <span className="truncate">{workbenchRoot || t("files.chooseRoot")}</span>
-          </button>
+            <span className="truncate">
+              {displayRootPath || (groupMissingWorkingDir ? t("group.workingDirNone") : t("files.root"))}
+            </span>
+          </div>
 
           {gitStatus?.isGitRepo && (
             <span
@@ -359,6 +393,7 @@ export default function FilesPanel({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              disabled={!canBrowseWorkspace}
               placeholder={t("files.searchPlaceholder")}
               className="h-8 pl-8 text-[12.5px]"
             />
@@ -367,7 +402,7 @@ export default function FilesPanel({
           <IconButton
             size="sm"
             label={t("files.newFile")}
-            disabled={!workbenchRoot}
+            disabled={!canBrowseWorkspace}
             onClick={() => setNewFileOpen(true)}
           >
             <BrandIcon name="action/add" size={15} />
@@ -376,7 +411,7 @@ export default function FilesPanel({
           <IconButton
             size="sm"
             label={t("files.newFolder")}
-            disabled={!workbenchRoot}
+            disabled={!canBrowseWorkspace}
             onClick={() => setMkdirOpen(true)}
           >
             <IconFolderPlus size={15} stroke={1.7} />
@@ -385,17 +420,17 @@ export default function FilesPanel({
           <IconButton
             size="sm"
             label={t("files.upload")}
-            disabled={!workbenchRoot}
+            disabled={!canBrowseWorkspace}
             onClick={() => uploadInputRef.current?.click()}
           >
             <IconUpload size={15} stroke={1.7} />
           </IconButton>
 
-          {isElectron && !isRemoteWorkbench && workbenchRoot && (
+          {isElectron && !isRemoteTarget && canBrowseWorkspace && displayRootPath && (
             <IconButton
               size="sm"
               label={t("wb.revealDir")}
-              onClick={() => void revealInFileManager(workbenchRoot)}
+              onClick={() => void revealInFileManager(displayRootPath)}
             >
               <BrandIcon name="file/folder_open" size={15} />
             </IconButton>
@@ -404,7 +439,7 @@ export default function FilesPanel({
           <IconButton
             size="sm"
             label={t("common.refresh")}
-            disabled={!workbenchRoot}
+            disabled={!canBrowseWorkspace}
             onClick={() => void loadDir(currentPath)}
           >
             <BrandIcon name="action/retry" size={14.5} />
@@ -426,8 +461,9 @@ export default function FilesPanel({
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[11.5px]">
             <button
               type="button"
+              disabled={!canBrowseWorkspace}
               onClick={() => void loadDir("")}
-              className="shrink-0 rounded px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--pi-hover)]"
+              className="shrink-0 rounded px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--pi-hover)] disabled:opacity-50"
               style={{ color: segments.length === 0 ? "var(--pi-ink)" : "var(--pi-ink-tertiary)" }}
             >
               {t("files.root")}
@@ -479,7 +515,11 @@ export default function FilesPanel({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
-        {loading && visibleEntries.length === 0 ? (
+        {groupMissingWorkingDir ? (
+          <div className="px-4 py-10 text-center text-[12.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+            {t("files.groupNoWorkingDir")}
+          </div>
+        ) : loading && visibleEntries.length === 0 ? (
           <div className="py-10 text-center text-[12.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
             {t("common.loading")}
           </div>
@@ -572,12 +612,12 @@ export default function FilesPanel({
                   label={t("files.copyPath")}
                   onSelect={() => void navigator.clipboard?.writeText(entry.path)}
                 />
-                {isElectron && !isRemoteWorkbench && workbenchRoot && (
+                {isElectron && !isRemoteTarget && displayRootPath && (
                   <ContextMenuItem
                     icon={<BrandIcon name="file/folder_open" size={14} />}
                     label={t("nav.revealFolder")}
                     onSelect={() => {
-                      const abs = `${workbenchRoot.replace(/\/+$/, "")}/${entry.path}`;
+                      const abs = `${displayRootPath.replace(/\/+$/, "")}/${entry.path}`;
                       void revealInFileManager(abs);
                     }}
                   />
@@ -603,23 +643,6 @@ export default function FilesPanel({
         )}
       </div>
 
-      <DeviceFolderPickerDialog
-        open={rootDialogOpen}
-        onOpenChange={(v) => {
-          setRootDialogOpen(v);
-          if (!v) setModalError(null);
-        }}
-        title={t("files.chooseRootTitle")}
-        initialDeviceId={workbenchDeviceId || undefined}
-        initialPath={workbenchRoot || undefined}
-        onSelect={(picked) => {
-          if (!picked) return;
-          const nextDeviceId =
-            picked.deviceId === "local" || picked.deviceId === localDeviceId ? "" : picked.deviceId;
-          setWorkbenchTarget(nextDeviceId, picked.path);
-        }}
-      />
-
       <Dialog
         open={newFileOpen}
         onOpenChange={(v) => {
@@ -634,20 +657,19 @@ export default function FilesPanel({
           onSubmit={(e) => {
             e.preventDefault();
             const raw = newFileDraft.trim().replace(/^\/+/, "");
-            if (!client || !workbenchRoot || !raw) return;
+            if (!client || !targetWorkspaceId || !raw) return;
             const target = raw.includes("/") || !currentPath ? raw : `${currentPath}/${raw}`;
             const fileName = target.split("/").pop() || target;
             setModalError(null);
             void client
-              .uploadFs({ root: workbenchRoot, deviceId: apiDeviceId, path: target, dataBase64: "", overwrite: false })
+              .uploadBotFile(targetWorkspaceId, { path: target, dataBase64: "", overwrite: false })
               .then(() => {
                 setNewFileDraft("");
                 setNewFileOpen(false);
                 void loadDir(currentPath);
                 openFileInPreview({
-                  source: "fs",
-                  deviceId: apiDeviceId,
-                  root: workbenchRoot,
+                  source: "workspace",
+                  botId: targetWorkspaceId,
                   path: target,
                   name: fileName,
                 });
@@ -699,11 +721,11 @@ export default function FilesPanel({
           onSubmit={(e) => {
             e.preventDefault();
             const raw = mkdirDraft.trim().replace(/^\/+/, "");
-            if (!client || !workbenchRoot || !raw) return;
+            if (!client || !targetWorkspaceId || !raw) return;
             const target = raw.includes("/") || !currentPath ? raw : `${currentPath}/${raw}`;
             setModalError(null);
             void client
-              .mkdirFs(workbenchRoot, target, apiDeviceId)
+              .mkdirBotFile(targetWorkspaceId, target)
               .then(() => {
                 setMkdirDraft("");
                 setMkdirOpen(false);
@@ -757,10 +779,10 @@ export default function FilesPanel({
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!client || !workbenchRoot || !renameTarget || !renameDraft.trim()) return;
+            if (!client || !targetWorkspaceId || !renameTarget || !renameDraft.trim()) return;
             setModalError(null);
             void client
-              .renameFs(workbenchRoot, renameTarget.path, renameDraft.trim(), apiDeviceId)
+              .renameBotFile(targetWorkspaceId, renameTarget.path, renameDraft.trim())
               .then(() => {
                 setRenameTarget(null);
                 void loadDir(currentPath);
@@ -830,9 +852,9 @@ export default function FilesPanel({
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         onConfirm={() => {
-          if (!client || !workbenchRoot || !deleteTarget) return;
+          if (!client || !targetWorkspaceId || !deleteTarget) return;
           void client
-            .deleteFs(workbenchRoot, deleteTarget.path, deleteTarget.isDirectory, apiDeviceId)
+            .deleteBotFile(targetWorkspaceId, deleteTarget.path, deleteTarget.isDirectory)
             .then(() => loadDir(currentPath))
             .catch((err) => setError(err instanceof Error ? err.message : "Delete failed"));
         }}

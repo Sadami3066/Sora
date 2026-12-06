@@ -78,6 +78,7 @@ data class RelayBot(
     val lastMessagePreview: String? = null,
     val lastMessageAt: Long? = null,
     val capabilities: RelayBotCapabilities? = null,
+    val customCwd: String? = null,
 )
 
 data class RelayDevice(
@@ -806,6 +807,7 @@ object RelayFrames {
             lastMessagePreview = json.string("lastMessagePreview")?.take(120),
             lastMessageAt = json["lastMessageAt"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
             capabilities = parseBotCapabilities(json["capabilities"]),
+            customCwd = json.string("customCwd")?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -833,6 +835,7 @@ object RelayFrames {
             buildJsonObject {
                 put("id", bot.id)
                 put("name", bot.name)
+                bot.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("customCwd", it) }
                 bot.avatar?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
                 bot.intro.trim().take(MAX_BOT_INTRO_LENGTH).takeIf { it.isNotEmpty() }?.let { put("intro", it) }
                 bot.enabledInSuper?.let { put("enabledInSuper", it) }

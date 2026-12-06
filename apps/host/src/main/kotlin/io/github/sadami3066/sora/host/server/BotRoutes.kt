@@ -52,6 +52,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                     avatarDataUrl = req.avatar,
                     intro = req.intro,
                     enabledInSuper = req.enabledInSuper,
+                    customCwd = req.customCwd,
                 )
             ) {
                 is RemoteAdminResult.Ok -> {
@@ -68,6 +69,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             capabilities = dev?.capabilities.orEmpty(),
                             intro = req.intro?.trim().orEmpty(),
                             platform = dev?.platform.orEmpty(),
+                            customCwd = res.value.customCwd,
                         ),
                     )
                     call.respond(
@@ -75,7 +77,8 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                         BotDto(
                             id = createdId,
                             name = res.value.name,
-                            cwd = "",
+                            cwd = res.value.customCwd.orEmpty(),
+                            customCwd = res.value.customCwd,
                             isHome = res.value.id == "home",
                             avatar = res.value.avatar,
                             intro = req.intro?.trim()?.takeIf { it.isNotEmpty() },
@@ -122,6 +125,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                 intro = req.intro,
                 avatar = req.avatar,
                 enabledInSuper = req.enabledInSuper,
+                customCwd = req.customCwd,
             )
             if (!req.enabledInSuper) {
                 val selfId = controller.currentSelfDeviceId()
@@ -156,6 +160,8 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                     intro = req.intro,
                     clearIntro = req.clearIntro,
                     enabledInSuper = req.enabledInSuper,
+                    customCwd = req.customCwd,
+                    clearCustomCwd = req.clearCustomCwd,
                 )
             ) {
                 is RemoteAdminResult.Ok -> {
@@ -173,6 +179,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                                 botName = res.value.name,
                                 avatar = if (req.clearAvatar) null else (res.value.avatar ?: remote.avatar),
                                 intro = if (req.clearIntro) "" else (req.intro?.trim() ?: remote.intro),
+                                customCwd = if (req.clearCustomCwd) null else (res.value.customCwd ?: remote.customCwd),
                             ),
                             enabledInSuperOverride = req.enabledInSuper,
                         ),
@@ -204,6 +211,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             null
         }
         try {
+            val previousBot = controller.botRegistry.findBotById(id)
             val updated = controller.botRegistry.updateBot(
                 idOrName = id,
                 name = req.name,
@@ -214,11 +222,16 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                 defaultModel = parsedModel,
                 updateDefaultModel = req.updateDefaultModel,
                 enabledInSuper = req.enabledInSuper,
+                customCwd = req.customCwd,
+                clearCustomCwd = req.clearCustomCwd,
                 byIdOnly = true,
             )
             if (updated == null) {
                 call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Bot not found: $id"))
                 return@patch
+            }
+            if (previousBot?.customCwd != updated.customCwd) {
+                runCatching { controller.runtimeHost.reconfigureBotSession(updated.id, forceReattach = true) }
             }
             if (req.enabledInSuper != null) {
                 val selfId = controller.currentSelfDeviceId()
@@ -730,10 +743,14 @@ private suspend fun toLocalBotDto(controller: SoraController, ws: RuntimeWorkspa
         (controller.isBotDispatchTrackerInitialized &&
             controller.botDispatchTracker.activeDispatchForBot(canonicalRef) != null)
     val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
+    val effectiveCwd = group?.workingDir?.takeIf { it.deviceId == selfId || it.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        ?.path?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ws.defaultWorkingDir()
     return BotDto(
         id = ws.id,
         name = ws.name,
-        cwd = ws.cwd,
+        cwd = effectiveCwd,
+        customCwd = ws.customCwd,
         isHome = ws.isHome,
         avatar = AvatarCodec.normalizeToDataUrl(ws.avatar),
         intro = ws.intro,
@@ -779,10 +796,14 @@ private fun toRemoteBotDto(
                 RemoteSessionRegistry.isPassiveStreaming(activeMirrorSid)
             ))
     val group = controller.groupCoordinator.groups.value.firstOrNull { canonicalRef in it.memberBotRefs }
+    val effectiveRemoteCwd = group?.workingDir?.takeIf { it.deviceId == rb.deviceId }?.path?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rb.customCwd?.trim()?.takeIf { it.isNotEmpty() }
+        ?: dir.absolutePath
     return BotDto(
         id = workspaceId,
         name = rb.botName,
-        cwd = dir.absolutePath,
+        cwd = effectiveRemoteCwd,
+        customCwd = rb.customCwd,
         isHome = rb.botId == "home",
         avatar = AvatarCodec.normalizeToDataUrl(rb.avatar),
         intro = rb.intro.takeIf { it.isNotBlank() },

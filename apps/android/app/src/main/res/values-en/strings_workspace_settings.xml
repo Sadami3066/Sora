@@ -36,4 +36,8 @@
     <string name="bot_super_dispatch_enabled">Connect to Sora</string>
     <string name="bot_super_dispatch_desc">Allow Sora to dispatch tasks directly to this Bot</string>
     <string name="bot_archives_view">View archives</string>
+    <string name="bot_cwd_label">Working directory</string>
+    <string name="bot_cwd_default">Default sandbox</string>
+    <string name="bot_cwd_reset">Reset to default</string>
+    <string name="bot_cwd_remote_upgrade">Update the other device to choose a folder</string>
 </resources>

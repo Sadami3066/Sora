@@ -85,11 +85,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
 
         is AppDestination.Files -> FilesRoute(
             rootPath = destination.rootPath,
-            initialDeviceId = destination.deviceId,
-            dependencies = dependencies,
-            selfDeviceId = host.selfDeviceId,
+            title = destination.title,
             localDeviceName = host.localDeviceName,
-            onOpenFile = host.onOpenFile,
             onBack = onBack,
         )
 
@@ -199,6 +196,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             chatViewModel = host.chatViewModel,
             workspaces = host.chat.workspaces,
             initialTargetDeviceId = destination.initialTargetDeviceId,
+            selfDeviceId = host.selfDeviceId,
+            localDeviceName = host.localDeviceName,
             onSelectBot = host.onSelectBot,
             onBack = onBack,
         )
@@ -250,6 +249,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
             chatViewModel = host.chatViewModel,
             workspaces = host.chat.workspaces,
             workspaceId = destination.workspaceId,
+            selfDeviceId = host.selfDeviceId,
+            localDeviceName = host.localDeviceName,
             configuredProviderIds = host.ui.configuredProviderIds,
             globalModelConfig = host.ui.modelConfig,
             onUpdateProfile = host.chatViewModel::updateWorkspaceProfile,

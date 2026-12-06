@@ -227,7 +227,7 @@ class AppGraph(context: Context) : AppDependencies {
                         isLocal = true,
                         isHome = ws.isHome,
                         online = true,
-                        cwd = ws.cwd,
+                        cwd = ws.defaultWorkingDir(),
                     )
                 }
                 val remote = remoteBots.value.map { rb ->
@@ -357,7 +357,7 @@ class AppGraph(context: Context) : AppDependencies {
             onRemoteMemoryChanged = { version -> relayMemorySync.onRemoteVersionHint(version) },
             timerService = { serviceGraph.timerService },
             resolveWorkingDir = { ws ->
-                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.cwd)
+                groupCoordinator.resolveWorkingDirForLocalBot(ws.id, ws.defaultWorkingDir())
             },
             resolveGroupWorkingDir = { groupId ->
                 groupCoordinator.resolveWorkingDirForGroup(groupId)

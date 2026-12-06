@@ -22,6 +22,7 @@ import io.github.sadami3066.sora.remote.RemoteAdminResult
 import io.github.sadami3066.sora.remote.RemoteBotAdminClient
 import io.github.sadami3066.sora.remote.RemoteBotControlClient
 import io.github.sadami3066.sora.remote.RemoteControlResult
+import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.runtime.ArchivedSessionSummary
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
@@ -48,6 +49,8 @@ internal fun BotCreateRoute(
     chatViewModel: ChatViewModel,
     workspaces: List<RuntimeWorkspace>,
     initialTargetDeviceId: String?,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
     onSelectBot: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -104,20 +107,41 @@ internal fun BotCreateRoute(
     }
     var submitting by remember { mutableStateOf(false) }
     var remoteError by remember { mutableStateOf<String?>(null) }
+    val remoteDeviceFsIds = remember(remoteDevices, relayState) {
+        if (relayState != RelayLiveState.Online) {
+            emptySet()
+        } else {
+            remoteDevices
+                .filter {
+                    it.online &&
+                        dependencies.remoteTransport.supportsPeerCapability(
+                            it.deviceId,
+                            RemoteFileClient.CAP_DEVICE_FS,
+                        )
+                }
+                .mapTo(mutableSetOf()) { it.deviceId }
+        }
+    }
 
     BotCreateScreen(
         existingNames = localExistingNames,
         remoteTargets = remoteTargets,
         remoteBotNamesByDevice = remoteBotNamesByDevice,
         initialTargetDeviceId = initialTargetDeviceId,
+        selfDeviceId = selfDeviceId,
+        localDeviceName = localDeviceName,
+        remoteDevices = remoteDevices,
+        localDeviceFileSystem = dependencies.localDeviceFileSystem,
+        remoteFileClient = dependencies.remoteFileClient,
+        remoteDeviceFsIds = remoteDeviceFsIds,
         submitting = submitting,
         remoteError = remoteError,
-        onConfirm = { name, avatar, intro, enabledInSuper ->
+        onConfirm = { name, avatar, intro, enabledInSuper, customCwd ->
             submitting = true
             remoteError = null
             scope.launch {
                 val avatarPath = avatar?.let { withContext(Dispatchers.IO) { botAvatarStore.save(it) } }
-                chatViewModel.createWorkspace(name, avatarPath, intro, enabledInSuper) {
+                chatViewModel.createWorkspace(name, avatarPath, intro, enabledInSuper, customCwd) {
                     submitting = false
                     val createdId = chatViewModel.state.value.workspaces
                         .lastOrNull { it.remote == null && it.name == name }
@@ -130,7 +154,7 @@ internal fun BotCreateRoute(
                 }
             }
         },
-        onConfirmRemote = { target, name, avatar, intro, enabledInSuper ->
+        onConfirmRemote = { target, name, avatar, intro, enabledInSuper, customCwd ->
             submitting = true
             remoteError = null
             scope.launch {
@@ -142,6 +166,7 @@ internal fun BotCreateRoute(
                         avatarDataUrl = dataUrl,
                         intro = intro,
                         enabledInSuper = enabledInSuper,
+                        customCwd = customCwd,
                     )
                 ) {
                     is RemoteAdminResult.Ok -> {
@@ -310,6 +335,8 @@ internal fun WorkspaceSettingsRoute(
     chatViewModel: ChatViewModel,
     workspaces: List<RuntimeWorkspace>,
     workspaceId: String,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
     configuredProviderIds: Set<String> = emptySet(),
     globalModelConfig: ModelConfig = ModelConfig(),
     onUpdateProfile: (String, String?, String?) -> Unit,
@@ -357,6 +384,10 @@ internal fun WorkspaceSettingsRoute(
         val supportsBotControls = dependencies.remoteTransport.supportsPeerCapability(
             remote.deviceId,
             RemoteBotControlClient.CAP_BOT_CONTROLS,
+        )
+        val supportsDeviceFs = dependencies.remoteTransport.supportsPeerCapability(
+            remote.deviceId,
+            RemoteFileClient.CAP_DEVICE_FS,
         )
         val existingNamesOnDevice = remember(workspaces, workspace.id, remote.deviceId) {
             workspaces
@@ -441,6 +472,32 @@ internal fun WorkspaceSettingsRoute(
                         Result.failure(IllegalStateException(localizeError(res.code, res.message)))
                 }
             },
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = remoteDevices,
+            remoteFileClient = dependencies.remoteFileClient,
+            supportsDeviceFs = supportsDeviceFs,
+            onUpdateRemoteCustomCwd = if (supportsBotManage) {
+                { nextCwd ->
+                    when (
+                        val res = dependencies.remoteBotAdminClient.updateBot(
+                            deviceId = remote.deviceId,
+                            botId = remote.botId,
+                            customCwd = nextCwd,
+                            clearCustomCwd = nextCwd == null,
+                        )
+                    ) {
+                        is RemoteAdminResult.Ok -> {
+                            chatViewModel.refreshWorkspaces()
+                            Result.success(Unit)
+                        }
+                        is RemoteAdminResult.Error ->
+                            Result.failure(IllegalStateException(localizeError(res.code, res.message)))
+                    }
+                }
+            } else {
+                null
+            },
             onOpenArchives = { navigator.push(AppDestination.BotArchives(workspaceId)) },
             onArchiveAndReset = {
                 when (val res = dependencies.remoteBotAdminClient.archiveAndReset(remote.deviceId, remote.botId)) {
@@ -523,6 +580,12 @@ internal fun WorkspaceSettingsRoute(
         },
         onUpdateSuperEnabled = { enabled ->
             chatViewModel.updateWorkspaceSuperEnabled(workspaceId, enabled)
+        },
+        selfDeviceId = selfDeviceId,
+        localDeviceName = localDeviceName,
+        localDeviceFileSystem = dependencies.localDeviceFileSystem,
+        onUpdateCustomCwd = { nextCwd ->
+            chatViewModel.updateWorkspaceCustomCwd(workspaceId, nextCwd)
         },
         archiveCount = archiveCount,
         onOpenArchives = { navigator.push(AppDestination.BotArchives(workspaceId)) },

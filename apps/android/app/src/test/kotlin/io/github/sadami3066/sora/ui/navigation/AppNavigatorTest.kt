@@ -59,6 +59,7 @@ class AppNavigatorTest {
             AppDestination.MiniappDetail("study-board"),
             AppDestination.WorkspaceSettings("workspace-1"),
             AppDestination.Files("/data/user/0/io.github.sadami3066.sora/files/home"),
+            AppDestination.Files("/data/user/0/io.github.sadami3066.sora/files/home", title = "My Bot"),
             AppDestination.AndroidSettings,
         )
         destinations.forEach { destination ->

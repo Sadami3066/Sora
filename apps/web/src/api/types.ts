@@ -26,6 +26,7 @@ export interface HostBotDto {
   id: string;
   name: string;
   cwd: string;
+  customCwd?: string | null;
   isHome: boolean;
   avatar?: string | null;
   intro?: string | null;

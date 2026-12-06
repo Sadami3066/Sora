@@ -476,13 +476,50 @@ describe('protocol validation', () => {
     })
     expect(botCreate).toMatchObject({ method: 'bot.create', params: { name: 'Researcher', enabledInSuper: false } })
 
+    const botCreateWithCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bc-cwd',
+      to: 'dev-phone-2',
+      method: 'bot.create',
+      params: { name: 'Custom', cwd: '/tmp/work' },
+    })
+    expect(botCreateWithCwd).toMatchObject({ method: 'bot.create', params: { name: 'Custom', cwd: '/tmp/work' } })
+
+    const botUpdateWithCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bu-cwd',
+      to: 'dev-phone-2',
+      method: 'bot.update',
+      params: { botId: 'custom', cwd: '/tmp/next' },
+    })
+    expect(botUpdateWithCwd).toMatchObject({ method: 'bot.update', params: { botId: 'custom', cwd: '/tmp/next' } })
+
+    const botUpdateClearCwd = parseClientFrame({
+      type: 'route',
+      id: 'r-bu-clear',
+      to: 'dev-phone-2',
+      method: 'bot.update',
+      params: { botId: 'custom', cwd: '' },
+    })
+    expect(botUpdateClearCwd).toMatchObject({ method: 'bot.update', params: { botId: 'custom', cwd: null } })
+
     expect(() =>
       parseClientFrame({
         type: 'route',
-        id: 'r-bc-cwd',
+        id: 'r-bc-bad-cwd',
         to: 'dev-phone-2',
         method: 'bot.create',
-        params: { name: 'Bad', cwd: '/tmp/work' },
+        params: { name: 'Bad', cwd: 'relative/work' },
+      }),
+    ).toThrow(RouteValidationError)
+
+    expect(() =>
+      parseClientFrame({
+        type: 'route',
+        id: 'r-bu-trav-cwd',
+        to: 'dev-phone-2',
+        method: 'bot.update',
+        params: { botId: 'custom', cwd: '/tmp/../etc' },
       }),
     ).toThrow(RouteValidationError)
 

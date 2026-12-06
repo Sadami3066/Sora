@@ -52,6 +52,8 @@ import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
 import io.github.sadami3066.sora.remote.RemoteBotCapabilitiesSnapshot
+import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.remote.RemoteSyncEvent
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
 import io.github.sadami3066.sora.ui.common.AvatarCropDialog
@@ -59,6 +61,7 @@ import io.github.sadami3066.sora.ui.common.DdSubPageHost
 import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.encodeAvatarBitmapDataUrl
+import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -85,6 +88,12 @@ fun RemoteBotSettingsScreen(
     loadInstructions: suspend () -> Result<String>,
     saveInstructions: suspend (String) -> Result<String>,
     onUpdateSuperEnabled: (suspend (Boolean) -> Result<Unit>)? = null,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
+    remoteDevices: List<RemoteDeviceSummary> = emptyList(),
+    remoteFileClient: RemoteFileClient? = null,
+    supportsDeviceFs: Boolean = false,
+    onUpdateRemoteCustomCwd: (suspend (cwd: String?) -> Result<Unit>)? = null,
     onOpenArchives: (() -> Unit)? = null,
     onArchiveAndReset: (suspend () -> Result<Unit>)? = null,
     onDeleteBot: (suspend () -> Result<Unit>)? = null,
@@ -112,6 +121,10 @@ fun RemoteBotSettingsScreen(
     var superEnabledState by remember(workspace.id, workspace.enabledInSuper) {
         mutableStateOf(workspace.enabledInSuper)
     }
+    var customCwdState by remember(workspace.id, workspace.customCwd) {
+        mutableStateOf(workspace.customCwd?.takeIf { it.isNotBlank() })
+    }
+    var showFolderPicker by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var actionSubmitting by remember(workspace.id) { mutableStateOf(false) }
     var actionError by remember(workspace.id) { mutableStateOf<String?>(null) }
 
@@ -193,6 +206,29 @@ fun RemoteBotSettingsScreen(
                     capSnapshot = previous
                     capSaving = false
                     capSaveError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
+                },
+            )
+        }
+    }
+
+    fun submitCustomCwdUpdate(nextCwd: String?) {
+        val handler = onUpdateRemoteCustomCwd ?: return
+        if (profileSaving) return
+        val previous = customCwdState
+        val normalized = nextCwd?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == previous) return
+        customCwdState = normalized
+        profileSaving = true
+        profileError = null
+        scope.launch {
+            handler(normalized).fold(
+                onSuccess = {
+                    profileSaving = false
+                },
+                onFailure = { error ->
+                    customCwdState = previous
+                    profileSaving = false
+                    profileError = error.message?.takeIf { it.isNotBlank() } ?: saveFailedFallback
                 },
             )
         }
@@ -317,6 +353,43 @@ fun RemoteBotSettingsScreen(
                         showChevron = true,
                         modifier = Modifier.testTag("remote_bot_settings_intro"),
                     )
+                    if (onUpdateRemoteCustomCwd != null) {
+                        DdRowDivider(leadingInset = 50.dp)
+                        if (supportsDeviceFs && remoteFileClient != null) {
+                            val boundCwd = customCwdState
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = boundCwd ?: stringResource(R.string.bot_cwd_default),
+                                enabled = !profileSaving,
+                                onClick = { showFolderPicker = true },
+                                showChevron = boundCwd == null,
+                                modifier = Modifier.testTag("remote_bot_settings_cwd"),
+                                trailing = if (boundCwd != null) {
+                                    {
+                                        DdIconButton(
+                                            icon = DdIcons.Close,
+                                            onClick = { submitCustomCwdUpdate(null) },
+                                            contentDescription = stringResource(R.string.bot_cwd_reset),
+                                            enabled = !profileSaving,
+                                            iconSize = 16.dp,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        } else {
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = customCwdState ?: stringResource(R.string.bot_cwd_remote_upgrade),
+                                enabled = false,
+                                onClick = null,
+                                modifier = Modifier.testTag("remote_bot_settings_cwd"),
+                            )
+                        }
+                    }
                 }
                 if (profileError != null) {
                     Text(
@@ -760,6 +833,30 @@ fun RemoteBotSettingsScreen(
                 }
             },
             onDismiss = { showIntroDialog = false },
+        )
+    }
+
+    if (showFolderPicker && onUpdateRemoteCustomCwd != null && remoteFileClient != null) {
+        DeviceFolderPickerSheet(
+            title = stringResource(R.string.bot_cwd_label),
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = remoteDevices,
+            localDeviceFileSystem = null,
+            remoteFileClient = remoteFileClient,
+            initialDeviceId = remote.deviceId,
+            initialPath = customCwdState,
+            allowUnset = customCwdState != null,
+            lockedDeviceId = remote.deviceId,
+            onDismiss = { showFolderPicker = false },
+            onSelect = { _, path ->
+                showFolderPicker = false
+                submitCustomCwdUpdate(path)
+            },
+            onClear = {
+                showFolderPicker = false
+                submitCustomCwdUpdate(null)
+            },
         )
     }
 

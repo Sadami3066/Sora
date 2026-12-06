@@ -16,6 +16,7 @@ import {
   Textarea,
 } from "../../ui";
 import { BrandIcon } from "../shared/BrandAssets";
+import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
 import { BotAvatarPicker } from "./BotAvatarPicker";
 import { BotCapabilitiesPanel } from "./BotCapabilitiesPanel";
 
@@ -33,6 +34,7 @@ export function BotSettingsView({
   const dark = useSettingsStore((s) => s.dark);
   const locale = useSettingsStore((s) => s.locale);
   const providers = useSettingsStore((s) => s.providers);
+  const relayDevices = useSettingsStore((s) => s.relayDevices);
   const loadBotDetails = useBotStore((s) => s.loadBotDetails);
   const updateBotProfile = useBotStore((s) => s.updateBotProfile);
   const saveAgentsDoc = useBotStore((s) => s.saveAgentsDoc);
@@ -46,6 +48,9 @@ export function BotSettingsView({
   const [avatarDraft, setAvatarDraft] = useState(bot.avatar ?? "");
   const [clearAvatarFlag, setClearAvatarFlag] = useState(false);
   const [defaultModel, setDefaultModel] = useState(bot.defaultModel ?? "");
+  const [customCwdDraft, setCustomCwdDraft] = useState(bot.customCwd ?? "");
+  const [clearCustomCwdFlag, setClearCustomCwdFlag] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [enabledInSuper, setEnabledInSuper] = useState(bot.enabledInSuper ?? true);
   const [agentsDoc, setAgentsDoc] = useState("");
   const [policy, setPolicy] = useState<HostBotPolicyDto | null>(null);
@@ -82,6 +87,8 @@ export function BotSettingsView({
     setAvatarDraft(bot.avatar ?? "");
     setClearAvatarFlag(false);
     setDefaultModel(bot.defaultModel ?? "");
+    setCustomCwdDraft(bot.customCwd ?? "");
+    setClearCustomCwdFlag(false);
     setEnabledInSuper(bot.enabledInSuper ?? true);
     setSaveError(null);
     setPolicy(null);
@@ -134,6 +141,11 @@ export function BotSettingsView({
         defaultModel: defaultModel || undefined,
         updateDefaultModel: !bot.isRemote,
         enabledInSuper,
+        ...(clearCustomCwdFlag
+          ? { clearCustomCwd: true }
+          : customCwdDraft !== (bot.customCwd ?? "")
+            ? { customCwd: customCwdDraft }
+            : {}),
       });
       await saveAgentsDoc(client, bot.id, agentsDoc);
       if (policy) {
@@ -348,6 +360,68 @@ export function BotSettingsView({
                     </div>
                   )}
 
+                  {(() => {
+                    const remoteDev = bot.isRemote && bot.deviceId
+                      ? relayDevices.find((d) => d.deviceId === bot.deviceId)
+                      : null;
+                    const canManageCwd =
+                      !bot.isRemote ||
+                      (Boolean(bot.online) &&
+                        Boolean(bot.capabilities?.includes("bot-manage")) &&
+                        Boolean(remoteDev?.capabilities.includes("device-fs")));
+                    const activeCustomCwd = clearCustomCwdFlag ? "" : customCwdDraft;
+                    return (
+                      <div className="space-y-1.5">
+                        <div
+                          className="block text-[12.5px] font-medium"
+                          style={{ color: "var(--pi-ink-secondary)" }}
+                        >
+                          {t("bot.cwdLabel")}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="flex min-w-0 flex-1 items-center rounded-[8px] px-3 py-2 text-[12.5px]"
+                            style={{
+                              background: "var(--pi-surface)",
+                              color: activeCustomCwd ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
+                              border: "0.5px solid var(--pi-hairline)",
+                              fontFamily: activeCustomCwd ? "var(--pi-font-mono)" : undefined,
+                            }}
+                          >
+                            <span className="truncate">{activeCustomCwd || t("bot.cwdDefault")}</span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={!canManageCwd}
+                            onClick={() => setFolderPickerOpen(true)}
+                          >
+                            {t("bot.pickDir")}
+                          </Button>
+                          {activeCustomCwd && canManageCwd && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setCustomCwdDraft("");
+                                setClearCustomCwdFlag(Boolean(bot.customCwd));
+                              }}
+                            >
+                              {t("bot.cwdReset")}
+                            </Button>
+                          )}
+                        </div>
+                        {bot.isRemote && !canManageCwd && (
+                          <p className="text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                            {t("bot.cwdRemoteUpgrade")}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[13.5px]" style={{ color: "var(--pi-ink)" }}>
                       {t("bot.superEnabled")}
@@ -436,6 +510,25 @@ export function BotSettingsView({
               setSaveError(err instanceof Error ? err.message : "Failed to delete bot");
               setConfirmDelete(false);
             });
+        }}
+      />
+
+      <DeviceFolderPickerDialog
+        open={folderPickerOpen}
+        onOpenChange={setFolderPickerOpen}
+        title={t("bot.cwdLabel")}
+        lockedDeviceId={bot.isRemote && bot.deviceId ? bot.deviceId : "local"}
+        initialDeviceId={bot.isRemote && bot.deviceId ? bot.deviceId : "local"}
+        initialPath={(clearCustomCwdFlag ? "" : customCwdDraft) || (!bot.isRemote ? bot.cwd : "") || undefined}
+        allowUnset
+        onSelect={(picked) => {
+          if (!picked) {
+            setCustomCwdDraft("");
+            setClearCustomCwdFlag(Boolean(bot.customCwd));
+          } else {
+            setCustomCwdDraft(picked.path);
+            setClearCustomCwdFlag(false);
+          }
         }}
       />
     </div>

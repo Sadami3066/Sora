@@ -36,6 +36,7 @@ import io.github.sadami3066.sora.data.AgentDocStore
 import io.github.sadami3066.sora.data.SkillRepository
 import io.github.sadami3066.sora.data.WorkspaceToolPolicy
 import io.github.sadami3066.sora.data.WorkspaceToolPolicyStore
+import io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler
 import io.github.sadami3066.sora.design.DdDropdown
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIcon
@@ -65,6 +66,7 @@ import io.github.sadami3066.sora.ui.common.BotAvatar
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.chat.ThinkingEffortSlider
 import io.github.sadami3066.sora.ui.common.chat.thinkingLabel
+import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,6 +90,10 @@ fun WorkspaceSettingsScreen(
     onIntroChange: (String) -> Unit,
     onUpdateDefaultModel: (ModelConfig?) -> Unit = {},
     onUpdateSuperEnabled: (Boolean) -> Unit = {},
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
+    localDeviceFileSystem: DeviceFileSystemHandler? = null,
+    onUpdateCustomCwd: ((String?) -> Unit)? = null,
     archiveCount: Int = 0,
     onOpenArchives: (() -> Unit)? = null,
     onArchiveAndReset: (() -> Unit)? = null,
@@ -107,6 +113,7 @@ fun WorkspaceSettingsScreen(
     var showDeleteDialog by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showDefaultModelSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
+    var showFolderPicker by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var capabilityKind by rememberSaveable(workspace.id) { mutableStateOf<WorkspaceCapabilityKind?>(null) }
     val availableBaseTools = remember(screenToolsReady) {
         io.github.sadami3066.sora.runtime.BaseToolCatalog.availableFor(
@@ -245,6 +252,30 @@ fun WorkspaceSettingsScreen(
                     showChevron = true,
                     modifier = Modifier.testTag("bot_settings_intro"),
                 )
+                if (onUpdateCustomCwd != null && localDeviceFileSystem != null) {
+                    DdRowDivider(leadingInset = 50.dp)
+                    val boundCwd = workspace.customCwd?.takeIf { it.isNotBlank() }
+                    DdListRow(
+                        icon = DdIcons.Folder,
+                        title = stringResource(R.string.bot_cwd_label),
+                        value = boundCwd ?: stringResource(R.string.bot_cwd_default),
+                        onClick = { showFolderPicker = true },
+                        showChevron = boundCwd == null,
+                        modifier = Modifier.testTag("bot_settings_cwd"),
+                        trailing = if (boundCwd != null) {
+                            {
+                                DdIconButton(
+                                    icon = DdIcons.Close,
+                                    onClick = { onUpdateCustomCwd(null) },
+                                    contentDescription = stringResource(R.string.bot_cwd_reset),
+                                    iconSize = 16.dp,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
             Spacer(Modifier.height(20.dp))
             DdSectionLabel(stringResource(R.string.bot_capabilities))
@@ -551,6 +582,31 @@ fun WorkspaceSettingsScreen(
                 onDeleteBot()
             },
             onDismiss = { showDeleteDialog = false },
+        )
+    }
+
+    if (showFolderPicker && onUpdateCustomCwd != null && localDeviceFileSystem != null) {
+        val localId = selfDeviceId.ifBlank { "local" }
+        DeviceFolderPickerSheet(
+            title = stringResource(R.string.bot_cwd_label),
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = emptyList(),
+            localDeviceFileSystem = localDeviceFileSystem,
+            remoteFileClient = null,
+            initialDeviceId = localId,
+            initialPath = workspace.customCwd,
+            allowUnset = workspace.customCwd != null,
+            lockedDeviceId = localId,
+            onDismiss = { showFolderPicker = false },
+            onSelect = { _, path ->
+                showFolderPicker = false
+                onUpdateCustomCwd(path)
+            },
+            onClear = {
+                showFolderPicker = false
+                onUpdateCustomCwd(null)
+            },
         )
     }
 }

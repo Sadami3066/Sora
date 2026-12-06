@@ -73,6 +73,7 @@ class BotRegistry(
             intro = profile.intro,
             enabledInSuper = profile.enabledInSuper,
             defaultModel = homeModel,
+            customCwd = profile.customCwd,
         )
     }
 
@@ -105,6 +106,7 @@ class BotRegistry(
         val canonicalNeedle = runCatching { paths.normalizePath(needle) }.getOrNull()
         if (canonicalNeedle != null) {
             return all.firstOrNull { paths.normalizePath(it.cwd) == canonicalNeedle }
+                ?: all.firstOrNull { ws -> ws.customCwd?.let { paths.normalizePath(it) } == canonicalNeedle }
         }
         return null
     }
@@ -115,10 +117,12 @@ class BotRegistry(
         intro: String? = null,
         avatar: String? = null,
         enabledInSuper: Boolean = true,
+        customCwd: String? = null,
     ): RuntimeWorkspace = mutationMutex.withLock {
         val cleanAvatar = avatar?.trim()?.takeIf { it.isNotEmpty() }?.also {
             require(it.length <= MAX_AVATAR_CHARS) { "Avatar exceeds maximum size." }
         }
+        val normalizedCustomCwd = validateCustomCwd(customCwd)
         val existing = workspaceStore.read()
         val resolvedName = name.trim().ifEmpty { "Bot" }
         require(resolvedName.length <= 40) { "Bot name must be at most 40 characters." }
@@ -145,6 +149,7 @@ class BotRegistry(
             intro = intro?.trim()?.take(200)?.takeIf { it.isNotEmpty() },
             enabledInSuper = enabledInSuper,
             defaultModel = defaultModel,
+            customCwd = normalizedCustomCwd,
         )
         workspaceStore.add(workspace)
         policyStore.update(canonical, WorkspaceToolPolicy(allCapabilities = true))
@@ -162,6 +167,8 @@ class BotRegistry(
         defaultModel: ModelConfig? = null,
         updateDefaultModel: Boolean = false,
         enabledInSuper: Boolean? = null,
+        customCwd: String? = null,
+        clearCustomCwd: Boolean = false,
         byIdOnly: Boolean = false,
     ): RuntimeWorkspace? = mutationMutex.withLock {
         val target = (if (byIdOnly) findBotById(idOrName) else findBot(idOrName)) ?: return@withLock null
@@ -180,6 +187,11 @@ class BotRegistry(
             }
             else -> target.avatar
         }
+        val nextCustomCwd = when {
+            clearCustomCwd -> null
+            customCwd != null -> validateCustomCwd(customCwd)
+            else -> target.customCwd
+        }
         val nextEnabledInSuper = enabledInSuper ?: target.enabledInSuper
         if (target.isHome) {
             workspaceStore.updateHomeProfile(
@@ -188,6 +200,7 @@ class BotRegistry(
                     avatar = nextAvatar,
                     intro = nextIntro,
                     enabledInSuper = nextEnabledInSuper,
+                    customCwd = nextCustomCwd,
                 ),
             )
             if (updateDefaultModel) {
@@ -201,6 +214,7 @@ class BotRegistry(
             avatar = nextAvatar,
             enabledInSuper = nextEnabledInSuper,
             defaultModel = if (updateDefaultModel) defaultModel else target.defaultModel,
+            customCwd = nextCustomCwd,
         )
         workspaceStore.add(updated)
         listAllBots()
@@ -249,8 +263,10 @@ class BotRegistry(
                 ),
             )
         }
-        val matched = candidates
-            .map { ws -> ws to paths.normalizePath(ws.cwd) }
+        val matched = (
+            candidates.map { ws -> ws to paths.normalizePath(ws.cwd) } +
+                candidates.mapNotNull { ws -> ws.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { ws to paths.normalizePath(it) } }
+            )
             .filter { (_, wsCwd) ->
                 canonicalCwd == wsCwd || canonicalCwd.startsWith(wsCwd.trimEnd(File.separatorChar) + File.separatorChar)
             }
@@ -280,8 +296,10 @@ class BotRegistry(
     suspend fun resolveForCwd(cwd: File): ResolvedBotContext {
         val canonicalCwd = paths.normalizePath(cwd.absolutePath)
         val all = listAllBots()
-        val matched = all
-            .map { ws -> ws to paths.normalizePath(ws.cwd) }
+        val matched = (
+            all.map { ws -> ws to paths.normalizePath(ws.cwd) } +
+                all.mapNotNull { ws -> ws.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { ws to paths.normalizePath(it) } }
+            )
             .filter { (_, wsCwd) ->
                 canonicalCwd == wsCwd || canonicalCwd.startsWith(wsCwd.trimEnd(File.separatorChar) + File.separatorChar)
             }
@@ -319,6 +337,17 @@ class BotRegistry(
     suspend fun effectiveDefaultModel(cwd: String): ModelConfig {
         val resolved = resolveForCwd(File(cwd))
         return resolved.workspace?.defaultModel ?: settingsStore.read()
+    }
+
+    private fun validateCustomCwd(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        require('\u0000' !in trimmed) { "Working directory path contains null byte." }
+        require(trimmed.split('/', '\\').none { it == ".." }) { "Working directory path must not contain '..'." }
+        val dir = File(trimmed)
+        require(dir.isAbsolute) { "Working directory must be an absolute path." }
+        require(dir.isDirectory) { "Working directory does not exist: $trimmed" }
+        return paths.normalizePath(dir.absolutePath)
     }
 
     private fun sanitizeBotId(raw: String): String {

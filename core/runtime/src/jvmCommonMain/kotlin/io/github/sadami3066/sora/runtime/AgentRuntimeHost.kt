@@ -46,7 +46,7 @@ class AgentRuntimeHost internal constructor(
     private val willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
     private val configuredProviderIds: (() -> Set<String>)? = null,
-    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
     private val drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
     private val groupTurnLabelProvider: (String) -> String? = { null },
 ) : AgentRuntime {
@@ -70,7 +70,7 @@ class AgentRuntimeHost internal constructor(
         willAutoRetryFailure: (String, String?) -> Boolean = { _, _ -> false },
         selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
         configuredProviderIds: (() -> Set<String>)? = null,
-        resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+        resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
         drainPendingGroupNotices: suspend (String) -> List<GroupLifecycleNotice> = { emptyList() },
         groupTurnLabelProvider: (String) -> String? = { null },
     ) : this(
@@ -425,6 +425,13 @@ class AgentRuntimeHost internal constructor(
         intro: String?,
     ): RuntimeWorkspace = workspaceAdmin.create(name, avatar, intro)
 
+    override suspend fun createWorkspaceWithCustomCwd(
+        name: String,
+        avatar: String?,
+        intro: String?,
+        customCwd: String?,
+    ): RuntimeWorkspace = workspaceAdmin.create(name, avatar, intro, customCwd)
+
     override suspend fun renameWorkspace(id: String, name: String) = workspaceAdmin.rename(id, name)
 
     override suspend fun updateWorkspaceProfile(id: String, avatar: String?, intro: String?) {
@@ -437,6 +444,12 @@ class AgentRuntimeHost internal constructor(
 
     override suspend fun updateWorkspaceSuperEnabled(id: String, enabled: Boolean) {
         workspaceAdmin.updateSuperEnabled(id, enabled)
+    }
+
+    override suspend fun updateWorkspaceCustomCwd(id: String, customCwd: String?): RuntimeWorkspace? {
+        val updated = workspaceAdmin.updateCustomCwd(id, customCwd) ?: return null
+        reconfigureBotSession(updated.id, forceReattach = true)
+        return updated
     }
 
     override suspend fun deleteWorkspace(id: String) = workspaceAdmin.delete(id)

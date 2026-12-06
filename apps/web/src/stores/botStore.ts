@@ -42,6 +42,7 @@ export interface BotStoreState {
       model?: string;
       thinkingLevel?: string;
       enabledInSuper?: boolean;
+      customCwd?: string;
     },
   ) => Promise<HostBotDto>;
   updateBotProfile: (
@@ -57,6 +58,8 @@ export interface BotStoreState {
       defaultThinkingLevel?: string;
       updateDefaultModel?: boolean;
       enabledInSuper?: boolean;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ) => Promise<void>;
   deleteBot: (client: HostClient, botId: string) => Promise<void>;

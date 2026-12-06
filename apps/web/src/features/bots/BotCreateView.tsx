@@ -5,6 +5,7 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { Button, Input, NoticeBar, Select, type SelectOption, Switch } from "../../ui";
 import { BrandIcon, DevicePlatformIcon } from "../shared/BrandAssets";
+import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
 import { BotAvatarPicker } from "./BotAvatarPicker";
 
 const LOCAL_DEVICE_SENTINEL = "__local__";
@@ -36,6 +37,8 @@ export function BotCreateView({
   const [avatar, setAvatar] = useState("");
   const [selectedDevice, setSelectedDevice] = useState(() => targetDeviceId || LOCAL_DEVICE_SENTINEL);
   const [defaultModel, setDefaultModel] = useState("");
+  const [customCwd, setCustomCwd] = useState("");
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [enabledInSuper, setEnabledInSuper] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,12 +85,19 @@ export function BotCreateView({
   }, [desktopEnv?.platform, relayDevices, relayStatus?.deviceName, selectedDevice, t, targetDeviceName]);
 
   const effectiveTargetDeviceId = selectedDevice === LOCAL_DEVICE_SENTINEL ? null : selectedDevice;
+  const activeRemoteDevice =
+    effectiveTargetDeviceId == null
+      ? null
+      : relayDevices.find((d) => d.deviceId === effectiveTargetDeviceId) ?? null;
   const activeDeviceDisplayName =
     effectiveTargetDeviceId == null
       ? null
-      : relayDevices.find((d) => d.deviceId === effectiveTargetDeviceId)?.name ||
+      : activeRemoteDevice?.name ||
         targetDeviceName ||
         effectiveTargetDeviceId;
+  const canPickCustomCwd =
+    effectiveTargetDeviceId == null ||
+    Boolean(activeRemoteDevice?.online && activeRemoteDevice.capabilities.includes("device-fs"));
 
   const modelOptions = useMemo(() => {
     const opts = [{ value: "__inherit__", label: t("bot.modelInherit") }];
@@ -116,6 +126,7 @@ export function BotCreateView({
         targetDeviceId: effectiveTargetDeviceId || undefined,
         model: !effectiveTargetDeviceId && defaultModel ? defaultModel : undefined,
         enabledInSuper,
+        customCwd: customCwd.trim() || undefined,
       });
       onCreated(created.id);
     } catch (err) {
@@ -211,12 +222,63 @@ export function BotCreateView({
               <Select
                 ariaLabel={t("bot.deviceLabel")}
                 value={selectedDevice}
-                onValueChange={setSelectedDevice}
+                onValueChange={(nextDev) => {
+                  if (nextDev !== selectedDevice) {
+                    setSelectedDevice(nextDev);
+                    setCustomCwd("");
+                  }
+                }}
                 options={deviceOptions}
                 className="w-full"
               />
             </div>
           )}
+
+          <div className="space-y-1.5">
+            <div
+              className="block text-[12.5px] font-medium"
+              style={{ color: "var(--pi-ink-secondary)" }}
+            >
+              {t("bot.cwdLabel")}
+            </div>
+            <div className="flex items-center gap-2">
+              <div
+                className="flex min-w-0 flex-1 items-center rounded-[8px] px-3 py-2 text-[12.5px]"
+                style={{
+                  background: "var(--pi-surface)",
+                  color: customCwd ? "var(--pi-ink)" : "var(--pi-ink-tertiary)",
+                  border: "0.5px solid var(--pi-hairline)",
+                  fontFamily: customCwd ? "var(--pi-font-mono)" : undefined,
+                }}
+              >
+                <span className="truncate">{customCwd || t("bot.cwdDefault")}</span>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={!canPickCustomCwd}
+                onClick={() => setFolderPickerOpen(true)}
+              >
+                {t("bot.pickDir")}
+              </Button>
+              {customCwd && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setCustomCwd("")}
+                >
+                  {t("bot.cwdReset")}
+                </Button>
+              )}
+            </div>
+            {effectiveTargetDeviceId && !canPickCustomCwd && (
+              <p className="text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                {t("bot.cwdRemoteUpgrade")}
+              </p>
+            )}
+          </div>
 
           {!effectiveTargetDeviceId && (
             <div className="space-y-1.5">
@@ -256,6 +318,19 @@ export function BotCreateView({
           </div>
         </form>
       </div>
+
+      <DeviceFolderPickerDialog
+        open={folderPickerOpen}
+        onOpenChange={setFolderPickerOpen}
+        title={t("bot.cwdLabel")}
+        lockedDeviceId={effectiveTargetDeviceId || "local"}
+        initialDeviceId={effectiveTargetDeviceId || "local"}
+        initialPath={customCwd || undefined}
+        allowUnset
+        onSelect={(picked) => {
+          setCustomCwd(picked?.path ?? "");
+        }}
+      />
     </div>
   );
 }

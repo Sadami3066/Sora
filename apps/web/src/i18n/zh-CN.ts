@@ -1211,6 +1211,11 @@ export const zhCN = {
   "files.parentFolder": "上一级",
   "files.defaultFolder": "默认目录",
   "files.switchFolder": "选择目录",
+  "files.groupNoWorkingDir": "当前群组未设置工作目录，可在群组设置中选择共享目录",
+  "bot.cwdLabel": "工作目录",
+  "bot.cwdDefault": "默认沙盒目录",
+  "bot.cwdReset": "恢复默认",
+  "bot.cwdRemoteUpgrade": "该远程设备需要开启设备文件能力才能选择工作目录",
 
   "group.sectionTitle": "群组",
   "group.emptyList": "暂无群组",

@@ -35,7 +35,7 @@ internal class RuntimePool(
     private val pendingInputsStore: PendingInputsStore? = null,
     private val providers: ProviderDirectory? = null,
     private val configuredProviderIds: (() -> Set<String>)? = null,
-    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.cwd },
+    private val resolveWorkingDir: suspend (RuntimeWorkspace) -> String = { it.defaultWorkingDir() },
     private val onBotPreviewDirty: (String) -> Unit = {},
 ) {
     private val closingSessions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()

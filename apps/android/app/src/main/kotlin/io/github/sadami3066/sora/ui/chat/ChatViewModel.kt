@@ -895,8 +895,9 @@ class ChatViewModel(
         avatar: String? = null,
         intro: String? = null,
         enabledInSuper: Boolean = true,
+        customCwd: String? = null,
         onCreated: () -> Unit = {},
-    ) = workspaceController.create(name, avatar, intro, enabledInSuper, onCreated)
+    ) = workspaceController.create(name, avatar, intro, enabledInSuper, customCwd, onCreated)
 
     fun renameWorkspace(workspaceId: String, name: String) = workspaceController.rename(workspaceId, name)
 
@@ -908,6 +909,9 @@ class ChatViewModel(
 
     fun updateWorkspaceSuperEnabled(workspaceId: String, enabled: Boolean) =
         workspaceController.updateSuperEnabled(workspaceId, enabled)
+
+    fun updateWorkspaceCustomCwd(workspaceId: String, customCwd: String?) =
+        workspaceController.updateCustomCwd(workspaceId, customCwd)
 
     fun deleteWorkspace(workspaceId: String, onDeleted: () -> Unit = {}) =
         workspaceController.delete(workspaceId, onDeleted)

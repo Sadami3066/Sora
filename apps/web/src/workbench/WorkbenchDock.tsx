@@ -206,15 +206,26 @@ export function WorkbenchDock({
     useWorkbenchStore.getState().setWorkbenchTarget(apiDev, groupWdPath);
   }, [groupIdKey, groupWdDevice, groupWdPath, localDeviceId, useGroupWorkspace]);
 
-  const botId = useGroupWorkspace ? `group:${activeGroup!.id}` : activeBotId || bots[0]?.id || "home";
-  const activeSessionId = useGroupWorkspace ? null : (sessionIdByBot[botId] ?? null);
+  const botId =
+    activeView === "group" && activeGroup
+      ? `group:${activeGroup.id}`
+      : activeView === "super"
+        ? "home"
+        : activeBotId || bots[0]?.id || "home";
+  const activeSessionId = activeView === "group" && activeGroup ? null : (sessionIdByBot[botId] ?? null);
   const activeBot = bots.find((b) => b.id === botId);
   const baseCtx = {
     botId,
     sessionId: activeSessionId,
-    isRemote: useGroupWorkspace
-      ? Boolean(localDeviceId && activeGroup!.workingDir!.deviceId !== localDeviceId)
-      : Boolean(activeBot?.isRemote),
+    isRemote:
+      activeView === "group" && activeGroup
+        ? Boolean(
+            activeGroup.workingDir &&
+              localDeviceId &&
+              activeGroup.workingDir.deviceId !== "local" &&
+              activeGroup.workingDir.deviceId !== localDeviceId,
+          )
+        : Boolean(activeBot?.isRemote),
     activeView,
   };
   const available = getAvailableWorkbenchPanels(baseCtx, isElectron);

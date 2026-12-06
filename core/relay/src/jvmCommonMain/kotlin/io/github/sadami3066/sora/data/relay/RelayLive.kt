@@ -203,6 +203,7 @@ class RelayLive(
                     busy = bot.busy,
                     lastMessagePreview = bot.lastMessagePreview,
                     lastMessageAt = bot.lastMessageAt,
+                    customCwd = bot.customCwd,
                 )
             }
         }
@@ -740,6 +741,7 @@ class RelayLive(
                     lastMessagePreview = workspace.lastMessagePreview,
                     lastMessageAt = workspace.lastMessageAt,
                     capabilities = summary,
+                    customCwd = workspace.customCwd,
                 )
             }
     }.getOrDefault(emptyList())

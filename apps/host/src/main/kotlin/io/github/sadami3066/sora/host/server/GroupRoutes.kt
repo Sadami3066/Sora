@@ -334,7 +334,8 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
                 val resolved = withContext(Dispatchers.IO) {
                     val allowedRoots = buildList {
                         if (bot != null) {
-                            add(controller.groupCoordinator.resolveWorkingDirForLocalBot(botId, bot.cwd))
+                            add(controller.groupCoordinator.resolveWorkingDirForLocalBot(botId, bot.defaultWorkingDir()))
+                            bot.customCwd?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
                             add(bot.cwd)
                         }
                         controller.groupCoordinator.resolveWorkingDirForGroup(groupId)?.let { add(it) }

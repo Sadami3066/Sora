@@ -84,7 +84,11 @@ data class RuntimeWorkspace(
     val enabledInSuper: Boolean = true,
     val lastMessagePreview: String? = null,
     val lastMessageAt: Long? = null,
-)
+    val customCwd: String? = null,
+) {
+    fun defaultWorkingDir(): String =
+        customCwd?.trim()?.takeIf { it.isNotEmpty() } ?: cwd
+}
 
 data class OpenedSession(
     val sessionId: String,
@@ -574,6 +578,13 @@ interface WorkspaceAdmin {
         intro: String? = null,
     ): RuntimeWorkspace
 
+    suspend fun createWorkspaceWithCustomCwd(
+        name: String,
+        avatar: String? = null,
+        intro: String? = null,
+        customCwd: String? = null,
+    ): RuntimeWorkspace = createWorkspace(name, avatar, intro)
+
     suspend fun renameWorkspace(id: String, name: String)
 
     suspend fun updateWorkspaceProfile(id: String, avatar: String?, intro: String?)
@@ -581,6 +592,8 @@ interface WorkspaceAdmin {
     suspend fun updateWorkspaceDefaultModel(id: String, model: ModelConfig?) = Unit
 
     suspend fun updateWorkspaceSuperEnabled(id: String, enabled: Boolean) = Unit
+
+    suspend fun updateWorkspaceCustomCwd(id: String, customCwd: String?): RuntimeWorkspace? = null
 
     suspend fun deleteWorkspace(id: String)
 }

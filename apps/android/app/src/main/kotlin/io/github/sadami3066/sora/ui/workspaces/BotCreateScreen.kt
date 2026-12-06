@@ -42,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.sadami3066.sora.R
+import io.github.sadami3066.sora.data.relay.DeviceFileSystemHandler
 import io.github.sadami3066.sora.design.DdDropdown
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIcon
@@ -60,10 +61,13 @@ import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
+import io.github.sadami3066.sora.remote.RemoteDeviceSummary
+import io.github.sadami3066.sora.remote.RemoteFileClient
 import io.github.sadami3066.sora.ui.common.AvatarCropDialog
 import io.github.sadami3066.sora.ui.common.BotAvatarPresets
 import io.github.sadami3066.sora.ui.common.BotPresetAvatarGrid
 import io.github.sadami3066.sora.ui.common.PiBrandMark
+import io.github.sadami3066.sora.ui.files.DeviceFolderPickerSheet
 import io.github.sadami3066.sora.ui.remoteDevicePlatformIcon
 
 @Composable
@@ -72,10 +76,16 @@ internal fun BotCreateScreen(
     remoteTargets: List<RemoteHostTarget> = emptyList(),
     remoteBotNamesByDevice: Map<String, List<String>> = emptyMap(),
     initialTargetDeviceId: String? = null,
+    selfDeviceId: String = "",
+    localDeviceName: String = "",
+    remoteDevices: List<RemoteDeviceSummary> = emptyList(),
+    localDeviceFileSystem: DeviceFileSystemHandler? = null,
+    remoteFileClient: RemoteFileClient? = null,
+    remoteDeviceFsIds: Set<String> = emptySet(),
     submitting: Boolean = false,
     remoteError: String? = null,
-    onConfirm: (name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean) -> Unit,
-    onConfirmRemote: (target: RemoteHostTarget, name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean) -> Unit,
+    onConfirm: (name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
+    onConfirmRemote: (target: RemoteHostTarget, name: String, avatar: Bitmap?, intro: String?, enabledInSuper: Boolean, customCwd: String?) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = soraColors()
@@ -86,6 +96,8 @@ internal fun BotCreateScreen(
     var selectedDeviceId by rememberSaveable(initialTargetDeviceId) {
         mutableStateOf(initialTargetDeviceId)
     }
+    var customCwd by rememberSaveable { mutableStateOf<String?>(null) }
+    var showFolderPicker by remember { mutableStateOf(false) }
     var avatar by remember { mutableStateOf<Bitmap?>(null) }
     var selectedPresetId by rememberSaveable { mutableStateOf<String?>(null) }
     var cropSource by rememberSaveable { mutableStateOf<String?>(null) }
@@ -118,9 +130,9 @@ internal fun BotCreateScreen(
                 val cleanName = name.trim()
                 val cleanIntro = intro.trim().takeIf { it.isNotEmpty() }
                 if (target != null) {
-                    onConfirmRemote(target, cleanName, avatar, cleanIntro, enabledInSuper)
+                    onConfirmRemote(target, cleanName, avatar, cleanIntro, enabledInSuper, customCwd)
                 } else {
-                    onConfirm(cleanName, avatar, cleanIntro, enabledInSuper)
+                    onConfirm(cleanName, avatar, cleanIntro, enabledInSuper, customCwd)
                 }
             }
         }
@@ -280,6 +292,7 @@ internal fun BotCreateScreen(
                             selected = selectedDeviceId == null,
                             testTag = "workspace_device_local",
                             onClick = {
+                                if (selectedDeviceId != null) customCwd = null
                                 selectedDeviceId = null
                                 deviceMenuOpen = false
                             },
@@ -291,8 +304,55 @@ internal fun BotCreateScreen(
                                 selected = selectedTarget?.deviceId == target.deviceId,
                                 testTag = "workspace_device_${target.deviceId}",
                                 onClick = {
+                                    if (selectedDeviceId != target.deviceId) customCwd = null
                                     selectedDeviceId = target.deviceId
                                     deviceMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            val resolvedLocalId = selfDeviceId.ifBlank { "local" }
+            val canPickFolder = if (selectedDeviceId == null) {
+                localDeviceFileSystem != null
+            } else {
+                selectedDeviceId in remoteDeviceFsIds && remoteFileClient != null
+            }
+            val remoteNeedsUpgradeForFs = selectedDeviceId != null && selectedDeviceId !in remoteDeviceFsIds
+            if (canPickFolder || remoteNeedsUpgradeForFs) {
+                Column(verticalArrangement = Arrangement.spacedBy(DdSpacing.Xs)) {
+                    DdSectionLabel(stringResource(R.string.bot_cwd_label))
+                    DdGroupCard {
+                        if (remoteNeedsUpgradeForFs) {
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = stringResource(R.string.bot_cwd_remote_upgrade),
+                                enabled = false,
+                                onClick = null,
+                            )
+                        } else {
+                            DdListRow(
+                                icon = DdIcons.Folder,
+                                title = stringResource(R.string.bot_cwd_label),
+                                value = customCwd ?: stringResource(R.string.bot_cwd_default),
+                                enabled = !submitting,
+                                showChevron = customCwd == null,
+                                onClick = { if (!submitting) showFolderPicker = true },
+                                modifier = Modifier.testTag("bot_create_cwd_row"),
+                                trailing = if (customCwd != null) {
+                                    {
+                                        DdIconButton(
+                                            icon = DdIcons.Close,
+                                            onClick = { if (!submitting) customCwd = null },
+                                            contentDescription = stringResource(R.string.bot_cwd_reset),
+                                            iconSize = 16.dp,
+                                        )
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -344,6 +404,30 @@ internal fun BotCreateScreen(
                 selectedPresetId = null
                 avatar = it
                 cropSource = null
+            },
+        )
+    }
+    if (showFolderPicker) {
+        val targetDeviceId = selectedDeviceId ?: selfDeviceId.ifBlank { "local" }
+        DeviceFolderPickerSheet(
+            title = stringResource(R.string.bot_cwd_label),
+            selfDeviceId = selfDeviceId,
+            localDeviceName = localDeviceName,
+            remoteDevices = remoteDevices,
+            localDeviceFileSystem = localDeviceFileSystem,
+            remoteFileClient = remoteFileClient,
+            initialDeviceId = targetDeviceId,
+            initialPath = customCwd,
+            allowUnset = customCwd != null,
+            lockedDeviceId = targetDeviceId,
+            onDismiss = { showFolderPicker = false },
+            onSelect = { _, path ->
+                customCwd = path
+                showFolderPicker = false
+            },
+            onClear = {
+                customCwd = null
+                showFolderPicker = false
             },
         )
     }

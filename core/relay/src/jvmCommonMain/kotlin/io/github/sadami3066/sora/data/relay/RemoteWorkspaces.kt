@@ -18,6 +18,7 @@ data class RemoteBot(
     val busy: Boolean? = null,
     val lastMessagePreview: String? = null,
     val lastMessageAt: Long? = null,
+    val customCwd: String? = null,
 )
 
 fun resolveDeviceOs(platform: String, capabilities: List<String> = emptyList()): String {
@@ -64,6 +65,7 @@ object RemoteWorkspaces {
         ),
         lastMessagePreview = bot.lastMessagePreview,
         lastMessageAt = bot.lastMessageAt,
+        customCwd = bot.customCwd?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun workspaces(root: File, bots: List<RemoteBot>): List<RuntimeWorkspace> =

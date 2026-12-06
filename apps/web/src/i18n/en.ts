@@ -1213,6 +1213,11 @@ export const en: Record<I18nKey, string> = {
   "files.parentFolder": "Parent folder",
   "files.defaultFolder": "Default folder",
   "files.switchFolder": "Choose",
+  "files.groupNoWorkingDir": "No shared working folder set for this group yet. Configure one in Group Settings.",
+  "bot.cwdLabel": "Working directory",
+  "bot.cwdDefault": "Default sandbox folder",
+  "bot.cwdReset": "Use default",
+  "bot.cwdRemoteUpgrade": "Remote device requires device filesystem support to browse folders",
 
   "group.sectionTitle": "Groups",
   "group.emptyList": "No groups",

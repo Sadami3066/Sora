@@ -147,6 +147,7 @@ export const MAX_PREVIEW_TEXT_LENGTH = 120
 export interface BotInfo {
   id: string
   name: string
+  customCwd?: string | null
   avatar?: string
   intro?: string
   enabledInSuper?: boolean
@@ -1061,6 +1062,15 @@ function requireBots(value: unknown, tolerantAvatars: boolean): BotInfo[] {
     if (typeof entry.lastMessageAt === 'number' && Number.isFinite(entry.lastMessageAt) && entry.lastMessageAt >= 0) {
       bot.lastMessageAt = entry.lastMessageAt
     }
+    if (typeof entry.customCwd === 'string' && entry.customCwd.trim() !== '') {
+      try {
+        bot.customCwd = validateAbsoluteDevicePath(entry.customCwd)
+      } catch (err) {
+        if (!tolerantAvatars) throw err
+      }
+    } else if (entry.customCwd !== undefined && entry.customCwd !== null && entry.customCwd !== '' && !tolerantAvatars) {
+      throw new ProtocolError('bot.customCwd must be a valid absolute path')
+    }
     return bot
   })
 }
@@ -1808,58 +1818,74 @@ function validateArtifactReadChunkParams(
 
 function validateBotCreateParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   requireRouteBoundedNonEmpty(params, 'name', MAX_BOT_NAME_LENGTH, routeId)
-  if (params.cwd !== undefined) {
-    throw new RouteValidationError(routeId, 'cwd is not supported')
+  let next = params
+  if (params.cwd !== undefined && params.cwd !== null) {
+    if (typeof params.cwd !== 'string') {
+      throw new RouteValidationError(routeId, 'cwd must be a string or null')
+    }
+    if (params.cwd.trim() === '') {
+      next = { ...next, cwd: null }
+    } else {
+      next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+    }
   }
   if (
-    params.intro !== undefined &&
-    params.intro !== null &&
-    (typeof params.intro !== 'string' || params.intro.length > 256)
+    next.intro !== undefined &&
+    next.intro !== null &&
+    (typeof next.intro !== 'string' || next.intro.length > 256)
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
   }
-  if (params.enabledInSuper !== undefined && typeof params.enabledInSuper !== 'boolean') {
+  if (next.enabledInSuper !== undefined && typeof next.enabledInSuper !== 'boolean') {
     throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
   }
-  if (params.avatar !== undefined && params.avatar !== null) {
-    if (typeof params.avatar !== 'string') {
+  if (next.avatar !== undefined && next.avatar !== null) {
+    if (typeof next.avatar !== 'string') {
       throw new RouteValidationError(routeId, 'avatar must be a valid data URL')
     }
-    const normalized = normalizeBotAvatar(params.avatar)
+    const normalized = normalizeBotAvatar(next.avatar)
     if (!normalized) {
       throw new RouteValidationError(routeId, 'avatar image format or size is invalid')
     }
-    return { ...params, avatar: normalized }
+    return { ...next, avatar: normalized }
   }
-  return params
+  return next
 }
 
 function validateBotUpdateParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {
   requireRouteBotId(params, routeId)
+  let next = params
   if (params.name !== undefined) {
     requireRouteBoundedNonEmpty(params, 'name', MAX_BOT_NAME_LENGTH, routeId)
   }
+  if (params.cwd !== undefined) {
+    if (params.cwd === null || (typeof params.cwd === 'string' && params.cwd.trim() === '')) {
+      next = { ...next, cwd: null }
+    } else {
+      next = { ...next, cwd: requireDeviceRoutePath(params.cwd, routeId) }
+    }
+  }
   if (
-    params.intro !== undefined &&
-    params.intro !== null &&
-    (typeof params.intro !== 'string' || params.intro.length > 256)
+    next.intro !== undefined &&
+    next.intro !== null &&
+    (typeof next.intro !== 'string' || next.intro.length > 256)
   ) {
     throw new RouteValidationError(routeId, 'intro must be a string within 256 characters')
   }
-  if (params.enabledInSuper !== undefined && typeof params.enabledInSuper !== 'boolean') {
+  if (next.enabledInSuper !== undefined && typeof next.enabledInSuper !== 'boolean') {
     throw new RouteValidationError(routeId, 'enabledInSuper must be a boolean')
   }
-  if (params.avatar !== undefined && params.avatar !== null) {
-    if (typeof params.avatar !== 'string') {
+  if (next.avatar !== undefined && next.avatar !== null) {
+    if (typeof next.avatar !== 'string') {
       throw new RouteValidationError(routeId, 'avatar must be a valid data URL or null')
     }
-    const normalized = normalizeBotAvatar(params.avatar)
+    const normalized = normalizeBotAvatar(next.avatar)
     if (!normalized) {
       throw new RouteValidationError(routeId, 'avatar image format or size is invalid')
     }
-    return { ...params, avatar: normalized }
+    return { ...next, avatar: normalized }
   }
-  return params
+  return next
 }
 
 function validateFileListParams(params: Record<string, unknown>, routeId: string): Record<string, unknown> {

@@ -174,6 +174,7 @@ export class HostClient {
     model?: string;
     thinkingLevel?: string;
     enabledInSuper?: boolean;
+    customCwd?: string;
   }): Promise<HostBotDto> {
     return this.request("/api/v1/bots", {
       method: "POST",
@@ -193,6 +194,8 @@ export class HostClient {
       defaultThinkingLevel?: string;
       updateDefaultModel?: boolean;
       enabledInSuper?: boolean;
+      customCwd?: string | null;
+      clearCustomCwd?: boolean;
     },
   ): Promise<HostBotDto> {
     return this.request(`/api/v1/bots/${encodeURIComponent(botId)}`, {
