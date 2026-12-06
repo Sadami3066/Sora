@@ -284,6 +284,7 @@ class GroupCoordinator(
         workingDir: GroupWorkingDir? = null,
         memberBotRefs: List<String> = emptyList(),
         id: String? = null,
+        enabledInSuper: Boolean = true,
     ): ProjectGroup {
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "Group name is required" }
@@ -302,6 +303,7 @@ class GroupCoordinator(
                 projectBrief = projectBrief,
                 workingDir = workingDir,
                 memberBotRefs = normalizedRefs,
+                enabledInSuper = enabledInSuper,
             ) ?: error("Failed to create group on relay")
             val nextList = res.groups ?: (groupStore.listGroups().filterNot { it.id == res.group.id } + res.group)
             applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
@@ -314,6 +316,7 @@ class GroupCoordinator(
             projectBrief = projectBrief,
             workingDir = workingDir,
             memberBotRefs = normalizedRefs,
+            enabledInSuper = enabledInSuper,
         )
         if (gateway != null) {
             outboxStore.enqueue(
@@ -324,6 +327,7 @@ class GroupCoordinator(
                     projectBrief = local.projectBrief,
                     workingDir = local.workingDir,
                     memberBotRefs = local.memberBotRefs,
+                    enabledInSuper = local.enabledInSuper,
                     createdAt = clock(),
                 ),
             )
@@ -338,6 +342,7 @@ class GroupCoordinator(
         projectBrief: String? = null,
         workingDir: GroupWorkingDir? = null,
         clearWorkingDir: Boolean = false,
+        enabledInSuper: Boolean? = null,
     ): ProjectGroup {
         val prevGroups = groupStore.listGroups()
         val gateway = relayGateway
@@ -348,6 +353,7 @@ class GroupCoordinator(
                 projectBrief = projectBrief,
                 workingDir = workingDir,
                 clearWorkingDir = clearWorkingDir,
+                enabledInSuper = enabledInSuper,
             ) ?: error("Failed to update group on relay")
             val nextList = res.groups ?: (prevGroups.map { if (it.id == res.group.id) res.group else it })
             applyExternalGroupsSnapshot(nextList, preservePendingGroupIds = pendingStructuralGroupIds())
@@ -359,6 +365,7 @@ class GroupCoordinator(
             projectBrief = projectBrief,
             workingDir = workingDir,
             clearWorkingDir = clearWorkingDir,
+            enabledInSuper = enabledInSuper,
         )
         if (gateway != null) {
             outboxStore.enqueue(
@@ -369,6 +376,7 @@ class GroupCoordinator(
                     projectBrief = projectBrief,
                     workingDir = workingDir,
                     clearWorkingDir = clearWorkingDir,
+                    enabledInSuper = enabledInSuper,
                     createdAt = clock(),
                 ),
             )
@@ -2057,12 +2065,14 @@ class GroupCoordinator(
                 val brief = localGroup?.projectBrief ?: op.projectBrief.orEmpty()
                 val wd = localGroup?.workingDir ?: op.workingDir
                 val members = localGroup?.memberBotRefs ?: op.memberBotRefs
+                val enabled = localGroup?.enabledInSuper ?: op.enabledInSuper ?: true
                 gateway.createGroupRemote(
                     id = op.groupId,
                     name = name,
                     projectBrief = brief,
                     workingDir = wd,
                     memberBotRefs = members,
+                    enabledInSuper = enabled,
                 ) ?: throw IllegalStateException("Relay rejected group create")
             }
             GroupOutboxOpKind.UPDATE_GROUP -> {
@@ -2072,6 +2082,7 @@ class GroupCoordinator(
                     projectBrief = op.projectBrief,
                     workingDir = op.workingDir,
                     clearWorkingDir = op.clearWorkingDir,
+                    enabledInSuper = op.enabledInSuper,
                 ) ?: throw IllegalStateException("Relay rejected group update")
             }
             GroupOutboxOpKind.DELETE_GROUP -> {
@@ -2375,7 +2386,7 @@ class GroupCoordinator(
     }
 
     private fun ProjectGroup.signature(): String =
-        "$id|$name|$projectBrief|${workingDir?.deviceId.orEmpty()}:${workingDir?.path.orEmpty()}|${memberBotRefs.sorted().joinToString(",")}"
+        "$id|$name|$projectBrief|$enabledInSuper|${workingDir?.deviceId.orEmpty()}:${workingDir?.path.orEmpty()}|${memberBotRefs.sorted().joinToString(",")}"
 
     private suspend fun canonicalizeAndValidateMembers(
         candidateRefs: List<String>,

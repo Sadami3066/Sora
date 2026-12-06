@@ -107,6 +107,7 @@ interface RelayGroupsApi {
         projectBrief: String = "",
         workingDir: GroupWorkingDir? = null,
         memberBotRefs: List<String> = emptyList(),
+        enabledInSuper: Boolean = true,
     ): RelayGroupMutationResult
 
     suspend fun updateGroup(
@@ -117,6 +118,7 @@ interface RelayGroupsApi {
         projectBrief: String? = null,
         workingDir: GroupWorkingDir? = null,
         clearWorkingDir: Boolean = false,
+        enabledInSuper: Boolean? = null,
     ): RelayGroupMutationResult
 
     suspend fun deleteGroup(
@@ -174,6 +176,7 @@ interface GroupRelayGateway {
         projectBrief: String = "",
         workingDir: GroupWorkingDir? = null,
         memberBotRefs: List<String> = emptyList(),
+        enabledInSuper: Boolean = true,
     ): RelayGroupMutationResult?
 
     suspend fun updateGroupRemote(
@@ -182,6 +185,7 @@ interface GroupRelayGateway {
         projectBrief: String? = null,
         workingDir: GroupWorkingDir? = null,
         clearWorkingDir: Boolean = false,
+        enabledInSuper: Boolean? = null,
     ): RelayGroupMutationResult?
 
     suspend fun deleteGroupRemote(groupId: String): List<ProjectGroup>?

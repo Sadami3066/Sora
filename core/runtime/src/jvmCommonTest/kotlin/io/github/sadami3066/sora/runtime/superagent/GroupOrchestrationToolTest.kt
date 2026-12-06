@@ -1,0 +1,275 @@
+package io.github.sadami3066.sora.runtime.superagent
+
+import io.github.sadami3066.sora.runtime.BotBlueprint
+import io.github.sadami3066.sora.runtime.GroupMessage
+import io.github.sadami3066.sora.runtime.GroupReply
+import io.github.sadami3066.sora.runtime.GroupReplyStatus
+import io.github.sadami3066.sora.runtime.ModelConfig
+import io.github.sadami3066.sora.runtime.ModelOption
+import io.github.sadami3066.sora.runtime.ProjectGroup
+import io.github.sadami3066.sora.runtime.ProviderDirectory
+import io.github.sadami3066.sora.runtime.ProviderSummary
+import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.testing.FakeSessionHandle
+import io.github.sadami3066.sora.sdk.ai.Model
+import io.github.sadami3066.sora.sdk.ai.TextContent
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GroupOrchestrationToolTest {
+    private lateinit var root: File
+
+    @Before
+    fun setUp() {
+        root = Files.createTempDirectory("group-orch-tool-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun groupToolListsDispatchesInspectsStopsAndBlocksDisabledTeams() = runTest {
+        val enabledGroup = ProjectGroup(
+            id = "grp_alpha",
+            name = "Alpha Squad",
+            projectBrief = "API refactor team",
+            memberBotRefs = listOf("bot:pc:api", "bot:phone:qa"),
+            enabledInSuper = true,
+        )
+        val disabledGroup = ProjectGroup(
+            id = "grp_beta",
+            name = "Beta Muted",
+            memberBotRefs = listOf("bot:pc:docs"),
+            enabledInSuper = false,
+        )
+        val sentCalls = mutableListOf<Triple<String, String, List<String>>>()
+        var stopCount = 0
+
+        val gateway = object : GroupSuperGateway {
+            override fun currentGroups(): List<ProjectGroup> = listOf(enabledGroup, disabledGroup)
+
+            override suspend fun sendToGroup(
+                groupQuery: String,
+                message: String,
+                mentionBotQueries: List<String>,
+                attachmentPaths: List<String>,
+            ): GroupSuperSendResult {
+                sentCalls += Triple(groupQuery, message, mentionBotQueries)
+                val targets = if (mentionBotQueries.isEmpty()) enabledGroup.memberBotRefs else mentionBotQueries
+                return GroupSuperSendResult(
+                    group = enabledGroup,
+                    messageId = "gmsg_100",
+                    targetBotRefs = targets,
+                    isBroadcast = mentionBotQueries.isEmpty(),
+                )
+            }
+
+            override suspend fun inspectGroup(groupQuery: String, tail: Int): GroupSuperInspectResult =
+                GroupSuperInspectResult(
+                    group = enabledGroup,
+                    recentMessages = listOf(
+                        GroupMessage(
+                            id = "gmsg_100",
+                            groupId = "grp_alpha",
+                            seq = 1L,
+                            senderDeviceId = "pc",
+                            text = "Run tests",
+                            targetBotRefs = listOf("bot:pc:api"),
+                            isBroadcast = false,
+                            createdAt = 1_760_000_000_000L,
+                            replies = listOf(
+                                GroupReply(
+                                    messageId = "gmsg_100",
+                                    groupId = "grp_alpha",
+                                    botRef = "bot:pc:api",
+                                    botName = "API",
+                                    deviceId = "pc",
+                                    status = GroupReplyStatus.DONE,
+                                    text = "All green",
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+
+            override suspend fun stopGroup(groupQuery: String): Int {
+                stopCount += 1
+                return 2
+            }
+        }
+
+        val tool = groupOrchestrationTool(
+            gateway = gateway,
+            blueprintsProvider = {
+                listOf(
+                    BotBlueprint(ref = "bot:pc:api", botId = "api", name = "API", deviceId = "pc", deviceName = "PC", online = true),
+                    BotBlueprint(ref = "bot:phone:qa", botId = "qa", name = "QA", deviceId = "phone", deviceName = "Phone", online = true),
+                )
+            },
+            selfDeviceIdProvider = { "pc" },
+        )
+
+        val listResult = tool.execute(
+            "c1",
+            buildJsonObject { put("action", "list") },
+            null,
+            null,
+        )
+        val listText = (listResult.content.first() as TextContent).text
+        assertTrue(listText.contains("Alpha Squad"))
+        assertFalse(listText.contains("Beta Muted"))
+
+        val sendResult = tool.execute(
+            "c2",
+            buildJsonObject {
+                put("action", "send")
+                put("group", "Alpha Squad")
+                put("message", "Verify endpoints")
+                put("mentions", buildJsonArray { add(JsonPrimitive("API")) })
+            },
+            null,
+            null,
+        )
+        val sendText = (sendResult.content.first() as TextContent).text
+        assertTrue(sendText.contains("gmsg_100"))
+        assertEquals(listOf(Triple("grp_alpha", "Verify endpoints", listOf("API"))), sentCalls)
+
+        var blockedError: Throwable? = null
+        try {
+            tool.execute(
+                "c3",
+                buildJsonObject {
+                    put("action", "send")
+                    put("group", "Beta Muted")
+                    put("message", "Should fail")
+                },
+                null,
+                null,
+            )
+        } catch (err: Throwable) {
+            blockedError = err
+        }
+        assertTrue(blockedError is IllegalStateException)
+        assertTrue(blockedError!!.message!!.contains("disabled"))
+
+        val inspectResult = tool.execute(
+            "c4",
+            buildJsonObject {
+                put("action", "inspect")
+                put("group", "grp_alpha")
+            },
+            null,
+            null,
+        )
+        val inspectText = (inspectResult.content.first() as TextContent).text
+        assertTrue(inspectText.contains("All green"))
+
+        val stopResult = tool.execute(
+            "c5",
+            buildJsonObject {
+                put("action", "stop")
+                put("group", "grp_alpha")
+            },
+            null,
+            null,
+        )
+        assertEquals(1, stopCount)
+        assertTrue((stopResult.content.first() as TextContent).text.contains("Stopped 2"))
+    }
+
+    @Test
+    fun superThreadPromptIncludesEnabledGroupsAndDeduplicatesGroupedBots() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val superDir = File(root, "super")
+        val capturedSections = mutableListOf<Map<String, String>>()
+        val providers = object : ProviderDirectory {
+            override val summaries: List<ProviderSummary> = emptyList()
+            override fun summary(providerId: String): ProviderSummary? = null
+            override fun models(providerId: String): List<ModelOption> = emptyList()
+            override fun resolveConfig(config: ModelConfig): ModelConfig = config
+            override fun sdkModel(providerId: String, modelId: String): Model? = null
+            override fun modelReference(providerId: String, modelId: String): String = "$providerId/$modelId"
+        }
+        val groupGateway = object : GroupSuperGateway {
+            override fun currentGroups(): List<ProjectGroup> = listOf(
+                ProjectGroup(
+                    id = "grp_enabled",
+                    name = "Backend Team",
+                    projectBrief = "Owns server",
+                    memberBotRefs = listOf("bot:pc:api"),
+                    enabledInSuper = true,
+                ),
+                ProjectGroup(
+                    id = "grp_disabled",
+                    name = "Disabled Team",
+                    memberBotRefs = listOf("bot:pc:qa"),
+                    enabledInSuper = false,
+                ),
+            )
+
+            override suspend fun sendToGroup(
+                groupQuery: String,
+                message: String,
+                mentionBotQueries: List<String>,
+                attachmentPaths: List<String>,
+            ): GroupSuperSendResult = error("unused")
+
+            override suspend fun inspectGroup(groupQuery: String, tail: Int): GroupSuperInspectResult = error("unused")
+            override suspend fun stopGroup(groupQuery: String): Int = 0
+        }
+
+        val engine = SuperThreadEngine(
+            superDir = superDir,
+            providers = providers,
+            initialModelConfig = { ModelConfig("deepseek", "chat", ThinkingLevel.OFF) },
+            sessionFactory = SuperEngineFactory { _, sessionFile, _, _, extraSectionsProvider ->
+                sessionFile.parentFile?.mkdirs()
+                if (!sessionFile.exists()) sessionFile.writeText("{}\n")
+                capturedSections += extraSectionsProvider()
+                FakeSessionHandle("super-test-1", sessionFile.absolutePath)
+            },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+            selfDeviceIdProvider = { "pc" },
+            groupGateway = groupGateway,
+        )
+        engine.updateBlueprints(
+            listOf(
+                BotBlueprint(ref = "bot:pc:api", botId = "api", name = "API Bot", deviceId = "pc", deviceName = "PC", enabledInSuper = true, online = true),
+                BotBlueprint(ref = "bot:pc:qa", botId = "qa", name = "QA Bot", deviceId = "pc", deviceName = "PC", enabledInSuper = true, online = true),
+                BotBlueprint(ref = "bot:pc:solo", botId = "solo", name = "Solo Bot", deviceId = "pc", deviceName = "PC", enabledInSuper = true, online = true),
+            ),
+        )
+        engine.ensureLoaded()
+        runCurrent()
+
+        val sections = capturedSections.single()
+        val availableBots = sections["available_bots"].orEmpty()
+        val availableGroups = sections["available_groups"].orEmpty()
+        val superRole = sections["super_role"].orEmpty()
+
+        assertTrue(availableBots.contains("Solo Bot"))
+        assertFalse(availableBots.contains("API Bot"))
+        assertFalse(availableBots.contains("QA Bot"))
+        assertTrue(availableGroups.contains("Backend Team"))
+        assertFalse(availableGroups.contains("Disabled Team"))
+        assertTrue(superRole.contains("group(action="))
+    }
+}

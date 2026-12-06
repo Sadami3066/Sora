@@ -418,8 +418,9 @@ class RelayClient(
         projectBrief: String,
         workingDir: GroupWorkingDir?,
         memberBotRefs: List<String>,
+        enabledInSuper: Boolean,
     ): RelayGroupMutationResult {
-        val body = RelayProtocol.createGroupRequest(id, name, projectBrief, workingDir, memberBotRefs).toRequestBody(JSON)
+        val body = RelayProtocol.createGroupRequest(id, name, projectBrief, workingDir, memberBotRefs, enabledInSuper).toRequestBody(JSON)
         return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupsUrl(account.origin)).post(body)) { text ->
             RelayProtocol.parseGroupMutationResponse(text)
                 ?: throw RelayException(RelayFailure.BadResponse)
@@ -434,8 +435,9 @@ class RelayClient(
         projectBrief: String?,
         workingDir: GroupWorkingDir?,
         clearWorkingDir: Boolean,
+        enabledInSuper: Boolean?,
     ): RelayGroupMutationResult {
-        val body = RelayProtocol.updateGroupRequest(name, projectBrief, workingDir, clearWorkingDir).toRequestBody(JSON)
+        val body = RelayProtocol.updateGroupRequest(name, projectBrief, workingDir, clearWorkingDir, enabledInSuper).toRequestBody(JSON)
         return executeAuthed(account, token, Request.Builder().url(RelayProtocol.groupUrl(account.origin, groupId)).patch(body)) { text ->
             RelayProtocol.parseGroupMutationResponse(text)
                 ?: throw RelayException(RelayFailure.BadResponse)

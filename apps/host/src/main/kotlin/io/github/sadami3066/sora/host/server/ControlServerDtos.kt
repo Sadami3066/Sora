@@ -1570,6 +1570,7 @@ data class ProjectGroupDto(
     val projectBrief: String = "",
     val workingDir: GroupWorkingDirDto? = null,
     val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean = true,
     val version: Long = 1L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
@@ -1669,6 +1670,7 @@ data class CreateGroupRequest(
     val projectBrief: String = "",
     val workingDir: GroupWorkingDirDto? = null,
     val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean = true,
 )
 
 @Serializable
@@ -1677,6 +1679,7 @@ data class UpdateGroupRequest(
     val projectBrief: String? = null,
     val workingDir: GroupWorkingDirDto? = null,
     val clearWorkingDir: Boolean = false,
+    val enabledInSuper: Boolean? = null,
 )
 
 @Serializable
@@ -1722,6 +1725,7 @@ internal fun io.github.sadami3066.sora.runtime.ProjectGroup.toDto(): ProjectGrou
     projectBrief = projectBrief,
     workingDir = workingDir?.let { GroupWorkingDirDto(deviceId = it.deviceId, path = it.path) },
     memberBotRefs = memberBotRefs,
+    enabledInSuper = enabledInSuper,
     version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,

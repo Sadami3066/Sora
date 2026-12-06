@@ -1217,6 +1217,7 @@ export class MockHostClient extends HostClient {
       projectBrief: req.projectBrief ?? "",
       workingDir: req.workingDir ?? null,
       memberBotRefs: req.memberBotRefs ?? [],
+      enabledInSuper: req.enabledInSuper ?? true,
       version: 1,
       createdAt: now,
       updatedAt: now,
@@ -1237,6 +1238,7 @@ export class MockHostClient extends HostClient {
       name: req.name ?? prev.name,
       projectBrief: req.projectBrief ?? prev.projectBrief,
       workingDir: req.clearWorkingDir ? null : (req.workingDir ?? prev.workingDir ?? null),
+      enabledInSuper: req.enabledInSuper ?? prev.enabledInSuper ?? true,
       version: prev.version + 1,
       updatedAt: Date.now(),
     };

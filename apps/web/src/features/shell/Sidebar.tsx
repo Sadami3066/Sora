@@ -171,8 +171,10 @@ export function Sidebar({
     [groups],
   );
   const enabledTeamCount = useMemo(
-    () => bots.filter((b) => b.enabledInSuper !== false).length,
-    [bots],
+    () =>
+      bots.filter((b) => !b.groupId && b.enabledInSuper !== false).length +
+      groups.filter((g) => g.enabledInSuper !== false).length,
+    [bots, groups],
   );
 
   const questionSessionIds = useMemo(() => {

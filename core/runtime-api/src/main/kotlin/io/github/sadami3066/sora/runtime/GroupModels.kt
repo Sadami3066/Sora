@@ -17,6 +17,7 @@ data class ProjectGroup(
     val projectBrief: String = "",
     val workingDir: GroupWorkingDir? = null,
     val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean = true,
     val version: Long = 1L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,

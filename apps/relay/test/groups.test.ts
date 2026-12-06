@@ -714,4 +714,42 @@ describe('relay groups-v1', () => {
     const feed = (await feedRes.json()) as { messages: Array<{ replies: Array<{ botRef: string }> }> }
     expect(feed.messages[0]?.replies.map((r) => r.botRef)).toEqual([botZeta, botAlpha])
   })
+
+  it('migrates legacy groups table with enabled_in_super default 1 and persists toggle updates', async () => {
+    const legacyDir = mkdtempSync(path.join(tmpdir(), 'sora-relay-legacy-groups-'))
+    const { DatabaseSync } = await import('node:sqlite')
+    const dbPath = path.join(legacyDir, 'relay.db')
+    const legacyDb = new DatabaseSync(dbPath)
+    legacyDb.exec(`
+      CREATE TABLE groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        project_brief TEXT NOT NULL DEFAULT '',
+        working_dir_device_id TEXT,
+        working_dir_path TEXT,
+        member_bot_refs_json TEXT NOT NULL DEFAULT '[]',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      INSERT INTO groups (id, name, project_brief, member_bot_refs_json, version, created_at, updated_at, deleted_at)
+      VALUES ('grp_legacy_1', 'Legacy Group', '', '[]', 1, 1000, 1000, NULL);
+    `)
+    legacyDb.close()
+
+    const store = new RelayStore(legacyDir)
+    try {
+      const initial = store.listGroups()
+      expect(initial).toHaveLength(1)
+      expect(initial[0]?.enabledInSuper).toBe(true)
+
+      const updated = store.updateGroup('grp_legacy_1', { enabledInSuper: false }, 2000)
+      expect(updated.enabledInSuper).toBe(false)
+      expect(store.getGroup('grp_legacy_1')?.enabledInSuper).toBe(false)
+    } finally {
+      store.close()
+      rmSync(legacyDir, { recursive: true, force: true })
+    }
+  })
 })

@@ -52,6 +52,7 @@ class GroupStore(
         projectBrief: String = "",
         workingDir: GroupWorkingDir? = null,
         memberBotRefs: List<String> = emptyList(),
+        enabledInSuper: Boolean = true,
     ): ProjectGroup = mutex.withLock {
         val cleanName = name.trim().take(64)
         require(cleanName.isNotEmpty()) { "Group name is required" }
@@ -72,6 +73,7 @@ class GroupStore(
             projectBrief = projectBrief.take(32 * 1024),
             workingDir = normalizeWorkingDir(workingDir),
             memberBotRefs = normalizedRefs,
+            enabledInSuper = enabledInSuper,
             version = 1L,
             createdAt = now,
             updatedAt = now,
@@ -87,6 +89,7 @@ class GroupStore(
         projectBrief: String? = null,
         workingDir: GroupWorkingDir? = null,
         clearWorkingDir: Boolean = false,
+        enabledInSuper: Boolean? = null,
     ): ProjectGroup = mutex.withLock {
         val existing = readGroupsLocked().toMutableList()
         val idx = existing.indexOfFirst { it.id == id }
@@ -107,6 +110,7 @@ class GroupStore(
             name = nextName,
             projectBrief = nextBrief,
             workingDir = nextWorkingDir,
+            enabledInSuper = enabledInSuper ?: cur.enabledInSuper,
             version = cur.version + 1L,
             updatedAt = maxOf(clock(), cur.updatedAt),
         )
@@ -602,6 +606,7 @@ class GroupStore(
                 put("workingDir", JsonNull)
             }
             put("memberBotRefs", buildJsonArray { g.memberBotRefs.forEach { add(JsonPrimitive(it)) } })
+            put("enabledInSuper", g.enabledInSuper)
             put("version", g.version)
             put("createdAt", g.createdAt)
             put("updatedAt", g.updatedAt)
@@ -627,6 +632,7 @@ class GroupStore(
                 projectBrief = obj["projectBrief"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 workingDir = workingDir,
                 memberBotRefs = refs,
+                enabledInSuper = obj["enabledInSuper"]?.jsonPrimitive?.booleanOrNull ?: true,
                 version = obj["version"]?.jsonPrimitive?.longOrNull ?: 1L,
                 createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                 updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,

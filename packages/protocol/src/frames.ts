@@ -386,6 +386,7 @@ export interface GroupRecordWire {
   projectBrief: string
   workingDir?: GroupWorkingDirWire | null
   memberBotRefs: string[]
+  enabledInSuper?: boolean
   version: number
   createdAt: number
   updatedAt: number
@@ -2210,6 +2211,13 @@ export function parseGroupRecord(value: unknown): GroupRecordWire {
     }
     return ref.trim()
   })
+  let enabledInSuper = true
+  if (value.enabledInSuper !== undefined && value.enabledInSuper !== null) {
+    if (typeof value.enabledInSuper !== 'boolean') {
+      throw new ProtocolError('group.enabledInSuper must be a boolean')
+    }
+    enabledInSuper = value.enabledInSuper
+  }
   const version = requireNumber(value, 'version')
   const createdAt = requireNumber(value, 'createdAt')
   const updatedAt = requireNumber(value, 'updatedAt')
@@ -2219,6 +2227,7 @@ export function parseGroupRecord(value: unknown): GroupRecordWire {
     projectBrief,
     workingDir,
     memberBotRefs,
+    enabledInSuper,
     version,
     createdAt,
     updatedAt,

@@ -998,6 +998,7 @@ class GroupCoordinatorTest {
             projectBrief: String,
             workingDir: GroupWorkingDir?,
             memberBotRefs: List<String>,
+            enabledInSuper: Boolean,
         ): RelayGroupMutationResult {
             val created = ProjectGroup(
                 id = id ?: "grp-${groups.size + 1}",
@@ -1005,6 +1006,7 @@ class GroupCoordinatorTest {
                 projectBrief = projectBrief,
                 workingDir = workingDir,
                 memberBotRefs = memberBotRefs,
+                enabledInSuper = enabledInSuper,
                 version = 1L,
                 createdAt = 1L,
                 updatedAt = 1L,
@@ -1020,6 +1022,7 @@ class GroupCoordinatorTest {
             projectBrief: String?,
             workingDir: GroupWorkingDir?,
             clearWorkingDir: Boolean,
+            enabledInSuper: Boolean?,
         ): RelayGroupMutationResult? {
             val idx = groups.indexOfFirst { it.id == groupId }.takeIf { it >= 0 } ?: return null
             val cur = groups[idx]
@@ -1027,6 +1030,7 @@ class GroupCoordinatorTest {
                 name = name ?: cur.name,
                 projectBrief = projectBrief ?: cur.projectBrief,
                 workingDir = if (clearWorkingDir) null else (workingDir ?: cur.workingDir),
+                enabledInSuper = enabledInSuper ?: cur.enabledInSuper,
                 version = cur.version + 1L,
             )
             groups[idx] = updated

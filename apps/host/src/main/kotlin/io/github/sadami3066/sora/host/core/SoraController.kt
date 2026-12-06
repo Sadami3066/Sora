@@ -718,7 +718,29 @@ class SoraController(
         )
     }
 
+    private val groupSuperGatewayLazy: Lazy<io.github.sadami3066.sora.remote.GroupCoordinatorSuperGateway> = lazy {
+        io.github.sadami3066.sora.remote.GroupCoordinatorSuperGateway(
+            coordinatorProvider = { groupCoordinator },
+            coordinatorInitialized = { groupCoordinatorLazy.isInitialized() },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            blueprintsProvider = {
+                if (superOrchestratorLazy.isInitialized()) superOrchestrator.blueprints.value
+                else emptyList()
+            },
+            attachmentRootProvider = { File(paths.homeDir, "group-artifacts") },
+            imageNormalizer = { file ->
+                val part = normalizeImageFile(file) ?: return@GroupCoordinatorSuperGateway null
+                io.github.sadami3066.sora.runtime.GroupMessageImage(
+                    data = part.data,
+                    mimeType = part.mimeType,
+                    name = file.name,
+                )
+            },
+        )
+    }
+
     private val localSuperOrchestratorLazy: Lazy<SuperOrchestrator> = lazy {
+        val resolvedGroupGateway = groupSuperGatewayLazy.value
         SuperOrchestrator(
             dispatchTracker = botDispatchTracker,
             runtimeHost = runtimeHost,
@@ -804,6 +826,12 @@ class SoraController(
                         hostPlatformLabel = "${platform.profile.osName} Host",
                         platformProfile = DESKTOP_SUPER_PLATFORM_PROFILE,
                         promptAppDataDir = paths.homeDir,
+                        groupGateway = resolvedGroupGateway,
+                        blueprintsProvider = {
+                            if (superOrchestratorLazy.isInitialized()) superOrchestrator.blueprints.value
+                            else emptyList()
+                        },
+                        selfDeviceIdProvider = ::currentSelfDeviceId,
                     ),
                     memoryStore = memoryStore,
                     memoryAgent = memoryAgentService,
@@ -822,6 +850,7 @@ class SoraController(
                     },
                     selfDeviceIdProvider = ::currentSelfDeviceId,
                     configuredProviderIds = ::configuredProviderIds,
+                    groupGateway = resolvedGroupGateway,
                 ).also { localSuperThreadEngine = it }
             },
         )

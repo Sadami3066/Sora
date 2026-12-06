@@ -274,6 +274,8 @@ internal fun AppRouteContent(destination: AppDestination, host: AppRouteHost) {
 
         AppDestination.SuperTeam -> SuperTeamScreen(
             superRuntime = dependencies.superRuntime,
+            groupCoordinator = dependencies.groupCoordinator,
+            workspaces = host.chat.workspaces,
             onBack = onBack,
         )
 

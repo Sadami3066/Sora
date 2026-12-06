@@ -53,6 +53,7 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
                 projectBrief = req.projectBrief,
                 workingDir = wd,
                 memberBotRefs = req.memberBotRefs,
+                enabledInSuper = req.enabledInSuper,
             )
             call.respond(HttpStatusCode.Created, created.toDto())
         }
@@ -78,6 +79,7 @@ internal fun Route.installGroupRoutes(controller: SoraController) {
                 projectBrief = req.projectBrief,
                 workingDir = wd,
                 clearWorkingDir = req.clearWorkingDir,
+                enabledInSuper = req.enabledInSuper,
             )
             call.respond(updated.toDto())
         }

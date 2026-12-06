@@ -37,6 +37,7 @@ data class GroupOutboxOp(
     val workingDir: GroupWorkingDir? = null,
     val clearWorkingDir: Boolean = false,
     val memberBotRefs: List<String> = emptyList(),
+    val enabledInSuper: Boolean? = null,
     val targetBotRef: String? = null,
     val messageJson: String? = null,
     val replyJson: String? = null,

@@ -814,9 +814,13 @@ export const zhCN = {
   "super.workersActiveGroup": "进行中",
   "super.workersSavedGroup": "已保留",
   "super.teamGroupLocal": "本机",
+  "super.teamGroupsTitle": "协作群组",
+  "super.teamGroupMembersCount": "{count} 个成员",
   "super.teamAdvancedShow": "展开高级设置",
   "super.teamAdvancedHide": "收起高级设置",
   "super.teamResetDefaults": "恢复默认",
+  "group.allowInSuper": "加入 Sora 助手团队",
+  "group.allowInSuperDesc": "开启后，Sora 可作为整体团队调度该群组处理协作任务",
 
   "goal.roundsProgress": "第 {current} / {max} 轮",
   "goal.roundOnly": "第 {current} 轮",

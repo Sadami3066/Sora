@@ -433,6 +433,7 @@ export interface ProjectGroupDto {
   projectBrief: string;
   workingDir?: GroupWorkingDirDto | null;
   memberBotRefs: string[];
+  enabledInSuper?: boolean;
   version: number;
   createdAt: number;
   updatedAt: number;
@@ -543,6 +544,7 @@ export interface CreateGroupRequest {
   projectBrief?: string;
   workingDir?: GroupWorkingDirDto | null;
   memberBotRefs?: string[];
+  enabledInSuper?: boolean;
 }
 
 export interface UpdateGroupRequest {
@@ -550,6 +552,7 @@ export interface UpdateGroupRequest {
   projectBrief?: string;
   workingDir?: GroupWorkingDirDto | null;
   clearWorkingDir?: boolean;
+  enabledInSuper?: boolean;
 }
 
 export interface SendGroupMessageRequest {

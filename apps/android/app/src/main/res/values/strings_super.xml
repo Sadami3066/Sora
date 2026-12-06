@@ -87,6 +87,7 @@
     <string name="super_team_cap_miniapp">小程序</string>
     <string name="super_team_cap_browser">浏览器</string>
     <string name="super_team_empty">暂无可接入的 Bot</string>
+    <string name="super_team_groups">协作群组</string>
     <string name="super_worker_monitor_title">任务对话</string>
     <string name="super_worker_monitor_delete">移除记录</string>
     <string name="super_worker_monitor_missing">该记录已移除</string>

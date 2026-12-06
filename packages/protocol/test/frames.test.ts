@@ -1584,5 +1584,62 @@ describe('protocol validation', () => {
         attachments: [{ id: 'att-1', name: 'spec.pdf', sha256: 'b'.repeat(64) }],
       },
     })
+
+    const groupsChangedDefault = parseServerFrame({
+      type: 'groups_changed',
+      groups: [
+        {
+          id: 'grp_default',
+          name: 'Default Team',
+          projectBrief: '',
+          memberBotRefs: [],
+          version: 1,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+    })
+    expect(groupsChangedDefault).toMatchObject({
+      type: 'groups_changed',
+      groups: [{ id: 'grp_default', enabledInSuper: true }],
+    })
+
+    const groupsChangedDisabled = parseServerFrame({
+      type: 'groups_changed',
+      groups: [
+        {
+          id: 'grp_disabled',
+          name: 'Muted Team',
+          projectBrief: '',
+          memberBotRefs: [],
+          enabledInSuper: false,
+          version: 2,
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    })
+    expect(groupsChangedDisabled).toMatchObject({
+      type: 'groups_changed',
+      groups: [{ id: 'grp_disabled', enabledInSuper: false }],
+    })
+
+    expect(() =>
+      parseServerFrame({
+        type: 'groups_changed',
+        groups: [
+          {
+            id: 'grp_bad',
+            name: 'Bad Team',
+            projectBrief: '',
+            memberBotRefs: [],
+            enabledInSuper: 'yes',
+            version: 1,
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      }),
+    ).toThrow(ProtocolError)
   })
 })

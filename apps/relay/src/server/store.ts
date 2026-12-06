@@ -111,6 +111,7 @@ export class RelayStore {
         working_dir_device_id TEXT,
         working_dir_path TEXT,
         member_bot_refs_json TEXT NOT NULL DEFAULT '[]',
+        enabled_in_super INTEGER NOT NULL DEFAULT 1,
         version INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
@@ -170,6 +171,9 @@ export class RelayStore {
     }
     if (!existing.has('last_message_at')) {
       this.db.exec('ALTER TABLE groups ADD COLUMN last_message_at INTEGER')
+    }
+    if (!existing.has('enabled_in_super')) {
+      this.db.exec('ALTER TABLE groups ADD COLUMN enabled_in_super INTEGER NOT NULL DEFAULT 1')
     }
   }
 
@@ -633,7 +637,7 @@ export class RelayStore {
   listGroups(): GroupRecordWire[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, last_message_preview, last_message_at
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, enabled_in_super, version, created_at, updated_at, last_message_preview, last_message_at
          FROM groups WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
       )
       .all() as unknown as GroupRow[]
@@ -643,7 +647,7 @@ export class RelayStore {
   getGroup(id: string): GroupRecordWire | null {
     const row = this.db
       .prepare(
-        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, last_message_preview, last_message_at
+        `SELECT id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, enabled_in_super, version, created_at, updated_at, last_message_preview, last_message_at
          FROM groups WHERE id = ? AND deleted_at IS NULL`,
       )
       .get(id) as unknown as GroupRow | undefined
@@ -657,6 +661,7 @@ export class RelayStore {
       projectBrief?: string
       workingDir?: GroupWorkingDirWire | null
       memberBotRefs?: string[]
+      enabledInSuper?: boolean
     },
     now: number,
   ): GroupRecordWire {
@@ -666,10 +671,14 @@ export class RelayStore {
     if (rawId && !SAFE_GROUP_ID_PATTERN.test(rawId)) {
       throw new GroupStoreError(400, 'bad_request', 'invalid group id')
     }
+    if (input.enabledInSuper !== undefined && typeof input.enabledInSuper !== 'boolean') {
+      throw new GroupStoreError(400, 'bad_request', 'enabledInSuper must be a boolean')
+    }
     const id = rawId || `grp_${randomUUID().replace(/-/g, '').slice(0, 16)}`
     const projectBrief = typeof input.projectBrief === 'string' ? input.projectBrief.slice(0, 32 * 1024) : ''
     const workingDir = normalizeWorkingDirInput(input.workingDir)
     const initialRefs = normalizeMemberRefsInput(input.memberBotRefs ?? [])
+    const enabledInSuper = input.enabledInSuper ?? true
     if (initialRefs.length > 64) {
       throw new GroupStoreError(400, 'bad_request', 'group exceeds 64 members')
     }
@@ -683,8 +692,8 @@ export class RelayStore {
       this.assertBotRefsAvailableLocked(id, initialRefs)
       this.db
         .prepare(
-          `INSERT INTO groups (id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, version, created_at, updated_at, deleted_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`,
+          `INSERT INTO groups (id, name, project_brief, working_dir_device_id, working_dir_path, member_bot_refs_json, enabled_in_super, version, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`,
         )
         .run(
           id,
@@ -693,6 +702,7 @@ export class RelayStore {
           workingDir?.deviceId ?? null,
           workingDir?.path ?? null,
           JSON.stringify(initialRefs),
+          enabledInSuper ? 1 : 0,
           now,
           now,
         )
@@ -713,6 +723,7 @@ export class RelayStore {
       name?: string
       projectBrief?: string
       workingDir?: GroupWorkingDirWire | null
+      enabledInSuper?: boolean
     },
     now: number,
   ): GroupRecordWire {
@@ -732,6 +743,9 @@ export class RelayStore {
       if (patch.projectBrief !== undefined && typeof patch.projectBrief !== 'string') {
         throw new GroupStoreError(400, 'bad_request', 'projectBrief must be a string')
       }
+      if (patch.enabledInSuper !== undefined && typeof patch.enabledInSuper !== 'boolean') {
+        throw new GroupStoreError(400, 'bad_request', 'enabledInSuper must be a boolean')
+      }
       if (
         patch.workingDir !== undefined &&
         patch.workingDir !== null &&
@@ -743,11 +757,13 @@ export class RelayStore {
         patch.projectBrief !== undefined ? patch.projectBrief.slice(0, 32 * 1024) : current.projectBrief
       const nextWorkingDir =
         patch.workingDir !== undefined ? normalizeWorkingDirInput(patch.workingDir) : (current.workingDir ?? null)
+      const nextEnabledInSuper =
+        patch.enabledInSuper !== undefined ? patch.enabledInSuper : (current.enabledInSuper ?? true)
       const nextVersion = current.version + 1
       this.db
         .prepare(
           `UPDATE groups
-           SET name = ?, project_brief = ?, working_dir_device_id = ?, working_dir_path = ?, version = ?, updated_at = ?
+           SET name = ?, project_brief = ?, working_dir_device_id = ?, working_dir_path = ?, enabled_in_super = ?, version = ?, updated_at = ?
            WHERE id = ? AND deleted_at IS NULL`,
         )
         .run(
@@ -755,6 +771,7 @@ export class RelayStore {
           nextBrief,
           nextWorkingDir?.deviceId ?? null,
           nextWorkingDir?.path ?? null,
+          nextEnabledInSuper ? 1 : 0,
           nextVersion,
           Math.max(now, current.updatedAt),
           id,
@@ -1261,6 +1278,7 @@ interface GroupRow {
   working_dir_device_id: string | null
   working_dir_path: string | null
   member_bot_refs_json: string
+  enabled_in_super: number
   version: number
   created_at: number
   updated_at: number
@@ -1381,6 +1399,7 @@ function toGroupRecord(row: GroupRow): GroupRecordWire {
         ? { deviceId: row.working_dir_device_id, path: row.working_dir_path }
         : null,
     memberBotRefs: safeParseStringArray(row.member_bot_refs_json),
+    enabledInSuper: row.enabled_in_super !== 0,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

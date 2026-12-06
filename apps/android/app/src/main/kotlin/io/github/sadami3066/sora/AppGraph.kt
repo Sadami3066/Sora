@@ -271,6 +271,30 @@ class AppGraph(context: Context) : AppDependencies {
 
     override val groupCoordinator: GroupCoordinator by groupCoordinatorLazy
 
+    private val groupSuperGateway by lazy {
+        io.github.sadami3066.sora.remote.GroupCoordinatorSuperGateway(
+            coordinatorProvider = { groupCoordinator },
+            coordinatorInitialized = { groupCoordinatorLazy.isInitialized() },
+            selfDeviceIdProvider = ::currentSelfDeviceId,
+            blueprintsProvider = {
+                if (unifiedSuperRuntimeLazy.isInitialized()) unifiedSuperRuntime.blueprints.value
+                else emptyList()
+            },
+            attachmentRootProvider = { File(appContext.filesDir, "group-artifacts") },
+            imageNormalizer = { file ->
+                val normalized = io.github.sadami3066.sora.data.ImageNormalizer.normalize(
+                    file,
+                    io.github.sadami3066.sora.data.guessMime(file.name),
+                ) ?: return@GroupCoordinatorSuperGateway null
+                io.github.sadami3066.sora.runtime.GroupMessageImage(
+                    data = normalized.data,
+                    mimeType = normalized.mimeType,
+                    name = file.name,
+                )
+            },
+        )
+    }
+
     override val relayMemorySync: io.github.sadami3066.sora.data.relay.RelayMemorySync by lazy {
         val client = io.github.sadami3066.sora.data.relay.RelayMemoryClient(
             tokenProvider = dataGraph.relayStore::token,
@@ -1175,6 +1199,7 @@ class AppGraph(context: Context) : AppDependencies {
         drainPendingGroupNotices = { botId ->
             groupStore.drainLifecycleNotices(botId)
         },
+        groupSuperGateway = { groupSuperGateway },
     )
 
     private fun localDeviceDisplayName(): String =

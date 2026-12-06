@@ -117,12 +117,14 @@ export interface CreateGroupRequest {
   projectBrief?: string
   workingDir?: GroupWorkingDirWire | null
   memberBotRefs?: string[]
+  enabledInSuper?: boolean
 }
 
 export interface UpdateGroupRequest {
   name?: string
   projectBrief?: string
   workingDir?: GroupWorkingDirWire | null
+  enabledInSuper?: boolean
 }
 
 export interface InviteGroupMembersRequest {

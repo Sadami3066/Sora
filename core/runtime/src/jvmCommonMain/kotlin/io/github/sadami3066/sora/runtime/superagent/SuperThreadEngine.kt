@@ -128,6 +128,7 @@ class SuperThreadEngine(
     private val hostDeviceNameProvider: () -> String = { localDeviceLabel },
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
     private val configuredProviderIds: (() -> Set<String>)? = null,
+    private val groupGateway: GroupSuperGateway? = null,
 ) {
     val questionCenter = QuestionCenter()
     val routerDir: File = File(superDir, "router")
@@ -1249,6 +1250,13 @@ class SuperThreadEngine(
     }
 
     private fun buildSystemSections(): Map<String, String> = buildMap {
+        val allGroups = groupGateway?.currentGroups().orEmpty()
+        val selfDeviceId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val groupedBotKeys = buildGroupedBotKeys(allGroups, selfDeviceId)
+        val standaloneBlueprints = currentBlueprints.filterNot { bp ->
+            isBotInGroupedSet(bp, groupedBotKeys, selfDeviceId)
+        }
+        val enabledGroups = allGroups.filter { it.enabledInSuper }
         put(
             "super_role",
             wrapPromptSection(
@@ -1258,12 +1266,98 @@ class SuperThreadEngine(
                     multiDevice = multiDeviceModeProvider(),
                     hostDeviceName = hostDeviceNameProvider(),
                     blueprints = currentBlueprints,
+                    hasEnabledGroups = enabledGroups.isNotEmpty(),
                 ),
             ),
         )
-        put("available_bots", wrapPromptSection("available_bots", formatAvailableBots(currentBlueprints)))
+        put("available_bots", wrapPromptSection("available_bots", formatAvailableBots(standaloneBlueprints)))
+        if (groupGateway != null || enabledGroups.isNotEmpty()) {
+            put(
+                "available_groups",
+                wrapPromptSection("available_groups", formatAvailableGroups(enabledGroups, currentBlueprints, selfDeviceId)),
+            )
+        }
         readSuperInstructions()?.let { instructions ->
             put("super_instructions", wrapPromptSection("super_instructions", instructions))
+        }
+    }
+
+    private fun buildGroupedBotKeys(
+        groups: List<io.github.sadami3066.sora.runtime.ProjectGroup>,
+        selfDeviceId: String,
+    ): Set<String> {
+        if (groups.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for (grp in groups) {
+            for (ref in grp.memberBotRefs) {
+                val trimmed = ref.trim()
+                if (trimmed.isEmpty()) continue
+                out += trimmed
+                out += SuperRuntime.toCanonicalBotRef(trimmed, selfDeviceId)
+                SuperRuntime.parseAnyBotRef(trimmed, selfDeviceId)?.let { (devId, botId) ->
+                    out += SuperRuntime.canonicalBotRef(devId, botId)
+                    if (devId == selfDeviceId || devId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID) {
+                        out += SuperRuntime.canonicalBotRef(selfDeviceId, botId)
+                        out += SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, botId)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun isBotInGroupedSet(
+        bp: BotBlueprint,
+        groupedKeys: Set<String>,
+        selfDeviceId: String,
+    ): Boolean {
+        if (groupedKeys.isEmpty()) return false
+        if (bp.ref in groupedKeys) return true
+        val canonical = SuperRuntime.canonicalBotRef(bp.deviceId, bp.botId)
+        if (canonical in groupedKeys) return true
+        if (bp.isOnDevice(selfDeviceId) && SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, bp.botId) in groupedKeys) {
+            return true
+        }
+        return false
+    }
+
+    private fun formatAvailableGroups(
+        enabledGroups: List<io.github.sadami3066.sora.runtime.ProjectGroup>,
+        blueprints: List<BotBlueprint>,
+        selfDeviceId: String,
+    ): String {
+        if (enabledGroups.isEmpty()) {
+            return "No multi-bot teams (groups) are currently enabled in Sora Team."
+        }
+        val botsByRef = blueprints.associateBy { it.ref }
+        return enabledGroups.joinToString("\n\n") { grp ->
+            buildString {
+                append("- id: ").append(grp.id)
+                append(" | name: ").append(grp.name)
+                grp.workingDir?.let { wd ->
+                    append(" | cwd=").append(wd.path).append(" (device=").append(wd.deviceId).append(")")
+                }
+                if (grp.projectBrief.isNotBlank()) {
+                    append("\n  brief: ").append(grp.projectBrief.trim().take(400))
+                }
+                append("\n  members (${grp.memberBotRefs.size}): ")
+                if (grp.memberBotRefs.isEmpty()) {
+                    append("none")
+                } else {
+                    append(
+                        grp.memberBotRefs.joinToString("; ") { ref ->
+                            val canonical = SuperRuntime.toCanonicalBotRef(ref, selfDeviceId)
+                            val bp = botsByRef[ref] ?: botsByRef[canonical]
+                            if (bp != null) {
+                                val devName = bp.deviceName.ifBlank { bp.deviceId }
+                                "${bp.name} (ref=$ref, device=$devName, ${if (bp.online) "online" else "offline"})"
+                            } else {
+                                ref
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -1401,6 +1495,7 @@ class SuperThreadEngine(
             "web_search",
             "web_fetch",
             "bot",
+            "group",
         )
 
         private val CALLER_HEADER_REGEX = Regex("^\\[super_caller [^\\]]+\\]\\n?")
@@ -1427,6 +1522,7 @@ class SuperThreadEngine(
             multiDevice: Boolean = false,
             hostDeviceName: String = "",
             blueprints: List<BotBlueprint> = emptyList(),
+            hasEnabledGroups: Boolean = false,
         ): String {
             val activeTeam = if (multiDevice) blueprints.filter { it.enabledInSuper && it.online } else emptyList()
             val canDelegateScreen = profile.hasScreenAutomation || activeTeam.any { it.capabilities.screenTools }
@@ -1464,7 +1560,11 @@ class SuperThreadEngine(
             - bot(action=send) runs asynchronously and returns immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion receipt.
             - When a dispatched Bot asks the user a question (ask_user_question), the user can answer directly in either Sora or that Bot's chat UI. Do not call bot(action=answer|dismiss) unless you receive a [Bot waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
             - When a Bot produces files, images, videos, or html reports (returned as bot-artifact://<botRef>/<artifactId> URIs), call present(items=[...]) with those bot-artifact:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
-        """.trimIndent()
+        """.trimIndent() + if (hasEnabledGroups) {
+                "\n- Coordinated multi-bot teams listed in <available_groups> handle tasks via group(action=list|send|inspect|stop). Bots belonging to a team are omitted from <available_bots> so work flows cleanly through their team."
+            } else {
+                ""
+            }
         }
 
         fun defaultFactory(
@@ -1498,6 +1598,9 @@ class SuperThreadEngine(
             hostPlatformLabel: String = "Android",
             platformProfile: SuperPlatformProfile = SuperPlatformProfile(),
             promptAppDataDir: File? = null,
+            groupGateway: GroupSuperGateway? = null,
+            blueprintsProvider: () -> List<BotBlueprint> = { emptyList() },
+            selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
         ): SuperEngineFactory = SuperEngineFactory { workspaceDir, sessionFile, config, questionCenter, extraSectionsProvider ->
             val superTimerBinding = SessionBinding(supportsChatDelivery = true)
             superTimerBinding.bind(
@@ -1538,6 +1641,9 @@ class SuperThreadEngine(
                             addAll(timerFactory(timerService(), superTimerBinding))
                             addAll(extraTools())
                             add(botOrchestrationTool(botGateway))
+                            if (groupGateway != null) {
+                                add(groupOrchestrationTool(groupGateway, blueprintsProvider, selfDeviceIdProvider))
+                            }
                         }
                     },
                 ),

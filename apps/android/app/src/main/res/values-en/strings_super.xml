@@ -87,6 +87,7 @@
     <string name="super_team_cap_miniapp">Miniapps</string>
     <string name="super_team_cap_browser">Browser</string>
     <string name="super_team_empty">No Bots available</string>
+    <string name="super_team_groups">Teams</string>
     <string name="super_worker_monitor_title">Task conversation</string>
     <string name="super_worker_monitor_delete">Remove</string>
     <string name="super_worker_monitor_missing">This entry was removed</string>

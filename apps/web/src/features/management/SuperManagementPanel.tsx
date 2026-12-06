@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { HostSuperSettingsDto, HostSuperTeamBotDto } from "../../api/types";
 import { useAutoSave } from "../../hooks/useAutoSave";
 import { useI18n } from "../../i18n";
+import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useGroupStore } from "../../stores/groupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSuperStore } from "../../stores/superStore";
 import {
@@ -21,6 +23,7 @@ import {
   TabsTrigger,
   Textarea,
 } from "../../ui";
+import { GroupAvatar } from "../groups/GroupAvatar";
 import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { BotAvatar } from "../shared/BrandAssets";
 import type { ManagementSectionId } from "./ManagementWorkspace";
@@ -41,6 +44,11 @@ export function SuperManagementPanel({
   const client = useConnectionStore((s) => s.client);
   const dark = useSettingsStore((s) => s.dark);
   const relayStatus = useSettingsStore((s) => s.relayStatus);
+
+  const bots = useBotStore((s) => s.bots);
+  const groups = useGroupStore((s) => s.groups);
+  const refreshGroups = useGroupStore((s) => s.refreshGroups);
+  const updateGroup = useGroupStore((s) => s.updateGroup);
 
   const superState = useSuperStore((s) => s.state);
   const team = useSuperStore((s) => s.team);
@@ -98,12 +106,13 @@ export function SuperManagementPanel({
     setError(null);
     setTeamLoading(true);
     void refreshHost(client);
+    void refreshGroups(client);
     void refreshTeam(client).finally(() => setTeamLoading(false));
     void refreshSuperSettings(client).catch((err) =>
       setError(err instanceof Error ? err.message : "Failed to load settings"),
     );
     void loadRulesDoc();
-  }, [client, loadRulesDoc, refreshHost, refreshSuperSettings, refreshTeam]);
+  }, [client, loadRulesDoc, refreshGroups, refreshHost, refreshSuperSettings, refreshTeam]);
 
   useEffect(() => {
     if (superSettings && !settingsDraft) {
@@ -143,6 +152,16 @@ export function SuperManagementPanel({
     },
   });
 
+  const groupedBotRefSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const grp of groups) {
+      for (const ref of grp.memberBotRefs) {
+        set.add(ref);
+      }
+    }
+    return set;
+  }, [groups]);
+
   const groupedTeam = useMemo(() => {
     const byDevice = new Map<
       string,
@@ -157,6 +176,15 @@ export function SuperManagementPanel({
     >();
 
     for (const member of team) {
+      const isGrouped =
+        groupedBotRefSet.has(member.ref) ||
+        Boolean(member.deviceId && groupedBotRefSet.has(`bot:${member.deviceId}:${member.botId}`)) ||
+        (!member.isRemote &&
+          (groupedBotRefSet.has(`bot:local:${member.botId}`) ||
+            Boolean(selfDeviceId && groupedBotRefSet.has(`bot:${selfDeviceId}:${member.botId}`))));
+      if (isGrouped) {
+        continue;
+      }
       const resolvedDeviceId =
         member.deviceId ||
         (!member.isRemote ? selfDeviceId || "__local__" : member.deviceName || "__remote__");
@@ -187,7 +215,7 @@ export function SuperManagementPanel({
       if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
       return a.label.localeCompare(b.label);
     });
-  }, [hostDeviceId, selfDeviceId, t, team]);
+  }, [groupedBotRefSet, hostDeviceId, selfDeviceId, t, team]);
 
   const currentHostCandidate = useMemo(() => {
     const cands = hostInfo?.candidates ?? [];
@@ -231,7 +259,57 @@ export function SuperManagementPanel({
         </TabsList>
 
         <TabsContent value="team" className="space-y-6">
-          {team.length === 0 ? (
+          {groups.length > 0 && (
+            <Card className="space-y-2 p-4">
+              <div className="pb-1">
+                <span className="text-[13px] font-semibold" style={{ color: "var(--pi-ink)" }}>
+                  {t("super.teamGroupsTitle")}
+                </span>
+              </div>
+              <div className="space-y-1">
+                {groups.map((grp) => (
+                  <div
+                    key={grp.id}
+                    className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <GroupAvatar group={grp} bots={bots} dark={dark} size={28} />
+                      <div className="min-w-0">
+                        <div className="truncate text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+                          {grp.name}
+                        </div>
+                        {grp.projectBrief && (
+                          <div className="truncate text-[12px]" style={{ color: "var(--pi-ink-secondary)" }}>
+                            {grp.projectBrief}
+                          </div>
+                        )}
+                        <MetaLine
+                          className="mt-0.5"
+                          items={[t("super.teamGroupMembersCount", { count: grp.memberBotRefs.length })]}
+                        />
+                      </div>
+                    </div>
+                    <Switch
+                      checked={grp.enabledInSuper !== false}
+                      ariaLabel={grp.name}
+                      disabled={busy || hostReadOnly}
+                      onCheckedChange={(checked) => {
+                        if (!client) return;
+                        setBusy(true);
+                        setError(null);
+                        void updateGroup(client, grp.id, { enabledInSuper: checked })
+                          .catch((err) =>
+                            setError(err instanceof Error ? err.message : "Failed to update group"),
+                          )
+                          .finally(() => setBusy(false));
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+          {groups.length === 0 && groupedTeam.length === 0 ? (
             <div className="px-6 py-10 text-center text-[13px]" style={{ color: "var(--pi-ink-tertiary)" }}>
               {teamLoading ? t("common.loading") : t("super.teamEmpty")}
             </div>

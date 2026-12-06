@@ -6,7 +6,7 @@ import { useBotStore } from "../../stores/botStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useGroupStore } from "../../stores/groupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { Button, ConfirmDialog } from "../../ui";
+import { Button, ConfirmDialog, Switch } from "../../ui";
 import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import { BotAvatar, BrandIcon, DevicePlatformIcon } from "../shared/BrandAssets";
 import { DeviceFolderPickerDialog } from "../shared/DeviceFolderPickerDialog";
@@ -47,6 +47,8 @@ export function GroupSettingsView({
   const [brief, setBrief] = useState(group.projectBrief);
   const [wdDeviceId, setWdDeviceId] = useState(group.workingDir?.deviceId ?? "");
   const [wdPath, setWdPath] = useState(group.workingDir?.path ?? "");
+  const [enabledInSuper, setEnabledInSuper] = useState(group.enabledInSuper !== false);
+  const [savingSuperToggle, setSavingSuperToggle] = useState(false);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [savingWd, setSavingWd] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
@@ -57,6 +59,7 @@ export function GroupSettingsView({
     setBrief(group.projectBrief);
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
+    setEnabledInSuper(group.enabledInSuper !== false);
     setError(null);
   }, [group.id]);
 
@@ -64,6 +67,10 @@ export function GroupSettingsView({
     setWdDeviceId(group.workingDir?.deviceId ?? "");
     setWdPath(group.workingDir?.path ?? "");
   }, [group.workingDir?.deviceId, group.workingDir?.path]);
+
+  useEffect(() => {
+    setEnabledInSuper(group.enabledInSuper !== false);
+  }, [group.enabledInSuper]);
 
   const draftMetaKey = `${name.trim()}\u0000${brief.trim()}`;
   const baselineMetaKey = `${group.name.trim()}\u0000${group.projectBrief.trim()}`;
@@ -198,7 +205,7 @@ export function GroupSettingsView({
             </h1>
           </div>
           <AutoSaveBadge
-            status={savingWd ? "saving" : metaAutoSave.status}
+            status={savingWd || savingSuperToggle ? "saving" : metaAutoSave.status}
             error={metaAutoSave.error}
             onRetry={() => void metaAutoSave.saveNow()}
           />
@@ -241,6 +248,41 @@ export function GroupSettingsView({
                 background: "var(--pi-surface)",
                 border: "0.5px solid var(--pi-hairline)",
                 color: "var(--pi-ink)",
+              }}
+            />
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-3 rounded-[9px] px-3 py-2.5"
+            style={{
+              background: "var(--pi-surface)",
+              border: "0.5px solid var(--pi-hairline)",
+            }}
+          >
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium" style={{ color: "var(--pi-ink)" }}>
+                {t("group.allowInSuper")}
+              </div>
+              <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                {t("group.allowInSuperDesc")}
+              </div>
+            </div>
+            <Switch
+              checked={enabledInSuper}
+              ariaLabel={t("group.allowInSuper")}
+              disabled={savingSuperToggle || !client}
+              onCheckedChange={(checked) => {
+                if (!client) return;
+                const prev = enabledInSuper;
+                setEnabledInSuper(checked);
+                setSavingSuperToggle(true);
+                setError(null);
+                void updateGroup(client, group.id, { enabledInSuper: checked })
+                  .catch((err) => {
+                    setEnabledInSuper(prev);
+                    setError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setSavingSuperToggle(false));
               }}
             />
           </div>

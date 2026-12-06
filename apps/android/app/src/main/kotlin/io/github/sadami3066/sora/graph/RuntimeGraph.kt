@@ -583,8 +583,9 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         }
     }
 
-    private val superRuntimeLazy = lazy {
+    private val superRuntimeLazy: Lazy<SuperOrchestrator> = lazy {
         val superDir = File(deps.agentDir, "super")
+        val resolvedGroupGateway = deps.groupSuperGateway()
         SuperOrchestrator(
             dispatchTracker = botDispatchTracker,
             runtimeHost = host,
@@ -653,6 +654,12 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                         },
                         memoryAgent = memoryAgentService,
                         platformProfile = SuperPlatformProfile(),
+                        groupGateway = resolvedGroupGateway,
+                        blueprintsProvider = {
+                            if (superRuntimeLazy.isInitialized()) superRuntimeLazy.value.blueprints.value
+                            else emptyList()
+                        },
+                        selfDeviceIdProvider = deps.selfDeviceIdProvider,
                     ),
                     memoryStore = memoryStore,
                     memoryAgent = memoryAgentService,
@@ -666,6 +673,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                     hostDeviceNameProvider = deps.activeSuperHostNameProvider,
                     selfDeviceIdProvider = deps.selfDeviceIdProvider,
                     configuredProviderIds = deps.configuredProviderIds,
+                    groupGateway = resolvedGroupGateway,
                 ).also { localSuperThreadEngine = it }
             },
         )

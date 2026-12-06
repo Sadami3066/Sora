@@ -193,6 +193,7 @@ internal object RelayProtocol {
         projectBrief: String,
         workingDir: GroupWorkingDir?,
         memberBotRefs: List<String>,
+        enabledInSuper: Boolean = true,
     ): String = buildJsonObject {
         id?.trim()?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
         put("name", name)
@@ -207,6 +208,7 @@ internal object RelayProtocol {
             )
         }
         put("memberBotRefs", buildJsonArray { memberBotRefs.forEach { add(JsonPrimitive(it)) } })
+        put("enabledInSuper", enabledInSuper)
     }.toString()
 
     fun updateGroupRequest(
@@ -214,9 +216,11 @@ internal object RelayProtocol {
         projectBrief: String?,
         workingDir: GroupWorkingDir?,
         clearWorkingDir: Boolean,
+        enabledInSuper: Boolean? = null,
     ): String = buildJsonObject {
         if (name != null) put("name", name)
         if (projectBrief != null) put("projectBrief", projectBrief)
+        if (enabledInSuper != null) put("enabledInSuper", enabledInSuper)
         when {
             clearWorkingDir -> put("workingDir", JsonNull)
             workingDir != null -> put(

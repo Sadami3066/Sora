@@ -58,6 +58,8 @@ import io.github.sadami3066.sora.ui.common.chat.AttachmentSource
 import io.github.sadami3066.sora.ui.common.chat.AttachmentSourceSheet
 import io.github.sadami3066.sora.ui.common.chat.CameraCaptureSheet
 import io.github.sadami3066.sora.ui.common.chat.rememberAttachmentPickers
+import io.github.sadami3066.sora.ui.groups.isWorkspaceGrouped
+import io.github.sadami3066.sora.ui.groups.normalizedGroupedBotKeys
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImportFailure
 import io.github.sadami3066.sora.ui.common.chat.state.AttachmentImporter
 import io.github.sadami3066.sora.ui.common.chat.state.MAX_ATTACHMENTS
@@ -720,6 +722,19 @@ class AssistantOverlayActivity : ComponentActivity() {
                 if (prefs != null && resolvedEntryMode != null) {
                     ProvidePluginManager(graph.pluginManager) {
                         ProvideHostFiles(graph.hostFiles) {
+                    val groupedBotKeys = remember(groups, selfDeviceId) {
+                        normalizedGroupedBotKeys(groups, selfDeviceId)
+                    }
+                    val enabledSoraTeamCount = remember(
+                        normalState.workspaces,
+                        groups,
+                        groupedBotKeys,
+                        selfDeviceId,
+                    ) {
+                        normalState.workspaces.count { ws ->
+                            ws.enabledInSuper && !isWorkspaceGrouped(ws, groupedBotKeys, selfDeviceId)
+                        } + groups.count { it.enabledInSuper }
+                    }
                     AssistantOverlayScreen(
                         state = state,
                         pendingQuestions = sessionQuestions,
@@ -738,7 +753,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                         switcherData = OverlaySwitcherData(
                             activeTarget = resolvedTarget,
                             soraBusy = superUiState.thread.busy,
-                            enabledSoraTeamCount = normalState.workspaces.count { it.enabledInSuper } + groups.size,
+                            enabledSoraTeamCount = enabledSoraTeamCount,
                             groups = groups,
                             relayOnline = relayState == RelayLiveState.Online,
                             localDeviceName = localDeviceName,

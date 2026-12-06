@@ -942,6 +942,7 @@ async function handleGroupRoutes(
         projectBrief: typeof req.projectBrief === 'string' ? req.projectBrief : undefined,
         workingDir: req.workingDir,
         memberBotRefs: Array.isArray(req.memberBotRefs) ? req.memberBotRefs : undefined,
+        enabledInSuper: req.enabledInSuper,
       },
       currentNow,
     )

@@ -816,9 +816,13 @@ export const en: Record<I18nKey, string> = {
   "super.workersActiveGroup": "Active",
   "super.workersSavedGroup": "History",
   "super.teamGroupLocal": "This device",
+  "super.teamGroupsTitle": "Teams",
+  "super.teamGroupMembersCount": "{count} members",
   "super.teamAdvancedShow": "Advanced settings",
   "super.teamAdvancedHide": "Hide advanced",
   "super.teamResetDefaults": "Reset defaults",
+  "group.allowInSuper": "Allow in Sora team",
+  "group.allowInSuperDesc": "Let Sora dispatch tasks to this group as a coordinated team",
 
   "goal.roundsProgress": "Round {current} / {max}",
   "goal.roundOnly": "Round {current}",

@@ -42,6 +42,7 @@ import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
+import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdTextArea
 import io.github.sadami3066.sora.design.DdTextField
@@ -105,6 +106,7 @@ internal fun GroupSettingsScreen(
     var brief by rememberSaveable(group.id) { mutableStateOf(group.projectBrief) }
     var wdDeviceId by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.deviceId.orEmpty()) }
     var wdPath by rememberSaveable(group.id) { mutableStateOf(group.workingDir?.path.orEmpty()) }
+    var enabledInSuper by remember(group.id) { mutableStateOf(group.enabledInSuper) }
     var lastSavedName by remember(group.id) { mutableStateOf(group.name.trim()) }
     var lastSavedBrief by remember(group.id) { mutableStateOf(group.projectBrief.trim()) }
     var savedHint by remember(group.id) { mutableStateOf(false) }
@@ -112,6 +114,9 @@ internal fun GroupSettingsScreen(
     LaunchedEffect(group.workingDir?.deviceId, group.workingDir?.path) {
         wdDeviceId = group.workingDir?.deviceId.orEmpty()
         wdPath = group.workingDir?.path.orEmpty()
+    }
+    LaunchedEffect(group.enabledInSuper) {
+        enabledInSuper = group.enabledInSuper
     }
 
     var folderPickerOpen by remember { mutableStateOf(false) }
@@ -272,6 +277,58 @@ internal fun GroupSettingsScreen(
                 minHeight = 96.dp,
                 maxHeight = 180.dp,
             )
+
+            DdGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DdSpacing.RowHorizontal, vertical = DdSpacing.Md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DdSpacing.Md),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(DdSpacing.Xxs),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.group_allow_in_super),
+                            style = DdType.body,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(R.string.group_allow_in_super_desc),
+                            style = DdType.bodySmall,
+                            color = colors.inkTertiary,
+                        )
+                    }
+                    DdSwitch(
+                        checked = enabledInSuper,
+                        onCheckedChange = { next ->
+                            val targetCoordinator = coordinator ?: return@DdSwitch
+                            val prev = enabledInSuper
+                            enabledInSuper = next
+                            error = null
+                            scope.launch {
+                                runCatching {
+                                    targetCoordinator.updateGroup(
+                                        groupId = group.id,
+                                        enabledInSuper = next,
+                                    )
+                                }.onSuccess {
+                                    savedHint = true
+                                }.onFailure { err ->
+                                    enabledInSuper = prev
+                                    error = err.message ?: err.toString()
+                                }
+                            }
+                        },
+                        enabled = coordinator != null,
+                        stateDescription = stringResource(R.string.group_allow_in_super),
+                    )
+                }
+            }
 
             DdSectionLabel(stringResource(R.string.group_working_dir))
             DdGroupCard {

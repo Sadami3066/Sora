@@ -94,6 +94,8 @@ import io.github.sadami3066.sora.ui.common.workspaceMenuActions
 import io.github.sadami3066.sora.ui.common.workspaceRowMeta
 import io.github.sadami3066.sora.ui.groups.GroupAvatar
 import io.github.sadami3066.sora.ui.groups.canonicalBotRefForWorkspace
+import io.github.sadami3066.sora.ui.groups.isBlueprintGrouped
+import io.github.sadami3066.sora.ui.groups.normalizedGroupedBotKeys
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -252,8 +254,13 @@ fun SoraDrawer(
             pinnedWorkspaceIds = pinnedWorkspaceIds,
         )
     }
-    val enabledTeamCount = remember(superBlueprints) {
-        superBlueprints.count { it.enabledInSuper }
+    val groupedBotKeys = remember(groups, selfDeviceId) {
+        normalizedGroupedBotKeys(groups, selfDeviceId)
+    }
+    val enabledTeamCount = remember(superBlueprints, groupedBotKeys, groups, selfDeviceId) {
+        superBlueprints.count { bp ->
+            bp.enabledInSuper && !isBlueprintGrouped(bp, groupedBotKeys, selfDeviceId)
+        } + groups.count { it.enabledInSuper }
     }
 
     Column(

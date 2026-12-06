@@ -357,9 +357,10 @@ class RelayLive(
         projectBrief: String,
         workingDir: GroupWorkingDir?,
         memberBotRefs: List<String>,
+        enabledInSuper: Boolean,
     ): RelayGroupMutationResult? {
         val (acc, tok) = relayAuth() ?: return null
-        val res = groupsApi.createGroup(acc, tok, id, name, projectBrief, workingDir, memberBotRefs)
+        val res = groupsApi.createGroup(acc, tok, id, name, projectBrief, workingDir, memberBotRefs, enabledInSuper)
         res.groups?.let { _groups.value = it }
         return res
     }
@@ -370,9 +371,10 @@ class RelayLive(
         projectBrief: String?,
         workingDir: GroupWorkingDir?,
         clearWorkingDir: Boolean,
+        enabledInSuper: Boolean?,
     ): RelayGroupMutationResult? {
         val (acc, tok) = relayAuth() ?: return null
-        val res = groupsApi.updateGroup(acc, tok, groupId, name, projectBrief, workingDir, clearWorkingDir)
+        val res = groupsApi.updateGroup(acc, tok, groupId, name, projectBrief, workingDir, clearWorkingDir, enabledInSuper)
         res.groups?.let { _groups.value = it }
         return res
     }
