@@ -69,6 +69,14 @@ internal fun rememberRemotePresentContext(
                 else -> actionFailedMsg
             }
 
+            object : RemotePresentContext {
+                override val deviceName: String = deviceName
+                override val supportsArtifacts: Boolean = supportsArtifacts
+                override val supportsPathFallback: Boolean = supportsDeviceFs || supportsWorkspaceFiles
+
+                override fun cachedFile(artifactId: String, name: String, size: Long?): File? =
+                    remoteArtifactClient.cachedFile(attachmentRoot, artifactId, name, size)
+
                 override fun cachedFileByPath(path: String, name: String): File? {
                     val fileClient = remoteFileClient ?: return null
                     return RemotePresentPathFallback.cachedFile(
