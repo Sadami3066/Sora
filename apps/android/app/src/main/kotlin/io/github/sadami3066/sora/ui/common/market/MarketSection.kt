@@ -4,7 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -90,7 +100,6 @@ internal const val MARKET_TAB_MARKET = 0
 
 internal const val MARKET_TAB_MINE = 1
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MarketTab(
     repository: MarketRepository,
@@ -116,7 +125,6 @@ internal fun MarketTab(
     var category by rememberSaveable { mutableStateOf<String?>(null) }
     var retrying by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable(type) { mutableIntStateOf(0) }
-    val listState = rememberLazyListState()
     val haptic = rememberHapticFeedback()
 
     val current = state
@@ -143,19 +151,11 @@ internal fun MarketTab(
         if (nextFilter != previousFilter) {
             previousFilter = nextFilter
             if (page != 0) page = 0
-            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                listState.scrollToItem(0)
-            }
         }
     }
 
-    var previousPage by remember(type) { mutableIntStateOf(slice.page) }
     LaunchedEffect(slice.page) {
-        if (slice.page != previousPage) {
-            previousPage = slice.page
-            if (page != slice.page) page = slice.page
-            listState.scrollToItem(0)
-        }
+        if (page != slice.page) page = slice.page
     }
 
     fun install(entry: MarketEntry, apiKey: String? = null) {
@@ -187,13 +187,13 @@ internal fun MarketTab(
         }
     }
 
-    LazyColumn(
-        state = listState,
+    Column(
         modifier = modifier.fillMaxWidth().testTag("${testTagPrefix}_market"),
-        contentPadding = PaddingValues(bottom = DdSpacing.Xxl),
     ) {
         when (current) {
-            MarketState.Loading -> item {
+            MarketState.Loading -> Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
                 DelayedLoadingBlock(
                     loading = true,
                     modifier = Modifier.padding(top = DdSpacing.Huge + DdSpacing.Sm),
@@ -201,81 +201,78 @@ internal fun MarketTab(
                 )
             }
 
-            is MarketState.Failed -> item {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(top = DdSpacing.Huge + DdSpacing.Lg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (retrying) {
-                            DdLoadingBlock(text = stringResource(R.string.market_loading))
-                        } else {
-                            Text(
-                                text = current.message,
-                                style = DdType.bodySmall,
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(Modifier.height(DdSpacing.Sm))
-                            DdTextAction(
-                                text = stringResource(R.string.market_retry),
-                                onClick = {
-                                    if (retrying) return@DdTextAction
-                                    retrying = true
-                                    scope.launch {
-                                        try {
-                                            repository.refresh(force = true)
-                                        } finally {
-                                            retrying = false
-                                        }
+            is MarketState.Failed -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(top = DdSpacing.Huge + DdSpacing.Lg),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (retrying) {
+                        DdLoadingBlock(text = stringResource(R.string.market_loading))
+                    } else {
+                        Text(
+                            text = current.message,
+                            style = DdType.bodySmall,
+                            color = colors.inkSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(DdSpacing.Sm))
+                        DdTextAction(
+                            text = stringResource(R.string.market_retry),
+                            onClick = {
+                                if (retrying) return@DdTextAction
+                                retrying = true
+                                scope.launch {
+                                    try {
+                                        repository.refresh(force = true)
+                                    } finally {
+                                        retrying = false
                                     }
-                                },
-                                modifier = Modifier.testTag("${testTagPrefix}_market_retry"),
-                            )
-                        }
+                                }
+                            },
+                            modifier = Modifier.testTag("${testTagPrefix}_market_retry"),
+                        )
                     }
                 }
             }
 
             is MarketState.Ready -> {
                 if (current.source != MarketSource.Network) {
-                    item {
-                        Row(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = DdSpacing.Lg, vertical = DdSpacing.Xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.market_offline_notice),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = DdSpacing.Lg, vertical = DdSpacing.Xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.market_offline_notice),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("${testTagPrefix}_market_offline"),
-                                style = DdType.bodySmall,
-                                color = colors.inkTertiary,
-                            )
-                            DdTextAction(
-                                text = stringResource(R.string.market_refresh),
-                                onClick = { scope.launch { repository.refresh(force = true) } },
-                                color = colors.accent,
-                                modifier = Modifier.testTag("${testTagPrefix}_market_refresh"),
-                            )
-                        }
-                    }
-                }
-                if (categories.isNotEmpty()) {
-                    stickyHeader {
-                        MarketCategoryBar(
-                            categories = categories,
-                            selected = activeCategory,
-                            onSelect = { category = it },
-                            testTagPrefix = testTagPrefix,
-                            modifier = Modifier.background(colors.paper),
+                                .weight(1f)
+                                .testTag("${testTagPrefix}_market_offline"),
+                            style = DdType.bodySmall,
+                            color = colors.inkTertiary,
+                        )
+                        DdTextAction(
+                            text = stringResource(R.string.market_refresh),
+                            onClick = { scope.launch { repository.refresh(force = true) } },
+                            color = colors.accent,
+                            modifier = Modifier.testTag("${testTagPrefix}_market_refresh"),
                         )
                     }
                 }
+                if (categories.isNotEmpty()) {
+                    MarketCategoryBar(
+                        categories = categories,
+                        selected = activeCategory,
+                        onSelect = { category = it },
+                        testTagPrefix = testTagPrefix,
+                        modifier = Modifier.background(colors.paper),
+                    )
+                }
                 when {
-                    entries.isEmpty() -> item {
+                    entries.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f)) {
                         DdEmptyState(
                             text = stringResource(R.string.market_empty),
                             icon = marketPlaceholderIcon(type),
@@ -301,7 +298,7 @@ internal fun MarketTab(
                         )
                     }
 
-                    visible.isEmpty() -> item {
+                    visible.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f)) {
                         DdEmptyState(
                             text = stringResource(R.string.search_no_match),
                             icon = DdIcons.Search,
@@ -309,32 +306,94 @@ internal fun MarketTab(
                         )
                     }
 
-                    else -> {
-                        itemsIndexed(slice.items, key = { _, entry -> entry.id }) { index, entry ->
-                            Column(Modifier.animateItem().padding(horizontal = DdSpacing.Lg)) {
-                                if (index > 0) DdRowDivider(leadingInset = DdSpacing.Xl)
-                                val installState = installStates[entry.id]
-                                MarketRow(
-                                    entry = entry,
-                                    language = language,
-                                    status = marketEntryStatus(entry, installState, repository.installedVersion(entry)),
-                                    progress = (installState as? MarketInstallState.Installing)?.progress,
-                                    iconLoader = iconLoader,
-                                    showIcons = showIcons,
-                                    onClick = { selectedId = entry.id },
-                                    modifier = Modifier.testTag("${testTagPrefix}_market_row_${entry.id}"),
-                                )
+                    else -> AnimatedContent(
+                        targetState = activeCategory to slice.page,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clipToBounds(),
+                        transitionSpec = {
+                            val spec = when {
+                                targetState.first == initialState.first && targetState.second > initialState.second ->
+                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { (it * 0.06f).toInt() }) togetherWith
+                                        (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -(it * 0.06f).toInt() })
+
+                                targetState.first == initialState.first && targetState.second < initialState.second ->
+                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -(it * 0.06f).toInt() }) togetherWith
+                                        (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { (it * 0.06f).toInt() })
+
+                                else ->
+                                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(120, easing = FastOutSlowInEasing))
+                            }
+                            spec.using(SizeTransform(clip = true))
+                        },
+                        label = "market_page",
+                    ) { (targetCategory, targetPage) ->
+                        val pageVisible = remember(entries, targetCategory, query, language) {
+                            filterMarketEntries(
+                                filterMarketEntriesByCategory(entries, targetCategory),
+                                query,
+                                language,
+                            )
+                        }
+                        val pageSlice = remember(pageVisible, targetPage) {
+                            paginateMarketEntries(pageVisible, targetPage)
+                        }
+                        val pageListState = rememberLazyListState()
+                        var previousQuery by remember(targetCategory, targetPage) { mutableStateOf(query) }
+                        LaunchedEffect(query) {
+                            if (query != previousQuery) {
+                                previousQuery = query
+                                if (pageListState.firstVisibleItemIndex > 0 || pageListState.firstVisibleItemScrollOffset > 0) {
+                                    pageListState.scrollToItem(0)
+                                }
                             }
                         }
-                        if (slice.totalPages > 1) {
-                            item(key = "${testTagPrefix}_market_pagination") {
-                                MarketPaginationBar(
-                                    page = slice.page,
-                                    totalPages = slice.totalPages,
-                                    testTagPrefix = testTagPrefix,
-                                    onPrev = { page = (slice.page - 1).coerceAtLeast(0) },
-                                    onNext = { page = (slice.page + 1).coerceAtMost(slice.totalPages - 1) },
-                                )
+                        val isCurrentPage = targetCategory == activeCategory && targetPage == slice.page
+                        LazyColumn(
+                            state = pageListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = DdSpacing.Xxl),
+                        ) {
+                            itemsIndexed(pageSlice.items, key = { _, entry -> entry.id }) { index, entry ->
+                                Column(Modifier.padding(horizontal = DdSpacing.Lg)) {
+                                    if (index > 0) DdRowDivider(leadingInset = DdSpacing.Xl)
+                                    val installState = installStates[entry.id]
+                                    MarketRow(
+                                        entry = entry,
+                                        language = language,
+                                        status = marketEntryStatus(entry, installState, repository.installedVersion(entry)),
+                                        progress = (installState as? MarketInstallState.Installing)?.progress,
+                                        iconLoader = iconLoader,
+                                        showIcons = showIcons,
+                                        onClick = { selectedId = entry.id },
+                                        modifier = Modifier.testTag("${testTagPrefix}_market_row_${entry.id}"),
+                                    )
+                                }
+                            }
+                            if (pageSlice.totalPages > 1) {
+                                item(key = "${testTagPrefix}_market_pagination") {
+                                    MarketPaginationBar(
+                                        page = pageSlice.page,
+                                        totalPages = pageSlice.totalPages,
+                                        testTagPrefix = testTagPrefix,
+                                        onPrev = {
+                                            if (isCurrentPage) {
+                                                page = (slice.page - 1).coerceAtLeast(0)
+                                            }
+                                        },
+                                        onNext = {
+                                            if (isCurrentPage) {
+                                                page = (slice.page + 1).coerceAtMost(slice.totalPages - 1)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
