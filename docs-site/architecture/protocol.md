@@ -6,7 +6,7 @@ outline: deep
 
 # Wire Protocol
 
-`@sora/protocol` (`packages/protocol`, version `0.1.2`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
+`@sora/protocol` (`packages/protocol`, version `0.1.3`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
 
 ## Transport and handshake
 
@@ -21,10 +21,14 @@ Values fixed by the schema:
 | Constant | Value |
 |---|---|
 | `PROTOCOL_VERSION` | `2` |
-| `RELAY_CAPABILITIES` count | 16 (`remote-bot`, `groups-v1`, `device-fs`, `mesh-v2`, `memory-v3`, …) |
+| `RELAY_CAPABILITIES` count | 17 (`remote-bot`, `groups-v1`, `device-fs`, `remote-terminal`, `mesh-v2`, `memory-v3`, …) |
 | Memory access scopes | `PERSONAL`, `WORK_ONLY`, `OFF` |
-| Route methods | 82 |
+| Route methods | 89 |
 | Error codes | 14 |
+
+::: tip Naming history — legacy wire names
+The wire keeps names from the removed tool-permission dialog era: the `bot.approval` route, the `bot-approval` capability, the `approval_request` event, the `approval_changed` sync kind, and the `pendingApprovals` sync field. The dialog was removed from the product; these names now only carry a Bot's pending questions (`questions[]`) and the reply to them. Read them by behaviour, not by name.
+:::
 
 ## Frame types
 
@@ -37,7 +41,7 @@ Values fixed by the schema:
 | `route_ok` | Successful response to an inbound route | `id`, `result` |
 | `route_error` | Failed response to an inbound route | `id`, `code`, `message` |
 | `route_event` | Streaming event for an inbound route | `id`, `seq`, `event` |
-| `sync_event` | Coarse change notification | `kind`, `botId`, `sessionId?`, `busy?`, `pendingApprovals?`, `ts` |
+| `sync_event` | Coarse change notification | `kind`, `botId`, `sessionId?`, `busy?`, pending-question count (see naming history), `ts` |
 | `ping` | Keepalive | — |
 
 ### Relay → Client
@@ -62,16 +66,17 @@ Values fixed by the schema:
 
 ## Route methods
 
-A route is addressed to a device (`to`), validated against a fixed method list, and forwarded only if the target device is online. Responses and streamed events match the route `id`; a route expires after two hours, and results larger than 4 MiB are rejected with `payload_too_large` without dropping the connection.
+A route is addressed to a device (`to`), validated against a fixed method list, and forwarded only if the target device is online. Responses and streamed events match the route `id`. A pending route is dropped after 30 minutes without activity and never lives longer than two hours (an accepted persistent subscription is exempt while both peers stay connected); a result larger than 4 MiB is rejected with `payload_too_large` without dropping the connection.
 
 | Family | Count | Examples |
 |---|---|---|
-| `bot.*` | 32 | `bot.prompt`, `bot.steer`, `bot.follow_up`, `bot.abort`, `bot.approval`, `bot.history`, `bot.archives`, `bot.reset`, `bot.state`, `bot.set_model`, `bot.commands`, `bot.capabilities.set` |
-| `group.*` | 4 | `group.send_reply`, `group.cancel_reply`, `group.dir.list`, `group.dir.stat` |
+| `bot.*` | 32 | `bot.prompt`, `bot.dispatch`, `bot.steer`, `bot.follow_up`, `bot.abort`, `bot.state`, `bot.resume`, `bot.history`, `bot.archive_reset`, `bot.archives`, `bot.rewind`, `bot.set_model`, `bot.capabilities.set`, `bot.timers.*` |
+| `group.*` | 4 | `group.prompt` (broadcast or targeted, `queue` / `steer`), `group.stop`, `group.queue.cancel`, `group.queue.promote` |
 | `file.*` | 8 | `file.list`, `file.stat`, `file.read_chunk`, `file.write_chunk`, `file.write_cancel`, `file.mkdir`, `file.rename`, `file.delete` |
 | `fs.*` | 9 | `fs.roots`, `fs.list`, `fs.stat`, `fs.read_chunk`, `fs.write_chunk`, `fs.write_cancel`, `fs.mkdir`, `fs.rename`, `fs.delete` |
 | `artifact.*` | 1 | `artifact.read_chunk` |
-| `super.*` | 28 | `super.prompt`, `super.state`, `super.subscribe`, `super.team.set`, `super.prepare_handover`, `super.cancel_handover`, `super.dispatch.*`, `super.timers.*`, `super.settings.*` |
+| `super.*` | 28 | `super.prompt`, `super.state`, `super.subscribe`, `super.settings.set`, `super.question`, `super.prepare_handover`, `super.cancel_handover`, `super.bot.inspect`, `super.timers.*`, `super.settings.*` |
+| `terminal.*` | 7 | `terminal.list`, `terminal.open`, `terminal.subscribe`, `terminal.unsubscribe`, `terminal.input`, `terminal.resize`, `terminal.close` |
 
 Validation is method-aware, not generic. Examples:
 
@@ -79,6 +84,9 @@ Validation is method-aware, not generic. Examples:
 - `bot.instructions.set` and `super.instructions.set` cap content at 64 KiB.
 - File and artifact chunks cap at 256 KiB per chunk and 50 MiB per transfer; `file.*` rejects escapes, and `fs.*` enforces optional `scopeRoot` confinement plus protected system/home roots.
 - `super.*` mutable calls accept an optional `expectedEpoch` to reject writes from a stale Sora host, and `super.cancel_handover` restores a paused host if switching aborts.
+- `group.prompt` takes `groupId`, `groupMessageId`, an optional `attempt` and `mode`; the text budget is 64 000 characters, images follow the same magic-byte rules as `bot.prompt`.
+- `bot.dispatch` requires `dispatchId` and caps the text at 32 KiB; the dispatch id is the idempotency key for `bot.state` reconciliation after a reconnect.
+- `terminal.open`/`terminal.resize` bound `cols` and `rows` to 1–500, `terminal.input` accepts at most 64 KiB per call, and `terminal.open`'s `cwd` must be an absolute device path.
 
 ## Bot events
 
@@ -89,14 +97,16 @@ Streamed work inside a route is carried as `BotEvent` in `route_event.event`:
 | Lifecycle | `agent_start`, `agent_end`, `agent_settled`, `error` |
 | Text/reasoning | `message_update` (`text_delta` / `reasoning_delta`) |
 | Tools | `tool_call`, `tool_result` |
-| Interaction | `approval_request` (can carry `questions[]`), `user_message`, `queue_update` |
+| Interaction | pending question (carries `questions[]`, legacy event name in the naming history above), `user_message`, `queue_update` |
 | Plugins | `plugin_custom_message` |
 | Maintenance | `compaction_start` / `compaction_end`, `retry_start` / `retry_end` |
 | Sora | `super_event` (`kind` ≤ 64 chars) |
+| Dispatch | `dispatch_event` (`dispatchId`, `kind` = status / completed / failed / aborted) |
+| Terminal | `terminal_event` (`terminalId`, `kind` = `chunk` / `exit`, `data`, `exitCode`) |
 
 ## Sync events
 
-`sync_event.kind` is one of `sessions_changed`, `bot_activity`, `approval_changed`, `model_changed`, `capabilities_changed`, `super_changed`. Sync events are rate-limited per connection window; they tell peers to refresh state, not to replicate it.
+`sync_event.kind` is one of `sessions_changed`, `bot_activity`, `model_changed`, `capabilities_changed`, `super_changed`, plus a pending-question counter kind (legacy name in the naming history above). Sync events are rate-limited per connection window; they tell peers to refresh state, not to replicate it.
 
 ## Error codes
 
@@ -144,12 +154,13 @@ Body limits: 64 KiB for normal JSON, 4 MiB for memory push, 8 MiB for Sora snaps
 |---|---|
 | WebSocket payload | 8 MiB |
 | Route result | 4 MiB (`payload_too_large` on overflow) |
-| Route lifetime | 2 hours |
+| Route lifetime | 2 hours max, 30 minutes without activity |
 | Pending sockets / routes | 256 / 2048 global, 8 pending and 64 active routes per device |
 | Resumable routes per device | 12 |
 | Sync events | 30 per connection window |
 | File chunk / transfer | 256 KiB / 50 MiB |
 | Image attachments | 4 per call, bounded per-image and total base64 size |
+| Terminal input | 64 KiB per call |
 | Identity lengths | identifiers 128 chars, bot names 128, avatars 64 KiB base64 |
 
 ## Versioning and compatibility

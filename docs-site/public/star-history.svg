@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420" viewBox="0 0 800 420" role="img" aria-label="Sora GitHub star history, 72 stars as of 2026-12-07">
+  <defs>
+    <linearGradient id="starCurve" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="55%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="starFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="64" y="30" font-size="15" font-weight="600" fill="#64748B">Star History</text>
+    <text x="64" y="48" font-size="12" fill="#94A3B8">github.com/Sadami3066/Sora</text>
+    <line x1="64" y1="364.00" x2="652.00" y2="364.00" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" />
+    <text x="52" y="368.00" text-anchor="end" font-size="12" fill="#94A3B8">0</text>
+    <line x1="64" y1="289.00" x2="652.00" y2="289.00" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" />
+    <text x="52" y="293.00" text-anchor="end" font-size="12" fill="#94A3B8">19</text>
+    <line x1="64" y1="214.00" x2="652.00" y2="214.00" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" />
+    <text x="52" y="218.00" text-anchor="end" font-size="12" fill="#94A3B8">38</text>
+    <line x1="64" y1="139.00" x2="652.00" y2="139.00" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" />
+    <text x="52" y="143.00" text-anchor="end" font-size="12" fill="#94A3B8">56</text>
+    <line x1="64" y1="64.00" x2="652.00" y2="64.00" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" />
+    <text x="52" y="68.00" text-anchor="end" font-size="12" fill="#94A3B8">75</text>
+    <path d="M64.00,360.00 L77.07,360.00 L90.13,360.00 L103.20,360.00 L116.27,360.00 L129.33,360.00 L142.40,360.00 L155.47,360.00 L168.53,360.00 L181.60,360.00 L194.67,360.00 L207.73,360.00 L220.80,360.00 L233.87,360.00 L246.93,360.00 L260.00,360.00 L273.07,360.00 L286.13,356.00 L299.20,348.00 L312.27,300.00 L325.33,260.00 L338.40,232.00 L351.47,220.00 L364.53,196.00 L377.60,176.00 L390.67,164.00 L403.73,164.00 L416.80,160.00 L429.87,156.00 L442.93,152.00 L456.00,144.00 L469.07,144.00 L482.13,136.00 L495.20,136.00 L508.27,136.00 L521.33,136.00 L534.40,132.00 L547.47,132.00 L560.53,124.00 L573.60,116.00 L586.67,92.00 L599.73,88.00 L612.80,88.00 L625.87,84.00 L638.93,80.00 L652.00,76.00 L652.00,364.00 L64.00,364.00 Z" fill="url(#starFill)" />
+    <path d="M64.00,360.00 L77.07,360.00 L90.13,360.00 L103.20,360.00 L116.27,360.00 L129.33,360.00 L142.40,360.00 L155.47,360.00 L168.53,360.00 L181.60,360.00 L194.67,360.00 L207.73,360.00 L220.80,360.00 L233.87,360.00 L246.93,360.00 L260.00,360.00 L273.07,360.00 L286.13,356.00 L299.20,348.00 L312.27,300.00 L325.33,260.00 L338.40,232.00 L351.47,220.00 L364.53,196.00 L377.60,176.00 L390.67,164.00 L403.73,164.00 L416.80,160.00 L429.87,156.00 L442.93,152.00 L456.00,144.00 L469.07,144.00 L482.13,136.00 L495.20,136.00 L508.27,136.00 L521.33,136.00 L534.40,132.00 L547.47,132.00 L560.53,124.00 L573.60,116.00 L586.67,92.00 L599.73,88.00 L612.80,88.00 L625.87,84.00 L638.93,80.00 L652.00,76.00" fill="none" stroke="url(#starCurve)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="652.00" cy="76.00" r="4.5" fill="#2563EB" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="1.5" />
+    <text x="664.00" y="80.00" font-size="13" font-weight="600" fill="#64748B">72 · 2026-12-08</text>
+    <text x="181.60" y="390.00" text-anchor="middle" font-size="12" fill="#94A3B8">Nov</text>
+    <text x="573.60" y="390.00" text-anchor="middle" font-size="12" fill="#94A3B8">Dec</text>
+  </g>
+</svg>

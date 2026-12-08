@@ -75,7 +75,7 @@ Once running, the workbench talks to the local host daemon over a loopback HTTP/
 - Pick a provider and model per session, then raise **thinking effort** only when a task needs it (`off` through `max`).
 - Slash commands are available in the composer: `/compact` compresses the session context, `/goal` records a persistent goal, and `/skill:<name>` runs an installed skill.
 - Attach up to 20 files to a message; the context ring shows token and cost breakdowns.
-- Conversations are stored as session logs on-device and can be resumed, forked, or exported.
+- Conversations are stored as session logs on-device and can be resumed, archived, or exported.
 
 ## Choose how much access to grant
 
@@ -98,11 +98,11 @@ Each bot is a separate assistant identity with its own:
 - tool policy — skills, plugins, MCP connectors, screen/browser tools, mini apps,
 - memory scope: **Personal**, **Work only**, or **Off**.
 
-A single Sora install can host several bots, and paired devices can use each other's bots as remote workers.
+A single Sora install can host several Bots, and Bots on paired devices are usable directly — open one, put it in a group, or let Sora dispatch to it.
 
 ## Connect devices (optional)
 
-If you run several Sora devices and want them to share bots, memory, and orchestration state, deploy a Relay and pair the devices:
+If you run several Sora devices and want them to share Bots, memory, and coordination state, deploy a Relay and pair the devices:
 
 1. Follow [Self-Hosting Relay](/guide/self-hosting-relay) to start a relay and get a pairing link.
 2. On each device open **Settings → Connect devices**, paste the link, and enter the login secret (first device) or a short-lived pairing code.
@@ -123,6 +123,6 @@ Android and desktop check for updates through GitHub Releases. See the [Android 
 
 - [Android guide](/guide/android) — overlay, Linux, ADB, Root, mini apps.
 - [Desktop guide](/guide/desktop) — workbench, built-in browser, CLI.
-- [Sora coordination](/guide/orchestration) — teams, dispatched bots, host handover.
+- [Sora coordination](/guide/orchestration) — dispatch to Bots, groups, host handover.
 - [Memory v3](/guide/memory) — what Sora remembers and how to control it.
 - [Self-Hosting Relay](/guide/self-hosting-relay) — Docker, systemd, TLS.

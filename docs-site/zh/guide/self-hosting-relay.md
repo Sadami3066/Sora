@@ -161,7 +161,7 @@ sudo journalctl -u sora-relay -f
 | `/v3/memory/pull` | GET | 按序号拉取 Memory v3 变更。 |
 | `/v3/memory/consolidation-lease` | POST / DELETE | 获取或释放记忆整理租约。 |
 
-WebSocket 走同一来源，用于在线状态、Bot 与 Worker 路由以及实时同步。
+WebSocket 走同一来源，用于在线状态、Bot 与群组路由以及实时同步。
 
 ### 限制
 

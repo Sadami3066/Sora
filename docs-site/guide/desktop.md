@@ -1,19 +1,19 @@
 ---
 title: Desktop Guide
-description: Use the Sora desktop workbench — chats and bots, files, terminal, git worktrees, and the built-in browser the agent can control.
+description: Use the Sora desktop workbench — chats, Bots and groups, files, local and remote terminals, and the built-in browser the agent can control.
 outline: deep
 ---
 
 # Desktop Guide
 
-The desktop app is an Electron shell around a local JVM host daemon and a React workbench. The workbench places chats alongside files, diffs, the terminal, and a browser. Once paired with Android, the desktop can also run tasks delegated from your phone.
+The desktop app is an Electron shell around a local JVM host daemon and a React workbench. The workbench places chats alongside files, diffs, a terminal, and a browser. Paired devices work in both directions: the desktop can run tasks delegated from your phone, and its terminal panel can open a shell on a paired device.
 
 ## What runs where
 
 | Layer | Responsibility |
 | --- | --- |
 | **Electron shell** (`apps/desktop`) | Window lifecycle, native menus and tray, `sora://` deep links, IPC bridge, and the embedded browser host. |
-| **Workbench** (`apps/web`) | React UI: chats, bots, files, previews and diffs, terminal, git, browser panel, and management center. |
+| **Workbench** (`apps/web`) | React UI: chats, Bots, groups, files, previews, per-Bot workbench panels (files, terminal, browser), and the management center. |
 | **Host daemon** (`apps/host`) | Kotlin/JVM sidecar managed by the app: session engine, tools, Memory v3, timers, Relay client, and a loopback HTTP/SSE API. |
 
 The shell starts and stops the sidecar for you. If you run the UI separately, start the daemon first:
@@ -50,21 +50,23 @@ pnpm dev:desktop
 
 The left sidebar holds:
 
-- **Bots** — local assistant identities, each with avatar, instructions, workspace folder, tool policy, and memory scope.
-- **Other Devices** — bots connected through a Relay, usable as remote assistants or Sora dispatch targets.
-- **Chats** — sessions grouped by bot, with pin, archive, fork, rename, export, and delete.
-- **Features** — skills, MCP connectors, and schedules.
-- **Settings** — appearance, providers and models, remote pairing, archived chats, memory, schedules, skills, MCP, and diagnostics.
+- **Sora** — the coordinator conversation, pinned at the top.
+- **Groups** — shared projects with their member Bots, a shared working folder, and project notes.
+- **Bots** — local assistant identities, each with avatar, instructions, workspace folder, tool policy, and memory scope. Bots from paired devices appear in the same list with their device label.
+- **Chats** — sessions grouped by Bot, with pin, archive, rename, export, and delete.
+- **Features** — schedules, skills, and MCP connectors.
+- **Settings** — appearance, providers and models, pairing, archived chats, memory, schedules, skills, MCP, and diagnostics.
 
-The right workbench is a set of panels:
+The right workbench is a set of panels, and each Bot, group, and Sora has its own set:
 
 | Panel | What it does |
 | --- | --- |
-| **Files** | Browse, search, upload, rename, and delete workspace files; insert paths into chat. |
+| **Files** | Browse, search, upload, rename, and delete files in the scope's working folder; when the folder is a git repository the header also shows its branch and changed-file count. |
 | **Preview** | View or edit text, code, images, and PDFs with syntax highlighting and source/preview modes; quote a file into chat. |
-| **Terminal** | A real shell in the workspace, with restart and clear controls. Remote bots report that local terminals are unavailable. |
-| **Git** | Changes, branches and worktrees, and session checkpoints — stage, revert, review diffs, or restore files and chat state. |
-| **Browser** | The built-in desktop browser described below. |
+| **Terminal** | A real shell for this scope, with restart and clear controls. For a Bot on a paired device the panel opens a PTY there instead of a local shell. |
+| **Browser** | The built-in desktop browser described below; it stays local, so it is hidden for remote scopes. |
+
+Workbench state is per scope: tabs, the file browser's folder, drafts, browser tabs, and terminal sessions do not leak between two Bots. Settings and Bot configuration save automatically, and the save badge reports when a change is still in flight.
 
 Tool calls from the agent stream into chat as live process cards, so you can follow commands, edits, and browser actions as they happen.
 
@@ -76,7 +78,7 @@ Open the **Browser** panel to browse alongside the conversation — a local dev 
 - **Agent control** — when Sora drives the page (`navigate`, `click`, `type`, `scroll`, `screenshot`), a banner reads *Sora is controlling this page*.
 - **Take over / Resume** — click **Take over** to pause automation immediately and drive the page yourself; click **Resume Sora** to hand it back.
 - **Element capture** — activate the element picker, click any part of the page, optionally add a comment, and send the element with a screenshot straight into a bot chat or Sora.
-- **Permission modes** — per-site rules support `allow`, `ask`, and `deny`. In *Workspace Auto* or *Full Auto*, routine browsing proceeds without repeated prompts while explicit `deny` sites stay blocked.
+- **Site rules** — per-site rules support `allow`, `ask`, and `deny`; a `deny` site blocks automation entirely.
 - **Quote page to chat** sends the current page context into the conversation.
 
 This makes the browser useful for scenarios like filling a repeatable form, checking a deployment you just built, or collecting visual references — with the agent and the person able to switch control at any moment.
@@ -85,7 +87,7 @@ This makes the browser useful for scenarios like filling a repeatable form, chec
 
 - Session logs on disk are the source of truth; lists, pins, archives, and unread counts are derived from them.
 - `/compact` compresses long sessions; the context ring shows the token and cost breakdown per turn.
-- Checkpoints capture file and chat states, so you can fork a session or restore both files and conversation to an earlier point.
+- **Rewind** takes a session back to just before one of your earlier turns, so you can re-ask with more context; the Bot itself keeps one continuous session and can archive and reset it.
 - Up to 20 files can be attached to a single message.
 
 ## CLI
@@ -116,7 +118,7 @@ With a self-hosted Relay, desktop becomes one device in a mesh:
 
 1. Deploy a Relay — see [Self-Hosting Relay](/guide/self-hosting-relay).
 2. In the app, open the pairing screen and paste the pairing link; the CA fingerprint in the link is enforced.
-3. Paired devices appear under **Other Devices**; their bots can be used directly or assigned as Sora team members.
+3. Bots on paired devices appear in the same sidebar with their device label: open one directly, add it to a group, or let Sora dispatch to it.
 
 Presence is derived from live WebSocket connections. When the daemon is stopped, the device simply appears offline to its peers.
 
@@ -129,6 +131,6 @@ Presence is derived from live WebSocket connections. When the daemon is stopped,
 ## Troubleshooting
 
 - **Workbench cannot reach the local service** — check with `sora status` that the host daemon is running; if the access token was rotated, restart with `sora serve --rotate-token` and reopen the workbench.
-- **A tool says no terminal for a remote bot** — local shells only exist on the machine that hosts the bot.
+- **No terminal for a remote Bot** — the terminal panel needs the peer device to advertise `remote-terminal` with remote access enabled; a device that has remote access switched off only offers read-only capabilities.
 - **Browser actions are paused** — check the take-over banner and the site's permission rule; a `deny` rule blocks automation entirely.
 - **Port already in use** — pass `--port 0` to `sora serve` to pick a free port.

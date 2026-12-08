@@ -6,7 +6,7 @@ outline: deep
 
 # Self-Hosting the Relay
 
-The Relay (`apps/relay`) is an optional Node.js service that lets your Sora devices act as one assistant. It tracks presence, routes bot sessions, worker tasks, orchestrator host handovers, workspace files, and media chunks, and stores shared Memory v3 state.
+The Relay (`apps/relay`) is an optional Node.js service that lets your Sora devices act as one assistant. It tracks presence, routes Bot sessions, group messages, host handovers, workspace files, and media chunks, and stores shared Memory v3 state.
 
 Clients call models and tools and store provider API keys. The Relay handles pairing, task routing, attachment transfer, and configured memory sync. Keep its data directory on persistent storage.
 
@@ -161,7 +161,7 @@ If no certificate pair is configured the server logs a warning and listens over 
 | `/v3/memory/pull` | GET | Pull Memory v3 changes since a sequence number. |
 | `/v3/memory/consolidation-lease` | POST / DELETE | Acquire or release the memory consolidation lease. |
 
-WebSocket traffic uses the same origin for presence, bot and worker routing, and live sync.
+WebSocket traffic uses the same origin for presence, Bot and group routing, and live sync.
 
 ### Limits
 

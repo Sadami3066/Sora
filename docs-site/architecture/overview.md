@@ -6,7 +6,11 @@ outline: deep
 
 # Architecture Overview
 
-Sora is a local-first personal AI agent with several surfaces that share one runtime. The Android app and the Desktop client run the same Kotlin Multiplatform agent core, so sessions, approvals, Memory v3, timers, and workers behave identically on a phone and on a workstation. A self-hosted Relay connects devices, and every capability beyond the core ships as a signed plugin.
+Sora is a local-first personal AI agent with several surfaces that share one runtime. The Android app and the Desktop client run the same Kotlin Multiplatform agent core, so Bots, sessions, Memory v3, and timers behave identically on a phone and on a workstation. A self-hosted Relay connects devices, and every capability beyond the core ships as a signed plugin.
+
+## From Bot to Sora
+
+A Bot's session is executed by the assistant you picked, inside that Bot's workspace and tool policy. Sora is a separate coordinator conversation: it dispatches work, follows progress, and collects results. Every dispatched Bot runs in its own single session, on its own device or on a paired one. The split between coordinating and executing follows the DeepSeek Super-agent design — see the [DeepSeek prototype notes](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md) — applied here to a personal assistant and personal devices.
 
 ```mermaid
 flowchart LR
@@ -63,9 +67,9 @@ flowchart LR
 
 | Path | Stack | Responsibility |
 |---|---|---|
-| `core/runtime-api/` | Kotlin JVM | Contracts only: session and run types, tool approvals, tool catalog, memory scopes, jobs, timers, super/worker payloads |
-| `core/runtime/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | Agent loop, JSONL session engine, Memory v3 SQLite/FTS5, skills, MCP, jobs, timers, compaction, Sora Orchestrator |
-| `core/relay/` | Kotlin Multiplatform | Relay WebSocket/HTTP client, memory sync, remote dispatch & groups, Sora host handover |
+| `core/runtime-api/` | Kotlin JVM | Contracts only: session and run types, tool catalog, memory scopes, jobs, goals, groups, Sora dispatch records and timers |
+| `core/runtime/` | Kotlin Multiplatform (`JvmCommon` + `Android`) | Agent loop, JSONL session engine, Memory v3 SQLite/FTS5, skills, MCP, jobs, timers, compaction, Sora dispatch and group runtime |
+| `core/relay/` | Kotlin Multiplatform | Relay WebSocket/HTTP client, memory sync, remote dispatch, group coordination, device files, remote terminal, Sora host handover |
 | `apps/android/` | Kotlin · Compose · Gradle | Android client (`:app`), shell (`:shell`), design system (`:design`), plugin SDK (`:plugin-api`) |
 | `apps/host/` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE daemon and `sora` CLI; bridges the Desktop browser and exposes the workspace API |
 | `apps/web/` | React 19 · TypeScript · Vite | UI workbench used by the Desktop client and a browser |
@@ -113,7 +117,7 @@ flowchart TD
 
 ## Shared Kotlin core
 
-`core/runtime-api` defines the vocabulary every host shares: `SessionBinding`, `RuntimeModels`, `ToolApprovalTypes` (`ToolRiskLevel`, `ToolApprovalReason`, `ToolApprovalDecision`), `QuestionContracts`, `MemoryContracts`, `JobContracts`, `BaseToolCatalog`, `SuperTypes`, and provider defaults.
+`core/runtime-api` defines the vocabulary every host shares: `RuntimeTypes` (sessions, runs, workspaces, dispatch results, messages), `SuperTypes` (`BotBlueprint`, `BotDispatchRecord`, `SuperRuntimeSettings`), `GroupModels` (`ProjectGroup`, `GroupMessage`, `GroupReply`), `QuestionContracts`, `MemoryContracts`, `JobContracts`, `GoalContracts`, `BaseToolCatalog`, `ToolPayloads`, `ModelConfig`, and provider defaults.
 
 `core/runtime` implements the engine:
 
@@ -124,7 +128,7 @@ flowchart TD
 - **Execution plumbing** — `JobRegistry`, `TimerService`/`TimerCron`, `RuntimeMcp`/`McpServices`, `SkillCatalog`, and compaction live here so every surface gets the same semantics.
 - **Host environments** — `HostEnvironmentProvider` and `DynamicHostAccess` resolve the execution tier (`LOCAL`, `ADB`, `ROOT`) and the matching file system and shell executor for each tool call instead of caching a snapshot at session creation.
 
-`core/relay` adds `RelayClient`, `RelaySocket` (WSS with CA pinning and per-device tokens), `RelayController`, `RelayMemorySync`, `GroupCoordinator`, and remote dispatch/file gateways. `RelayFrames.kt` mirrors the TypeScript protocol shapes for the Kotlin side.
+`core/relay` adds `RelayClient`, `RelaySocket` (WSS with CA pinning and per-device tokens), `RelayController`, `RelayMemorySync`, `GroupCoordinator`, `RemoteBotDispatchClient`, `RemoteTerminalHandler`/`RemoteTerminalClient`, `RelayFederatedTimerGateway`, and the device file gateway. `RelayFrames.kt` mirrors the TypeScript protocol shapes for the Kotlin side.
 
 ## Android app modules
 
@@ -132,7 +136,7 @@ flowchart TD
 
 | Package | Surface |
 |---|---|
-| `conversation/`, `ui/chat/` | Sessions, streaming turns, tool cards, approvals, queue and steering |
+| `conversation/`, `ui/chat/` | Sessions, streaming turns, tool cards, queue and steering |
 | `floating/` | Nebula Aura overlay and floating bubble |
 | `ui/superagent/` | Sora coordinator and task dispatch monitor |
 | `screen/`, `vscreen/` | Screen capture/control and the background virtual display |
@@ -152,10 +156,10 @@ The sibling modules are shared with the published SDK:
 The Desktop client is three processes:
 
 1. **Electron shell (`apps/desktop`)** — window state, tray, `sora://` deep links, auto-start, crash logging, auto-update checks, and the `EmbeddedBrowserManager` (`WebContentsView` tabs, persistent/ephemeral partitions, element picker, CDP gate). The renderer is isolated (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`) and served with a strict CSP.
-2. **React workbench (`apps/web`)** — React 19 + Vite. It renders chat, split previews, diff editing, terminal, git worktrees, management pages, and built-in browser controls from the Host API.
+2. **React workbench (`apps/web`)** — React 19 + Vite. It renders chat, previews, per-Bot workbench panels (files, terminal, browser), management pages, and built-in browser controls from the Host API.
 3. **JVM Host sidecar (`apps/host`)** — Ktor CIO server on loopback plus the `sora` CLI. The Electron main process starts it (`host-manager.ts`), waits for `/api/v1/health`, and passes the Bearer token from `~/.sora/cache/serve.lock`.
 
-Communication is HTTP + SSE on `127.0.0.1`: REST under `/api/v1/*` for state and actions, and the `/api/v1/events` stream for turns, tool calls, approvals, and run state. SSE connections authenticate with single-use tickets issued by `/api/v1/auth/sse-ticket`. Desktop browser tools are requested over a local endpoint implemented by Electron, so the agent never receives raw CDP access.
+Communication is HTTP + SSE on `127.0.0.1`: REST under `/api/v1/*` for state and actions, and the `/api/v1/events` stream for turns, tool calls, and run state. SSE connections authenticate with single-use tickets issued by `/api/v1/auth/sse-ticket`. Desktop browser tools are requested over a local endpoint implemented by Electron, so the agent never receives raw CDP access.
 
 ## Self-hosted Relay
 
@@ -170,7 +174,7 @@ Configuration is entirely `SORA_*` environment variables (`SORA_PORT`, `SORA_DAT
 
 ## Protocol package
 
-`@sora/protocol` `0.1.0` is the canonical wire definition: client/server frame types and validators (`frames.ts`), Memory v3 sync schemas (`memory.ts`), HTTP DTOs (`http.ts`), and shared JSON vectors under `vectors/`. The Relay and both Kotlin clients validate against the same shapes, and the vector files are used by both TypeScript and Kotlin tests. Details are on the [Wire Protocol](/architecture/protocol) page.
+`@sora/protocol` `0.1.3` is the canonical wire definition: client/server frame types and validators (`frames.ts`), Memory v3 sync schemas (`memory.ts`), HTTP DTOs (`http.ts`), and shared JSON vectors under `vectors/`. The Relay and both Kotlin clients validate against the same shapes, and the vector files are used by both TypeScript and Kotlin tests. Details are on the [Wire Protocol](/architecture/protocol) page.
 
 ## Plugin platform
 
@@ -196,21 +200,21 @@ sequenceDiagram
     participant Tools as "Tool harness"
     participant Store as "JSONL + Memory v3"
 
-    UI->>Host: prompt / steer / approval
+    UI->>Host: prompt / steer / stop
     Host->>Engine: run or resume session
     Engine->>Model: messages + system prompt + tool list
     Model-->>Engine: streamed text, reasoning, tool calls
-    Engine->>Tools: execute with approvals and hooks
+    Engine->>Tools: execute with hooks and guards
     Tools-->>Engine: tool results, artifacts, cards
     Engine->>Store: append JSONL entries, memory writes
-    Engine-->>Host: session events (text, tools, approvals)
+    Engine-->>Host: session events (text, tools, questions)
     Host-->>UI: SSE / Compose state
 ```
 
 - **Sessions** are appended as JSONL first; UI projections read from that log.
-- **Approvals** pause a tool call inside the runtime, surface a pending approval to the UI, and resume only after an explicit decision.
+- **Tool calls** execute straight away under the Bot's own tool policy; the guard is what the Bot is allowed to use, plus the workspace path rules, not an interactive dialog.
 - **Memory** is written asynchronously: per-turn context is rendered from storage, and consolidation runs as its own agent with a cross-device lease.
-- **Multi-device** traffic is the same event flow wrapped in Relay frames; remote bots run directly on the device that owns them, and Sora host handover transfers coordination ownership with a snapshot and monotonic epoch.
+- **Multi-device** traffic is the same event flow wrapped in Relay frames; remote Bots run directly on the device that owns them, and Sora host handover transfers coordination ownership with a snapshot and a monotonic epoch.
 
 ## Invariants worth preserving
 
@@ -218,7 +222,7 @@ sequenceDiagram
 - **Dynamic environment**: resolve shell mode and filesystem per tool call; fallbacks must be visible to the user and the model.
 - **Process steps are not answers**: tool calls stream as execution records; deliverables render as cards or artifacts.
 - **Browser safety**: Desktop browser actions respect site policy (`allow` / `ask` / `deny`), pause/take-over state, and never trust an `approved` flag supplied by the model.
-- **Sora isolation**: coordinator state (`super/router`) dispatches directly to single-session bots (`BotDispatchTracker`); handover exports a bounded snapshot (capped at 32 MiB decompressed) and `super.cancel_handover` restores the previous host if switching aborts.
+- **Sora isolation**: coordinator state (`super/router`) dispatches directly to single-session Bots (`BotDispatchTracker`); handover exports a bounded snapshot (6 MiB gzip in the codec, 8 MiB body at the Relay) and `super.cancel_handover` restores the previous host if switching aborts.
 - **Update contract**: unified `vX.Y.Z` app releases promote Android, Desktop, Host, and Relay together under "Latest", with SHA-256 verification on APK updates.
 
 Continue with the [Tool Harness](/architecture/tool-harness), [Wire Protocol](/architecture/protocol), or [Contributing](/architecture/contributing) pages.

@@ -6,7 +6,7 @@ outline: deep
 
 # 架构总览
 
-Android 和桌面宿主共享 Kotlin Multiplatform 运行时，分别提供各自的文件、系统和界面能力。自部署中继负责配对、远程任务路由与记忆同步。Android 支持签名插件，客户端也可通过技能和 MCP 扩展能力。
+Android 与桌面宿主运行同一套 Kotlin Multiplatform 运行时，因此 Bot、会话、Memory v3 与定时任务在手机和电脑上表现一致。自部署中继负责配对、远程任务路由与记忆同步；核心之外的能力都以签名插件形式提供。
 
 ## 从 Bot 到 Sora
 
@@ -67,9 +67,9 @@ flowchart LR
 
 | 路径 | 技术栈 | 职责 |
 |---|---|---|
-| `core/runtime-api/` | Kotlin JVM | 只放契约：会话与运行类型、工具审批、工具目录、记忆作用域、任务、定时器、Super/Worker 载荷 |
-| `core/runtime/` | Kotlin Multiplatform（`JvmCommon` + `Android`） | Agent 循环、JSONL 会话引擎、Memory v3 SQLite/FTS5、技能、MCP、任务、定时器、压缩、Sora 调度器 |
-| `core/relay/` | Kotlin Multiplatform | 中继 WebSocket/HTTP 客户端、记忆同步、远程分派与群组协作、Sora 主机交接 |
+| `core/runtime-api/` | Kotlin JVM | 只放契约：会话与运行类型、工具目录、记忆作用域、任务、目标、群组、Sora 派发记录与定时器 |
+| `core/runtime/` | Kotlin Multiplatform（`JvmCommon` + `Android`） | Agent 循环、JSONL 会话引擎、Memory v3 SQLite/FTS5、技能、MCP、任务、定时器、压缩、Sora 派发与群组运行时 |
+| `core/relay/` | Kotlin Multiplatform | 中继 WebSocket/HTTP 客户端、记忆同步、远程派发、群组协作、设备文件、远程终端、Sora 主机交接 |
 | `apps/android/` | Kotlin · Compose · Gradle | Android 客户端（`:app`）、Shell（`:shell`）、设计系统（`:design`）、插件 SDK（`:plugin-api`） |
 | `apps/host/` | Kotlin JVM · Ktor · Clikt | 本地 HTTP/SSE 守护进程与 `sora` CLI；桥接桌面浏览器并提供工作区 API |
 | `apps/web/` | React 19 · TypeScript · Vite | 桌面端与浏览器使用的工作台 UI |
@@ -117,18 +117,18 @@ flowchart TD
 
 ## 共享 Kotlin 核心
 
-`core/runtime-api` 定义所有宿主共用的词汇：`SessionBinding`、`RuntimeModels`、`ToolApprovalTypes`（`ToolRiskLevel`、`ToolApprovalReason`、`ToolApprovalDecision`）、`QuestionContracts`、`MemoryContracts`、`JobContracts`、`BaseToolCatalog`、`SuperTypes` 以及模型默认值。
+`core/runtime-api` 定义所有宿主共用的词汇：`RuntimeTypes`（会话、运行、工作区、派发结果、消息）、`SuperTypes`（`BotBlueprint`、`BotDispatchRecord`、`SuperRuntimeSettings`）、`GroupModels`（`ProjectGroup`、`GroupMessage`、`GroupReply`）、`QuestionContracts`、`MemoryContracts`、`JobContracts`、`GoalContracts`、`BaseToolCatalog`、`ToolPayloads`、`ModelConfig` 以及模型默认值。
 
 `core/runtime` 实现引擎：
 
 - **Agent 循环**——基于 Sora Kotlin SDK（`pi-ai`、`pi-agent`、`pi-coding-agent`、`pi-mcp`）。`SessionEngine` 与 `PiSessionEngine` 把模型输出和工具调用转换为会话事件。
 - **JSONL 会话**——`SessionJsonlHistoryOps`、`SessionCatalog`、`SessionIndex`、`SessionMetaStore`。`~/.sora` 下的会话 JSONL 是唯一事实来源；列表、置顶、归档和未读数都是派生投影。
 - **Memory v3**——`MemoryDatabase`（SQLite WAL + FTS5）、`MemoryBlockStorage`、`MemoryGraphStorage`、`MemoryRetriever`、`MemoryContextRenderer`、`MemoryAgentService`、`MemorySyncStorage`。四类预算、提案、审计历史、整合租约与增量同步游标都在这里。
-- **多端编排**——`SuperOrchestrator`、`BotDispatchTracker`、`SuperThreadEngine` 与 `RemoteBotDispatchClient` 将任务直接分派至本机或远程单会话 Bot。
+- **多端协同**——`SuperOrchestrator`、`BotDispatchTracker`、`SuperThreadEngine` 与 `RemoteBotDispatchClient` 将任务直接派发至本机或远端的单会话 Bot。
 - **执行设施**——`JobRegistry`、`TimerService`/`TimerCron`、`RuntimeMcp`/`McpServices`、`SkillCatalog` 与上下文压缩都在核心内，保证各终端语义一致。
 - **宿主环境**——`HostEnvironmentProvider` 与 `DynamicHostAccess` 在每次工具调用时解析执行档位（`LOCAL`、`ADB`、`ROOT`）及对应的文件系统与 Shell 执行器，而不是在会话创建时固定快照。
 
-`core/relay` 在其上增加 `RelayClient`、`RelaySocket`（WSS、CA 固定、设备级令牌）、`RelayController`、`RelayMemorySync`、`GroupCoordinator` 与远程分派/文件网关。`RelayFrames.kt` 镜像 TypeScript 侧的协议结构。
+`core/relay` 在其上增加 `RelayClient`、`RelaySocket`（WSS、CA 固定、设备级令牌）、`RelayController`、`RelayMemorySync`、`GroupCoordinator`、`RemoteBotDispatchClient`、`RemoteTerminalHandler`/`RemoteTerminalClient`、`RelayFederatedTimerGateway` 与设备文件网关。`RelayFrames.kt` 镜像 TypeScript 侧的协议结构。
 
 ## Android 应用模块
 
@@ -136,7 +136,7 @@ flowchart TD
 
 | 包 | 界面 |
 |---|---|
-| `conversation/`、`ui/chat/` | 会话、流式轮次、工具卡片、审批、队列与插话 |
+| `conversation/`、`ui/chat/` | 会话、流式轮次、工具卡片、队列与插话 |
 | `floating/` | 星云极光悬浮层与悬浮球 |
 | `ui/superagent/` | Sora 协调者与任务分派监控 |
 | `screen/`、`vscreen/` | 屏幕采集/控制与后台虚拟显示 |
@@ -156,10 +156,10 @@ flowchart TD
 桌面端由三个进程组成：
 
 1. **Electron 外壳（`apps/desktop`）**——窗口状态、托盘、`sora://` 深链、开机自启、崩溃日志、自动更新检查，以及 `EmbeddedBrowserManager`（`WebContentsView` 标签页、持久/临时分区、元素拾取、CDP 门禁）。渲染进程隔离运行（`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`），并附带严格 CSP。
-2. **React 工作台（`apps/web`）**——React 19 + Vite，渲染对话、分栏预览、Diff 编辑、终端、git worktree、管理页面与内嵌浏览器控制。
+2. **React 工作台（`apps/web`）**——React 19 + Vite，渲染对话、预览、按 Bot 隔离的工作台面板（文件、终端、浏览器）、管理页面与内嵌浏览器控制。
 3. **JVM Host sidecar（`apps/host`）**——回环地址上的 Ktor CIO 服务与 `sora` CLI。Electron 主进程负责启动它（`host-manager.ts`），等待 `/api/v1/health`，并使用 `~/.sora/cache/serve.lock` 中的 Bearer 令牌通信。
 
-通信走 `127.0.0.1` 上的 HTTP + SSE：`/api/v1/*` 负责状态与操作，`/api/v1/events` 负责流式输出轮次、工具调用、审批与运行状态。SSE 使用 `/api/v1/auth/sse-ticket` 签发的一次性票据鉴权。桌面浏览器工具通过 Electron 实现的本地端点转发，Agent 不会拿到裸 CDP 控制权。
+通信走 `127.0.0.1` 上的 HTTP + SSE：`/api/v1/*` 负责状态与操作，`/api/v1/events` 负责流式输出轮次、工具调用与运行状态。SSE 使用 `/api/v1/auth/sse-ticket` 签发的一次性票据鉴权。桌面浏览器工具通过 Electron 实现的本地端点转发，Agent 不会拿到裸 CDP 控制权。
 
 ## 自部署中继
 
@@ -174,7 +174,7 @@ flowchart TD
 
 ## 协议包
 
-`@sora/protocol` `0.1.0` 是线协议的规范定义：客户端/服务端帧类型与校验器（`frames.ts`）、Memory v3 同步 Schema（`memory.ts`）、HTTP DTO（`http.ts`），以及 `vectors/` 下的共享 JSON 向量。中继与两端 Kotlin 客户端按同一份结构校验，向量文件同时供 TypeScript 与 Kotlin 测试使用。细节见[线协议](/zh/architecture/protocol)。
+`@sora/protocol` `0.1.3` 是线协议的规范定义：客户端/服务端帧类型与校验器（`frames.ts`）、Memory v3 同步 Schema（`memory.ts`）、HTTP DTO（`http.ts`），以及 `vectors/` 下的共享 JSON 向量。中继与两端 Kotlin 客户端按同一份结构校验，向量文件同时供 TypeScript 与 Kotlin 测试使用。细节见[线协议](/zh/architecture/protocol)。
 
 ## 插件平台
 
@@ -200,21 +200,21 @@ sequenceDiagram
     participant Tools as "工具执行层"
     participant Store as "JSONL + Memory v3"
 
-    UI->>Host: 输入 / 插话 / 审批
+    UI->>Host: 输入 / 插话 / 停止
     Host->>Engine: 运行或恢复会话
     Engine->>Model: 消息 + 系统提示 + 工具列表
     Model-->>Engine: 流式文本、推理、工具调用
-    Engine->>Tools: 带审批与 Hooks 执行
+    Engine->>Tools: 带 Hooks 与守卫执行
     Tools-->>Engine: 工具结果、产物、卡片
     Engine->>Store: 追加 JSONL 条目、写入记忆
-    Engine-->>Host: 会话事件（文本、工具、审批）
+    Engine-->>Host: 会话事件（文本、工具、提问）
     Host-->>UI: SSE / Compose 状态
 ```
 
 - **会话**先追加 JSONL，再由 UI 投影读取。
-- **审批**会在运行时内部暂停工具调用，把待审批项显示到 UI，只有用户明确选择后才继续。
+- **工具调用**直接按 Bot 自己的工具策略执行；这里的约束是该 Bot 被允许使用什么，加上工作区路径规则，而不是交互确认弹窗。
 - **记忆**异步写入：每轮上下文从存储渲染，整合由独立 Agent 执行并持有跨设备租约。
-- **多端**流量是同一套事件流外层包上中继帧；远程 Bot 直接运行在所属设备上，Sora 主机交接通过快照和单调轮次（epoch）转移协调权。
+- **多端**流量是同一套事件流外层包上中继帧；远端 Bot 直接运行在所属设备上，Sora 主机交接通过快照和单调轮次（epoch）转移协调权。
 
 ## 需要保持的不变量
 
@@ -222,7 +222,7 @@ sequenceDiagram
 - **动态环境**：每次工具调用都重新解析 Shell 档位与文件系统；回退状态必须对用户和模型可见。
 - **过程不是答案**：工具调用以执行记录流式呈现，交付物以卡片或产物呈现。
 - **浏览器安全**：桌面浏览器操作遵守站点策略（`allow` / `ask` / `deny`）、暂停/接管状态，且不信任模型传入的 `approved` 标记。
-- **Sora 隔离**：协调者状态（`super/router`）直接向各单会话 Bot 分派（`BotDispatchTracker`）；交接导出受 32 MiB 解压上限约束的快照，若切换中止可通过 `super.cancel_handover` 恢复原主宿主。
+- **Sora 隔离**：协调者状态（`super/router`）直接向各单会话 Bot 派发（`BotDispatchTracker`）；交接导出的是有界快照（编码器 gzip 上限 6 MiB、中继请求体上限 8 MiB），若切换中止可通过 `super.cancel_handover` 恢复原主宿主。
 - **更新契约**：统一的 `vX.Y.Z` 发布将 Android、桌面端、Host 与中继一起发布为 "Latest"，应用内更新会对 Android APK 校验 SHA-256 摘要。
 
 接下来可阅读[工具执行层](/zh/architecture/tool-harness)、[线协议](/zh/architecture/protocol)或[参与贡献](/zh/architecture/contributing)。

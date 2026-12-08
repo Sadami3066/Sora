@@ -136,7 +136,7 @@ Sora ships no plugin compiled into the app. Every plugin is built as a separate 
 | [`docs/plugins/`](docs/plugins/) | Plugin manifest, runtime API, UI extensions, market policy |
 | [`docs/contributing/`](docs/contributing/) | Architecture, developer guide, release engineering, prompt/context reference |
 | [`docs-site/`](docs-site/) | Public bilingual VitePress site (English and Chinese) |
-| [`README.md`](README.md) · [`README.cn.md`](README.cn.md) | Product overview and quick start |
+| [`README.md`](README.md) · [`README.en.md`](README.en.md) | Product overview and quick start (Chinese and English) |
 
 ## License
 

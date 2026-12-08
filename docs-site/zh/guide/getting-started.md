@@ -75,7 +75,7 @@ pnpm dev:desktop
 - 每个会话可单独选择服务商与模型；只有在任务确实需要时才调高**思考强度**（`off` 到 `max`）。
 - 输入框支持斜杠命令：`/compact` 压缩会话上下文，`/goal` 记录长期目标，`/skill:<名称>` 运行已安装的技能。
 - 单条消息最多可附加 20 个文件；上下文环会显示 token 与费用明细。
-- 对话以会话日志的形式保存在本地，可恢复、复制分支或导出。
+- 对话以会话日志的形式保存在本地，可恢复、归档或导出。
 
 ## 选择系统访问级别
 
@@ -98,7 +98,7 @@ Sora 的工具在特定的执行级别下运行。建议先用 **Standard**，�
 - 工具策略 —— 技能、插件、MCP 连接器、屏幕/浏览器工具、小程序，
 - 记忆范围：**Personal**、**Work only** 或 **Off**。
 
-一次安装可以托管多个 Bot，已配对的设备之间也可以把对方的 Bot 当作远程 Worker 使用。
+一次安装可以托管多个 Bot；已配对设备上的 Bot 可以直接使用 —— 打开它、拉进群组，或交给 Sora 派发。
 
 ## 连接多台设备（可选）
 
@@ -123,6 +123,6 @@ Android 和桌面都从 GitHub Releases 检查更新。Android 的下载与校�
 
 - [Android 指南](/zh/guide/android) —— 浮层、Linux 环境、ADB、Root、小程序。
 - [桌面端指南](/zh/guide/desktop) —— 工作台、内置浏览器、命令行。
-- [Sora 多端协同](/zh/guide/orchestration) —— 团队、跨端分派与宿主热切换。
+- [Sora 多端协同](/zh/guide/orchestration) —— 派发给 Bot、群组协作与宿主热切换。
 - [Memory v3 记忆](/zh/guide/memory) —— Sora 记住了什么，以及如何控制。
 - [自部署中继](/zh/guide/self-hosting-relay) —— Docker、systemd、TLS。

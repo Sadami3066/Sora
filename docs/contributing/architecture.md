@@ -56,7 +56,7 @@ flowchart TD
 
 | Module | Target | Responsibility |
 |---|---|---|
-| `:core:runtime-api` | Kotlin JVM | Pure interfaces for sessions, approvals, timers, memory scopes, and structured payloads |
+| `:core:runtime-api` | Kotlin JVM | Pure interfaces for sessions, Bots, groups, timers, memory scopes, and structured payloads |
 | `:core:runtime` | KMP (`JvmCommon` + `Android`) | Agent loop, JSONL history ops, Sora coordination, Memory v3 SQLite/FTS5, skills, MCP, compaction |
 | `:core:relay` | KMP (`JvmCommon` + `Android`) | CA-pinned Relay WSS transport, remote bot/session hosting, remote dispatch & groups (`GroupCoordinator`), `UnifiedSuperRuntime` |
 | `:apps:host` | Kotlin JVM · Ktor · Clikt | Local HTTP/SSE server for Desktop/Web UI, `sora` CLI, local device FS, `DesktopBrowserTools` |
@@ -76,12 +76,12 @@ sequenceDiagram
     participant Phone as "Android Phone (apps/android)"
 
     UI->>Host: "POST /api/v1/super/prompt (Sora command)"
-    Host->>Sora: "Dispatch local & remote workers"
+    Host->>Sora: "Dispatch to local & remote Bots"
     Sora->>Host: "DesktopBrowserTools RPC (browser.navigate / click / type)"
     Host->>UI: "Electron WebContentsView action + live take-over banner"
     Sora->>Relay: "bot.* / group.* / mesh-v2 frames over WSS"
     Relay->>Phone: "Route task to paired Android bot"
-    Phone-->>UI: "Stream dispatch progress, approvals & artifacts"
+    Phone-->>UI: "Stream dispatch progress, questions & artifacts"
 ```
 
 ## Runtime Invariants
@@ -106,7 +106,7 @@ sequenceDiagram
 
 ## Relay & Protocol (`apps/relay`, `packages/protocol`)
 
-- **`@sora/protocol`**: canonical TypeScript definitions, runtime frame validators, `bot.*` / `group.*` / `file.*` / `fs.*` / `artifact.*` / `super.*` / `mesh-v2` methods (Protocol v2), Memory v3 schemas, and shared JSON test vectors under `vectors/`.
+- **`@sora/protocol`**: canonical TypeScript definitions, runtime frame validators, `bot.*` / `group.*` / `file.*` / `fs.*` / `artifact.*` / `super.*` / `terminal.*` / `mesh-v2` methods (Protocol v2), Memory v3 schemas, and shared JSON test vectors under `vectors/`.
 - **`@sora/relay`**: Node 24 HTTPS/WSS service with `node:sqlite`. Connection-derived device presence, CA fingerprint pinning (`#fp=...`), max 8 MiB WebSocket frames, 4 MiB route results (`payload_too_large` structured errors), 64 KiB JSON HTTP limit (4 MiB for Memory v3 push), 30 s body timeout. Configured via `SORA_*` environment variables.
 
 ## External Companion Repositories
@@ -114,4 +114,4 @@ sequenceDiagram
 - **`Sora-KotlinSDK`**: KMP agent runtime (`pi-ai`, `pi-agent`, `pi-mcp`, `pi-coding-agent`, group `io.github.sadami3066.sora.sdk`) consumed via `Sora-Maven` (or `-Psora.localSdk=true`).
 - **`Sora-Market`**: ECDSA-signed `registry.json` + `.sig` deployed via GitHub Pages for community plugins, skills, and MCP servers.
 - **`Sora-Maven`**: Static GitHub Pages Maven repository at `https://sadami3066.github.io/Sora-Maven` hosting `Sora-KotlinSDK`, `plugin-api`, and `design`.
-- **`sora-website`**, **`Sora-Purge`**, **`sysu-materials-sora`**: Web showcase and ecosystem plugin repositories built against `Sora-Maven`.
+- **`Sora-Purge`** and **`sysu-materials-sora`**: ecosystem plugin repositories built against `Sora-Maven`.

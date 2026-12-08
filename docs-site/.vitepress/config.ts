@@ -6,7 +6,7 @@ const enGuide = [
   { text: 'Getting Started', link: '/guide/getting-started' },
   { text: 'Android', link: '/guide/android' },
   { text: 'Desktop', link: '/guide/desktop' },
-  { text: 'Orch Orchestration', link: '/guide/orchestration' },
+  { text: 'Sora & Groups', link: '/guide/orchestration' },
   { text: 'Memory v3', link: '/guide/memory' },
   { text: 'Self-Hosting Relay', link: '/guide/self-hosting-relay' },
 ]
@@ -32,7 +32,7 @@ const zhGuide = [
   { text: '快速开始', link: '/zh/guide/getting-started' },
   { text: 'Android 客户端', link: '/zh/guide/android' },
   { text: '桌面端', link: '/zh/guide/desktop' },
-  { text: 'Orch 多端协同', link: '/zh/guide/orchestration' },
+  { text: 'Sora 与群组', link: '/zh/guide/orchestration' },
   { text: 'Memory v3 记忆', link: '/zh/guide/memory' },
   { text: '自部署中继', link: '/zh/guide/self-hosting-relay' },
 ]
@@ -101,10 +101,10 @@ const zhSearchTranslations = {
 }
 
 const description =
-  'Sora is a local-first personal AI agent across Android, Desktop, and a self-hosted Relay — with signed plugins, Memory v3, and multi-device Orch orchestration.'
+  'Sora puts an agent on every device you own: one memory, one entry point, and a group of Bots that share your phone, desktop and server. Android, desktop, CLI and an optional self-hosted Relay.'
 
 const zhDescription =
-  'Sora 是本地优先的个人 AI 智能体，覆盖 Android、桌面端与自托管中继，支持签名插件、Memory v3 长期记忆与 Orch 多端协同。'
+  'Sora 把 Agent 装进你所有的设备：一个记忆，一个入口，一群各司其职的 Bot。手机、电脑、服务器连成一张网，可选自托管 Relay。'
 
 export default defineConfig({
   base: '/Sora/',
@@ -118,9 +118,9 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#F2F6FB', media: '(prefers-color-scheme: light)' }],
     ['meta', { name: 'theme-color', content: '#070B18', media: '(prefers-color-scheme: dark)' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'Sora — Local-first personal AI agent' }],
+    ['meta', { property: 'og:title', content: 'Sora — an agent on every device you own' }],
     ['meta', { property: 'og:description', content: description }],
-    ['meta', { property: 'og:image', content: 'https://sadami3066.github.io/Sora/mascot.webp' }],
+    ['meta', { property: 'og:image', content: 'https://sadami3066.github.io/Sora/og-cover.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
   themeConfig: {

@@ -75,7 +75,7 @@ A mini app is a small interactive HTML app that Sora can generate and host on th
 
 Every bot on Android has its own instructions, avatar, workspace folder, and tool policy. A bot can be limited to specific skills, plugins, MCP connectors, screen tools, browser tools, and mini apps — and can set its memory scope to **Personal**, **Work only**, or **Off**.
 
-Tool calls stream into the conversation as process cards with their arguments and output. Structured deliverables — cards, tables, media — render as clean result cards instead of raw tool output. Approvals appear inline when a tool needs explicit permission.
+Tool calls stream into the conversation as process cards with their arguments and output. Structured deliverables — cards, tables, media — render as clean result cards instead of raw tool output. When a Bot needs an answer or a decision, the question appears inline and the run waits for you.
 
 ## Timers
 
@@ -102,7 +102,7 @@ The app checks GitHub Releases for Android updates. After a successful automatic
 
 | Permission | Used for | Required |
 | --- | --- | --- |
-| Notifications | Timers, background replies, approval prompts | Recommended |
+| Notifications | Timers, background replies, pending questions | Recommended |
 | Display over other apps | Floating window and overlay | For the overlay only |
 | Microphone | Voice input in the overlay and composer | For voice only |
 | Wireless debugging pairing | Screen automation and virtual display | For ADB tier only |

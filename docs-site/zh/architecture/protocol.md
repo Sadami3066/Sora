@@ -6,7 +6,7 @@ outline: deep
 
 # 线协议
 
-`@sora/protocol`（`packages/protocol`，版本 `0.1.2`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
+`@sora/protocol`（`packages/protocol`，版本 `0.1.3`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
 
 ## 传输与握手
 
@@ -21,10 +21,14 @@ Schema 固定的常量：
 | 常量 | 值 |
 |---|---|
 | `PROTOCOL_VERSION` | `2` |
-| `RELAY_CAPABILITIES` 数量 | 16（`remote-bot`、`groups-v1`、`device-fs`、`mesh-v2`、`memory-v3` 等） |
+| `RELAY_CAPABILITIES` 数量 | 17（`remote-bot`、`groups-v1`、`device-fs`、`remote-terminal`、`mesh-v2`、`memory-v3` 等） |
 | 记忆访问作用域 | `PERSONAL`、`WORK_ONLY`、`OFF` |
-| 路由方法数 | 82 |
+| 路由方法数 | 89 |
 | 错误码数 | 14 |
+
+::: tip 命名历史 —— 遗留的线协议名字
+线协议里仍保留了工具确认弹窗时代的名字：`bot.approval` 路由、`bot-approval` 能力、`approval_request` 事件、`approval_changed` 同步类型与 `pendingApprovals` 同步字段。弹窗已从产品中移除；这些名字现在只承载 Bot 的待回答提问（`questions[]`）及其回复。按行为理解，不要按名字理解。
+:::
 
 ## 帧类型
 
@@ -37,7 +41,7 @@ Schema 固定的常量：
 | `route_ok` | 成功响应入站路由 | `id`、`result` |
 | `route_error` | 入站路由失败响应 | `id`、`code`、`message` |
 | `route_event` | 入站路由的流式事件 | `id`、`seq`、`event` |
-| `sync_event` | 粗粒度变更通知 | `kind`、`botId`、`sessionId?`、`busy?`、`pendingApprovals?`、`ts` |
+| `sync_event` | 粗粒度变更通知 | `kind`、`botId`、`sessionId?`、`busy?`、待回答提问计数（见上方命名沿革）、`ts` |
 | `ping` | 保活 | — |
 
 ### 中继 → 客户端
@@ -62,16 +66,17 @@ Schema 固定的常量：
 
 ## 路由方法
 
-路由会指定目标设备（`to`），按固定方法表校验，并且只在目标设备在线时转发。响应与流式事件按路由 `id` 匹配；路由两小时后过期，结果超过 4 MiB 会以 `payload_too_large` 拒绝且不断开连接。
+路由会指定目标设备（`to`），按固定方法表校验，并且只在目标设备在线时转发。响应与流式事件按路由 `id` 匹配。待处理路由在 30 分钟无活动后被清除，最长不超过两小时（已受理的持续订阅在两端都在线时不在此列）；结果超过 4 MiB 会以 `payload_too_large` 拒绝且不断开连接。
 
 | 家族 | 数量 | 示例 |
 |---|---|---|
-| `bot.*` | 32 | `bot.prompt`、`bot.steer`、`bot.follow_up`、`bot.abort`、`bot.approval`、`bot.history`、`bot.archives`、`bot.reset`、`bot.state`、`bot.set_model`、`bot.commands`、`bot.capabilities.set` |
-| `group.*` | 4 | `group.send_reply`、`group.cancel_reply`、`group.dir.list`、`group.dir.stat` |
+| `bot.*` | 32 | `bot.prompt`、`bot.dispatch`、`bot.steer`、`bot.follow_up`、`bot.abort`、`bot.state`、`bot.resume`、`bot.history`、`bot.archive_reset`、`bot.archives`、`bot.rewind`、`bot.set_model`、`bot.capabilities.set`、`bot.timers.*` |
+| `group.*` | 4 | `group.prompt`（广播或定向，`queue` / `steer`）、`group.stop`、`group.queue.cancel`、`group.queue.promote` |
 | `file.*` | 8 | `file.list`、`file.stat`、`file.read_chunk`、`file.write_chunk`、`file.write_cancel`、`file.mkdir`、`file.rename`、`file.delete` |
 | `fs.*` | 9 | `fs.roots`、`fs.list`、`fs.stat`、`fs.read_chunk`、`fs.write_chunk`、`fs.write_cancel`、`fs.mkdir`、`fs.rename`、`fs.delete` |
 | `artifact.*` | 1 | `artifact.read_chunk` |
-| `super.*` | 28 | `super.prompt`、`super.state`、`super.subscribe`、`super.team.set`、`super.prepare_handover`、`super.cancel_handover`、`super.dispatch.*`、`super.timers.*`、`super.settings.*` |
+| `super.*` | 28 | `super.prompt`、`super.state`、`super.subscribe`、`super.settings.set`、`super.question`、`super.prepare_handover`、`super.cancel_handover`、`super.bot.inspect`、`super.timers.*`、`super.settings.*` |
+| `terminal.*` | 7 | `terminal.list`、`terminal.open`、`terminal.subscribe`、`terminal.unsubscribe`、`terminal.input`、`terminal.resize`、`terminal.close` |
 
 校验是方法感知的，不是通用校验。例如：
 
@@ -79,6 +84,9 @@ Schema 固定的常量：
 - `bot.instructions.set` 与 `super.instructions.set` 内容上限 64 KiB。
 - 文件与产物分片每次上限 256 KiB，单次传输上限 50 MiB；`file.*` 禁止路径逃逸，`fs.*` 支持 `scopeRoot` 目录隔离与系统/主目录保护。
 - `super.*` 的写操作可携带可选的 `expectedEpoch` 拒绝过期 Sora 主机写入；切主中止可通过 `super.cancel_handover` 恢复原主宿主。
+- `group.prompt` 携带 `groupId`、`groupMessageId`、可选的 `attempt` 与 `mode`；文本上限 64 000 字符，图片沿用与 `bot.prompt` 相同的魔数校验。
+- `bot.dispatch` 必须带 `dispatchId`，文本上限 32 KiB；断线重连后 `bot.state` 用同一个 `dispatchId` 对账，它是幂等键。
+- `terminal.open`/`terminal.resize` 的 `cols` 与 `rows` 限定 1–500，`terminal.input` 单次最多 64 KiB，`terminal.open` 的 `cwd` 必须是绝对设备路径。
 
 ## Bot 事件
 
@@ -89,14 +97,16 @@ Schema 固定的常量：
 | 生命周期 | `agent_start`、`agent_end`、`agent_settled`、`error` |
 | 文本/推理 | `message_update`（`text_delta` / `reasoning_delta`） |
 | 工具 | `tool_call`、`tool_result` |
-| 交互 | `approval_request`（可携带 `questions[]`）、`user_message`、`queue_update` |
+| 交互 | 待回答提问（携带 `questions[]`，历史事件名见上方命名沿革）、`user_message`、`queue_update` |
 | 插件 | `plugin_custom_message` |
 | 维护 | `compaction_start` / `compaction_end`、`retry_start` / `retry_end` |
 | Sora | `super_event`（`kind` 不超过 64 字符） |
+| 派发 | `dispatch_event`（`dispatchId`，`kind` 为 status / completed / failed / aborted） |
+| 终端 | `terminal_event`（`terminalId`，`kind` 为 `chunk` / `exit`，`data`、`exitCode`） |
 
 ## 同步事件
 
-`sync_event.kind` 取值为 `sessions_changed`、`bot_activity`、`approval_changed`、`model_changed`、`capabilities_changed`、`super_changed`。同步事件按连接窗口限流；它的作用是提示对端刷新状态，而不是复制数据。
+`sync_event.kind` 取值为 `sessions_changed`、`bot_activity`、`model_changed`、`capabilities_changed`、`super_changed`，外加一个待回答提问计数类型（历史名见上方命名沿革）。同步事件按连接窗口限流；它的作用是提示对端刷新状态，而不是复制数据。
 
 ## 错误码
 
@@ -144,12 +154,13 @@ already_exists · payload_too_large · conflict · internal
 |---|---|
 | WebSocket 载荷 | 8 MiB |
 | 路由结果 | 4 MiB（超限返回 `payload_too_large`） |
-| 路由有效期 | 2 小时 |
+| 路由有效期 | 最长 2 小时，无活动 30 分钟即清除 |
 | 待处理套接字/路由 | 全局 256 / 2048，单设备 8 个待处理、64 个活动路由 |
 | 单设备可恢复路由 | 12 |
 | 同步事件 | 每个连接窗口 30 条 |
 | 文件分片/传输 | 256 KiB / 50 MiB |
 | 图片附件 | 单次 4 张，单张与总量 base64 均有上限 |
+| 终端输入 | 单次 64 KiB |
 | 标识长度 | identifier 128 字符、Bot 名 128、头像 base64 64 KiB |
 
 ## 版本与兼容
