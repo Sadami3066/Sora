@@ -390,7 +390,7 @@ Everything lives under `~/.sora`. Copying that directory gives you a complete ba
 <td width="200" align="center">
 <img src="docs/media/wechat-group-qr.jpg" width="168" alt="QR code for the Sora WeChat group" />
 <br />
-<sub><b>WeChat group</b></sub>
+<sub><b>WeChat group</b><br />QR code valid before 2027-01-03</sub>
 </td>
 <td valign="middle">
 

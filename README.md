@@ -390,7 +390,7 @@ pnpm install
 <td width="200" align="center">
 <img src="docs/media/wechat-group-qr.jpg" width="168" alt="Sora 微信交流群二维码" />
 <br />
-<sub><b>微信交流群</b></sub>
+<sub><b>微信交流群</b><br />二维码于 2027-01-03 前有效</sub>
 </td>
 <td valign="middle">
 
